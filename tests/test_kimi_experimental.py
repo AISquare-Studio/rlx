@@ -260,7 +260,8 @@ def test_the_config_is_read_once_while_it_stands_and_again_when_a_save_replaces_
 
     assert runner.invoke(app, ["config", "set", "experimental.kimi", "true"]).exit_code == 0
     reads.clear()
-    assert [len(adapters()) for _ in range(200)] == [len(registered())] * 200
+    others = [adapter for adapter in registered() if adapter.id not in {"kimi", "opencode"}]
+    assert [len(adapters()) for _ in range(200)] == [len(others) + 1] * 200, "opencode's is off"
     assert len(reads) == 1, "the save replaced the file: read again, once"
 
     assert runner.invoke(app, ["config", "set", "experimental.kimi", "false"]).exit_code == 0
@@ -282,7 +283,7 @@ def test_an_edit_that_moves_no_stat_is_read_within_the_bound(
     assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns, before.st_size)
     assert experimental.kimi_enabled() is False, "no stat moved: what was read is kept"
 
-    later = time.monotonic() + experimental.KIMI_READ_AGAIN_AFTER
+    later = time.monotonic() + experimental.AGENT_READ_AGAIN_AFTER
     monkeypatch.setattr(time, "monotonic", lambda: later)
     assert experimental.kimi_enabled() is True, "and read again after the bound"
 
@@ -339,7 +340,7 @@ def test_off_it_is_not_offered_and_what_names_it_is_still_its_own(off: None) -> 
     found = recorded_adapter("kimi")
     assert found is not None and found.id == "kimi"
     assert mark_of("kimi") is not None
-    assert [adapter.id for adapter in registered()][-1] == "kimi"
+    assert "kimi" in {adapter.id for adapter in registered()}
     with every_agent():
         assert "kimi" in {adapter.id for adapter in adapters()}
     assert "kimi" not in {adapter.id for adapter in adapters()}, "off again after a removal"
@@ -482,7 +483,7 @@ def asked():
     raise AssertionError("the switch was asked as a module was imported")
 
 
-experimental.kimi_enabled = asked
+experimental.agent_enabled = experimental.kimi_enabled = asked
 from aisquare.cli import accounts
 from aisquare.cli.ui.views import app_settings, settings_hub
 

@@ -181,6 +181,9 @@ class ClaudeState:
     """The account whose login :attr:`signed_in` read, as the Accounts page labels it."""
     account_slot: int | None = None
     """That account's slot: what step 2's *Sign in* opens on the Accounts page."""
+    needs_account: bool = False
+    """The agent starts on rlx's own accounts alone (``AgentAccounts.plain_runs``) and has none
+    yet: step 2's *Sign in* makes one, and step 3 waits for it."""
     installed: tuple[str, ...] = ()
     """Every agent whose binary is on ``PATH``, in registration order."""
     choosable: bool = False
@@ -226,7 +229,7 @@ class ClaudeState:
         """Installed and connected: what step 3 waits for. Signing in is not required here,
         because Claude Code asks for it the first time it starts, and so does Codex; nor is
         Codex's trust in its hooks, which it asks for in the manager's pane."""
-        return self.found and self.connected
+        return self.found and self.connected and not self.needs_account
 
 
 AgentState = ClaudeState
@@ -544,6 +547,13 @@ def _probe_agent(
         wanted, home = adapter.binary, agent_core.ambient_hook_dir(adapter.id)
     chosen: ClaudeAccount | None = None
     answered = adapter.accounts is not None
+    needs = (
+        adapter.accounts is not None
+        and not adapter.accounts.plain_runs
+        and not accounts_core.managed_accounts(adapter.id)
+    )
+    if needs:
+        answered = False
     if answered:
         try:
             chosen = _manager_choice(adapter.id, cwd)
@@ -601,7 +611,7 @@ def _probe_agent(
         if other is not None:
             refused, other_home = agents_service.other_home_said(other), True
             remedies = (agents_service.add_own_account(adapter.id),)
-    signed: bool | None = None
+    signed: bool | None = False if needs and sign_in else None
     account: str | None = None
     slot: int | None = None
     if sign_in and binary is not None and answered:
@@ -628,6 +638,7 @@ def _probe_agent(
         home=home,
         account=account,
         account_slot=slot,
+        needs_account=needs,
     )
 
 
@@ -636,12 +647,9 @@ def _agent_version(adapter: AgentAdapter, binary: str) -> str | None:
     the binary prints for the adapter's ``version_args`` (``--version``), bounded; ``None``
     when neither answers."""
     try:
-        found = accounts_service.install(adapter.id)
-        if found.version and found.binary == binary:
-            return found.version
+        return agent_core.agent_version(adapter.id, binary)
     except Exception:
-        pass
-    return agent_core.hook_binary_version([binary, *adapter.version_args], timeout=5.0)
+        return None
 
 
 def _manager_choice(agent: str, cwd: Path | None) -> ClaudeAccount | None:

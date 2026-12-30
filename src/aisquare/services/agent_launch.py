@@ -22,6 +22,7 @@ from aisquare.core.agent_adapters import (
 )
 from aisquare.core.agent_adapters.types import (
     AgentAdapter,
+    AgentStart,
     BadEffortError,
     LaunchPart,
     held_secrets,
@@ -298,7 +299,8 @@ def resolve(
     fleet spawn's, ``services.fleet.role_agent``): the rung above the accounts', ``model``,
     which keeps the launch on it, so no other agent's account takes it for its room. A launch
     that names a model no agent claims passes ``measure=False``: the order alone, no
-    crossing (review r29 of #113, m1, and its delta's).
+    crossing (review r29 of #113, m1, and its delta's). An agent that runs others' models
+    (``capabilities.runs_others_models``) has that rung only where the user set no default agent.
 
     ``named_model`` is the model the launch names itself, for one two agents claim, which
     :func:`model_owner` names neither of: a Kimi model, which Claude Code runs on a Kimi-backed
@@ -344,6 +346,12 @@ def resolve(
     # the one priority order and headroom (owner, PR #113).
     unpinned = not pinned and chosen_binary.source == "default"
     model = model_agent if unpinned and not named else None
+    if (
+        model is not None
+        and config.agents.default not in (None, "", model)
+        and agent_adapters.get_adapter(model).capabilities.runs_others_models
+    ):
+        model = None
     if model is None and unpinned and not named:
         model = _shared_model_agent(named_model, config.agents.default)
     pick = (
@@ -787,6 +795,27 @@ def fleet_settings(
     if not env.get(orchestrator.FLEET_AGENT_ENV_VAR, "").strip():
         return LaunchPart()
     return selected.adapter.fleet_settings(_launch_home(selected, env), raw_args)
+
+
+def launch_line(selected: ResolvedAgent, env: dict[str, str], argv: list[str]) -> AgentStart:
+    """How the agent is started with ``argv`` (``AgentAdapter.launch_line``), asked once every
+    other part is on the line and in ``env``, and before the first prompt is. ``ValueError``
+    for a launch it refuses, and for a release of the agent too old to start."""
+    binary = harness.executable_path(argv[0], env)
+    why = agents.too_old(selected.adapter.id, binary) if binary is not None else None
+    if why is not None:
+        raise ValueError(why)
+    return selected.adapter.launch_line(argv, env, home=_launch_home(selected, env))
+
+
+def go_to(start: AgentStart, binary: str) -> str:
+    """Into the folder ``start`` says, for a process about to become the agent: the last thing
+    before it does. ``binary`` as it is found from there."""
+    if start.folder is None:
+        return binary
+    whole = os.path.join(os.getcwd(), binary) if os.path.dirname(binary) else binary
+    os.chdir(start.folder)
+    return whole
 
 
 BOUND_IN_LINE_FLAG = "--bound-in-line"

@@ -19367,7 +19367,7 @@ def test_a_switch_picks_by_headroom_before_the_binding_and_the_automatic_one_ref
     killed_before = list(tmux.killed)
     with pytest.raises(FleetError, match="no account under the line") as refused:
         fleet_service.switch(project, agent.label, automatic=True, reason="session limit")
-    assert "every other account is over switch_at" in str(refused.value)
+    assert "every other account is turned off, over switch_at" in str(refused.value)
     assert tmux.killed == killed_before
     assert [status.agent.label for status in fleet_service.list_agents(project)] == [agent.label]
 

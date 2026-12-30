@@ -58,11 +58,18 @@ from aisquare.models import (
     ClaudeAccount,
     ClaudeIdentity,
     ClaudeUsage,
+    SignIn,
     UsageWindow,
 )
 
 if TYPE_CHECKING:
-    from aisquare.core.agent_adapters.types import SharedMemory, SharePart, SlotProfile
+    from aisquare.core.agent_adapters.types import (
+        AgentStart,
+        ProjectAnswers,
+        SharedMemory,
+        SharePart,
+        SlotProfile,
+    )
 
 AGENT = "codex"
 HOME_VAR = "CODEX_HOME"
@@ -621,10 +628,12 @@ class CodexAccounts:
     agent = AGENT
     home_env = HOME_VAR
     extra_env: tuple[str, ...] = ()
+    home_paths: Mapping[str, str] = MappingProxyType({})
     plain_vars: Mapping[str, str] = PLAIN_VARS
     dir_name = "codex-accounts"
     plain_slot = PLAIN_SLOT
     plain_label = "plain codex"
+    plain_runs = True
     install_command = INSTALL_COMMAND
     network_usage = False
     legacy_slots = False
@@ -661,6 +670,11 @@ class CodexAccounts:
         "permissions), or sign in with the browser"
     )
 
+    sign_ins: tuple[SignIn, ...] = ()
+
+    def sign_in_for(self, name: str | None, account: ClaudeAccount | None = None) -> SignIn | None:
+        return None
+
     opt_in = False  # every slot of it is an automatic pick's from the start
     limits_from_errors = False  # its readings are its limits
     regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
@@ -668,6 +682,13 @@ class CodexAccounts:
 
     def prepare_slot(self, home: Path, region: str | None) -> None:
         return None
+
+    def by_hand(
+        self, home: Path, folder: Path, argv: Sequence[str], env: dict[str, str]
+    ) -> AgentStart:
+        from aisquare.core.agent_adapters.types import AgentStart
+
+        return AgentStart(list(argv))
 
     def refresh_args(self) -> tuple[str, ...]:
         # None: Codex renews auth.json itself in its sessions, and its usage is read offline,
@@ -677,6 +698,9 @@ class CodexAccounts:
     def plain_home(self, home: Path, plain: Mapping[str, str]) -> Path:
         value = plain.get(HOME_VAR, "").strip()
         return paths.expand_user(Path(value)) if value else home / ".codex"
+
+    def plain_in_use(self, home: Path, plain: Mapping[str, str]) -> bool:
+        return False
 
     def config_dir(self, slot_dir: Path) -> Path:
         return slot_dir  # CODEX_HOME names the config dir itself
@@ -701,6 +725,9 @@ class CodexAccounts:
 
     def subscription(self, account: ClaudeAccount) -> str | None:
         return plan(account)
+
+    def pays_per_use(self, account: ClaudeAccount) -> bool:
+        return False
 
     def token_state(self, account: ClaudeAccount) -> str:
         # Codex refreshes its own tokens; present is all that is asked, never their values.
@@ -728,3 +755,4 @@ class CodexAccounts:
         return login_fingerprint(account)
 
     trust = CodexFolderTrust()
+    project_answers: ProjectAnswers | None = None  # it asks about a folder itself

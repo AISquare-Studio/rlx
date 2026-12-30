@@ -37,6 +37,7 @@ from aisquare.core.agent_adapters.types import (
     AgentHookTrust,
     AgentMark,
     AgentScreen,
+    AgentStart,
     AgentTranscript,
     BadEffortError,
     CompactCommand,
@@ -47,6 +48,7 @@ from aisquare.core.agent_adapters.types import (
     InstallRoute,
     LastingInstall,
     LaunchPart,
+    MessageDoor,
     NativeChoice,
     PermissionArgs,
     PermissionIntent,
@@ -55,6 +57,7 @@ from aisquare.core.agent_adapters.types import (
     PromptRecord,
     ReleaseStage,
     SandboxWrites,
+    SessionCopy,
     SessionFlags,
     SkillDirs,
     Vocabulary,
@@ -266,6 +269,7 @@ class ClaudeCodeAdapter:
     #: ``C-_`` took back the text just typed, and ``C-z`` printed "Claude Code is
     #: suspended" and stopped reading its prompt until a ``SIGCONT``.
     undo_key: str | None = "C-_"
+    follows_colours: bool = False
     accounts = ClaudeCodeAccounts(SHARE_PARTS, ClaudeSharedMemory())
     plugin = ClaudeCodePlugin()
     mcp_registration = ClaudeCodeMcp()
@@ -430,6 +434,9 @@ class ClaudeCodeAdapter:
             return paths.expand_user(Path(value))
         return home / self.home_name
 
+    def upgrade_hint(self, binary: str) -> str:
+        return self.install_hint
+
     def layout_version(self, binary: str) -> str | None:
         """From the install layout, never ``claude --version``: the native installer links
         ``claude`` to ``…/share/claude/versions/<version>`` (the target's name IS the
@@ -465,6 +472,7 @@ class ClaudeCodeAdapter:
         group (:func:`command_entry`)."""
         return command_entry(spec, command)
 
+    message_door: MessageDoor | None = None  # a message is typed at its prompt
     #: Claude Code runs every hook its settings files hold: no trust to record.
     hook_trust: AgentHookTrust | None = None
 
@@ -861,6 +869,9 @@ class ClaudeCodeAdapter:
     def default_model(self, home: Path | None = None) -> str | None:
         return None  # its own default
 
+    def held_back(self, folder: Path, home: Path) -> tuple[str, ...]:
+        return ()  # it asks whether to trust a folder itself
+
     def default_intent(self, role: str) -> PermissionIntent | None:
         return None  # every agent's (``PermissionIntent.for_role``)
 
@@ -951,6 +962,18 @@ class ClaudeCodeAdapter:
         resume = self.resume_args(native_session_id, transcript_path)
         return ForkArgs((*resume, "--fork-session"), mints_id=True)
 
+    def copy_session(
+        self,
+        native_session_id: str,
+        *,
+        source: Path,
+        target: Path,
+        cwd: Path,
+        binary: str,
+        env: Mapping[str, str],
+    ) -> SessionCopy | None:
+        return None
+
     def adoptable(self, args: Sequence[str]) -> str | None:
         """A word that runs ``claude`` (``types.executable_name``: a path, a Windows shim) and
         a session flag (``session_flags``: ``--resume``/``-r``, ``--session-id``) followed by
@@ -995,6 +1018,9 @@ class ClaudeCodeAdapter:
 
         file.write_text(json.dumps(settings), encoding="utf-8")
         return LaunchPart(("--settings", str(file)))
+
+    def launch_line(self, argv: list[str], env: dict[str, str], *, home: Path) -> AgentStart:
+        return AgentStart(argv)
 
     def unattended_env(self) -> Mapping[str, str]:
         """No session-rating survey (``How is Claude doing this session?``), which drew in the

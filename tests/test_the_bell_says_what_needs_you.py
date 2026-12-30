@@ -431,7 +431,7 @@ ERRORED = (
 """A ``handover_failed`` line of a hand-over that errored (``hooks.hand_over``'s own words)."""
 NO_ROOM = (
     "coder-4: not switched — no account under the line for 'coder-4' (it is on slot 1) — "
-    "every other account is over switch_at or unreadable; it stays parked until a reset"
+    "every other account is turned off, over switch_at or unreadable; it stays parked until a reset"
 )
 """A ``handover_failed`` line of one that found no account with room (``fleet.switch``'s)."""
 

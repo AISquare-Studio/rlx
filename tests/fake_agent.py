@@ -45,6 +45,7 @@ from aisquare.core.agent_adapters.types import (
     AgentHookTrust,
     AgentMark,
     AgentScreen,
+    AgentStart,
     AgentTranscript,
     AnswerKey,
     AnswerKind,
@@ -59,14 +60,17 @@ from aisquare.core.agent_adapters.types import (
     InstallRoute,
     LastingInstall,
     LaunchPart,
+    MessageDoor,
     NativeChoice,
     PermissionArgs,
     PermissionIntent,
     PriceTable,
+    ProjectAnswers,
     PromptRecord,
     ReleaseStage,
     SandboxWrites,
     ScreenPrompt,
+    SessionCopy,
     SharedMemory,
     SharePart,
     SkillDirs,
@@ -100,7 +104,7 @@ from aisquare.core.ledger import SessionLedger
 from aisquare.core.pricing import Price, RequestTokens
 from aisquare.core.process_table import PaneProcesses
 from aisquare.core.usage import Usage
-from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage
+from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, SignIn
 
 #: Its native event names, each the kind it decodes to.
 EVENTS: dict[str, EventKind] = {
@@ -538,10 +542,12 @@ class FakeAccounts:
     agent = "fake-agent"
     home_env = "FAKE_AGENT_HOME"
     extra_env: tuple[str, ...] = ()
+    home_paths: Mapping[str, str] = MappingProxyType({})
     plain_vars: Mapping[str, str] = {"FAKE_AGENT_HOME": "AISQUARE_PLAIN_FAKE_AGENT_HOME"}
     dir_name = "fake-agent-accounts"
     plain_slot = -1
     plain_label = "plain fakeagent"
+    plain_runs = True
     install_command = "pipx install fake-agent"
     network_usage = False
     legacy_slots = False
@@ -559,6 +565,7 @@ class FakeAccounts:
     )
     memory: SharedMemory | None = FakeMemory()
     trust = FakeTrust()
+    project_answers: ProjectAnswers | None = None  # it asks about a folder itself
 
     def keychain_item(self, account: ClaudeAccount) -> str | None:
         return None  # no Keychain item: its login is a file in its home
@@ -573,6 +580,11 @@ class FakeAccounts:
 
     browser_sign_in_hint = ""
 
+    sign_ins: tuple[SignIn, ...] = ()
+
+    def sign_in_for(self, name: str | None, account: ClaudeAccount | None = None) -> SignIn | None:
+        return None
+
     opt_in = False  # every slot of it is an automatic pick's from the start
     limits_from_errors = False  # its readings are its limits
     regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
@@ -581,12 +593,20 @@ class FakeAccounts:
     def prepare_slot(self, home: Path, region: str | None) -> None:
         return None
 
+    def by_hand(
+        self, home: Path, folder: Path, argv: Sequence[str], env: dict[str, str]
+    ) -> AgentStart:
+        return AgentStart(list(argv))
+
     def refresh_args(self) -> tuple[str, ...]:
         return ()  # no quiet refresh: a stale token reads as it is
 
     def plain_home(self, home: Path, plain: Mapping[str, str]) -> Path:
         value = plain.get(self.home_env, "").strip()
         return Path(value).expanduser() if value else home / ".fakeagent"
+
+    def plain_in_use(self, home: Path, plain: Mapping[str, str]) -> bool:
+        return False
 
     def launched_account(
         self, env: Mapping[str, str], accounts: Sequence[ClaudeAccount]
@@ -618,6 +638,9 @@ class FakeAccounts:
 
     def subscription(self, account: ClaudeAccount) -> str | None:
         return None
+
+    def pays_per_use(self, account: ClaudeAccount) -> bool:
+        return False
 
     def token_state(self, account: ClaudeAccount) -> str:
         return "ok" if self.signed_in(account) else "missing"
@@ -664,6 +687,7 @@ class FakeAgentAdapter:
     key_spellings: Mapping[str, str] = {"M-Enter": "C-o"}
     #: Its own, unlike Claude Code's: the pane sends what the adapter says (CZ1).
     undo_key: str | None = "M-u"
+    follows_colours: bool = True
     accounts = FakeAccounts()
     plugin = None
     mcp_registration = None
@@ -712,6 +736,9 @@ class FakeAgentAdapter:
     def config_dir(self, home: Path, env: Mapping[str, str], explicit: Path | None = None) -> Path:
         return config_home(self, home, env, explicit)
 
+    def upgrade_hint(self, binary: str) -> str:
+        return self.install_hint
+
     def layout_version(self, binary: str) -> str | None:
         return package_version(binary)
 
@@ -735,6 +762,7 @@ class FakeAgentAdapter:
             entry["timeout"] = spec.timeout
         return entry
 
+    message_door: MessageDoor | None = None  # a message is typed at its prompt
     #: The fake runs every hook it holds: no trust to record.
     hook_trust: AgentHookTrust | None = None
 
@@ -883,6 +911,9 @@ class FakeAgentAdapter:
     def default_model(self, home: Path | None = None) -> str | None:
         return None  # its own default
 
+    def held_back(self, folder: Path, home: Path) -> tuple[str, ...]:
+        return ()
+
     def default_intent(self, role: str) -> PermissionIntent | None:
         return None  # every agent's (``PermissionIntent.for_role``)
 
@@ -991,6 +1022,18 @@ class FakeAgentAdapter:
     def fork_args(self, native_session_id: str, transcript_path: Path | None) -> ForkArgs | None:
         return None  # its threads cannot branch: a fork starts fresh
 
+    def copy_session(
+        self,
+        native_session_id: str,
+        *,
+        source: Path,
+        target: Path,
+        cwd: Path,
+        binary: str,
+        env: Mapping[str, str],
+    ) -> SessionCopy | None:
+        return None
+
     def adoptable(self, args: Sequence[str]) -> str | None:
         # ``fakeagent … --thread <id>``, as :meth:`resume_args` writes it.
         if not any(executable_name(word) == self.binary for word in args):
@@ -1028,6 +1071,9 @@ class FakeAgentAdapter:
     ) -> LaunchPart | None:
         file.write_text(json.dumps(settings), encoding="utf-8")
         return LaunchPart(("--settings-file", str(file)))
+
+    def launch_line(self, argv: list[str], env: dict[str, str], *, home: Path) -> AgentStart:
+        return AgentStart(argv)
 
     def unattended_env(self) -> Mapping[str, str]:
         return {"FAKE_AGENT_NO_TIPS": "1"}  # its tip of the day waits for a key

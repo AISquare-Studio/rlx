@@ -304,7 +304,8 @@ def draft_with_manager(
             argv = account_provider.on_provider(
                 [shutil.which(binary) or binary, *call], env, routed, agent=adapter.id
             ).argv
-        except claude_kimi.ModelRefused as exc:
+            start = adapter.launch_line(argv, env, home=config_dir)
+        except (claude_kimi.ModelRefused, ValueError) as exc:
             raise EngineUnavailable(f"manager engine: {exc}") from None
         if cancel is not None and cancel.is_set():
             raise ImportCancelled("the import was cancelled before the manager engine started")
@@ -316,14 +317,14 @@ def draft_with_manager(
             with _ctrl_c_held():
                 try:
                     process = subprocess.Popen(
-                        argv,
+                        start.argv,
                         stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                         text=True,
                         encoding="utf-8",
                         errors="replace",
-                        cwd=str(home),
+                        cwd=str(start.folder or home),
                         env=env,
                         # Its own session: a cancel ends the agent and whatever it started, and
                         # the terminal's Ctrl-C reaches this process, which ends it, not the

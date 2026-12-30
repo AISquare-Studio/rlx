@@ -1080,6 +1080,12 @@ def star_state_path() -> Path:
     return aisquare_home() / "star.json"
 
 
+def trust_shown_path() -> Path:
+    """``trust-shown.json`` — the projects whose yes to their own code the person has been shown
+    (``services.project_trust``), by agent. Kept on this machine alone."""
+    return aisquare_home() / "trust-shown.json"
+
+
 def share_dir() -> Path:
     """*Your week*'s folder (``services.share``): when rlx may point it out (``share.json``), the
     last picture copied, and the folder its own agent works in. Kept on this machine alone."""

@@ -7966,18 +7966,25 @@ _FLEET_META: tuple[str, ...] = (
     "autostop-woken:",
     "fleet-left:",
     "first-prompt:",
+    "failed-start:",
+    "told-by:",
+    "reads-on:",
     "fleet-session:",
     "fleet-stopped:",
     "launch-refused:",
 )
 """The ``team_meta`` keys kept per fleet row as ``<prefix><agent id>``: what a spawn's first
-message was given as (``services.fleet.FIRST_PROMPT_META``), that the row is an auto-stopped
+message was given as (``services.fleet.FIRST_PROMPT_META``), why its agent ended before its
+session started (``services.delivery.failed_start``), who sent the messages it took last
+(``services.fleet._TOLD_BY``), how far the session it took the place of had read
+(``services.team.reads_on``), that the row is an auto-stopped
 agent's, woken (``services.fleet.AUTO_WOKEN``), the commit its worktree was left on
 (``services.fleet.LEFT_ON``), the row's session binding, the mark the stop that ended the row
 took (``services.fleet._end_store_ended``) and the reason of the launch record's refusal its
 board was last told (``services.fleet._say_refused``). They go with the row
 (:func:`_fleet_meta_terms`): nothing else expires an ``autostop-woken:``, ``fleet-left:``,
-``first-prompt:``, ``fleet-stopped:`` or ``launch-refused:`` key."""
+``first-prompt:``, ``failed-start:``, ``told-by:``, ``reads-on:``, ``fleet-stopped:`` or
+``launch-refused:`` key."""
 
 _PROJECT_META: tuple[str, ...] = ("signal/{}/*", "nudge-owed:{}", "broker-refused:{}:*")
 """The ``team_meta`` keys kept per project, as GLOBs of its id: its signals, the nudge a board

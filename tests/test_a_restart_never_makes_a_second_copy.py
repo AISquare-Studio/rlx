@@ -34,7 +34,7 @@ from aisquare.cli.ui.views import fleet_bulk
 from aisquare.core import launch_seal, orchestrator
 from aisquare.core import tmux as tmux_core
 from aisquare.core.store import store_session
-from aisquare.core.tmux import TmuxError
+from aisquare.core.tmux import TmuxError, WindowInfo
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import (
     come_back,
@@ -360,6 +360,66 @@ def test_restart_all_beside_a_restart_reports_it_already_back(
     assert by_label["manager"].outcome == "done" and report.ok
     told = _first_lines(tmux, by_label["manager"].result.started.pane_id)  # type: ignore[union-attr]
     assert told and LABEL not in told[0], told
+
+
+@pytest.mark.parametrize("other", ["restarts too", "has restarted"])
+def test_an_agent_whose_tmux_session_closes_as_it_restarts_comes_back(
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    other: str,
+) -> None:
+    """All of a project's agents restarted at once: each ends its own window first, and the last
+    one takes the session with it that another's new window was to go into."""
+    tmux.spawn_window("another-project", name="x", cwd=tmp_path, command=["x"])  # tmux runs on
+    one = _agent(project, tmp_path)
+    two = _agent(project, tmp_path, label="coder-2")
+    opens, asked = tmux.spawn_window, []
+
+    def closing(session: str, **window: Any) -> WindowInfo:
+        asked.append(session)
+        if len(asked) == 1:
+            tmux.kill_window(two.pane_id)
+            if other == "has restarted":
+                fleet_service.restart(project, two.label)
+        return opens(session, **window)
+
+    monkeypatch.setattr(tmux, "spawn_window", closing)
+    back = fleet_service.restart(project, one.label).started
+    assert back.ended_at is None and back.label == one.label
+    assert asked[0].startswith("$"), "into the one it had"
+    if other == "has restarted":
+        assert len(tmux.sessions) == 2, "beside the other one again"
+
+
+@pytest.mark.parametrize("says", [True, False])
+def test_a_window_tmux_refuses_is_opened_nowhere_else_unless_its_session_is_gone(
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    says: bool,
+) -> None:
+    """A tmux that does not say whether the session is there has not said that it is gone."""
+    one = _agent(project, tmp_path)
+    _agent(project, tmp_path, label="coder-2")
+    asked: list[str] = []
+
+    def refused(session: str, **window: Any) -> WindowInfo:
+        asked.append(session)
+        if not says:
+            monkeypatch.setattr(tmux, "has_session", lambda name: False)
+            monkeypatch.setattr(tmux, "has_session_or_raise", silent)
+        raise TmuxError("no space for a new pane")
+
+    def silent(name: str) -> bool:
+        raise TmuxError("no answer")
+
+    monkeypatch.setattr(tmux, "spawn_window", refused)
+    with pytest.raises(fleet_service.FleetError, match="no space for a new pane"):
+        fleet_service.restart(project, one.label)
+    assert len(asked) == 1
 
 
 @WHEN

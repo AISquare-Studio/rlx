@@ -46,13 +46,13 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, NoReturn
 from urllib.parse import urlparse
 
 import typer
 from rich.text import Text
 
-from aisquare.cli.common import fail
+from aisquare.cli.common import fail as common_fail
 from aisquare.cli.native_args import NativeForwardingCommand as LaunchCommand
 from aisquare.core import claude_accounts as claude_accounts_core
 from aisquare.core import (
@@ -543,6 +543,15 @@ def _end_a_second_copy(store: ContextStore | None, agent_id: str) -> None:
     raise typer.Exit(1)
 
 
+def fail(message: str, **facts: Any) -> NoReturn:
+    """``cli.common.fail``, and in a fleet window its row keeps ``message``: nobody may have the
+    window open, and the row says that the agent ended and not why."""
+    agent_id = orchestrator.env_fleet_agent()
+    if agent_id is not None:
+        delivery.note_failed_start(agent_id, message)
+    common_fail(message, **facts)
+
+
 def _in_the_captains_window() -> bool:
     """Whether this window is the captain's own: its fleet row is the captain's, on the home
     board (review of #240, R1-F6). Any fleet window carries ``AISQUARE_FLEET_AGENT``, so
@@ -883,6 +892,9 @@ def launch(
             account=choice.account, env=env, agent=selected.adapter.id
         ):
             stderr_console().print(f"accounts: {note}", style="dim")
+    runs_in = choice.account.config_dir if choice.account is not None else selected.config_dir
+    for note in claude_accounts_service.held_back(selected.adapter, Path.cwd(), runs_in):
+        stderr_console().print(note, style="dim")
     carried = sorted({*profile.env, *profile.file_env})
     whose = f" ({','.join(carried)})" if carried else ""
     if choice.account is not None:
@@ -1150,8 +1162,8 @@ def launch(
     # of: auto mode stands aside (its safety check is Anthropic's), only Kimi ids reach Kimi at
     # its effort scale, and thinking stays on (`account_provider.on_provider`).
     argv = _on_provider(argv, routed, env, selected.adapter.id)
-    # The first message (P0-W1a, #122), last: the agent's positional prompt, after `--`
-    # (`capabilities.positional_prompt`).
+    # The first message (P0-W1a, #122), after every other word: the agent's positional prompt,
+    # after `--` (`capabilities.positional_prompt`), or behind its own option (`prompt_flag`).
     # Read from a file and the file deleted, so the window's command, which tmux carries and
     # the row records, never holds the text, and a replay of that command finds no file and
     # starts without one: a restart is given a line of its own.
@@ -1172,7 +1184,15 @@ def launch(
                 style="dim",
             )
         elif first:
-            argv += delivery.argv_tail(first)
+            prompt_flag = selected.adapter.capabilities.prompt_flag
+            argv = delivery.with_first_prompt(argv, first, flag=prompt_flag)
+    # Then the agent's word on all of it: one whose first message waits for rlx's plugin takes
+    # it off the line again (opencode's).
+    try:
+        start = agent_launch.launch_line(selected, env, argv)
+    except ValueError as exc:
+        fail(str(exc), error="agent_configuration")
+    argv = start.argv
     # Last, over the environment as it will be exec'd: the store is read-only in the
     # agent's sandbox, and its board calls go through this launch's broker.
     from aisquare.services.store_broker import LaunchRefused
@@ -1200,6 +1220,7 @@ def launch(
     )
     agent_launch.prepare_sandbox(selected, argv)
     _await_fleet_row()
+    binary = agent_launch.go_to(start, binary)
     _exec(binary, argv, env)
 
 

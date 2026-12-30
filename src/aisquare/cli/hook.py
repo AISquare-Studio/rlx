@@ -386,6 +386,18 @@ def kimi_asks(
     asks.main(["--config-dir", config_dir] if config_dir else [])
 
 
+@app.command(
+    "opencode-asks",
+    help="opencode's check before a shell command: whether a person is asked about it first.",
+)
+def opencode_asks() -> None:
+    """What rlx's opencode plugin asks before a command (``core.agent_adapters.opencode_asks``);
+    ``__main__`` answers it before rlx's commands are imported, as ``kimi-asks``."""
+    from aisquare.core.agent_adapters import opencode_asks as asks
+
+    asks.main([])
+
+
 @app.command(GENERIC_HOOK)
 def event(
     agent: str = typer.Option(..., "--agent", help="The adapter that installed this hook."),

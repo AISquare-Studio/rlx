@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 import tomllib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import suppress
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -27,11 +27,12 @@ if TYPE_CHECKING:
     from aisquare.core.claude_accounts import FailedTurn, LimitNotice
     from aisquare.core.claude_sharing import TrustScope
     from aisquare.core.config import FleetSettings
+    from aisquare.core.experimental import AgentSwitch
     from aisquare.core.ledger import SessionLedger
     from aisquare.core.pricing import Price, RequestTokens
     from aisquare.core.process_table import PaneProcesses
     from aisquare.core.usage import Usage
-    from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, PlanRefusal
+    from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, PlanRefusal, SignIn
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,20 @@ class LaunchPart:
 
     def __bool__(self) -> bool:
         return bool(self.args or self.env or self.settings)
+
+
+@dataclass(frozen=True)
+class AgentStart:
+    """How an agent's program is started, by a launch (:meth:`AgentAdapter.launch_line`) or by
+    hand (``AgentAccounts.by_hand``): ``argv``, its whole line, and ``folder``, where it starts;
+    ``None`` for the folder rlx is in. ``works_in`` is where its session works, where that is
+    another: the folder a person named, or that of the session they go on with. ``notes`` are
+    said before it starts."""
+
+    argv: list[str]
+    folder: Path | None = None
+    works_in: Path | None = None
+    notes: tuple[str, ...] = ()
 
 
 def merged_settings(*layers: Mapping[str, Any]) -> dict[str, Any]:
@@ -448,7 +463,10 @@ class AgentCapabilities:
     resumes_across_homes: bool = False
     """A session resumes from another config dir (Claude Code finds a transcript by its
     absolute path), so ``fleet switch`` to another account resumes it; otherwise the
-    thread lives in its home and the replacement starts fresh with a hand-off prompt."""
+    thread lives in its home and the replacement starts fresh with a hand-off prompt. One
+    that AISquare does not name (:attr:`assigns_session_id`) is another session on the board
+    there: it goes on as a fork of itself (:meth:`AgentAdapter.fork_args`: opencode's, a
+    copy in the other account), which takes over what the first one held."""
     resume_keeps_system_prompt: bool = False
     """A resumed session keeps what :meth:`AgentAdapter.system_prompt_args` gave its first
     launch and ignores what a resume passes (Codex's thread holds its first turn's
@@ -500,11 +518,36 @@ class AgentCapabilities:
     """The agent exports OpenTelemetry to a local receiver AISquare starts
     (:meth:`AgentAdapter.telemetry_args`). Remote's explainability card judges its sessions
     by that lane, not the proxy's (``services.explainability_ops._check_lane``)."""
+    experimental: AgentSwitch | None = None
+    """The switch the agent ships behind (``core.experimental.AgentSwitch``: Kimi Code's
+    ``[experimental] kimi``): off, no picker, listing or connect offers it and a request by its
+    name is refused with how to turn it on; what already runs is still its own
+    (``agent_adapters.switched_on``). Its key is a field of ``config.ExperimentalSettings``.
+    ``None`` for an agent every install offers."""
+    runs_others_models: bool = False
+    """It runs the models of other agents' providers too, and claims them all
+    (:meth:`AgentAdapter.claims_model`; opencode's ``provider/model``). Its claim gives way to
+    theirs: a launch that names such a model and no agent stays with the agent whose own it is
+    (``agent_adapters.model_owner``), and its claim takes no model from another's remembered
+    pick (``services.model_memory``). A default agent the user set comes before it too
+    (``services.agent_launch.resolve``). An account of it runs a Kimi model as any other
+    (``kimi_routing.runs_on``)."""
     least_version: str | None = None
     """The oldest release of it AISquare drives (Kimi Code's ``2.9.0``, whose screens, hooks
     and modes it was built and measured on): an older one installed is the doctor's warning
     and Welcome's (:func:`older_than_least`), with the agent's install route to upgrade.
     ``None``: no floor is named (Claude Code's and Codex's, as before)."""
+    refuses_older: bool = False
+    """No launch, spawn or sign-in starts a release older than :attr:`least_version`
+    (``core.agents.too_old``): opencode's, whose version 1 is another program under the same
+    name. Off, an older one is only warned about (Kimi Code's)."""
+    version_folders: tuple[str, ...] = ()
+    """The variables naming the folders its binary makes when it is only asked its version
+    (opencode's ``XDG_*``), where the user has none: it is asked with a passing folder in each,
+    so a doctor or a Welcome leaves nothing behind (``core.agents.agent_version``)."""
+    before_starting: str = ""
+    """What a person should know before they start one, beside the Spawn dialog's account:
+    opencode's has no sandbox. ``""`` says nothing."""
     own_doctor_check: bool = False
     """``services.diagnostics`` has a dedicated check for this agent (Claude Code's hook
     timeouts, plugin route and config-dir siblings), so the per-adapter row skips it; Welcome's
@@ -536,11 +579,16 @@ class AgentCapabilities:
     (``services.quiet_compact``), its acknowledgement the compaction's ``SessionStart``
     (source ``compact``) where it comes at rest (:attr:`starts_at_its_prompt`), else the
     transcript (``AgentTranscript.compacted_since``): Codex's ``SessionStart`` comes with the
-    next turn. An agent without is never compacted from here."""
+    next turn. One with a message door is asked through it, nothing typed
+    (``MessageDoor.compact``). An agent without is never compacted from here."""
     positional_prompt: bool = False
     """The first prompt is a positional argument, after ``--`` (Claude Code, Codex): a spawn's
     first message goes on its command line (``services.delivery.first_prompt_way``, through a
     file ``launch`` reads and deletes); otherwise the fleet types it."""
+    prompt_flag: str | None = None
+    """The option its first prompt is given with, as ``<flag>=<prompt>``, for an agent whose
+    positional argument is something else (a folder): on its command line as a
+    :attr:`positional_prompt` is. ``None`` for an agent without one."""
     skill_command: str | None = None
     """What its user types to run an exported skill, ``{name}`` the skill's (Claude Code's
     ``/{name}``): ``persona export --skill`` and asq's Export say it (0.9.2: "it is /skeptic in
@@ -612,6 +660,11 @@ class AgentCapabilities:
     an explicitly passed mode and its ``agent_args``."""
     value_options: frozenset[str] = frozenset()
     switch_options: frozenset[str] = frozenset()
+
+    @property
+    def prompt_on_line(self) -> bool:
+        """Its first prompt goes on its command line, by either spelling."""
+        return self.positional_prompt or self.prompt_flag is not None
 
 
 @dataclass(frozen=True)
@@ -908,16 +961,30 @@ class AgentEvent:
     model: str | None = None
     effort: str | None = None
     source: str | None = None
+    at_rest: bool = False
+    """The ``session_start`` of a summary made while no turn ran (source ``compact``), as the
+    hook itself says: the session waits at its prompt after it. One in mid-turn goes on working,
+    which is what a hook that does not say is taken for."""
     reason: str | None = None
     stop_hook_active: bool = False
     turn_id: str | None = None
+    handed: Literal["tell", "spawn"] | None = None
+    """The prompt came in by the agent's message door (:attr:`AgentAdapter.message_door`), not
+    by its keyboard, and as what: a message to a running agent, or a spawn's first. One no sender
+    is known for is not a person's."""
     own_turn: bool = False
     """``turn_id`` is a turn of the session's own agent, not of a subagent it runs, as the hook
     itself says: the turns an agent that ``orders_its_turns`` orders (Kimi Code numbers each
     agent's turns apart, and a subagent's hooks come under the session's id, #117)."""
     error: str | None = None
+    """What failed the turn, in the agent's own word but for two every agent shares:
+    ``rate_limit``, its account's limit, and ``model_unavailable``, a model its account does not
+    have (``services.needs`` says what mends each)."""
     message: str | None = None
     details: str | None = None
+    lifts_at: datetime | None = None
+    """When the limit that failed the turn ends, where the provider says so in the error itself
+    and not in its words."""
     permission_mode: str | None = None
     """The permission mode a ``stop`` ran under, where the agent's hook says (Claude Code's
     ``permission_mode``): plan mode is no quiet point to compact at (P1 WS-4)."""
@@ -1149,10 +1216,25 @@ def older_than_least(capabilities: AgentCapabilities, version: str | None) -> bo
     return ordered(found) < ordered(floor)
 
 
+def too_old_words(label: str, version: str, least: str) -> str:
+    """What the doctor's row and a refused launch say of an older release, in one wording."""
+    return f"{label} {version} is too old — rlx drives {least} or newer"
+
+
 def package_version(binary: str, *, depth: int = 4) -> str | None:
     """The ``version`` of the first ``package.json`` beside or above ``binary``'s real path,
     up to ``depth`` folders up: an npm install's (``…/node_modules/<package>/bin/<binary>``,
     linked from npm's ``bin``). ``None`` with none there. Never raises."""
+    return _package_word(binary, "version", depth)
+
+
+def package_name(binary: str, *, depth: int = 4) -> str | None:
+    """The ``name`` in that ``package.json`` (:func:`package_version`): which package an npm
+    install of the agent came from."""
+    return _package_word(binary, "name", depth)
+
+
+def _package_word(binary: str, word: str, depth: int) -> str | None:
     import json
 
     try:
@@ -1164,9 +1246,9 @@ def package_version(binary: str, *, depth: int = 4) -> str | None:
             data: Any = json.loads((parent / "package.json").read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError):
             continue
-        version = data.get("version") if isinstance(data, dict) else None
-        if isinstance(version, str) and version:
-            return version
+        said = data.get(word) if isinstance(data, dict) else None
+        if isinstance(said, str) and said:
+            return said
     return None
 
 
@@ -1211,6 +1293,90 @@ class HookTrustLeft:
     finding 3)."""
     record: str
     """The agent's own name for one record, singular (Codex's: ``[hooks.state] table``)."""
+
+
+@dataclass(frozen=True)
+class DoorPlace:
+    """The running session a :class:`MessageDoor` is asked to reach, as its launch record says
+    (``core.launch_seal``: never the store's columns, which a sandbox could write)."""
+
+    row_id: str
+    """The fleet row's id: one launch of one agent."""
+    native_id: str
+    """The session, by the agent's own id."""
+    home: str | None
+    """The config dir it runs under."""
+
+
+@dataclass(frozen=True)
+class DoorAnswer:
+    """What came of a message handed to a :class:`MessageDoor`."""
+
+    took: Literal["yes", "no", "maybe"]
+    """``yes``: the session has it. ``no``: it has not, and never will, so the caller may send
+    it another way. ``maybe``: it was taken and no word of it came back, so a second copy
+    must not follow."""
+    why: str = ""
+    """Why not ``yes``, in the owner's words, to stand after "not handed over:"."""
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """What a session took and has not given its agent yet (:meth:`MessageDoor.waiting`): messages
+    and rlx's own words for them, oldest first."""
+
+    kept: tuple[str, ...] = ()
+    """It has these, and gives them itself in a new launch of its own; a copy has none."""
+    lost: tuple[str, ...] = ()
+    """No session has these: they end with the launch that took them."""
+
+
+@dataclass(frozen=True)
+class SessionCopy:
+    """A copy of a session, made in another account's config dir for the agent to go on in
+    (:meth:`AgentAdapter.copy_session`)."""
+
+    native_id: str
+    transcript: Path
+
+
+class MessageDoor(Protocol):
+    """How a message reaches a running session past its screen (``AgentAdapter.message_door``):
+    the agent's own process takes it, so no dialog on the screen can answer to it and a
+    person's half-written draft stays as it is."""
+
+    def root(self) -> Path:
+        """Where it keeps one folder a session, named by the agent's own id
+        (:attr:`DoorPlace.native_id`): ``services.tidy`` removes those of ended sessions."""
+        ...
+
+    def send(self, place: DoorPlace, text: str, *, wait: float) -> DoorAnswer:
+        """Hand ``text`` to ``place``'s session, which runs it as a prompt: at once at rest, as
+        its next turn while it works. Answers within about ``wait`` seconds, and never raises;
+        a message the agent did not take by then is taken back (``no``)."""
+        ...
+
+    def interrupt(self, place: DoorPlace, *, wait: float) -> DoorAnswer:
+        """End the turn ``place``'s session runs, if one does, as its own key would: what a stop
+        asks before the window goes, with nothing typed. Answers as :meth:`send` does."""
+        ...
+
+    def compact(self, place: DoorPlace, keep: str, *, wait: float) -> DoorAnswer:
+        """Have ``place``'s session compacted, its summary asked to hold ``keep`` too, with
+        nothing typed (``services.quiet_compact``; ``capabilities.compact``): ``yes`` once the
+        agent has been asked, before the summary is made. Answers as :meth:`send` does."""
+        ...
+
+    def waiting(self, place: DoorPlace) -> Waiting:
+        """What ``place``'s session took and has not given its agent yet, for the one that goes on
+        in its place. ``ValueError`` where it cannot be read, and why."""
+        ...
+
+    def shut(self, place: DoorPlace) -> AbstractContextManager[None]:
+        """Held while ``place``'s session is given up for one in its place: whoever sends to it
+        meanwhile, from any process, is answered ``no``. One on its way is waited for first
+        (``TimeoutError`` where that takes too long). Its turn can be ended all the same."""
+        ...
 
 
 class AgentHookTrust(Protocol):
@@ -1808,6 +1974,10 @@ class PriceTable:
     """For a model the table prices off another list than :attr:`source` (an Amazon Ergo
     profile on a Claude Code slot, at Bedrock's list), that list's ``(name, as_of, source)``,
     so a summary cites the list that priced it; ``None`` for a model of the table's own."""
+    reports: Callable[[str], bool] | None = None
+    """For an agent that says itself what each request cost, so its table lists no model: whether
+    a name is one of a model as its sessions write it (``anthropic/claude-opus-5-6``). Such a
+    model's cost is that agent's figure, never another's list's."""
 
     def list_of(self, model: str, label: str) -> tuple[str, str, str]:
         """The price list ``model`` is priced off, as ``(name, as_of, source)``: its own
@@ -1889,11 +2059,12 @@ class AgentAdapter(Protocol):
     :meth:`hooks_switch`, ``hook_trust``, ``plugin``. Events: :meth:`decode_event` and
     :meth:`encode_reply`. Launch: :meth:`model_args`, :meth:`permission_args`,
     :meth:`store_access`, :meth:`sandbox_writes`, :meth:`broker_access`, :meth:`fleet_args`,
-    :meth:`label_args`, :meth:`resume_args`, :meth:`fork_args`,
-    ``exit_command``, ``dismiss_key``, :meth:`queue_args`,
+    :meth:`label_args`, :meth:`resume_args`, :meth:`fork_args`, :meth:`copy_session`,
+    ``exit_command``, ``dismiss_key``, :meth:`queue_args`, ``message_door``,
     :meth:`mcp_args`, :meth:`tools_only_args`, :meth:`confined_args` with
     :meth:`confined_reply`, :meth:`instruction_files`,
     :meth:`disable_native_teams`, :meth:`fleet_settings`, :meth:`settings_layer`,
+    :meth:`launch_line`,
     :meth:`unattended_env`, :meth:`account_move_env`, ``mcp_registration``,
     :meth:`telemetry_args` with ``telemetry_reader``. Personas: :meth:`system_prompt_args`,
     :meth:`skill_dirs`, :meth:`headless_call` with :meth:`headless_answer`. Accounts:
@@ -1952,9 +2123,18 @@ class AgentAdapter(Protocol):
     2.1.340). ``None`` where no such key was measured, and ctrl+z then sends nothing. Never
     a key that carries ``0x1a`` (``core.keys.carries_suspend``): that byte suspends the
     agent, and a pane in rlx has no shell to bring it back from."""
+    follows_colours: bool
+    """Whether the agent goes from light to dark, and back, with the colours its terminal says
+    it has, while it runs. The fleet UI's pane then has its theme's ground and text named to
+    tmux as the pane's own; one that reads them once, or never, keeps the pane it has."""
     screen: AgentScreen | None
     """How its screen is read (:class:`AgentScreen`); ``None`` for an agent whose screen is
     not read, which the shared code reads as :data:`NO_SCREEN` (:func:`screen_of`)."""
+    message_door: MessageDoor | None
+    """How the fleet hands a running session a message (:class:`MessageDoor`): ``fleet tell``,
+    the manager's wake and upkeep's lines then go through it, and nothing is typed into its
+    pane once its session has started. ``None`` for an agent whose messages are typed at its
+    prompt, or queued (:meth:`queue_args`)."""
     model_flags: tuple[str, ...]
     """Every spelling of its model option, as its command line takes one (``--model``;
     Codex's ``-m`` too): what ``harness.model_arg`` reads the model an argv names by,
@@ -2032,6 +2212,12 @@ class AgentAdapter(Protocol):
         finds it) names, read off the filesystem with NO process started: what ``accounts``
         and the Accounts page show beside it (:func:`package_version` reads an npm
         install's). ``None`` for a layout that names none. Never raises."""
+        ...
+
+    def upgrade_hint(self, binary: str) -> str:
+        """How the install at ``binary`` is brought to today's release, for a shell: a command,
+        or the page that says how. ``install_hint``, unless one install of the agent stands in
+        another's way. Reads the filesystem at most, and never raises."""
         ...
 
     def hooks_switch(
@@ -2196,6 +2382,14 @@ class AgentAdapter(Protocol):
         Raises ``ValueError`` for an intent the agent cannot express."""
         ...
 
+    def held_back(self, folder: Path, home: Path) -> tuple[str, ...]:
+        """What ``folder``'s project has of the agent's own settings, each as a person knows it
+        (``opencode.json``, ``plugin deploy.js``), that rlx's launch on config dir ``home`` goes
+        without, as nobody trusted the project there (``accounts.trust``): for an agent that
+        runs what such settings name and asks nobody, opencode. ``()`` for none, and for an
+        agent that asks its own question."""
+        ...
+
     def default_intent(self, role: str) -> PermissionIntent | None:
         """The intent a spawn of ``role`` runs it with where neither the role's settings nor
         the spawn names a permission, for an agent whose own differs from every agent's
@@ -2295,6 +2489,23 @@ class AgentAdapter(Protocol):
         own config dir unless ``capabilities.resumes_across_homes``."""
         ...
 
+    def copy_session(
+        self,
+        native_session_id: str,
+        *,
+        source: Path,
+        target: Path,
+        cwd: Path,
+        binary: str,
+        env: Mapping[str, str],
+    ) -> SessionCopy | None:
+        """A copy of the session in the config dir ``target``, where the agent goes on in it, in
+        ``cwd``: made before the agent is moved there from ``source``, whose own session stays
+        as it is, so a copy that cannot be made moves nobody. ``ValueError`` says why not.
+        ``None`` for an agent whose sessions need none: resumed from where they are, or in
+        their own home alone."""
+        ...
+
     def adoptable(self, args: Sequence[str]) -> str | None:
         """The session a process whose command line is ``args`` (word by word, as ``ps``
         lists it) runs, as those words name it, when the process is this agent's: its native
@@ -2392,6 +2603,18 @@ class AgentAdapter(Protocol):
         ``None`` for an agent with none, whose slots answer no settings."""
         ...
 
+    def launch_line(self, argv: list[str], env: dict[str, str], *, home: Path) -> AgentStart:
+        """The agent's word on its whole launch, once every other part has been added: the line
+        it is started with from config dir ``home``, and where (:class:`AgentStart`: an agent
+        whose window runs the code of the folder it starts in has one of rlx's), its environment
+        ``env`` changed in place.
+        A first message is on the line by then (``capabilities.prompt_on_line``), for an agent
+        whose message must wait for rlx's plugin to be there to be taken off it.
+        For an agent whose model, permission or session is not a word of its command line but
+        part of one document it is given (opencode's). ``argv`` as it is for any other.
+        ``ValueError`` refuses the launch, saying why."""
+        ...
+
     def unattended_env(self) -> Mapping[str, str]:
         """Environment for a session nobody may be watching (the captain's, whose pane is
         answered from a phone), which keeps out a prompt of the agent's own that would hold
@@ -2453,7 +2676,8 @@ class AgentAdapter(Protocol):
         its stdin, it keeps no session, it runs no tool and no MCP server (the source is
         untrusted), not even one the config layers of a session from config dir ``home`` in
         ``cwd`` name, its hooks are off where a launch argument can say so, and
-        :meth:`headless_answer` reads its answer from what it printed or wrote to ``out``.
+        :meth:`headless_answer` reads its answer from what it printed or wrote to ``out``. The
+        whole line goes through :meth:`launch_line` before it runs, as every launch does.
         ``None`` for an agent without such a call: the engine ladder goes on to the next
         engine; ``ValueError`` for one whose tools cannot be switched off here. Run with the
         environment of the agent's manager account, in ``cwd``. ``version`` is the binary's, as
@@ -2793,6 +3017,10 @@ class AgentAccounts(Protocol):
     """The variable naming the home a login lives in (``CLAUDE_CONFIG_DIR``, ``CODEX_HOME``)."""
     extra_env: tuple[str, ...]
     """Further per-slot variables, each set to the slot's own directory under ``cache``."""
+    home_paths: Mapping[str, str]
+    """Further per-slot variables, each with the file or folder in the slot's home it names
+    (``{"X_DB": "x.db"}``), for an agent whose home variable does not move all of a login's
+    files. Empty for one whose home holds everything (Claude Code's, Codex's, Kimi Code's)."""
     plain_vars: Mapping[str, str]
     """Each launch variable → where a launch onto a managed slot keeps the shell's own."""
     dir_name: str
@@ -2801,6 +3029,10 @@ class AgentAccounts(Protocol):
     """The plain home's slot number: Claude Code's 1, Codex's 0, and a negative one for an agent
     registered after them, since the managed ladder runs from 2 (``core.slot_number``)."""
     plain_label: str
+    plain_runs: bool
+    """Whether rlx starts agents on the plain home, so that it is one of the accounts once rlx
+    took it on. ``False`` for an agent whose plain home is the person's alone (opencode's): the
+    Accounts page names it where :meth:`plain_in_use`, and offers an account beside it."""
     install_command: str
     network_usage: bool
     """Whether :meth:`usage` leaves the machine (Claude's endpoint) or reads local files:
@@ -2929,6 +3161,18 @@ class AgentAccounts(Protocol):
     Codex's names where device-code sign-in is turned on. ``""`` for an agent with no browser
     sign-in to choose."""
 
+    sign_ins: tuple[SignIn, ...]
+    """The ways to sign in a person chooses from, a new slot's first unless told: opencode's
+    account, and the keys of a few providers. ``()`` for an agent with one,
+    :meth:`sign_in_args`."""
+
+    def sign_in_for(self, name: str | None, account: ClaudeAccount | None = None) -> SignIn | None:
+        """The way called ``name`` (the first for ``None``), one :attr:`sign_ins` does not list
+        among them (any provider's key); the way ``account`` was signed in, where it was, so
+        that logging in again asks for the same. ``None`` for no such way, and always for an
+        agent with one."""
+        ...
+
     opt_in: bool
     """Whether an automatic pick (headroom, the order's rank 1, a hand-over, one crossing onto
     it from another agent) takes an account of it only once the owner opted it in: ``accounts
@@ -2967,6 +3211,18 @@ class AgentAccounts(Protocol):
         :attr:`regions`. ``OSError`` when the home cannot be written."""
         ...
 
+    def by_hand(
+        self, home: Path, folder: Path, argv: Sequence[str], env: dict[str, str]
+    ) -> AgentStart:
+        """How ``argv``, the agent's program with the words a person gave it, is started on the
+        account at ``home`` from ``folder`` (``accounts run``, a sign-in in a terminal, the
+        renewal of one), ``home`` readied for it and ``env`` changed in place. An agent that
+        starts a project's own code unasked holds that back here as a launch does
+        (``AgentAdapter.held_back``), and starts in a folder of rlx's what would run the code of
+        the one it is in. ``argv`` as it is for an agent that asks its own question.
+        ``ValueError`` or ``OSError``, saying why, for words it cannot be started with so."""
+        ...
+
     profile: SlotProfile | None
     """What rlx itself keeps in a slot to say who is signed in there, when the agent's own
     login names nobody: Kimi Code's ``/me`` answer (decision 104). ``None`` for an agent whose
@@ -2974,6 +3230,11 @@ class AgentAccounts(Protocol):
 
     def plain_home(self, home: Path, plain: Mapping[str, str]) -> Path:
         """The plain home, from the shell's own launch variables (``plain``)."""
+        ...
+
+    def plain_in_use(self, home: Path, plain: Mapping[str, str]) -> bool:
+        """Whether the person has used the agent in that home, where rlx starts none on it
+        (:attr:`plain_runs`); ``False`` for an agent it does."""
         ...
 
     def launched_account(
@@ -3010,6 +3271,12 @@ class AgentAccounts(Protocol):
         ...
 
     def subscription(self, account: ClaudeAccount) -> str | None: ...
+    def pays_per_use(self, account: ClaudeAccount) -> bool:
+        """Whether ``account`` is paid for by use: :meth:`usage` then says what it cost
+        (``ClaudeUsage.spend``) and no window, from files on this machine, so it is read each
+        time and never from the usage cache. ``False`` for an agent whose logins are plans."""
+        ...
+
     def token_state(self, account: ClaudeAccount) -> str:
         """``ok``, ``expired`` or ``missing`` — read, never refreshed; ``unreadable`` when the
         store the login is kept in would not say (a locked Keychain), which is no login to
@@ -3063,6 +3330,10 @@ class AgentAccounts(Protocol):
         for an agent that asks nothing per folder (no trust to share between accounts)."""
         ...
 
+    project_answers: ProjectAnswers | None
+    """A person's answers about the projects whose own code the agent would run, for an agent
+    that has no question of its own about it (opencode): rlx asks. ``None`` for one that asks."""
+
 
 class FolderTrust(Protocol):
     """One agent's folder-trust records, one set per account home: what ``[accounts]
@@ -3096,6 +3367,53 @@ class FolderTrust(Protocol):
         """Record a yes for each of ``keys`` in the account's file; those written. A key
         already trusted is left out, and nothing else in the file changes. Raises
         ``core.claude_sharing.SharingError``, the file left as it was."""
+        ...
+
+
+@dataclass(frozen=True)
+class ProjectPart:
+    """One thing a project brings for an agent, as a person is asked about it."""
+
+    name: str
+    """What they know it by: a file from the project's top, a package, a server's name."""
+    what: str
+    """``a plugin``, ``an MCP server: npx db-mcp``, ``settings``."""
+    runs: bool
+    """Whether it is code by itself, which starts with the agent."""
+
+
+class ProjectAnswers(Protocol):
+    """A person's answers about the projects whose own code an agent runs, for an agent that
+    asks nobody itself (opencode): rlx asks them, once a project, and keeps the answer in each
+    account (:attr:`AgentAccounts.trust`, whose ``read`` has every one). Until one is there the
+    agent starts without that code. A yes and a no are a person's alone
+    (``services.project_trust``). ``scope`` is the folder the agent works in
+    (``claude_sharing.trust_scope``; a worktree still to be made: ``worktree_scope``). Each method
+    raises ``core.claude_sharing.SharingError`` for a record that cannot be read or written."""
+
+    def brings(self, scope: TrustScope) -> tuple[ProjectPart, ...]:
+        """What the project of ``scope`` has that the agent would read or run, its code first."""
+        ...
+
+    def said(self, scope: TrustScope, home: Path) -> bool | None:
+        """What the account at ``home`` holds of ``scope``'s project; ``None`` for no answer."""
+        ...
+
+    def allow(self, account: ClaudeAccount, scope: TrustScope) -> None:
+        """Keep a yes to ``scope``'s project, in place of a no, for all that :meth:`brings` names
+        there."""
+        ...
+
+    def copy(self, other: ClaudeAccount, account: ClaudeAccount, key: str) -> None:
+        """Give ``account`` the yes ``other`` has for ``key``, as it was given; never over a no."""
+        ...
+
+    def refuse(self, account: ClaudeAccount, key: str) -> None:
+        """Keep a no for ``key`` (``TrustScope.key``), in place of a yes."""
+        ...
+
+    def forget(self, account: ClaudeAccount, key: str) -> bool:
+        """Take the answer for ``key`` back, a yes or a no; whether there was one."""
         ...
 
 

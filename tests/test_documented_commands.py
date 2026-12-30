@@ -129,6 +129,8 @@ DOCUMENTED = (
     # The Kimi Code CLI guide for a Kimi Business seat, experimental (task #3 on humble-weasel):
     # the install, the checks, connecting rlx and spawning a Kimi agent are steps a reader types.
     "docs/kimi-code-experimental.md",
+    # The opencode guide: turning it on, adding an account and spawning are steps a reader types.
+    "docs/opencode.md",
 )
 
 #: Directories the staleness sweep never enters. Everything else under the repo
@@ -847,6 +849,10 @@ CENSUS = {
     # to the experimental switch, so no mention is left to classify, and `config set
     # experimental.kimi`, there since the switch, is the seventh command.
     "docs/kimi-code-experimental.md": (7, 0),
+    # The opencode guide, measured 2026-12-30 on the day it was written: eight fenced commands
+    # (`config set experimental.opencode`, `doctor`; `accounts add` two ways; `accounts list`,
+    # `accounts enable`; `fleet spawn`, `team bind`).
+    "docs/opencode.md": (9, 0),
 }
 
 

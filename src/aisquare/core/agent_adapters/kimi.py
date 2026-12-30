@@ -45,7 +45,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from aisquare.core import harness, kimi_accounts, regular_files
+from aisquare.core import experimental, harness, kimi_accounts, regular_files
 from aisquare.core.agent_adapters import claude_kimi, kimi_asks, kimi_config, kimi_screen
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.types import (
@@ -60,6 +60,7 @@ from aisquare.core.agent_adapters.types import (
     AgentMcpRegistration,
     AgentPlugin,
     AgentScreen,
+    AgentStart,
     AgentTranscript,
     BadEffortError,
     EventKind,
@@ -70,6 +71,7 @@ from aisquare.core.agent_adapters.types import (
     LastingInstall,
     LaunchPart,
     LooserMode,
+    MessageDoor,
     NativeChoice,
     PermissionArgs,
     PermissionIntent,
@@ -77,6 +79,7 @@ from aisquare.core.agent_adapters.types import (
     PromptRecord,
     ReleaseStage,
     SandboxWrites,
+    SessionCopy,
     SkillDirs,
     TelemetryReader,
     WriteScope,
@@ -428,8 +431,10 @@ class KimiAdapter:
     #: None measured: no undo key was measured on 2.9.0, so the fleet UI's pane sends nothing
     #: for ctrl+z (CZ1), never the byte that would suspend it.
     undo_key: str | None = None
+    follows_colours: bool = False
     accounts: AgentAccounts | None = kimi_accounts.KimiAccounts(install_hint)
     plugin: AgentPlugin | None = None
+    message_door: MessageDoor | None = None  # a message is typed at its prompt
     hook_trust: AgentHookTrust | None = None  # it runs every hook its config holds
     mcp_registration: AgentMcpRegistration | None = None  # no command of its own adds one
     hooks_file: AgentHooksFile | None = kimi_config.KimiHooksFile(
@@ -442,6 +447,7 @@ class KimiAdapter:
     model_flags: tuple[str, ...] = ("--model", "-m")
     effort_levels: tuple[str, ...] = ()
     capabilities = AgentCapabilities(
+        experimental=experimental.KIMI,
         hooks=(
             *(
                 HookSpec(event, GENERIC_HOOK, _TIMEOUTS.get(kind, _TIMEOUT))
@@ -475,6 +481,9 @@ class KimiAdapter:
 
     def config_dir(self, home: Path, env: Mapping[str, str], explicit: Path | None = None) -> Path:
         return config_home(self, home, env, explicit)
+
+    def upgrade_hint(self, binary: str) -> str:
+        return self.install_hint
 
     def layout_version(self, binary: str) -> str | None:
         return package_version(binary)
@@ -700,6 +709,9 @@ class KimiAdapter:
             return PermissionArgs(tuple(flags), env=env)  # the launch's own flag names its mode
         return PermissionArgs(tuple(flags), named=mode_words(intent, flags), env=env)
 
+    def held_back(self, folder: Path, home: Path) -> tuple[str, ...]:
+        return ()  # it asks whether to trust a folder itself
+
     def default_intent(self, role: str) -> PermissionIntent | None:
         """Never Ask (``--auto``), so an agent nobody watches never waits on an ask: a
         reviewer's read-only (``read_only:never``), any other role's ``full:never``. Its deny
@@ -779,6 +791,18 @@ class KimiAdapter:
     def fork_args(self, native_session_id: str, transcript_path: Path | None) -> ForkArgs | None:
         """None: it forks with a command of its own (``kimi fork <id>``, which names the new
         session), never with a launch's flags."""
+        return None
+
+    def copy_session(
+        self,
+        native_session_id: str,
+        *,
+        source: Path,
+        target: Path,
+        cwd: Path,
+        binary: str,
+        env: Mapping[str, str],
+    ) -> SessionCopy | None:
         return None
 
     def adoptable(self, args: Sequence[str]) -> str | None:
@@ -912,6 +936,9 @@ class KimiAdapter:
             return False
         matchers = kimi_config.asks_matchers(body)
         return bool(matchers) and all(matcher == kimi_asks.MATCHER for matcher in matchers)
+
+    def launch_line(self, argv: list[str], env: dict[str, str], *, home: Path) -> AgentStart:
+        return AgentStart(argv)
 
     def unattended_env(self) -> Mapping[str, str]:
         """None beyond every launch's (:data:`LAUNCH_ENV`): its survey and cache-expired

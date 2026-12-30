@@ -20,7 +20,7 @@ agent"):
   never the board session's column, which a sandbox could write);
 - the brief reaches the TARGET as its first message, ``spawn``'s ``prompt``, the way every
   first message goes (``services.delivery``, #295): on its command line through the prompt
-  file where ``capabilities.positional_prompt`` says it takes one, typed into its prompt
+  file where ``capabilities.prompt_on_line`` says it takes one, typed into its prompt
   otherwise, and acknowledged by its first turn either way.
 
 The first prompt holds the brief cut to :data:`PROMPT_MAX` bytes; the whole brief, up to

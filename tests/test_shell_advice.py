@@ -100,6 +100,9 @@ ALLOWED: dict[str, str] = {
     "core/agent_adapters/kimi_usage.py::_count": (
         "data: a usage trace's label: aisquare's context (a noun) found in a message"
     ),
+    "core/agent_adapters/opencode_usage.py::_count": (
+        "data: a usage trace's label: aisquare's context (a noun) found in a message"
+    ),
     "core/agent_adapters/codex.py::<module>": (
         "data: a third party's install line; asq links the install page instead (R13a)"
     ),
@@ -114,6 +117,15 @@ ALLOWED: dict[str, str] = {
     ),
     "core/agent_adapters/kimi.py::KimiAdapter.lasting_installs": (
         "data: an install's removal command, carried in its record"
+    ),
+    "core/agent_adapters/opencode.py::<module>": (
+        "data: a third party's install line; asq links the install page instead (R13a)"
+    ),
+    "core/agent_adapters/opencode.py::OpencodeAdapter": (
+        "data: a third party's install line; asq links the install page instead (R13a)"
+    ),
+    "core/agent_adapters/opencode.py::OpencodeAdapter.upgrade_hint": (
+        "data: returns the command that upgrades it; core.agents.too_old wraps it"
     ),
     "core/claude_accounts.py::<module>": (
         "data: a third party's install line; asq links the install page instead (R13a)"

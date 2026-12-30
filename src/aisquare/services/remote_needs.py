@@ -91,6 +91,13 @@ LIMITED_EVENT_KINDS: frozenset[str] = frozenset({"limited", "limited_handing_ove
 second when the automatic hand-over is moving the agent, #277), named here so this module
 does not import the team service."""
 
+NO_DIALOG = {
+    "new_settings": "follows settings nobody said yes to",
+    "unchecked": "runs without rlx's checks: restart it",
+}
+"""What an ``attention`` event with no dialog behind it is about (``services.team.NO_DIALOG``,
+repeated here for the same reason), as its card says it."""
+
 NEEDS_KINDS = (
     "permission",
     "question",
@@ -924,6 +931,30 @@ def _needs_trust_item(
     )
 
 
+def _needs_unseen_item(
+    status: FleetAgentStatus, *, project: ProjectInfo, name: str
+) -> NeedsItem | None:
+    """The card of an agent rlx neither sees nor reaches, its plugin not loaded
+    (``fleet.UNSEEN``): no dialog is up, and a restart is the way on, as its excerpt says."""
+    from aisquare.services.fleet import UNSEEN
+
+    detail = status.detail or ""
+    if status.state != "attention" or UNSEEN not in detail:
+        return None
+    agent = status.agent
+    return _needs_item(
+        "permission",
+        f"unseen:{agent.id}",
+        project=project,
+        agent=agent,
+        reason=f"{name} did not load rlx's plugin: restart it",
+        excerpt=detail,
+        detail={"text": detail},
+        since=agent.created_at,
+        push_after=agent.created_at,
+    )
+
+
 _SCREEN_DIALOG_PUSH_DELAY = _TRUST_PUSH_DELAY
 """How long after a scan first saw it a dialog only the agent's screen shows waits for its
 push (:func:`_needs_screen_dialog_item`), as the folder-trust question does: one drawn at a
@@ -1198,6 +1229,9 @@ def needs_from_agent(
     trust = _needs_trust_item(status, project=project, name=name)
     if trust is not None:
         return [trust]
+    unseen = _needs_unseen_item(status, project=project, name=name)
+    if unseen is not None:
+        return [unseen]
     pending = _needs_pending(tail, agent)
     attention = _needs_attention(status) and not _needs_on_its_screen(status)
     reader = _needs_reader(agent)
@@ -1374,12 +1408,14 @@ def _needs_dialog_item(
         seq = "-" if attention_event is None else str(attention_event.seq)
         subject, since = f"attention:{seq}:{seen.isoformat()}", seen
     text = "" if notice is None else notice.text
+    about = None if notice is None else (notice.meta or {}).get("about")
+    name = needs_push_safe(agent.label)
     return _needs_item(
         "permission",
         subject,
         project=project,
         agent=agent,
-        reason=f"{needs_push_safe(agent.label)} shows a dialog that needs you",
+        reason=f"{name} {NO_DIALOG.get(str(about), 'shows a dialog that needs you')}",
         excerpt=text,
         detail=_needs_fit({"text": text}, _DETAIL_TEXT_MAX),
         since=since,

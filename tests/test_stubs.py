@@ -133,6 +133,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("hook", "codex"),
     ("hook", "event"),
     ("hook", "kimi-asks"),
+    ("hook", "opencode-asks"),
     *(
         ("team", command)
         for command in (

@@ -93,9 +93,14 @@ from aisquare.core.agent_adapters.types import (
     ROLES_IN_SETTINGS,
     AgentAdapter,
     AgentScreen,
+    DoorAnswer,
+    DoorPlace,
     ForkArgs,
+    MessageDoor,
     NativeChoice,
     PermissionIntent,
+    SessionCopy,
+    Waiting,
     fleet_extra_args,
     option_values,
     screen_of,
@@ -179,6 +184,7 @@ from aisquare.services import (
     manager_seat,
     model_memory,
     pane_idle,
+    project_trust,
     quit_words,
     revive,
     suspended,
@@ -396,14 +402,62 @@ class PersonsPress:
     ``via`` and the numbers at the press.
 
     Built by the app's own spawn buttons alone: the Spawn dialog (*Spawn*, *Continue from*), an
-    agent's *Restart* and *Resume*, and the two *Adopt*s (Accounts, Settings ▸ tmux); with
-    ``anyway``, by a *Spawn anyway* button alone (the dialog's, ``cli.ui.busy_hold``'s). No
+    agent's *Restart*, *Resume* and *Move*, the two *Adopt*s (Accounts, Settings ▸ tmux),
+    *Restart all…* and *Resume agents…*, and a project's *Spawn manager*; with ``anyway``, by a
+    *Spawn anyway* button alone (the dialog's, ``cli.ui.busy_hold``'s). No
     command, flag, variable, setting, board command or ``fleet tell`` makes one, so no agent
     can (``tests/test_spawn_when_busy.py`` scans the source and the CLI for it)."""
 
     anyway: bool = False
     via: str = "rlx app"
     """Where the person pressed it, as the log names it."""
+    said: tuple[project_trust.Question, bool] | None = None
+    """What the press before this one asked about the project's own code
+    (:class:`ProjectAsked`), and the person's answer: kept before anything starts."""
+
+
+class ProjectAsked(FleetError):
+    """A person's press starts an agent that would run the project's own code and asks nobody,
+    and they have not said whether it may: nothing was started or stopped. The app asks them
+    (``cli.ui.project_code``) and makes the same ``press`` again with what they ``said``."""
+
+    def __init__(self, question: project_trust.Question, press: PersonsPress) -> None:
+        super().__init__("this project brings code of its own, and nobody said it may run")
+        self.question = question
+        self.press = press
+
+
+def ask_about_the_project(
+    press: PersonsPress | None,
+    agent: str,
+    folder: Path | claude_sharing.TrustScope,
+    account: ClaudeAccount | None,
+) -> None:
+    """Asked before ``agent`` starts in ``folder``, and before anything is stopped for it. A
+    person's ``press`` is raised back as :class:`ProjectAsked` where they have to be asked; the
+    answer it carries is kept first, if it is to this very question. With no press nobody is
+    asked: the agent goes without the project's code."""
+    if press is None:
+        return
+    shared = claude_accounts_service.accounts_settings().share_trust
+    asked = project_trust.question(agent, folder, account, shared=shared)
+    if asked is None:
+        return
+    if press.said is None or press.said[0] != asked:
+        raise ProjectAsked(asked, press)
+    try:
+        project_trust.answer(*press.said)
+    except (project_trust.OnlyAPerson, claude_sharing.SharingError) as exc:
+        raise FleetError(f"your answer was not kept: {exc}") from exc
+
+
+def _will_work_in(record: launch_seal.LaunchRecord, root: Path) -> Path | claude_sharing.TrustScope:
+    """Where the agent started again from ``record`` works: its folder, or its worktree as it
+    will be, where that is gone."""
+    folder = Path(record.cwd)
+    if folder.exists():
+        return folder
+    return claude_sharing.worktree_scope(root, folder) if record.worktree else root
 
 
 class BusyHeld(CapacityRefused):
@@ -445,6 +499,17 @@ class ExitHeld(FleetError):
     owner's and the automatic ones (pause, restart, a hand-over, ``shutdown``) alike: the
     owner's unsent words are never typed over, and no window is killed in place of the exit
     while they may stand (GS1's review, rounds 3 and 5)."""
+
+
+class DiedAtStart(FleetError):
+    """The agent a spawn, a restart or a move started had ended before anything said that it is
+    up: said as a start that failed, never as an agent that runs. Its row stands, with why
+    (:func:`_with_its_reason`), and its window with its last screen."""
+
+
+class SessionNotCopied(FleetError):
+    """The session of an agent about to be moved could not be copied to where it goes on. Nothing
+    was stopped: the agent is where it was."""
 
 
 class FleetInterrupted(FleetError):
@@ -492,6 +557,8 @@ class ResumeSpec:
     ``--session-id`` beside ``--resume <transcript> --fork-session``, so the new row joins
     its own session and the source's id is never shared. ``session_id`` is then the
     source's, the one forked from."""
+    copied: SessionCopy | None = None
+    """With ``fork``: the copy that goes on, made already (``AgentAdapter.copy_session``)."""
 
 
 @dataclass(frozen=True)
@@ -561,7 +628,7 @@ class SpawnReceipt:
     """Whether the first message reached the agent (:data:`Typed`): ``None`` when there was
     none; otherwise the notes say why it is not ``yes``. A message on the command line is
     ``yes``: handed over with the launch (``prompt_delivery``), as its argument for an agent
-    that takes one (``capabilities.positional_prompt``)."""
+    that takes one (``capabilities.prompt_on_line``)."""
     prompt_delivery: delivery.Delivery | None = None
     """How the first message reached it: ``argv`` (its command line), ``typed``, or
     ``None`` when there was none."""
@@ -1040,6 +1107,84 @@ def _server_at(address: _Address, config: FleetSettings | None = None) -> TmuxSe
 # at a time (r5, finding 1; r6, findings 1, 4, 6 and 7; r7, findings 1, 2, 3, 6 and 7).
 
 
+_DOOR_WAIT = 5.0
+"""How long the fleet waits for an agent's own process to take a message handed to it
+(``AgentAdapter.message_door``); a caller with a shorter wait of its own (a nudge) keeps it."""
+
+
+_NOT_STARTED = DoorAnswer("no", "its session has not started")
+
+
+@dataclass(frozen=True)
+class _SessionDoor:
+    """The message door of a row's running session (``AgentAdapter.message_door``)."""
+
+    door: MessageDoor
+    place: DoorPlace
+    started: bool
+    """Whether this launch's own start was heard. A restart has its session's name from the first
+    moment, and its launch clears what was left at the door before it: a message has to wait."""
+
+    def hand(
+        self, text: str, *, origin: str | None, holder: int | None, wait: float
+    ) -> delivery.Delivered:
+        """Hand ``text`` to the session, its ``origin`` marked before it goes, as a typed one's
+        is (``delivery.deliver_typed``), and taken back when the session did not get it. The
+        marker waits as a queued text's does: a session at work runs it as its next turn,
+        however long this one takes (``prompt_origin.mark_origin``)."""
+        if not self.started:
+            return self._delivered(_NOT_STARTED)
+        marker = (
+            prompt_origin.mark_origin(text, origin, queued=True, holder=holder)
+            if origin is not None
+            else None
+        )
+        answer = self.door.send(self.place, text, wait=wait)
+        if answer.took == "no":
+            prompt_origin.unmark_origin(marker)
+        return self._delivered(answer)
+
+    def compact(self, keep: str, *, wait: float = _DOOR_WAIT) -> delivery.Delivered:
+        """Have the session compacted (``MessageDoor.compact``)."""
+        if not self.started:
+            return self._delivered(_NOT_STARTED)
+        return self._delivered(self.door.compact(self.place, keep, wait=wait))
+
+    @staticmethod
+    def _delivered(answer: DoorAnswer) -> delivery.Delivered:
+        if answer.took == "yes":
+            return delivery.Delivered(TellResult("yes", "handed to its session"), None, 0)
+        if answer.took == "maybe":
+            why = f"handed to its session, which has not said that it has it ({answer.why})"
+            return delivery.Delivered(TellResult("maybe", why), None, 0)
+        why = f"not handed over: {answer.why}"
+        return delivery.Delivered(TellResult("no", why), None, 0, refused=why, unsafe=True)
+
+    def waiting(self) -> Waiting:
+        """What it took and has not given its agent (``MessageDoor.waiting``)."""
+        return self.door.waiting(self.place)
+
+    def end_turn(self, *, wait: float = _DOOR_WAIT) -> None:
+        """End its turn before its window goes (``MessageDoor.interrupt``); one that does not
+        answer is closed all the same."""
+        if self.started:
+            self.door.interrupt(self.place, wait=wait)
+
+
+def _session_door(record: launch_seal.LaunchRecord) -> _SessionDoor | None:
+    """The message door of ``record``'s session; ``None`` for an agent without one, and before
+    the agent's own hook said which session this launch runs."""
+    adapter = recorded_adapter(record.agent)
+    facts = record.session
+    if adapter is None or adapter.message_door is None or facts is None or not facts.native_id:
+        return None
+    native = launch_seal.native_id(facts.native_id)
+    if native is None:
+        return None
+    place = DoorPlace(record.id, native, facts.home or record.account_home)
+    return _SessionDoor(adapter.message_door, place, _started_by_its_hook(record))
+
+
 @dataclass(frozen=True)
 class PlacedPane:
     """A row's pane where its launch record places it: what every keystroke, read and kill
@@ -1054,6 +1199,9 @@ class PlacedPane:
     server_started_at: datetime | None = None
     """The record's start of that server (``WindowPlace.server_started_at``): a server that
     started at any other time is another (:func:`_started_after`)."""
+    door: _SessionDoor | None = field(default=None, repr=False, compare=False)
+    """Its running session's message door (:func:`_session_door`): a message goes through it,
+    and none is typed here."""
 
     def server(self) -> TmuxServer:
         return _server_at(self.address, self.config)
@@ -1169,7 +1317,21 @@ class PlacedPane:
 
         ``claude_box``, which every caller names too (:func:`claude_box_of`): whether the pane
         runs Claude Code, whose input box the draft guard reads; any other agent's pane is
-        asked the typing lease alone (``delivery.draft_guard``)."""
+        asked the typing lease alone (``delivery.draft_guard``).
+
+        A session with a message door (:attr:`door`) is handed ``text`` through it instead,
+        and nothing is typed: no box, dialog or draft is asked about, since none is touched.
+        ``paste=False`` then sends nothing, no box of ours holding an unsent copy."""
+        if self.door is not None:
+            if not paste:
+                why = delivery.NOT_IN_BOX
+                return delivery.Delivered(TellResult("no", why), None, 0, refused=why)
+            return self.door.hand(
+                _typeable(text),
+                origin=origin,
+                holder=_queue_holder(self),
+                wait=min(last_wait, _DOOR_WAIT),
+            )
         return delivery.deliver_typed(
             self.server(),
             self.pane_id,
@@ -1679,7 +1841,9 @@ def resolve_place(
     )
     socket_path = Path(place.socket_path) if place.socket_path is not None else None
     address = _address(place.tmux_socket, socket_path, config)
-    pane = PlacedPane(address, place.pane_id, place.created_at, config, started_on)
+    pane = PlacedPane(
+        address, place.pane_id, place.created_at, config, started_on, _session_door(record)
+    )
     session = (
         PlacedSession(
             address,
@@ -4938,6 +5102,33 @@ def _exit_detail(status: int | None) -> str | None:
     return f"exit {status}" if status is not None else None
 
 
+def _with_its_reason(placement: Placed, detail: str | None) -> str | None:
+    """``detail`` of an exited row, and why its agent ended where that was as it started
+    (``delivery.failed_start``): no turn of it says so, and its window may be closed."""
+    if _started_by_its_hook(placement.record):
+        return detail
+    why = delivery.failed_start(placement.agent.id)
+    return f"{detail}: {why}" if detail and why else why or detail
+
+
+NEW_SETTINGS_DETAIL = "new settings: "
+UNCHECKED_DETAIL = "unchecked: "
+"""The ``detail`` of an ``attention`` row that no dialog is behind, before what its agent says."""
+
+
+def _no_dialog_detail(session: TeamSession) -> str | None:
+    with contextlib.suppress(Exception), store_session() as store:
+        last = store.filtered_events(
+            session.project_id, session_id=session.id, kind="attention", limit=1
+        )
+        found = _team().without_a_dialog(last[-1]) if last else None
+        if found is not None:
+            about, said = found
+            is_new = about == _team().NEW_SETTINGS
+            return f"{NEW_SETTINGS_DETAIL if is_new else UNCHECKED_DETAIL}{said}"
+    return None
+
+
 def exit_code_of(status: FleetAgentStatus) -> int | None:
     """The exit code of a row that ended: the one recorded, else, for a dead pane not
     recorded yet, the one its pane holds (``status.detail``, :func:`_exit_detail`'s words).
@@ -4947,7 +5138,7 @@ def exit_code_of(status: FleetAgentStatus) -> int | None:
         return status.agent.exit_status
     if status.state != "exited" or status.detail is None:
         return None
-    said = status.detail.removeprefix("exit ")
+    said = status.detail.partition(":")[0].removeprefix("exit ")
     return int(said) if said != status.detail and said.lstrip("-").isdigit() else None
 
 
@@ -5511,10 +5702,12 @@ def _with_first_prompts(
         unheard = placement is not None and _no_hook_heard(agent, placement.record)
         at_notes = False
         blind = False
+        unseen = None
         if running and status.session is None and pane is not None:
             # No session yet: an agent whose start comes with its first prompt (Codex's)
             # has none until a prompt runs, so its own record of the prompts it ran decides.
             agent, blind = _first_prompt_off_its_transcript(agent, pane, config, now)
+            agent, unseen = _unseen_by_its_plugin(agent, config, now)
             live = agent.first_prompt == "unsent"
         elif live and pane is not None and delivery.overdue(agent, now, config.prompt_ack_seconds):
             agent, at_notes = _unsent_if_idle(agent, status.session, config, pane, unheard=unheard)
@@ -5527,6 +5720,8 @@ def _with_first_prompts(
                     "state": "attention",
                     "detail": SECURITY_NOTES_DETAIL
                     if at_notes
+                    else unseen_detail(project, agent.label, unseen)
+                    if unseen
                     else unsent_detail(project, agent.label, blind=blind),
                 }
             )
@@ -5665,6 +5860,37 @@ def unsent_detail(project: ProjectInfo, label: str, *, blind: bool = False) -> s
     if blind:
         detail += BLIND_DETAIL
     return detail
+
+
+UNSEEN = "did not load rlx's plugin, so rlx can't see or reach it"
+"""What :func:`unseen_detail` says after the agent's own name; the lane and the needs list know
+such a row by it."""
+
+
+def unseen_detail(project: ProjectInfo, label: str, who: str) -> str:
+    """What a listing says of an agent rlx can neither see nor reach, ``who`` its own name
+    (:func:`_unseen_by_its_plugin`)."""
+    return f"{who} {UNSEEN}" + prog.shell_advice(
+        f" — `{project_service.fleet_command('restart', project, label)}`"
+    )
+
+
+def _unseen_by_its_plugin(
+    agent: FleetAgent, config: FleetSettings, now: datetime
+) -> tuple[FleetAgent, str | None]:
+    """``agent``, and its agent's own name where rlx neither sees nor reaches it: one that
+    reports and is told through a plugin of rlx's (``AgentAdapter.message_door``), given a first
+    message and with no word of a session past ``[fleet] prompt_ack_seconds``. The plugin did
+    not load, so it may be working on that message where nobody follows it: it needs a person,
+    and its board says so once. A session it reports later takes the row back."""
+    adapter = recorded_adapter(agent.agent)
+    if adapter is None or adapter.message_door is None:
+        return agent, None
+    if delivery.overdue(agent, now, config.prompt_ack_seconds) and _first_prompt_unsent(
+        agent, f"{adapter.label} {UNSEEN}"
+    ):
+        agent = agent.model_copy(update={"first_prompt": "unsent"})
+    return agent, adapter.label if agent.first_prompt == "unsent" else None
 
 
 def _first_prompt_screen(pane: PlacedPane) -> list[str]:
@@ -5813,6 +6039,10 @@ def _status(
         quiet=timedelta(seconds=placement.pane.config.busy_quiet_seconds),
         dialog_box=_dialog_box(placement, pane, rows),
     )
+    if state == "exited":
+        detail = _with_its_reason(placement, detail)
+    elif state == "attention" and detail is None and session is not None:
+        detail = _no_dialog_detail(session)
     return FleetAgentStatus(
         agent=placement.agent,
         state=state,
@@ -6591,6 +6821,8 @@ def spawn(
                 )
             )
         raise _not_on_path(resolution, bin_flag=bin_flag)
+    if wrapper is None:
+        _refuse_a_release_too_old(selected)
     _refuse_an_env_file_it_cannot_read(role)
     role_config = role_settings(role, config)
     chosen_persona = _chosen_persona(project, role, persona, role_config, notes)
@@ -6677,7 +6909,14 @@ def spawn(
         # later; the identity planner would otherwise read the path as the id. A fork's
         # is the agent's own (`fork_args`): a new session from the source's conversation.
         native_id = resume.native_session_id or resume.session_id
-        if resume.fork:
+        if resume.copied is not None:
+            its = resume.copied
+            forked = ForkArgs(
+                tuple(selected.adapter.resume_args(its.native_id, its.transcript)),
+                mints_id=False,
+            )
+            lead = list(forked.args)
+        elif resume.fork:
             forked = selected.adapter.fork_args(native_id, resume.transcript_path)
             if forked is None:
                 raise FleetError(f"{selected.adapter.label} cannot fork a session")
@@ -6718,7 +6957,7 @@ def spawn(
         # window is made; a word after the options may be its prompt only in the spawn's own,
         # beside no first message of the fleet's on its command line.
         prompt_way = delivery.first_prompt_way(
-            positional=selected.adapter.capabilities.positional_prompt, setting=config.first_prompt
+            on_line=selected.adapter.capabilities.prompt_on_line, setting=config.first_prompt
         )
         prompt_in_argv = prompt_way == "argv" and bool(prompt or (task_id is not None and kickoff))
         # Each named by its setting at a shell; in the app and on the phone, as the app names
@@ -7118,6 +7357,13 @@ def spawn(
         refused = claude_provided.refusal(choice.account, asked)
         if refused is not None:
             raise FleetError(refused)
+    asked_in = cwd or project.root
+    ask_about_the_project(
+        press,
+        selected.adapter.id,
+        claude_sharing.worktree_scope(project.root, tree) if use_worktree else asked_in,
+        choice.account,
+    )
     # The lists again, under the home the window runs in now that its account is chosen: what
     # only that home can say (a Codex profile is a file there) is asked of it, still before
     # the codename and the worktree.
@@ -7297,7 +7543,7 @@ def spawn(
     )
     way = (
         delivery.first_prompt_way(
-            positional=selected.adapter.capabilities.positional_prompt,
+            on_line=selected.adapter.capabilities.prompt_on_line,
             setting=config.first_prompt,
         )
         if first is not None
@@ -7328,7 +7574,7 @@ def spawn(
     env.update(permission_env)
     # An experimental agent's switch as THIS process has it, when it has it: set for one
     # shell only, the window's own `launch` read the tmux server's and the config, and
-    # refused the agent this spawn had just allowed (`experimental.kimi_environment`).
+    # refused the agent this spawn had just allowed (`experimental.agent_environment`).
     env.update(switch_environment(selected.adapter))
     if experimental.captain_role(role):
         flags += _the_captains_environment(project)
@@ -7547,6 +7793,8 @@ def spawn(
                 )
             if skipped is not None and repository_has_hooks(project.root):
                 notes.append(skipped)  # a repository with no hooks is told nothing
+        home = choice.account.config_dir if choice.account is not None else selected.config_dir
+        notes += claude_accounts_service.held_back(selected.adapter, cwd, home)
         if settled is not None and os.path.realpath(cwd) == os.path.realpath(start):
             # Only for the folder it shared for: a restart's own tree can be elsewhere.
             env[claude_accounts_service.SHARED_ENV] = settled
@@ -7651,31 +7899,20 @@ def spawn(
             # the session environment, so a later spawn — or a window opened by hand
             # — starts from the server's environment and sets its own (review of
             # #203, rounds 3 and 4; §7.6 for the opt-out).
-            window = (
-                joined.new_window(
-                    name=picked,
-                    cwd=cwd,
-                    command=command,
-                    env=env,
-                    width=width,
-                    height=height,
-                    notes=notes,
-                    agent=selected.adapter.id,
-                )
-                if joined is not None
-                else _new_session_window(
-                    srv,
-                    session_name(codename),
-                    name=picked,
-                    cwd=cwd,
-                    command=command,
-                    env=env,
-                    width=width,
-                    height=height,
-                    config=config,
-                    notes=notes,
-                    agent=selected.adapter.id,
-                )
+            window = _window_of_the_project(
+                joined,
+                lambda: _session_to_join(project.id, placements, config),
+                srv,
+                session_name(codename),
+                name=picked,
+                cwd=cwd,
+                command=command,
+                env=env,
+                width=width,
+                height=height,
+                config=config,
+                notes=notes,
+                agent=selected.adapter.id,
             )
         except TmuxError as exc:
             if prompt_file is not None:
@@ -7814,6 +8051,8 @@ def spawn(
         except _LostToARelabel as exc:
             unmade = _unmake_tree(project.root, cwd) if makes_tree else ""
             raise FleetError(f"{exc}{unmade}; spawn again") from exc
+    if takes_over is not None or brings_back is not None:
+        _team().reads_on(stored.id, takes_over, back=brings_back)
     if stored.label != picked:
         # Re-picked on a collision: the record names the label the row was stored under,
         # which `fleet stop <label>` and `tell` resolve by (review r8 of #113, finding 5).
@@ -7879,8 +8118,27 @@ def spawn(
             )
         if typed == "unsent":
             _first_prompt_unsent(stored, "its first message is still in its input box")
+    # Only an agent whose own process says that it is up: of the others the notes say it.
+    reports = selected.adapter.message_door is not None
+    pane = started.pane if reports and isinstance(started, Placed) else None
+    if pane is not None:
+        _await_its_start(pane, stored)
     if first is not None and typed not in ("no", "maybe") and acked is None:
-        acked = delivery.await_ack(stored.id, ack_wait, sleep=_sleep, monotonic=_monotonic)
+        acked = delivery.await_ack(
+            stored.id,
+            ack_wait,
+            sleep=_sleep,
+            monotonic=_monotonic,
+            over=lambda: pane is not None and _why_it_ended(pane, stored) is not None,
+        )
+    if pane is not None and (cause := _why_it_ended(pane, stored)) is not None:
+        raise DiedAtStart(
+            f"{stored.label} ended as it started: {cause}"
+            + prog.shell_advice(
+                " — its window shows the rest: "
+                f"`{project_service.fleet_command('attach', project)}`"
+            )
+        )
     if acked is False and typed == "yes" and way == "argv" and ack_wait > 0:
         typing.append(
             "no turn has started on its first message yet — "
@@ -8179,6 +8437,15 @@ def _not_on_path(resolution: harness.BinaryResolution, *, bin_flag: bool) -> Fle
     return FleetError(
         f"{resolution.binary!r} is not on your PATH ({_chosen_by(resolution.source)}) — " + way_out
     )
+
+
+def _refuse_a_release_too_old(selected: agent_launch.ResolvedAgent, nothing: str = "") -> None:
+    """Refused before a window opens or an agent is stopped, as its launch would be there
+    (``core.agents.too_old``)."""
+    binary = agent_launch.executable(selected)
+    why = agent_core.too_old(selected.adapter.id, binary) if binary is not None else None
+    if why is not None:
+        raise FleetError(why + nothing)
 
 
 def _in_place_of_recorded(
@@ -8525,6 +8792,35 @@ def _session_to_join(
         if session.address == here and session.present():
             return session
     return None
+
+
+def _window_of_the_project(
+    joined: PlacedSession | None,
+    another: Callable[[], PlacedSession | None],
+    srv: TmuxServer,
+    session: str,
+    *,
+    config: FleetSettings,
+    notes: list[str],
+    **window: Any,
+) -> WindowInfo:
+    """A window in ``joined``, or in a session of its own (:func:`_new_session_window`). tmux
+    ends a session with its last window, so one that was there a moment ago can be gone: where
+    a project's agents are all restarted at once, each ends its own first. Then nothing was
+    started, and the window goes into ``another`` one of the project's."""
+    while joined is not None:
+        try:
+            return joined.new_window(notes=notes, **window)
+        except TmuxError as exc:
+            try:
+                there = joined.present_or_raise()
+            except TmuxError:
+                there = True  # tmux does not say that it is gone
+            following = None if there else another()
+            if there or following == joined:
+                raise exc
+            joined = following
+    return _new_session_window(srv, session, config=config, notes=notes, **window)
 
 
 def _new_session_window(
@@ -11542,7 +11838,7 @@ def _type_prompt(
 ) -> tuple[Typed, bool | None]:
     """Wait (bounded) for the agent to come up, then type the prompt: the typed way of
     :mod:`services.delivery`, for an agent whose command line does not take it
-    (``capabilities.positional_prompt``) or under ``[fleet] first_prompt = "type"``.
+    (``capabilities.prompt_on_line``) or under ``[fleet] first_prompt = "type"``.
 
     Returns whether it was typed (:data:`Typed`), and whether a turn started on it
     (``Delivered.acked``); when it was not typed, or no turn started, a note says why.
@@ -12118,6 +12414,239 @@ def _trust_note(folder: Path | None, to: tuple[ProjectInfo, str]) -> str:
         f"prompt: `{_tell(*to)} …`",
         app=", then send the prompt again",
     )
+
+
+def _await_its_start(pane: PlacedPane, agent: FleetAgent) -> None:
+    """Wait until ``agent``, whose own process says that it is up (``AgentAdapter.message_door``),
+    has said so or has ended, for :data:`PROMPT_TIMEOUT` at the most."""
+    deadline = _monotonic() + PROMPT_TIMEOUT
+    while _monotonic() < deadline:
+        record = launch_seal.read(agent.id)
+        if isinstance(record, str) or _started_by_its_hook(record):
+            return
+        if _why_it_ended(pane, agent) is not None:
+            return
+        _sleep(_POLL_INTERVAL)
+
+
+def _why_it_ended(pane: PlacedPane, agent: FleetAgent) -> str | None:
+    """Why ``agent``, just started, runs no more: what refused its launch
+    (``delivery.failed_start``), else the last its window showed, kept for its row. ``None``
+    while it runs, and where tmux cannot say."""
+    try:
+        facts = pane.facts()
+    except TmuxError:
+        return None
+    if facts is not None and not facts.dead:
+        return None
+    if (why := delivery.failed_start(agent.id)) is not None:
+        return why
+    if facts is None:
+        return "its window is gone"
+    rows: list[str] = []
+    with contextlib.suppress(TmuxError):
+        rows = [row.strip() for row in pane.screen()]
+    shown = [row for row in rows if row and not row.startswith(_DEAD_PANE)]
+    why = shown[-1] if shown else (_exit_detail(facts.dead_status) or "its window says nothing")
+    delivery.note_failed_start(agent.id, why)
+    return why
+
+
+_DEAD_PANE = "Pane is dead"
+"""tmux's own words on the screen of a pane whose program has ended."""
+
+
+@dataclass
+class _Goes:
+    """What goes along with an agent that is about to be stopped for one in its place, taken once
+    its turn is over (:func:`stop`'s ``leaving``): the messages it took and was not given yet,
+    and, where its session goes on in another account's config dir as a copy, that copy. Made
+    here, a copy that cannot be made leaves the agent where it is (:class:`SessionNotCopied`).
+
+    From before that until its window is gone (:meth:`open`) no message goes into its session
+    (``MessageDoor.shut``): a tell is a note, and the one in its place reads it
+    (``team.reads_on``)."""
+
+    record: launch_seal.LaunchRecord
+    project: ProjectInfo
+    to: ClaudeAccount | None = None
+    """The account the session goes on in; ``None`` where it stays in its own, or stays behind."""
+    behind: bool = False
+    """The one in its place has another session, a copy or a fresh one: what waits in this one is
+    given to nobody else. In its own it waits still."""
+    copied: SessionCopy | None = None
+    waited: Waiting = field(default_factory=Waiting)
+    made: bool = False
+    held: contextlib.ExitStack[bool | None] | None = field(default=None, repr=False)
+
+    @property
+    def unsaid(self) -> tuple[str, ...]:
+        """What nobody gives the one in its place unless rlx does."""
+        return (*self.waited.kept, *self.waited.lost) if self.behind else self.waited.lost
+
+    def before_the_stop(self, session: TeamSession | None) -> None:
+        """The copy of an agent at its limit, made before its turn is ended: it waits for its
+        provider and says nothing meanwhile, and one that stays goes on waiting."""
+        if session is not None and session.state == "limited":
+            with self.open_if_refused():
+                self._shut()
+                self._make()
+
+    def _shut(self) -> None:
+        door = _session_door(self.record)
+        if door is None or self.held is not None:
+            return
+        held: contextlib.ExitStack[bool | None] = contextlib.ExitStack()
+        try:
+            held.enter_context(door.door.shut(door.place))
+        except (TimeoutError, OSError) as exc:
+            raise SessionNotCopied(
+                "a message is on its way to it, try again"
+                if isinstance(exc, TimeoutError)
+                else f"its messages could not be held back ({exc})"
+            ) from exc
+        self.held = held
+
+    def open(self) -> None:
+        """Messages go into its session again: its window is gone, or it stays."""
+        if self.held is not None:
+            self.held.close()
+        self.held = None
+
+    @contextlib.contextmanager
+    def open_if_refused(self) -> Iterator[None]:
+        try:
+            yield
+        except BaseException:
+            self.open()
+            raise
+
+    def take(self) -> None:
+        self._shut()
+        door = _session_door(self.record)
+        if door is not None:
+            try:
+                self.waited = door.waiting()
+            except ValueError as exc:  # said to whoever goes on, who can ask for it again
+                self.waited = Waiting((f"[rlx could not read what you were sent: {exc}]",))
+        self._make()
+
+    def _make(self) -> None:
+        if self.to is not None and not self.made:
+            self.copied = self._copy(claude_accounts_core.agent_config_dir(self.to))
+        self.made = True
+
+    def _copy(self, target: Path) -> SessionCopy | None:
+        adapter = recorded_adapter(self.record.agent)
+        found, _ = _resumable(self.record, adapter)
+        facts = self.record.session
+        home = (facts.home if facts is not None else None) or self.record.account_home
+        if adapter is None or found is None or found.native_session_id is None or home is None:
+            return None  # it starts fresh, and `_respawn` says why
+        # Where its replacement starts: `_respawn`'s `cwd`, and `spawn`'s own for the rest.
+        stays = self.record.worktree or experimental.captain_role(self.record.role)
+        binary = self.record.binary
+        try:
+            return adapter.copy_session(
+                found.native_session_id,
+                source=Path(home),
+                target=target,
+                cwd=Path(self.record.cwd) if stays else self.project.root,
+                binary=shutil.which(binary, path=_window_path(None)) or binary,
+                env=os.environ,
+            )
+        except ValueError as exc:
+            raise SessionNotCopied(
+                f"its session could not be copied to {claude_accounts_core.label(self.to)}: {exc}"
+                if self.to is not None
+                else str(exc)
+            ) from exc
+
+    def facts(self) -> dict[str, str]:
+        """The copy, as the new row's launch record names its session: a start that fails leaves
+        it to the next restart."""
+        if self.copied is None or self.to is None:
+            return {}
+        return {
+            "native_id": self.copied.native_id,
+            "transcript": str(self.copied.transcript),
+            "home": str(claude_accounts_core.agent_config_dir(self.to)),
+        }
+
+    def goes_on(self, session: TeamSession | None) -> str:
+        """Have the agent that stays go on with the turn that was ended for the copy, and say how
+        it stands, to end the refusal with."""
+        self.open()
+        door = _session_door(self.record)
+        if door is None or session is None or session.state == "waiting":
+            return "it stays where it is"
+        if session.state != "working":
+            return "it stays where it is, its turn ended: tell it to go on"
+        told = door.hand(STAYED, origin=prompt_origin.TELL, holder=None, wait=_DOOR_WAIT).told
+        if isinstance(told, TellResult) and told.typed == "yes":
+            return "it stays where it is, and goes on with its work"
+        return "it stays where it is, its turn ended: tell it to go on"
+
+    def keep_unsaid(self, agent: FleetAgent) -> None:
+        """Nothing took the agent's place: what it was not given waits on the board for the one
+        that does, and each sender is told so. Never raises."""
+        for text in self.unsaid:
+            with contextlib.suppress(Exception):
+                how = _file_note(self.project, agent.label, text, None, agent=agent)
+                sender = _sender_of(agent, text)
+                if sender is not None:
+                    said = f"{agent.label} was stopped before it was given your message: {how}"
+                    _file_note(self.project, sender, said, None)
+
+
+STAYED = (
+    "rlx ended your turn to move or restart you, and could not: you are where you were. "
+    "Go on exactly where you left off."
+)
+"""What an agent is told whose move or restart was called off (:meth:`_Goes.goes_on`)."""
+
+_TOLD_BY = "told-by:"
+"""Store meta ``told-by:<fleet row id>``: who sent the messages the row's session took last
+(:func:`tell`), as ``[[digest of the text, label], …]``."""
+_TOLD_KEPT = 20
+"""How many of them: more than wait in one session at a time."""
+
+
+def _told_by(store: ContextStore, agent: FleetAgent) -> list[list[str]]:
+    try:
+        held = json.loads(store.get_meta(f"{_TOLD_BY}{agent.id}") or "[]")
+    except ValueError:
+        return []
+    return [[str(one[0]), str(one[1])] for one in held if isinstance(one, list) and len(one) == 2]
+
+
+def _digest_of(text: str) -> str:
+    return hashlib.sha256(text.strip().encode()).hexdigest()[:16]
+
+
+def _note_the_sender(agent: FleetAgent, text: str, sender: str | None) -> None:
+    if sender is None:
+        return
+    with contextlib.suppress(Exception), store_session() as store:
+        session = store.get_session(sender)
+        named = store.fleet_labels_for_sessions([sender]).get(sender)
+        if to := named or (session.role if session is not None else None):
+            kept = [*_told_by(store, agent), [_digest_of(text), to]][-_TOLD_KEPT:]
+            store.set_meta(f"{_TOLD_BY}{agent.id}", json.dumps(kept))
+
+
+def _sender_of(agent: FleetAgent, text: str) -> str | None:
+    with store_session() as store:
+        return dict(_told_by(store, agent)).get(_digest_of(text))
+
+
+def _with_the_unsaid(prompt: str | None, unsaid: Sequence[str]) -> str | None:
+    """``prompt``, the first message of an agent in another's place, with what that one was told
+    and not given: in its own session it waits still, and this one is another."""
+    if not unsaid:
+        return prompt
+    said = "This was sent to you while you worked, and you were not given it yet:"
+    return "\n\n".join([*([prompt] if prompt else []), said, *unsaid])
 
 
 def _type_at_its_start(
@@ -13669,6 +14198,27 @@ def tell(
     agent, pane = placement.agent, placement.pane  # its place and its agent: the record's
     status = status_of(agent, record=placement.record)
     adapter = recorded_adapter(agent.agent)
+    if adapter is not None and adapter.message_door is not None:
+        # Its own process takes the message: at rest it starts a turn, at work it is the next
+        # one. An agent that waits on a person keeps today's note, and so does one whose
+        # session has not started, whose pane is never typed into by a tell.
+        if pane.door is None:
+            return TellResult("no", noted(f"its {adapter.label} session has not started", agent))
+        # A message that may not reach the board is no turn of the human's either (`note`).
+        busy = status.state == "working" and note
+        if status.state != "waiting" and not busy:
+            return TellResult("no", noted(f"it is {status.state}", agent))
+        handed = pane.door.hand(
+            _typeable(text), origin=prompt_origin.TELL, holder=_queue_holder(pane), wait=_DOOR_WAIT
+        )
+        if handed.refused is not None:
+            return TellResult("no", noted(handed.refused, agent))
+        assert isinstance(handed.told, TellResult)
+        _note_the_sender(agent, _typeable(text), sender)
+        if handed.told.typed == "yes":
+            how = "for its next turn (it was working)" if busy else "(it was waiting)"
+            return TellResult("yes", f"handed to its session {how}")
+        return handed.told
     started = _started_by_its_hook(placement.record)
     # No hook of this launch said it started, where the board would see one: the board on,
     # the row naming its session.
@@ -14045,10 +14595,13 @@ def _at_its_prompt(
     fresh hooks: after a turn's ``Stop`` Codex opens dialogs of its own, its ``Switch to
     gpt-6-luna for lower credit usage?`` past a turn near its limit, where the Enter
     after a typed line picked the cheaper model for the agent and the line was lost
-    (measured on 0.162.1). Never raises.
+    (measured on 0.162.1). A session with a message door is asked no screen: nothing is typed
+    there (:attr:`PlacedPane.door`). Never raises.
     """
     if state != "waiting":
         return False
+    if pane.door is not None:
+        return True
     adapter = recorded_adapter(agent.agent)
     if adapter is not None and adapter.capabilities.reads_pane_readiness:
         return True
@@ -15039,6 +15592,7 @@ def stop(
     reason: str | None = None,
     ended_by: EndedBy = "stopped",
     paused: bool = False,
+    leaving: Callable[[], None] | None = None,
 ) -> StopReceipt:
     """``/exit`` the agent named ``label``, wait ``grace`` seconds, then kill its window.
 
@@ -15075,6 +15629,8 @@ def stop(
     ends a vanished pane's row here as ``died``, and a row already ended is handed back to
     it as it is, window and all. ``paused`` is :func:`pause_agent`'s, under ``handover``: the
     row ends ``stopped`` with ``paused_at`` (v42) in the one statement that ends it.
+    ``leaving`` is a hand-over's: run once the agent's turn is over and before anything ends its
+    process; what it raises leaves the agent there (:class:`_Goes`).
 
     A PAUSED agent (:func:`_paused_heads`) has no process and no window: stopping it is the
     owner's word that it stays down. Its row is recorded stopped, the claims the pause kept
@@ -15170,6 +15726,7 @@ def stop(
         actor=actor,
         reason=reason,
         paused=paused,
+        leaving=leaving,
     )
 
 
@@ -15212,6 +15769,7 @@ def _stop_row(
     ended_by: EndedBy = "stopped",
     paused: bool = False,
     comes_back: bool = False,
+    leaving: Callable[[], None] | None = None,
 ) -> StopReceipt:
     """``/exit`` the agent in ``agent``'s pane, wait ``grace`` seconds, then kill its window.
 
@@ -15422,7 +15980,10 @@ def _stop_row(
                     f"{unrecorded}: its window was killed, with no exit command typed into a "
                     "pane the fleet has no record of"
                 )
+            by_door = False
             if not force and killed is None and window is not None and not window.dead:
+                by_door = place is not None and _ended_by_door(pane, place)
+            if not (force or by_door) and killed is None and window is not None and not window.dead:
                 kept = _exit_held(pane, place) if place is not None else None
                 if kept is not None:
                     raise ExitHeld(kept)
@@ -15433,8 +15994,10 @@ def _stop_row(
                         window = _window()  # a dialog whose key quits the agent left it dead
                 if killed is None and dismissed is None and place is not None:
                     killed = _dialog_to_exit(pane, place)
+            if leaving is not None:
+                leaving()
             if (
-                not force
+                not (force or by_door)
                 and killed is None
                 and place is not None
                 and window is not None
@@ -15598,6 +16161,68 @@ def _end_unreachable(
     return StopReceipt(ended, released, release_failed, killed=killed)
 
 
+def _ended_by_door(pane: PlacedPane, agent: FleetAgent) -> bool:
+    """Whether ``agent`` is stopped with nothing typed, as one with a message door is
+    (``AgentAdapter.message_door``): its turn is ended through it, where one runs, and its
+    window is then closed, which it takes as its exit. :class:`ExitHeld` over a half-typed line
+    in its box, which would go with the window, and where nothing says whether there is one: a
+    question or a list of its own over the box, no box its reader knows, or no screen at all."""
+    adapter = recorded_adapter(agent.agent)
+    if adapter is None or adapter.message_door is None:
+        return False
+    reader = screen_of(adapter)
+    if reader.composer_on_screen is not None:
+        line, rows = _line_in_its_box(pane, reader.composer_on_screen)
+        if line is None:
+            over = reader.modal_on_screen
+            shows = (
+                f"{agent.label}'s screen could not be read"
+                if rows is None
+                else f"{agent.label} shows a question or a list over its input box"
+                if over is not None and over(rows) is not None
+                else f"{agent.label}'s input box is not on its screen"
+            )
+            raise ExitHeld(
+                f"{shows}, where a line may be half typed; "
+                + ("try again" if rows is None else "answer or close it first, then try again")
+                + prog.shell_advice(", or stop it with --force")
+                + ". Nothing was typed or killed"
+            )
+        if line.strip():
+            raise ExitHeld(_draft_held(agent))
+    if pane.door is not None:
+        pane.door.end_turn()
+    return True
+
+
+_BOX_LOOKS = 4
+"""How often :func:`_line_in_its_box` looks for a box, a poll apart."""
+
+
+def _line_in_its_box(
+    pane: PlacedPane, box: Callable[[Sequence[str]], str | None]
+) -> tuple[str | None, list[str] | None]:
+    """What ``box`` reads in ``pane``'s input box, and the screen it read: a screen caught as it
+    is drawn is looked at again for :data:`_BOX_LOOKS`. ``None`` for no box found, and for the
+    screen where tmux gave none."""
+    rows: list[str] | None = None
+    for look in range(_BOX_LOOKS):
+        if look:
+            _sleep(_POLL_INTERVAL)
+        with contextlib.suppress(TmuxError):
+            rows = pane.screen()
+            if (line := box(rows)) is not None:
+                return line, rows
+    return None, rows
+
+
+def _draft_held(agent: FleetAgent) -> str:
+    return (
+        f"{agent.label} has unsent text in its input box; send or clear it, then try "
+        "again. Nothing was typed or killed"
+    )
+
+
 def _exit_withheld(pane: PlacedPane, agent: FleetAgent) -> str | None:
     """Why :func:`_stop_row` types no exit command into ``agent``'s pane, or ``None`` to
     type it.
@@ -15712,10 +16337,7 @@ def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
             + ". Nothing was typed or killed"
         )
     if held == pane_screen.DRAFT_HELD:
-        return (
-            f"{agent.label} has unsent text in its input box; send or clear it, then try "
-            "again. Nothing was typed or killed"
-        )
+        return _draft_held(agent)
     if held == pane_screen.UNSURE_HELD:
         return (
             f"rlx cannot tell whether the text in {agent.label}'s input box is yours or Claude "
@@ -17634,6 +18256,7 @@ def switch(
     force: bool = False,
     max_age: float | None = None,
     after_mark: Callable[[], None] | None = None,
+    press: PersonsPress | None = None,
 ) -> SwitchReceipt:
     """Move a running agent to another Claude account — the hand-over of #146.
 
@@ -17847,7 +18470,7 @@ def switch(
             )
             raise FleetError(
                 f"no account under the line for {label!r}{where} — every other account is "
-                f"over switch_at or unreadable; {stays}"
+                f"turned off, over switch_at or unreadable; {stays}"
                 + prog.shell_advice(
                     f", or `{project_service.fleet_command('switch', project, label)}` moves it "
                     "by hand"
@@ -17942,6 +18565,9 @@ def switch(
         # stopped and its replacement refused, the agent lost and its task back in the pool
         # (review r36 of #113, finding 1).
         _refuse_a_server_start_from_ssh(server(), onto)
+        ask_about_the_project(press, onto, _will_work_in(record, project.root), target)
+    except ProjectAsked:
+        raise  # a person's *Move*: the app asks them, and presses again
     except FleetError as exc:
         raise FleetError(f"cannot switch {label!r}: {exc}") from exc
     if before_stop is not None:
@@ -17964,12 +18590,22 @@ def switch(
         _live_agent(store, project, label, agent_id=agent.id)
     # Still this row's label: another agent on its conversation is a copy under another one.
     _refuse_a_second_copy(project, agent.label, agent.session_id, but=agent.id)
+    moves_home = target is not None and not _same_home(record, target)
+    goes = _Goes(
+        record, project, target if moves_home and not fresh else None, behind=moves_home or fresh
+    )
+    try:
+        goes.before_the_stop(session)
+    except SessionNotCopied as exc:
+        raise FleetError(f"cannot switch {label!r}: {exc} — nothing was changed") from exc
     if session is not None:
-        _mark_handing_over(project, agent, session, "switch", label)
+        with goes.open_if_refused():
+            _mark_handing_over(project, agent, session, "switch", label)
         if after_mark is not None:
             try:
                 after_mark()
             except BaseException:
+                goes.open()
                 _unmark_handing_over(session)
                 raise
     try:
@@ -17978,8 +18614,15 @@ def switch(
         # Remote's Switch with `dismiss_dialog` does: killed, a Codex left its session
         # parked on its limit until the reset (`_stop_row`).
         handed_over = stop(
-            project, label, handover=True, agent_id=agent.id, dismiss_dialog=automatic
+            project,
+            label,
+            handover=True,
+            agent_id=agent.id,
+            dismiss_dialog=automatic,
+            leaving=goes.take,
         )
+    except SessionNotCopied as exc:
+        raise FleetError(f"cannot switch {label!r}: {exc} — {goes.goes_on(session)}") from exc
     finally:
         # Taken back however `stop` ends. The mark has one reader, the old process's
         # own SessionEnd, and by here that has run or never will: returned, the pane
@@ -17990,6 +18633,7 @@ def switch(
         # a resumed replacement whose start hook failed open stayed `switching`
         # through every later prompt — no `limited` recorded, no hand-over, no bell
         # (review of the #205 fold, round 2).
+        goes.open()
         if session is not None and (left := _unmark_handing_over(session)) is not None:
             notes.append(left)
             failures.append(left)
@@ -18041,6 +18685,8 @@ def switch(
             board_and_hub=board_and_hub,
             ack_wait=ack_wait,
             onto=onto if crossing else None,
+            moves_home=moves_home,
+            goes=goes,
         )
     except AlreadyBack as back:
         _leave_the_claims_to(back.live, stopped)
@@ -18048,6 +18694,7 @@ def switch(
     except Exception:
         if handed_over.withheld:
             _abandon_handover(stopped)  # no replacement is coming for the parked claims
+        goes.keep_unsaid(stopped)
         raise
     notes.extend(more)
     failures.extend(receipt.failures)
@@ -18326,6 +18973,8 @@ def _respawn(
     admit: bool | None = None,
     auto_admit: bool = True,
     press: PersonsPress | None = None,
+    moves_home: bool = False,
+    goes: _Goes | None = None,
 ) -> tuple[SpawnReceipt, bool, list[str]]:
     """Start ``agent`` again — same label, role, task and worktree — resuming when it can.
 
@@ -18372,6 +19021,13 @@ def _respawn(
     so is ``account_pinned``: ``account`` is the row's slot or the target's, never a pin of
     itself. ``model`` and ``effort`` are :func:`restart`'s, for that replacement alone.
 
+    ``moves_home``: ``account`` is another home of its agent's than the one it ran under. The
+    session of an agent the launch does not name is another one on the board there
+    (``capabilities.resumes_across_homes``): it goes on as a fork of itself, and takes over what
+    the first one held, as a fresh one does. ``goes`` is what the stop took along (:class:`_Goes`):
+    the copy that is that fork, and the messages the first one was not given, which any session
+    but its own is told with its first message.
+
     ``onto`` is another agent to start it on (a hand-off across agents, task #15): no
     conversation moves between agents, so it starts fresh, its first message the hand-off
     brief (:func:`_brief_prompt`), and as today's config launches the role on that agent,
@@ -18392,6 +19048,14 @@ def _respawn(
         resume, why_not = _resumable(record, recorded_adapter(record.agent))
         if why_not is not None:
             notes.append(f"{why_not} — the replacement starts fresh with a hand-off prompt")
+    replays = recorded_adapter(record.agent)
+    if (
+        resume is not None
+        and moves_home
+        and replays is not None
+        and not replays.capabilities.assigns_session_id
+    ):
+        resume = replace(resume, fork=True, copied=goes.copied if goes is not None else None)
     prompt: str | None
     if crossing and onto is not None:
         prompt = _brief_prompt(
@@ -18422,6 +19086,10 @@ def _respawn(
     if prompt and record.worktree and not Path(record.cwd).exists():
         said = _remade_said(project.root, Path(record.cwd), agent.branch, left)
         prompt += f"{' ' if resume is not None else chr(10)}{said}"
+    if goes is not None:
+        if resume is None or resume.fork:
+            goes.behind = True  # fresh after all, where there was nothing to resume
+        prompt = _with_the_unsaid(prompt, goes.unsaid)
     # A take-over from the Spawn dialog may run the label as another role (card
     # tsk_01m3ns5a736s): the recorded launch was the old role's, so it is replayed only
     # for the same role, and the new one launches as today's config says for it, still
@@ -18469,7 +19137,11 @@ def _respawn(
         # left the PATH was, which only consents to today's resolution (the read-only
         # config's) taking its place, its arguments the recorded ones.
         family=record.session.agent if record.session is not None and not crossing else None,
-        takes_over=session.id if takes_over and resume is None and session is not None else None,
+        takes_over=(
+            session.id
+            if takes_over and session is not None and (resume is None or resume.fork)
+            else None
+        ),
         # The captain's own folder (its brain, under the home) is replayed, as its launch
         # record holds it; every other non-worktree agent starts at its project's root, as
         # on main (review of #240, R1-F10): a row records the root it was spawned at, and a
@@ -18488,7 +19160,12 @@ def _respawn(
         own_left=left,
         board_and_hub=board_and_hub,
         session=(
-            record.session.model_copy(update={"seam_persona": began_as or ""})
+            record.session.model_copy(
+                update={
+                    "seam_persona": began_as or "",
+                    **(goes.facts() if goes is not None and resume.copied is not None else {}),
+                }
+            )
             if resume is not None and record.session is not None
             else None
         ),
@@ -19046,6 +19723,8 @@ def _refuse_a_replay_that_cannot_start(
         )
     except ValueError as exc:
         raise FleetError(str(exc)) from exc
+    if wrapper is None:
+        _refuse_a_release_too_old(selected, nothing=" — nothing was stopped")
     if not selected.adapter.capabilities.model_ladders:
         try:
             _replay_slot(selected.adapter, record.spec, pick or model_memory.Pick())
@@ -19755,6 +20434,11 @@ def restart(
         # Keychain, or join one an SSH login started, so the restart refuses now, with the
         # row and its last screen as they were (#20; review of #464).
         _refuse_a_server_start_from_ssh(server(), onto if onto is not None else whose)
+        ask_about_the_project(
+            press, onto or whose, _will_work_in(record, project.root), choice.account
+        )
+    except ProjectAsked:
+        raise  # a person's press: the app asks them, and presses again
     except (FleetError, claude_accounts_service.NoSuchAccount) as exc:
         raise FleetError(f"cannot {verb} {label!r}: {exc}") from exc
     # The row's own slot is no new pin; a take-over's account is the human's choice.
@@ -19822,8 +20506,21 @@ def restart(
     # record places cannot be asked: it is stopped as `fleet stop` stops it (below), or
     # refused there.
     alive = isinstance(placement, Placed) and _pane_alive(placement.pane)
+    moves_home = replays is not None and _moves_home(record, choice.account, replays)
+    onward = choice.account if moves_home and not fresh else None
+    goes = _Goes(record, project, onward, behind=moves_home or fresh)
     if agent.ended_at is not None and alive:
         _say_ended_but_running(agent)
+    try:
+        if alive:
+            goes.before_the_stop(session)
+        else:
+            try:
+                goes.take()
+            finally:
+                goes.open()
+    except SessionNotCopied as exc:
+        raise FleetError(f"cannot {verb} {label!r}: {exc} — nothing was changed") from exc
     if agent.ended_at is None or alive:
         was_running = alive
         if was_running:
@@ -19838,9 +20535,16 @@ def restart(
             # no claims to park and nothing to mark; a listing that records the death
             # meanwhile leaves the stop one that worked (`_stop_row`), not a failure.
             if session is not None:
-                _mark_handing_over(project, agent, session, "restart", label)
+                with goes.open_if_refused():
+                    _mark_handing_over(project, agent, session, "restart", label)
             try:
-                handed_over = stop(project, label, handover=True, agent_id=agent.id)
+                handed_over = stop(
+                    project, label, handover=True, agent_id=agent.id, leaving=goes.take
+                )
+            except SessionNotCopied as exc:
+                raise FleetError(
+                    f"cannot {verb} {label!r}: {exc} — {goes.goes_on(session)}"
+                ) from exc
             finally:
                 # Taken back however `stop` ends, as `switch` takes its own: the mark's
                 # one reader, the old process's SessionEnd, has run by then or never
@@ -19849,6 +20553,7 @@ def restart(
                 # the replacement's start hook — which, failed open, left the agent
                 # `switching` through every later prompt, since every state writer keeps
                 # the mark (the #205 fold's rule, met by #163 at the stack's fold).
+                goes.open()
                 if session is not None and (left := _unmark_handing_over(session)) is not None:
                     notes.append(left)
                     failures.append(left)
@@ -19925,6 +20630,8 @@ def restart(
             # load may hold it, and the message waits on the board.
             admit=True if paused else None,
             auto_admit=parked or not paused,
+            moves_home=moves_home,
+            goes=goes,
             press=press,
             permission_mode=permission_mode,
             role=role,
@@ -19952,6 +20659,7 @@ def restart(
             _leave_the_claims_to(back.live, agent)
         raise
     except Exception:
+        goes.keep_unsaid(agent)
         if handed_over is not None and handed_over.withheld:
             _abandon_handover(handed_over.agent)  # no replacement is coming for the parked claims
         elif held_back and bool(_team().exit_wakes({"status": agent.exit_status, "released": 0})):
@@ -21482,6 +22190,9 @@ class BulkReceipt:
     """A person's restart (:func:`bulk`'s ``press``) held by auto admission (AD1): its words,
     for the app to say plainly, with *Spawn anyway*. The outcome stays ``failed``, as the CLI
     and ``--json`` have it; ``why`` is the person's words."""
+    asked: ProjectAsked | None = None
+    """A person's restart or resume that waits for their answer about the project's own code:
+    ``failed`` as well, for the app to ask and press again."""
     already_back: FleetAgent | None = None
     """The agent that runs, for a restart or a resume that found this one brought back by
     another hand, or its conversation open under another label (:class:`AlreadyBack`):
@@ -21795,7 +22506,7 @@ def _left_dead(status: FleetAgentStatus, heads: Mapping[str, FleetAgent]) -> str
         return f"{agent.label} was started again since"
     if agent.ended_at is None:
         # Not recorded yet (a listing that could not write): its pane says how it ended.
-        return ENDED_CLEANLY if status.detail == _exit_detail(0) else None
+        return ENDED_CLEANLY if exit_code_of(status) == 0 else None
     if _paused_row(agent):
         return PAUSED_LEFT  # `fleet resume`'s to bring back, never a Restart all's
     if agent.ended_by == "stopped":
@@ -22001,7 +22712,8 @@ def bulk(
     ``press`` is a person's (Settings ▸ Fleet's *Restart all…*, AD1), given to each restart:
     each start reads the machine afresh, and one auto admission holds is that agent's
     receipt, ``failed`` with the hold in a person's words (:attr:`BulkReceipt.held`), which
-    the app says plainly with *Spawn anyway*. ``None`` at a shell (``fleet restart --all``):
+    the app says plainly with *Spawn anyway*. A resume takes it too, for the question about a
+    project's own code alone: no resume is held. ``None`` at a shell (``fleet restart --all``):
     the agents' path, 15 s at most.
 
     Plans first (:func:`bulk_plan`), then acts on each row in turn, pinned to its id
@@ -22290,7 +23002,8 @@ def _bulk_one(
     press: PersonsPress | None = None,
 ) -> BulkReceipt:
     """One row's stop or restart, as its receipt whatever happened; a restart with ``press``,
-    a person's (AD1), held by auto admission is its receipt with the hold (``held``).
+    a person's (AD1), held by auto admission is its receipt with the hold (``held``), and one
+    that waits for their answer about the project's own code with that question (``asked``).
 
     The row is looked at again just before it is acted on (:func:`_bulk_still_running`): a
     stop of six agents takes up to half a minute, and one that ended in that time was
@@ -22324,6 +23037,7 @@ def _bulk_one(
                 before_stop=lambda: _still_paused(row),
                 team=team,
                 verb="resume",
+                press=press,
             )
         else:
             result = restart(
@@ -22355,6 +23069,8 @@ def _bulk_one(
         return BulkReceipt(project, agent, "skipped", str(back), dead=dead, already_back=back.live)
     except BusyHeld as held:  # a person's restart, held (AD1): said plainly by the app
         return BulkReceipt(project, agent, "failed", str(held), dead=dead, held=held)
+    except ProjectAsked as asked:
+        return BulkReceipt(project, agent, "failed", str(asked), dead=dead, asked=asked)
     except FleetError as exc:
         return BulkReceipt(project, agent, "failed", str(exc), dead=dead)
     except Exception as exc:  # one agent's failure is its receipt, never the rest's
@@ -23790,7 +24506,7 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
                 if reads_box
                 else ()
             )
-            if (
+            if pane.door is None and (
                 _dialog_on_its_screen(pane, manager) is not None
                 or delivery.draft_guard(
                     server, pane.pane_id, ours=ours, quiet=quiet, claude_box=claude_box_of(adapter)
@@ -24030,6 +24746,18 @@ def type_line(
         )
     except delivery.TypedCommand as exc:
         return delivery.Delivered(TellResult("no", str(exc)), None, 0, refused=str(exc))
+
+
+def compact(
+    agent: FleetAgent, line: str, *, keep: str, acked: Callable[[], bool]
+) -> delivery.Delivered:
+    """Have ``agent``'s session compacted: asked of it through its message door, its summary to
+    hold ``keep`` too (``MessageDoor.compact``), or ``line`` typed for any other
+    (:func:`type_line`)."""
+    placement = resolve_place(agent)
+    if isinstance(placement, Placed) and placement.pane.door is not None:
+        return placement.pane.door.compact(keep)
+    return type_line(agent, line, acked=acked)
 
 
 def _delivered_line(

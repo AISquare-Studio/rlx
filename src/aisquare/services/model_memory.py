@@ -80,9 +80,17 @@ def _foreign(model: str | None, agent: str | None) -> bool:
     """Whether ``model`` is another agent's than ``agent``'s (:func:`_keys`): one agent claims
     it (``agent_adapters.model_owner``), whose pick is not ``agent``'s. A model no agent
     claims is the pick of the agent that ran it (SMOKE11, 11: ``--model gpt-x`` that ran on
-    Claude Code became its pick, and its next spawn ran ``claude --model gpt-x``)."""
+    Claude Code became its pick, and its next spawn ran ``claude --model gpt-x``). An agent
+    that runs others' models (``capabilities.runs_others_models``) keeps those it claims, and
+    makes none foreign to another."""
     owner = model_owner(model)
-    return owner is not None and _keys(owner) != _keys(agent)
+    if model is None or owner is None or _keys(owner) == _keys(agent):
+        return False
+    try:
+        claimed = agent is not None and get_adapter(agent).claims_model(model)
+    except ValueError:  # an agent this install does not know
+        claimed = False
+    return not claimed and not get_adapter(owner).capabilities.runs_others_models
 
 
 def _effort(agent: str | None, value: str | None) -> str | None:

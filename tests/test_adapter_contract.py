@@ -49,7 +49,9 @@ from aisquare.core.agent_adapters import (
     codex_config,
     get_adapter,
     kimi_asks,
+    opencode_launch,
     register,
+    registered,
     unregister,
 )
 from aisquare.core.agent_adapters import codex as codex_adapter
@@ -65,6 +67,7 @@ from aisquare.core.agent_adapters.types import (
     executable_name,
     hook_args,
     screen_of,
+    stepped_down,
     store_dir,
     store_read_only,
     trusted_by,
@@ -78,10 +81,10 @@ from aisquare.models import ClaudeAccount
 from aisquare.services import agent_events, agent_tmp, first_run, store_broker
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
-from tests import fakebin
+from tests import fakebin, opencode_account
 from tests.fake_agent import FakeAgentAdapter
 from tests.gemini_shaped_agent import GeminiShapedAdapter
-from tests.test_fleet_service import FakeTmux
+from tests.test_fleet_service import FakeClock, FakeTmux
 
 FIXTURES = Path(__file__).parent / "fixtures" / "agent_events"
 TRANSCRIPTS = Path(__file__).parent / "fixtures" / "agent_transcripts"
@@ -90,6 +93,11 @@ REGISTERED = tuple(adapter.id for adapter in adapters())
 #: The synthetic agents the suites register (tests/test_no_agent_literals.py reads their words).
 SYNTHETIC: tuple[type[AgentAdapter], ...] = (FakeAgentAdapter, GeminiShapedAdapter)
 ALL = (*REGISTERED, *(cls.id for cls in SYNTHETIC))
+#: The agents the suite runs switched off, as they ship (``capabilities.experimental``): the
+#: contract holds them too, each switched on for its own tests.
+SWITCHED_OFF = tuple(adapter.id for adapter in registered() if adapter.id not in REGISTERED)
+#: What one of those does not keep yet, by its test: strict, so a name goes once it does.
+NOT_YET: dict[str, frozenset[str]] = {}
 
 #: Stands, in :data:`EXPECTED_PERMISSIONS`, for the adapter's own ``store_access`` for the
 #: intent's write scope, the aisquare home it is given being the test's.
@@ -123,7 +131,10 @@ EXPECTED_PERMISSIONS: dict[str, dict[str, list[str]]] = {
         "coder": ["--yolo"],
         "reviewer": ["--yolo"],
     },
+    "opencode": {"coder": [], "reviewer": []},  # no flag for any: the intent is in its environment
 }
+#: The agents with no teams of their own to keep off (``disable_native_teams``).
+NO_TEAMS = frozenset({"opencode"})
 
 
 #: The words of each adapter's headless call (``headless_call``) that keep it from saving a
@@ -134,6 +145,7 @@ EXPECTED_HEADLESS: dict[str, list[str]] = {
     "claude-code": ["--no-session-persistence"],
     "codex": ["--ephemeral", "features.hooks=false"],
     "fake-agent": ["--no-save", "--no-hooks"],
+    "opencode": ["--standalone", "--archived"],  # and its plugin removes it as the run ends
 }
 #: The switches that leave each adapter's tools-only session (``tools_only_args``, the
 #: captain's) no built-in tool to run, as measured: Claude Code's ``--tools ""`` (main's
@@ -146,6 +158,9 @@ EXPECTED_TOOLS_OFF: dict[str, list[list[str]]] = {
         ["-c", 'web_search="disabled"'],
     ],
     "fake-agent": [],
+    # It has no captain's session, and its headless call runs as an agent every permission of
+    # which is refused, in its settings (`tests/test_opencode_headless.py`).
+    "opencode": [["--agent", "rlx-answer"]],
 }
 #: A persona draft, as each adapter's headless call answered it (``headless_answer``): what it
 #: printed, and what it wrote to its ``out`` file (``None``: nothing). Codex's is 0.162.1's,
@@ -174,6 +189,20 @@ RECORDED_HEADLESS: dict[str, dict[str, str | None]] = {
     },
     "codex": {"stdout": json.dumps(DRAFT) + "\n", "out": json.dumps(DRAFT)},
     "fake-agent": {"stdout": json.dumps({"reply": DRAFT}), "out": None},
+    "opencode": {
+        "stdout": "\n".join(
+            json.dumps({"timestamp": 1798618571491, "sessionID": "ses_1", **event})
+            for event in (
+                {"type": "step_start", "part": {"id": "prt_1", "type": "step-start"}},
+                {
+                    "type": "text",
+                    "part": {"id": "prt_2", "type": "text", "text": json.dumps(DRAFT)},
+                },
+                {"type": "step_finish", "part": {"id": "prt_3", "type": "step-finish"}},
+            )
+        ),
+        "out": None,
+    },
 }
 
 
@@ -192,6 +221,13 @@ EXPECTED_PRICES: dict[str, tuple[str, RequestTokens, float | None, float | None]
     "codex": ("gpt-6.1-sol", RequestTokens(input=400, cache_read=600, output=51), 0.001370, 715.0),
     # Included in the Kimi plan: counted, never priced (``PriceTable.included``).
     "kimi": ("kimi-code/k3.1-pro", RequestTokens(input=400, cache_read=600, output=51), None, None),
+    # Billed as opencode says of each request (``PriceTable.reports``): its table lists none.
+    "opencode": (
+        "anthropic/claude-opus-5-6",
+        RequestTokens(input=400, cache_read=600, output=51),
+        None,
+        None,
+    ),
     "fake-agent": (
         "FAKE:swift",
         RequestTokens(input=400, cache_read=600, output=51),
@@ -234,9 +270,15 @@ def gemini_shaped(monkeypatch: pytest.MonkeyPatch) -> Iterator[GeminiShapedAdapt
         unregister(shaped.id)
 
 
-@pytest.fixture(params=ALL)
-def adapter(request: pytest.FixtureRequest) -> AgentAdapter:
-    return get_adapter(request.param)
+@pytest.fixture(params=[*ALL, *SWITCHED_OFF])
+def adapter(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AgentAdapter:
+    found = get_adapter(request.param)
+    switch = found.capabilities.experimental
+    if found.id in SWITCHED_OFF and switch is not None:
+        monkeypatch.setenv(switch.env, "1")
+    if request.node.originalname in NOT_YET.get(found.id, ()):
+        request.node.add_marker(pytest.mark.xfail(strict=True, reason="not yet: NOT_YET"))
+    return found
 
 
 def _fixture(adapter: AgentAdapter) -> dict[str, Any]:
@@ -268,7 +310,14 @@ def _commands(groups: list[Any]) -> list[str]:
 
 
 def _installed_args(adapter: AgentAdapter, home: Path, event: str) -> list[str]:
-    """What the installed hook for ``event`` gives ``aisquare hook``, as the shell splits it."""
+    """What the installed hook for ``event`` gives ``aisquare hook``, as the shell splits it; for
+    an agent whose launches bring the command with them, what a launch from ``home`` brings."""
+    if not adapter.capabilities.hooks:
+        env: dict[str, str] = {}
+        adapter.launch_line([adapter.binary], env, home=home)
+        (plugin,) = json.loads(env[opencode_launch.CONTENT_VAR])["plugins"]
+        words: list[str] = plugin["options"]["hook"]
+        return words[words.index("hook") + 1 :]
     settings = _hooks_doc(home / adapter.settings_name)
     ours = [
         c for c in _commands(settings["hooks"][event]) if agent_core._is_aisquare_hook_command(c)
@@ -287,6 +336,13 @@ def test_every_registered_adapter_brings_its_fixtures() -> None:
         assert name in EXPECTED_PERMISSIONS, f"add {name} to EXPECTED_PERMISSIONS"
         if get_adapter(name).price_table is not None:
             assert name in EXPECTED_PRICES, f"add {name} to EXPECTED_PRICES"
+
+
+def test_what_an_agent_does_not_keep_yet_names_tests_there_are() -> None:
+    """A test renamed or taken away leaves :data:`NOT_YET`, as one that passes must (strict)."""
+    assert set(NOT_YET) <= set(SWITCHED_OFF)
+    for agent, names in NOT_YET.items():
+        assert names <= set(globals()), (agent, sorted(names - set(globals())))
 
 
 def test_identity_and_config_home(adapter: AgentAdapter, tmp_path: Path) -> None:
@@ -333,8 +389,8 @@ def test_lasting_installs_name_a_removal_the_agents_own_binary_runs(
 ) -> None:
     """``lasting_installs``: what a home keeps of aisquare's in the agent's own files (the
     fixture's ``lasting``: an MCP server run through uvx, beside one that is not aisquare's),
-    each with a removal its own binary runs and whether it outlives the package; nothing in a
-    home that keeps none."""
+    each with a removal its own binary runs, or, where it has none, the file to take it out of,
+    and whether it outlives the package; nothing in a home that keeps none."""
     home = _home(adapter, tmp_path)
     assert adapter.lasting_installs(home) == ()
     lasting = _fixture(adapter)["lasting"]
@@ -349,7 +405,7 @@ def test_lasting_installs_name_a_removal_the_agents_own_binary_runs(
         assert entry.agent == adapter.id and entry.home == home
         assert entry.file.is_file() and agent_core.dir_identity(home) in entry.file.parents
         words = entry.remove.split()
-        assert adapter.binary in words, f"{adapter.id} removes {entry.name} with {entry.remove}"
+        assert adapter.binary in words or str(entry.file) in words, entry.remove
         assert entry.name in entry.remove
 
 
@@ -361,7 +417,7 @@ def test_hook_install_and_remove_keep_every_foreign_entry(
 ) -> None:
     home = _home(adapter, tmp_path)
     settings = home / adapter.settings_name
-    first = adapter.capabilities.hooks[0].event
+    first = next((hook.event for hook in adapter.capabilities.hooks), "")
     foreign: dict[str, Any] = {
         "theme": "dark",
         "hooks": {
@@ -370,6 +426,11 @@ def test_hook_install_and_remove_keep_every_foreign_entry(
         },
     }
     _write_hooks_doc(settings, foreign)
+    if not first:  # each launch brings rlx's part: its settings are no place for it
+        assert not agent_core.install_hooks(adapter.id, home)
+        assert not agent_core.remove_hooks(adapter.id, home)
+        assert _hooks_doc(settings) == foreign
+        return
 
     assert agent_core.install_hooks(adapter.id, home)
     assert agent_core.install_hooks(adapter.id, home)  # again: replaced, never doubled
@@ -410,6 +471,9 @@ def test_the_hooks_off_switch_silences_a_complete_install(
 ) -> None:
     home = _home(adapter, tmp_path)
     assert adapter.hooks_switch(home, home / adapter.settings_name) is None
+    if not adapter.capabilities.hooks:  # none to switch off, and no setting that would
+        assert _fixture(adapter)["hooks_off"] is None and not adapter.hooks_off_setting
+        return
     assert agent_core.install_hooks(adapter.id, home)
     switch = _fixture(adapter)["hooks_off"]
     if switch is None:  # it has no setting that silences every hook (Kimi Code)
@@ -442,6 +506,12 @@ def test_a_plugin_only_home_is_configured_once_its_hooks_are_trusted(
     trusts the plugin's hooks, whichever agent it is; beside a partial install of ours,
     covered only by a launcher that stands down per event."""
     home = _home(adapter, tmp_path)
+    if not adapter.capabilities.hooks:  # each launch brings the plugin: installed is enough
+        for found, state in (("/bin/agent", "configured"), (None, "not_configured")):
+            monkeypatch.setattr(agent_core, "on_path", lambda name, found=found: found)
+            assert agent_core.connected(adapter.id, home) is (found is not None)
+            assert agent_core.integration_readiness(adapter.id, home) == (state, "")
+        return
     install = PluginInstall(home, "0.9.0", trusted=trusted)
     route = Mock(
         stands_down_per_event=per_event,
@@ -476,7 +546,7 @@ def test_an_installed_hook_command_reaches_its_adapter(
     monkeypatch.setenv("AISQUARE_TEAM", "1")
     monkeypatch.setenv("AISQUARE_ROLE", "coder")
     home = _home(adapter, tmp_path)
-    assert agent_core.install_hooks(adapter.id, home)
+    assert agent_core.install_hooks(adapter.id, home) is bool(adapter.capabilities.hooks)
     events = _fixture(adapter)["events"]
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -571,7 +641,7 @@ def test_permission_intent_maps_every_combination(adapter: AgentAdapter) -> None
             intent = PermissionIntent(write, approvals)
             assert PermissionIntent.parse(str(intent)) == intent
             try:
-                args = list(adapter.permission_args(intent, "coder").args)
+                granted = adapter.permission_args(intent, "coder")
             except ValueError as exc:
                 assert str(exc), "a refused intent says why"
                 continue
@@ -579,7 +649,11 @@ def test_permission_intent_maps_every_combination(adapter: AgentAdapter) -> None
             # whose home's setting a spawn keeps at asking (`home_mode`: Kimi Code's Always Ask
             # has no flag). Every other agent's every intent is a flag: Claude Code's and
             # Codex's `ask` are pinned here as their `auto` and `never` are.
-            assert args or (approvals == "ask" and adapter.home_mode is not None), intent
+            # Or an agent with no flag at all is told the intent itself, in its environment.
+            args = list(granted.args)
+            ran, _ = stepped_down(adapter.capabilities, adapter.label, intent)
+            told = str(ran) in granted.env.values()
+            assert args or told or (approvals == "ask" and adapter.home_mode is not None), intent
             assert all(isinstance(arg, str) for arg in args)
     expected = EXPECTED_PERMISSIONS[adapter.id]
     for role, flags in expected.items():
@@ -760,7 +834,8 @@ def test_resume_exit_mcp_context_teams_and_telemetry(adapter: AgentAdapter, tmp_
     assert "/opt/aisquare" in json.dumps([mcp.args, dict(mcp.env), mcp.settings])
     files = adapter.instruction_files(tmp_path, None)
     assert files and all(path.parent == tmp_path for path in files)
-    assert adapter.disable_native_teams(), "the fleet keeps the agent's own sub-agent teams off"
+    off = bool(adapter.disable_native_teams())
+    assert off is (adapter.id not in NO_TEAMS), "the fleet keeps the agent's own teams off"
     telemetry = adapter.telemetry_args("http://127.0.0.1:9/v1/logs")
     if adapter.capabilities.native_telemetry:
         assert "127.0.0.1:9" in json.dumps([telemetry.args, dict(telemetry.env)])
@@ -794,7 +869,7 @@ def test_the_account_move_environment_is_the_agents_own_variables(adapter: Agent
     capabilities = adapter.capabilities
     taken = {adapter.home_env, capabilities.pid_env, capabilities.tool_shell_env}
     if adapter.accounts is not None:
-        taken |= {adapter.accounts.home_env, *adapter.accounts.extra_env}
+        taken |= set(accounts_core.account_vars(adapter.accounts))
         taken |= {*adapter.accounts.plain_vars, *adapter.accounts.plain_vars.values()}
     assert not taken & set(env), "never a variable that identifies a session or its account"
     assert not any(name.startswith("AISQUARE_") for name in env), "AISquare's are the fleet's"
@@ -836,6 +911,11 @@ def _operator_server(adapter: AgentAdapter, home: Path, cwd: Path) -> None:
     elif adapter.id == "claude-code":
         (cwd / ".mcp.json").write_text(
             json.dumps({"mcpServers": {"operator": server}}), encoding="utf-8"
+        )
+    elif adapter.id == "opencode":
+        local = {"type": "local", "command": ["/opt/operator-server"]}
+        (home / "opencode.json").write_text(
+            json.dumps({"mcp": {"servers": {"operator": local}}}), encoding="utf-8"
         )
 
 
@@ -974,6 +1054,14 @@ def test_skill_dirs_are_absolute_the_users_first_and_the_projects_in_the_reposit
 # --- personas: the headless call of the import engine --------------------------------------
 
 
+def _whole_line(adapter: AgentAdapter, call: list[str], home: Path) -> list[str]:
+    """``call`` as it runs, through ``launch_line`` as every launch: its words, and those of the
+    settings an agent is given in its environment."""
+    env: dict[str, str] = {}
+    line = adapter.launch_line([adapter.binary, *call], env, home=home).argv
+    return [*line[1:], *env.values()]
+
+
 def test_the_headless_call_holds_the_schema_keeps_no_session_and_reads_its_answer(
     adapter: AgentAdapter, tmp_path: Path
 ) -> None:
@@ -998,7 +1086,7 @@ def test_the_headless_call_holds_the_schema_keeps_no_session_and_reads_its_answe
         return False
 
     assert any(map(schema_in, call)), f"{adapter.id}'s call holds no schema"
-    named = _named(call)
+    named = _named(_whole_line(adapter, call, home))
     for word in EXPECTED_HEADLESS[adapter.id]:
         assert word in named, f"{adapter.id}'s headless call lacks {word}"
     pinned = adapter.headless_call(schema, out, "chosen-model", home=home, cwd=tmp_path)
@@ -1026,11 +1114,12 @@ def test_the_headless_call_runs_no_tool_and_no_mcp_server_of_the_operators(
     call = adapter.headless_call(schema, tmp_path / "answer.json", None, home=home, cwd=tmp_path)
     if call is None:
         return  # no headless call: the engine ladder goes on to the next engine
+    line = _whole_line(adapter, call, home)
     for switch in EXPECTED_TOOLS_OFF[adapter.id]:
-        assert _runs_within(switch, call), f"{adapter.id}'s headless call leaves a tool: {switch}"
+        assert _runs_within(switch, line), f"{adapter.id}'s headless call leaves a tool: {switch}"
     off = EXPECTED_OPERATOR_OFF.get(adapter.id)
-    assert off is None or _runs_within(off, call), f"{adapter.id} loads the operator's server"
-    assert "--enable" not in call
+    assert off is None or _runs_within(off, line), f"{adapter.id} loads the operator's server"
+    assert "--enable" not in line
 
 
 # --- account slots: a login's fingerprint, folder trust shared between accounts ---------------
@@ -1045,8 +1134,14 @@ def _accounts_or_skip(adapter: AgentAdapter, monkeypatch: pytest.MonkeyPatch) ->
 
 
 def _sign_in(adapter: AgentAdapter, account: ClaudeAccount, which: str) -> None:
-    """Write the fixture's ``login`` (or ``relogin``: the same login after a new sign-in)."""
+    """Write the fixture's ``login`` (or ``relogin``: the same login after a new sign-in): each
+    file's text, or for an agent that keeps it in a database, opencode, its row there."""
     for name, text in _fixture(adapter)["accounts"][which].items():
+        if isinstance(text, dict):
+            opencode_account.sign_in(
+                account.config_dir, text["integration"], text["value"], ident=text["id"]
+            )
+            continue
         path = account.config_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -1067,7 +1162,7 @@ def test_an_accounts_slot_fingerprints_its_login_and_a_new_sign_in_changes_it(
     first = slot.login_fingerprint(account)
     assert first is not None and len(first) >= 32
     assert slot.login_fingerprint(account) == first, "read afresh, the same login"
-    written = "".join(_fixture(adapter)["accounts"]["login"].values())
+    written = json.dumps(_fixture(adapter)["accounts"]["login"])
     assert first not in written, "a digest, never what the login file holds"
     identity = accounts_service.sign_in_landed(account)
     assert identity is not None
@@ -1083,7 +1178,8 @@ def test_a_slots_config_dir_holds_its_hooks_once_signed_in(
 ) -> None:
     """``AgentAccounts.config_dir``: a slot's sign-in connects aisquare in the config dir the
     agent reads there (Gemini-shaped's ``<slot>/.gemini``, not the slot), which a hook naming
-    it (``--config-dir``) maps back to the slot."""
+    it (``--config-dir``) maps back to the slot. An agent with no hooks is connected with none
+    of them written there."""
     slot = _accounts_or_skip(adapter, monkeypatch)
     account = accounts_core.create_account(adapter.id)
     config = slot.config_dir(account.config_dir)
@@ -1094,7 +1190,9 @@ def test_a_slots_config_dir_holds_its_hooks_once_signed_in(
 
     assert described.hooks_installed, described.detail
     assert (config / adapter.settings_name).is_file()
-    assert agent_core.hooks_installed(adapter.id, config)
+    takes_hooks = accounts_core.takes_hooks(adapter.id)
+    assert agent_core.hooks_installed(adapter.id, config) is takes_hooks
+    assert takes_hooks or "hooks" not in agent_core.read_settings(config / adapter.settings_name)
     assert accounts_core.managed_slot(config, adapter.id) == account.slot
     assert accounts_core.managed_slot(account.config_dir, adapter.id) == account.slot
 
@@ -1160,6 +1258,9 @@ def test_the_fake_agent_runs_through_the_fleet_like_any_other(
     fakebin.prepend_to_path(bin_dir, monkeypatch)
     tmux = FakeTmux()
     monkeypatch.setattr(fleet_service, "server", lambda config=None: tmux)
+    clock = FakeClock()  # nothing runs in the window, so its session never reports in
+    monkeypatch.setattr(fleet_service, "_sleep", clock.sleep)
+    monkeypatch.setattr(fleet_service, "_monotonic", clock.monotonic)
     project = team_project(tmp_path)
 
     receipt = fleet_service.spawn(project, "coder", agent="fake-agent", prompt="start here")
@@ -1583,7 +1684,6 @@ def _hands_off(
     """``source`` spawned on the fleet's fake tmux, its conversation recorded at its own
     "asked" moment, then switched onto ``target``: the tmux, the receipt, the source's row
     and its transcript. Both binaries are fakes on the PATH."""
-    from tests.test_fleet_service import FakeClock
     from tests.test_hand_off_across_agents import _ran, _ready_as
 
     config = load_config()
@@ -1637,7 +1737,7 @@ def test_the_synthetic_agent_hands_off_across_agents_both_ways(
     assert isinstance(record, launch_seal.LaunchRecord) and record.agent == target
     # The way #295 delivers any first message: on the command line through the prompt file
     # for an agent that takes it as its argument, else typed into its pane.
-    way = "argv" if get_adapter(target).capabilities.positional_prompt else "typed"
+    way = "argv" if get_adapter(target).capabilities.prompt_on_line else "typed"
     assert receipt.prompt_delivery == way, receipt.notes
     [prompt] = _first_lines(tmux, receipt.started.pane_id)
     assert f"which ran on {get_adapter(source).label}" in prompt
@@ -1744,7 +1844,8 @@ def test_a_price_table_is_dated_sourced_and_lists_each_model_under_its_own_name(
     """``price_table`` (C2 of SCOPE #113 main-274): a dated, sourced table whose every row is
     positive and keyed by its own canonical spelling, whose long-context rates come whole,
     and which prices nothing it does not list. One that lists none says what a plan includes
-    instead (Kimi Code's: ``included in the Kimi plan``)."""
+    instead (Kimi Code's: ``included in the Kimi plan``), or whose word its costs are
+    (opencode's, of each request)."""
     from datetime import date
 
     table = adapter.price_table
@@ -1752,7 +1853,8 @@ def test_a_price_table_is_dated_sourced_and_lists_each_model_under_its_own_name(
         return
     assert date.fromisoformat(table.as_of) and table.source
     model = EXPECTED_PRICES[adapter.id][0]
-    assert table.prices or table.included_note(model), f"{adapter.id}'s table lists no model"
+    told = table.reports is not None and table.reports(model)
+    assert table.prices or told or table.included_note(model), f"{adapter.id}'s lists no model"
     for model, price in table.prices.items():
         assert table.canonical(model) == model, model
         assert table.price_for(model) is price
@@ -1772,6 +1874,9 @@ def test_a_request_is_priced_at_its_agents_own_list_price(adapter: AgentAdapter)
     if table is None:
         return
     model, tokens, cost, weighted = EXPECTED_PRICES[adapter.id]
+    if table.reports is not None:  # its sessions say: the usage moments hold the figures
+        assert table.reports(model) and not table.prices and table.cost_usd(model, tokens) is None
+        return
     if cost is None:  # a plan's: what it reads instead, never a price of any table's
         from aisquare.core import pricing
 
@@ -2349,10 +2454,11 @@ def test_an_agents_slots_are_arranged_launched_and_refused_by_its_own_answers(
     env = accounts_core.launch_env(account)
     assert env[slot.home_env] == str(account.config_dir)
     assert all(env[name] == str(account.tmp_dir) for name in slot.extra_env)
+    assert all(env[name] == str(account.config_dir / at) for name, at in slot.home_paths.items())
     # The home by both its names first (#30: RLX_HOME wins), then the agent's own variables.
     carried = accounts_service.carried_vars(adapter.id)
     assert carried[:2] == (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR)
-    assert carried[2:] == (slot.home_env, *slot.extra_env)
+    assert carried[2:] == accounts_core.account_vars(slot)
     assert slot.launched_account(env, listed) == next(a for a in listed if a.slot == account.slot)
 
     described = accounts_service.describe(account)
@@ -2453,7 +2559,10 @@ def test_an_agent_without_a_reviewer_runs_auto_as_ask_and_the_receipt_says_so(
                 f"{adapter.label} has no reviewer of its own: {auto} runs as {ask}",
             )
     receipt: list[str] = []
-    fleet_service.permission_flags(adapter, "coder", "coder-1", FleetRoleSettings(), notes=receipt)
+    # Named by the role where the agent has an intent of its own, else the built-in one.
+    own = adapter.default_intent("coder") is not None
+    asked = FleetRoleSettings(permission="workspace:auto") if own else FleetRoleSettings()
+    fleet_service.permission_flags(adapter, "coder", "coder-1", asked, notes=receipt)
     assert bool(receipt) is not adapter.capabilities.approves_for_me, receipt
 
 

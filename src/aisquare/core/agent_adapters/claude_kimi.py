@@ -848,14 +848,19 @@ asq's Enable (H1 tester's R1 S10, #31421): the enable is the owner's opt-in."""
 
 def opt_in_hint(account: ClaudeAccount, *, program: str = "rlx", ref: str | None = None) -> str:
     """What the add command ends with: how to let automatic selection take the new slot (a Kimi
-    slot's, or another provider's: an Ergo slot's), its kind named as the add menu names it, a
-    beta one's mark on it (``Kimi Code (beta) slot 4``).
+    slot's, another provider's, or an agent's whose slots all wait), its kind named as the add
+    menu names it, a beta one's mark on it (``Kimi Code (beta) slot 4``).
     ``ref`` is how a command names it (``services.claude_accounts.ref_for``:
     ``claude-code:5`` where a Codex account holds 5 too, and the bare number is refused);
     its number when not given."""
     name = ref if ref is not None else str(account.slot)
     provider = provider_of(account)
-    kind = provider.spec.shown if provider is not None else provider_core.KIMI_ROW.shown
+    if provider is not None:
+        kind = provider.spec.shown
+    else:
+        from aisquare.core.agent_adapters import get_adapter, stage_mark_of
+
+        kind = f"{get_adapter(account.agent).label}{stage_mark_of(account.agent)}"
     return (
         f"{kind} slot {account.slot} is out of automatic selection until you opt in: "
         f"{program} accounts enable {name}. --account {name}, a role binding "

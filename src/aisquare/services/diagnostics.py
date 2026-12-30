@@ -32,9 +32,14 @@ from aisquare.core import (
 from aisquare.core import ignore as ignore_core
 from aisquare.core import program as prog
 from aisquare.core import tmux as tmux_core
-from aisquare.core.agent_adapters import adapter_for_binary, adapters, get_adapter
+from aisquare.core.agent_adapters import adapter_for_binary, adapters, get_adapter, registered
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_COMMAND, DEVTOOLS_NAME
-from aisquare.core.agent_adapters.types import AgentAdapter, PluginInstall, older_than_least
+from aisquare.core.agent_adapters.types import (
+    AgentAdapter,
+    PluginInstall,
+    older_than_least,
+    too_old_words,
+)
 from aisquare.core.config import RETIRED_SECTIONS, load_config, retired_models, retired_sections
 from aisquare.core.injection import load_last
 from aisquare.core.keys import EXTENDED_MINIMUM
@@ -1722,7 +1727,7 @@ def _planned_agent_checks() -> list[DoctorCheck]:
     """
     rows: list[DoctorCheck] = []
     for spec in agent_core.specs():
-        if spec.connectable:
+        if spec.connectable or spec.joins_at_launch:  # `_check_other_agents` has their rows
             continue
         if agent_core.detected(spec):
             later = f" (planned for {spec.planned})" if spec.planned else ""
@@ -1867,18 +1872,26 @@ def _agent_accounts_checks(agent: str) -> list[DoctorCheck]:
         + _plan_said(status)
         for status in statuses
     ]
-    detail = f"{len(statuses)} added beside the {kind.plain_label}: " + " · ".join(parts)
+    beside = f" beside the {kind.plain_label}" if kind.plain_runs else ""
+    detail = f"{len(statuses)} added{beside}: " + " · ".join(parts)
     unsigned = _unsigned_refs(statuses)
     name = f"{agent}-accounts"
     rest = [*refusals, *_account_default_checks(agent), *_account_limit_checks(agent)]
     if unsigned:
-        sign_in = " ".join(("", *kind.sign_in_args()))
+        ways = [
+            " ".join(("", *claude_accounts_core.sign_in_of(status.account).args))
+            for status in statuses
+            if not status.signed_in
+        ]
         return [
             _warn(
                 name,
                 detail,
                 "Sign in from rlx → Accounts, or: "
-                + "; ".join(f"{prog.word()} accounts run {slot}{sign_in}" for slot in unsigned),
+                + "; ".join(
+                    f"{prog.word()} accounts run {slot}{way}"
+                    for slot, way in zip(unsigned, ways, strict=True)
+                ),
             ),
             *rest,
         ]
@@ -4787,8 +4800,8 @@ def _check_code_index(cwd: Path | None = None) -> DoctorCheck:
 
 def _experimental_check() -> DoctorCheck:
     """``experimental: captain off, remote on``: the switches of Settings' *Experimental*
-    (#46), each with what decides it when that is not the config alone; and native Kimi Code's
-    (``core.experimental``, the config's alone), ``kimi on``, while it is on.
+    (#46), each with what decides it when that is not the config alone; and each agent's own
+    (``AgentCapabilities.experimental``, the config's alone), ``kimi on``, while it is on.
 
     Ok either way: off is how each ships. While the captain or Remote is off, the row says how
     to turn it on: by command at a shell, by Settings in rlx (R13). Native Kimi Code off, the
@@ -4797,15 +4810,16 @@ def _experimental_check() -> DoctorCheck:
     """
     captain = experimental.captain_enabled()
     remote = experimental.remote_enabled()
-    kimi = experimental.kimi_enabled()
     detail = (
         f"captain {_switch_state(captain, experimental.captain_forced(), experimental.CAPTAIN_ENV)}"
         f", remote {_switch_state(remote, experimental.remote_forced(), experimental.REMOTE_ENV)}"
     )
     if remote and experimental.remote_forced() is None and _remote_undecided():
         detail += " (set up before it had a switch)"
-    if kimi:
-        detail += f", kimi {_switch_state(kimi, experimental.kimi_forced(), experimental.KIMI_ENV)}"
+    for switch in (adapter.capabilities.experimental for adapter in registered()):
+        if switch is not None and experimental.agent_enabled(switch):
+            state = _switch_state(True, experimental.agent_forced(switch), switch.env)
+            detail += f", {switch.key} {state}"
     if not (captain and remote):
         names = [name for name, on in (("captain", captain), ("remote", remote)) if not on]
         detail += prog.detail_advice(
@@ -5562,7 +5576,8 @@ def _found_here(adapter: AgentAdapter, detected: bool) -> bool:
 def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
     """``<agent>-version``: an installed agent that names the oldest release AISquare drives
     (``capabilities.least_version``, Kimi Code's 2.9.0) against the one on PATH, read from its
-    install's layout (``layout_version``; no process is started). An older one warns, with its
+    install's layout (``layout_version``; no process is started, but for an agent whose binary
+    can be asked and leave no folder behind: ``version_folders``). An older one warns, with its
     install route to upgrade, as tmux's floor does: AISquare reads its screens, hooks and
     modes as that release draws and runs them. ``None`` for an agent with no floor or none on
     PATH (its not-detected row says so)."""
@@ -5571,7 +5586,11 @@ def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
     if least is None or found is None:
         return None
     name = f"{adapter.id}-version"
-    version = adapter.layout_version(found)
+    # Asked itself only where that leaves nothing behind it did not have.
+    asked = bool(adapter.capabilities.version_folders)
+    version = (
+        agent_core.agent_version(adapter.id, found) if asked else adapter.layout_version(found)
+    )
     if version is None:
         return _ok(
             name,
@@ -5579,15 +5598,43 @@ def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
             f"{least} minimum",
         )
     if older_than_least(adapter.capabilities, version):
+        so = (
+            "rlx starts no agent on it"
+            if adapter.capabilities.refuses_older
+            else "its screens, hooks and permission modes may not be what rlx reads"
+        )
         return _warn(
             name,
-            f"{adapter.label} {version} is too old — rlx drives {least} or newer; its "
-            "screens, hooks and permission modes may not be what rlx reads",
-            f"Upgrade it: {adapter.install_hint}",
+            f"{too_old_words(adapter.label, version, least)}; {so}",
+            f"Upgrade it: {adapter.upgrade_hint(found)}",
             ui_fix=f"Upgrade {adapter.label} as {adapter.install_page} says, then re-run the "
             "checks",
         )
     return _ok(name, f"{adapter.label} {version} at {found} ({least} or newer)")
+
+
+def _joins_at_launch_check(adapter: AgentAdapter) -> DoctorCheck:
+    """The row of an agent nothing is installed for (``AgentSpec.joins_at_launch``): whether it
+    is here, and whether this machine lets rlx's part come along with a launch."""
+    if agent_core.on_path(adapter.id) is None:
+        return _ok(adapter.id, f"{adapter.label} not detected on this machine")
+    switch = agent_core.hooks_switch(adapter.id)
+    if switch is not None:
+        return _warn(
+            adapter.id,
+            f"{adapter.label}: {switch} keeps rlx's plugin out, so rlx could not see or guide "
+            "its agents, and starts none",
+            "Ask whoever manages this machine to allow it, then re-run the checks",
+        )
+    said = f"{adapter.label} detected; nothing to connect, each launch brings rlx's plugin along"
+    accounts = adapter.accounts
+    if (
+        accounts is not None
+        and not accounts.plain_runs
+        and not claude_accounts_core.managed_accounts(adapter.id)
+    ):
+        said += f". It has no rlx account yet, and rlx starts no agent on {accounts.plain_label}"
+    return _ok(adapter.id, said)
 
 
 @agent_core.inspection_snapshot()
@@ -5612,6 +5659,9 @@ def _check_other_agents(cwd: Path | None = None) -> list[DoctorCheck]:
         floor = _least_version_check(adapter)
         if floor is not None:
             checks.append(floor)
+        if not adapter.capabilities.hooks:
+            checks.append(_joins_at_launch_check(adapter))
+            continue
         info = agent_core.detect(adapter.id)
         sites = {site.config_dir: site for site in agent_core.hook_sites(adapter.id)}
         configured = selected is not None and selected.adapter.id == adapter.id

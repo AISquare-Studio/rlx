@@ -132,6 +132,11 @@ def _unsent(project: ProjectInfo | None, label: str) -> tuple[str, str | None]:
     return fleet_service.unsent_detail(project, label), "unsent"
 
 
+def _unseen(project: ProjectInfo | None, label: str) -> tuple[str, str | None]:
+    assert project is not None
+    return fleet_service.unseen_detail(project, label, "Some Agent"), "unsent"
+
+
 def _teach(_project: ProjectInfo | None, _label: str) -> tuple[str, str | None]:
     return fleet_service.unread_dialog_detail(claude_screen.TEACH_AUTO_MODE_SAID), None
 
@@ -145,6 +150,7 @@ HELD = {
     "security-notes": _notes,
     "codex-dialog": _codex,
     "unsent": _unsent,
+    "unseen": _unseen,
     "unknown-dialog": _unknown,
     "teach-auto-mode": _teach,
 }
@@ -156,6 +162,7 @@ SAID = {
     "security-notes": "{} shows Security notes: open it to go on",
     "codex-dialog": "{} is at a dialog: open it to answer",
     "unsent": "{} missed its message: open it to resend",
+    "unseen": "{} didn't load rlx's plugin: open it",
     "unknown-dialog": "{} is at a dialog rlx doesn't know: open it",
     "teach-auto-mode": "{} asks to teach auto mode: open it",
 }
@@ -165,6 +172,7 @@ SHORT = {
     "security-notes": "{} has notes to read: open it",
     "codex-dialog": "{} is at a dialog: open it",
     "unsent": "{} missed a message: open it",
+    "unseen": "{} isn't seen by rlx: open it",
     "unknown-dialog": "{} is at a dialog: open it",
     "teach-auto-mode": "{} is at a dialog: open it",
 }

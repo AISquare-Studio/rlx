@@ -105,7 +105,8 @@ def _stored_lines(project: ProjectInfo) -> dict[str, tuple[str, str]]:
         "every_account_full": (
             "handover_failed",
             "coder-1: not switched — no account under the line for 'coder-1' (it is on slot 2) — "
-            "every other account is over switch_at or unreadable; it stays parked until a "
+            "every other account is turned off, over switch_at or unreadable; "
+            "it stays parked until a "
             f"reset, or `{switch}` moves it by hand (headroom: work: 95% used); its own limit "
             "resets in 2h",
         ),

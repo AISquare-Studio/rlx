@@ -387,11 +387,16 @@ PERSONS_BUTTONS = {
     "cli/ui/views/agent.py",  # an agent's Restart and Resume, its header's and its menu's
     "cli/ui/adopt_picker.py",  # Accounts, Adopt a conversation
     "cli/ui/views/tmux_page.py",  # Settings, tmux, Adopt
-    "cli/ui/views/settings_hub.py",  # Settings, Fleet, Restart all
+    "cli/ui/views/settings_hub.py",  # Settings, Fleet, Restart all and Resume all
+    "cli/ui/views/project.py",  # a project's Spawn manager
+    "cli/ui/app.py",  # a card's Resume agents
 }
 """The modules a person's press is built in: the app's own buttons, and nothing else."""
 ANYWAY_BUTTONS = {"cli/ui/spawn.py", "cli/ui/busy_hold.py"}
 """Those whose press can ask for *Spawn anyway*: the buttons of that name alone."""
+NEVER_HELD = {"cli/ui/views/project.py"}
+"""Auto admission holds no manager; a card's Resume agents is held as little, and shares its
+module with an agent menu's Restart, which is."""
 
 
 def _presses_built(text: str) -> list[tuple[int, bool]]:
@@ -429,8 +434,10 @@ def test_spawn_anyway_is_reachable_from_the_apps_buttons_alone(tmp_path: Path) -
     """No command of the CLI (``rlx``, ``aisquare``: one app, the board's ``task``, ``note``
     and ``fleet tell`` among it) takes an option or argument for it; no setting holds it; no
     environment variable is read for it. A person's press is built by the app's own spawn
-    buttons alone (the Spawn dialog, an agent's Restart and Resume, the two Adopts), and one
-    that can ask for *Spawn anyway* by the buttons of that name alone."""
+    buttons alone (the Spawn dialog, an agent's Restart and Resume, the two Adopts, Restart all
+    and Resume all, Spawn manager), and one that can ask for *Spawn anyway* by the buttons of
+    that name alone. Each of them says a hold, where one can be, and asks about a project's
+    own code."""
     root = typer.main.get_command(app)
     commands = list(_every_command(root))
     reached = {path for path, _ in commands}
@@ -446,6 +453,8 @@ def test_spawn_anyway_is_reachable_from_the_apps_buttons_alone(tmp_path: Path) -
     assert not [name for name in FleetSettings.model_fields if "anyway" in name]
     built: dict[str, list[tuple[int, bool]]] = {}
     offered: list[str] = []
+    restarts: list[str] = []  # a hold said by the agent view's own words for one
+    asks: list[str] = []  # a press meets the question about a project's own code: all do
     for path in sorted(SRC.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         where = path.relative_to(SRC).as_posix()
@@ -454,11 +463,19 @@ def test_spawn_anyway_is_reachable_from_the_apps_buttons_alone(tmp_path: Path) -
             built[where] = found
         if "offer_spawn_anyway(" in text and not where.endswith("busy_hold.py"):
             offered.append(where)
+        if "said_held_restart(" in text:
+            restarts.append(where)
+        if where in PERSONS_BUTTONS and re.search(
+            r"\b(ask_and_press_again|ask_and_start_the_rest)\(", text
+        ):
+            asks.append(where)
     assert set(built) == PERSONS_BUTTONS, built
     assert {where for where, found in built.items() if any(a for _, a in found)} == (
         ANYWAY_BUTTONS
     ), built
-    assert set(offered) == PERSONS_BUTTONS - ANYWAY_BUTTONS, offered
+    held = PERSONS_BUTTONS - ANYWAY_BUTTONS - NEVER_HELD
+    assert {*offered, *restarts} == held, (offered, restarts)
+    assert set(asks) == PERSONS_BUTTONS - {"cli/ui/busy_hold.py"}, asks
     # And there it is a button of that name.
     for where, button in (
         ("cli/ui/spawn.py", '"Spawn anyway",\n                        armed_label='),
