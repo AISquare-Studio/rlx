@@ -17,7 +17,7 @@ import pytest
 
 from aisquare.core.agent_adapters import get_adapter, opencode_transcript, opencode_usage
 from aisquare.core.agent_adapters.opencode_transcript import OpencodeTranscript
-from aisquare.core.agent_adapters.transcripts import YOU, TranscriptTail, speaker_line
+from aisquare.core.agent_adapters.transcripts import YOU, Prompted, TranscriptTail, speaker_line
 from aisquare.core.agent_adapters.types import AnswerKey
 from aisquare.core.ledger import WAKE_MARKER
 from aisquare.services import metrics, transcript
@@ -278,6 +278,103 @@ def test_words_rlx_added_are_not_the_newest_prompt() -> None:
 
 
 # --- the page -----------------------------------------------------------------------------------
+
+
+# --- who typed a message --------------------------------------------------------------------------
+
+
+def _asked(journal: Path, seconds: float, size: int | None = 0) -> Prompted:
+    return OpencodeTranscript().who_typed(journal, T0 + timedelta(seconds=seconds), size)
+
+
+def _taken(ident: str, *, kind: str = "prompt", **more: Any) -> dict[str, Any]:
+    item = {"kind": kind, "text": f"the words of {ident}", **more}
+    return {"type": "queued", "id": ident, "item": item}
+
+
+def _given(ident: str, kind: str = "prompt", **more: Any) -> dict[str, Any]:
+    return {"type": kind, "id": ident, "text": f"the words of {ident}", **more}
+
+
+BEGAN = {"type": "turn", "state": "began"}
+HANDED: dict[str, Any] = {"metadata": {"rlx": "handed"}}
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["size", "no size"])
+def test_opencode_wrote_down_what_a_person_typed(known: bool) -> None:
+    """Of a recorded conversation: what begins a turn, what a running one takes in, and what its
+    person sent after an interrupt."""
+    journal = _journal("talking")
+    lines = journal.read_bytes().splitlines(keepends=True)
+    records = _records(journal)
+    said = []
+    for at, record in enumerate(records):
+        if record["type"] == "queued" and record["item"]["kind"] == "prompt":
+            ran = datetime.fromisoformat(record["timestamp"]) - timedelta(seconds=0.3)
+            size = len(b"".join(lines[:at])) if known else None
+            found = OpencodeTranscript().who_typed(journal, ran, size)
+            read = next(r for r in records if r["type"] == "prompt" and r["id"] == record["id"])
+            assert found.read_at == datetime.fromisoformat(read["timestamp"])
+            assert found.by_a_person is True and not found.is_unread
+            said.append((found.words, found.opened_a_turn))
+    assert said == [("[[hold]]", True), ("a draft while it works", False), ("[[stall]]", True)]
+
+
+@pytest.mark.parametrize(
+    ("given", "theirs"),
+    [
+        ({}, True),
+        ({"metadata": {"rlx": "first"}}, True),
+        ({"metadata": {"rlx": "spawned"}}, False),
+        (HANDED, False),
+        ({"metadata": {"something": "new"}}, False),
+    ],
+    ids=["typed", "a launch's own", "an agent's spawn", "a tell", "unknown"],
+)
+def test_a_message_that_was_handed_over_was_not_typed(
+    given: dict[str, Any], theirs: bool, tmp_path: Path
+) -> None:
+    journal = _write(tmp_path / "ses_a.jsonl", _open(), _taken("a", **given), BEGAN, _given("a"))
+    assert _asked(journal, 0.5) == Prompted(theirs, True, T0 + timedelta(seconds=3))
+
+
+def test_a_message_waits_until_the_agent_reads_it_or_it_is_taken_back(tmp_path: Path) -> None:
+    sent = (_open(), BEGAN, _given("a"), _taken("b"))
+    waits = _asked(_write(tmp_path / "ses_a.jsonl", *sent), 2.5)
+    assert waits == Prompted(True, waits=True) and waits.words == "the words of b"
+    note = _given("n", "note", metadata={"rlx": "again"})
+    for then in ((BEGAN, note, _given("b")), (_given("b"),)):
+        read = _asked(_write(tmp_path / "ses_b.jsonl", *sent, *then), 2.5)
+        assert read == Prompted(True, False, T0 + timedelta(seconds=3 + len(then)))
+    news = _given("n", "note", metadata={"rlx": "context"})
+    opens = _asked(_write(tmp_path / "ses_c.jsonl", *sent, BEGAN, news, _given("b")), 2.5)
+    assert opens.opened_a_turn is True, "the board's news goes ahead of it"
+    back = _write(tmp_path / "ses_d.jsonl", *sent, {"type": "unqueued", "id": "b"})
+    assert _asked(back, 2.5) == Prompted(True, False) and _asked(back, 2.5).is_unread
+
+
+def test_of_two_messages_at_once_it_says_what_holds_for_both(tmp_path: Path) -> None:
+    """Their hooks ran side by side, and the journal does not say which hook was whose."""
+
+    def both(*pair: dict[str, Any], apart: float) -> Prompted:
+        at = [T0 + timedelta(seconds=1), T0 + timedelta(seconds=1 + apart)]
+        timed = [{**one, "timestamp": when.isoformat()} for one, when in zip(pair, at, strict=True)]
+        return _asked(_write(tmp_path / "ses_a.jsonl", _open(), *timed), 0.5)
+
+    assert both(_taken("a"), _taken("b"), apart=0.1).by_a_person is True
+    assert both(_taken("a"), _taken("b", **HANDED), apart=0.1) == Prompted(None)
+    assert both(_taken("a"), _taken("b", **HANDED), apart=2).by_a_person is True
+    assert both(_taken("a"), _taken("b", kind="note", **HANDED), apart=0.1).by_a_person is True
+
+
+def test_a_message_the_journal_does_not_hold_cannot_be_told(tmp_path: Path) -> None:
+    journal = _write(tmp_path / "ses_a.jsonl", _open(), {**_taken("a"), "was": "ses_other"})
+    late = _write(tmp_path / "ses_b.jsonl", *[_open()] * 40, _taken("a"))
+    asked = [_asked(journal, 0.5), _asked(late, 0.5), _asked(tmp_path, 0.5), _asked(late, 50)]
+    assert asked == [Prompted(None)] * 4
+    assert OpencodeTranscript().who_typed(None, T0, 0) == Prompted(None)
+    long = _write(tmp_path / "ses_c.jsonl", _open(), _taken("a", cut=70_000))
+    assert _asked(long, 0.5).words is None, "a part of what was said is not what was said"
 
 
 def test_the_page_tells_the_conversation_and_leaves_the_bookkeeping_out() -> None:

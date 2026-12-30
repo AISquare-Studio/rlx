@@ -7,7 +7,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -63,6 +63,19 @@ package whose errors typer does not catch, so like tests/cli_tree.py this stays 
 public typer surface: ``UsageError`` is the direct base of ``typer.BadParameter``. One
 copy: ``cli.global_flags`` and ``cli.fleet`` each reached it, and a change to the bases
 would have had to find both (review of #266, round 3)."""
+
+
+def refuse_a_persons(project: ProjectInfo, doing: str) -> None:
+    """Refuse one of a project's several managers, or its agent, what changes the project for
+    all of them (``managers.refuse_a_persons``); a person's command is never refused."""
+    from aisquare.core.store import store_session
+    from aisquare.services import managers
+
+    try:
+        with store_session() as store:
+            managers.refuse_a_persons(store, project.id, doing)
+    except managers.NotYours as exc:
+        fail(str(exc), error="another_managers", detail=str(exc))
 
 
 def refuse_conflicting_scope(every: bool, project: str | None) -> None:
@@ -613,9 +626,13 @@ def emit_config_overrides(overrides: Mapping[str, Any]) -> None:
         typer.echo("# no overrides: every setting is at its system default")
 
 
-def emit_config_reset(config: Path, backup: Path | None, *, power_saver_kept: bool = False) -> None:
+def emit_config_reset(config: Path, backup: Path | None, *, kept: Sequence[str] = ()) -> None:
     """Report ``config reset``: where the user's file went, or that there was nothing to reset;
-    and, from a fleet agent's environment, that ``[power_saver]`` stayed as it was (PS1)."""
+    and, from a fleet agent's environment, what stayed as it was (``settings.kept_by_a_reset``:
+    ``[power_saver]``, PS1, ``[agents.one_model]``, UM1, and what the person calls their roles,
+    NT1)."""
+    from aisquare.services.settings import NAMES_KEPT, ONE_MODEL_KEPT, POWER_SAVER_KEPT
+
     if get_state().json_output:
         payload: dict[str, Any] = {
             "config": str(config),
@@ -624,8 +641,12 @@ def emit_config_reset(config: Path, backup: Path | None, *, power_saver_kept: bo
         }
         if backup is not None:
             payload["backup"] = str(backup)
-        if power_saver_kept:
+        if POWER_SAVER_KEPT in kept:
             payload["power_saver_kept"] = True
+        if ONE_MODEL_KEPT in kept:
+            payload["one_model_kept"] = True
+        if NAMES_KEPT in kept:
+            payload["names_kept"] = True
         typer.echo(json.dumps(payload))
     elif backup is None:
         stdout_console().print(
@@ -636,10 +657,8 @@ def emit_config_reset(config: Path, backup: Path | None, *, power_saver_kept: bo
         stdout_console().print(
             f"✓ every setting is back at its system default; your file is kept as {backup}"
         )
-        if power_saver_kept:
-            from aisquare.services.settings import POWER_SAVER_KEPT
-
-            stdout_console().print(f"note: {POWER_SAVER_KEPT}")
+        for said in kept:
+            stdout_console().print(f"note: {said}")
 
 
 def emit_config_value(key: str, value: str) -> None:

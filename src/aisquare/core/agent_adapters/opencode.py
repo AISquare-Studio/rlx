@@ -52,6 +52,7 @@ from aisquare.core.agent_adapters.types import (
     AgentHookTrust,
     AgentMark,
     AgentMcpRegistration,
+    AgentModelList,
     AgentPlugin,
     AgentScreen,
     AgentStart,
@@ -167,6 +168,7 @@ class OpencodeAdapter:
     hooks_file: AgentHooksFile | None = None
     home_mode: AgentHomeMode | None = None  # a launch's settings are above the home's
     telemetry_reader: TelemetryReader | None = None
+    model_list: AgentModelList | None = None  # each account has models of its own providers'
     transcript_reader: AgentTranscript | None = opencode_transcript.TRANSCRIPT
     price_table: PriceTable | None = opencode_transcript.PRICES
     screen: AgentScreen | None = opencode_screen.SCREEN

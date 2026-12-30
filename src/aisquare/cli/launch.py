@@ -174,7 +174,7 @@ def _role_ok(role: str) -> bool:
     """
     return (
         role in ROLES
-        or role == harness.PLAIN_ROLE
+        or role in (harness.PLAIN_ROLE, harness.BOSSMAN)
         or experimental.captain_role(role)
         or bool(_SEAT.match(role))
         or role in _declared_roles()
@@ -715,6 +715,11 @@ def launch(
             f"unknown role {role!r} — expected one of: {', '.join(ROLES)}, "
             "a numbered seat of one (coder1, coder2), a role you have "
             f"bound with `{prog.word()} team bind`, or {harness.PLAIN_ROLE!r} for no role",
+            error="unknown_role",
+        )
+    if role == harness.BOSSMAN and orchestrator.env_fleet_agent() is None:
+        fail(
+            f"{role} talks to all of a project's managers, and rlx starts it: open its tab",
             error="unknown_role",
         )
     if experimental.captain_role(role) and not _in_the_captains_window():

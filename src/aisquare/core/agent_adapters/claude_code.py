@@ -11,6 +11,7 @@ from typing import Any
 
 from aisquare.core import harness, paths, pricing
 from aisquare.core.agent_adapters import claude_kimi, confined
+from aisquare.core.agent_adapters.claude_modes import mode_now
 from aisquare.core.agent_adapters.claude_screen import (
     background_tasks,
     box_drawn,
@@ -36,6 +37,7 @@ from aisquare.core.agent_adapters.types import (
     AgentEvent,
     AgentHookTrust,
     AgentMark,
+    AgentModelList,
     AgentScreen,
     AgentStart,
     AgentTranscript,
@@ -290,6 +292,7 @@ class ClaudeCodeAdapter:
         shown_on_screen=shown_rows,
         unsafe_on_screen=box_unsafe,
         doubted_on_screen=dialog_doubted,
+        mode_now=mode_now,
     )
     #: ``--model`` alone: Claude Code has no ``-m`` ("unknown option '-m'").
     model_flags: tuple[str, ...] = (harness.MODEL_FLAG,)
@@ -414,6 +417,12 @@ class ClaudeCodeAdapter:
         included=claude_kimi.included_note,
         own_list=pricing.ergo_list,
     )
+
+    @property
+    def model_list(self) -> AgentModelList:
+        from aisquare.core.agent_adapters.claude_models import MODELS
+
+        return MODELS
 
     @property
     def transcript_reader(self) -> AgentTranscript:

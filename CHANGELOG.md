@@ -6,15 +6,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Fixed
-
-- **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
-  the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
-  was so for Kimi and Ergo accounts only. `--force` removes it all the same.
-- **A folder shares a repository's folder trust only as one of its worktrees.** rlx now goes by
-  the repository's own list of them. A copied worktree, or one you moved by hand, counts as a
-  project of its own until you run `git worktree repair`.
-
 ### Added
 
 - **opencode agents (experimental, off until you turn it on).** Turn it on in Settings ▸ App
@@ -33,6 +24,119 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   requests to. In a terminal of your own, `rlx accounts trust` asks the same. rlx shows you each
   yes once, with *Take back* beside it, and Settings lists them all. The
   [guide](docs/opencode.md) has the rest.
+
+### Fixed
+
+- **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
+  the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
+  was so for Kimi and Ergo accounts only. `--force` removes it all the same.
+
+## [0.10.7] - YYYY-MM-DD
+
+### Added
+
+- **A project can have several managers.** Each has its own part of the work, its own board and its
+  own agents, and one more board is shared by all of them. Add one from the project's menu,
+  starting empty or split off from a manager that is running. The sidebar lists each manager's
+  agents under it. *Stop* on a manager with work left asks: *Wrap up* lets it finish what
+  it has and quit, *Stop now* stops it and its agents. Among several managers, each line of the
+  board that an agent is handed names who wrote it. A project with one manager works as before.
+- **You choose the line that joins a manager to its agents in the sidebar.** App settings ▸ Display
+  ▸ *Managers' line*, right under *Icons*, shows each choice as it looks: *Thin*, the default,
+  *Bracket*, or *Own colour*, a bar in each manager's own colour. It applies at once. `rlx config
+  set ui.manager_line thin`, `bracket` or `colour` does the same.
+- **Bossman: one agent who talks to all of a project's managers for you.** A project with two or
+  more managers has a new first tab, *Bossman*, where a project with one has *Manager*. Say there
+  what you want: it passes it to the right manager, asks them for you, and brings back what they
+  say in one short message. It starts when you first open its tab, by a click or Enter, so it costs
+  nothing before that, and has a row above the managers in the sidebar while it runs. What it
+  passes on says whose word it is: yours in your own words, which rlx looks up in what you wrote to
+  it, or its own question. Your message goes on whole, up to 4,000 characters. Of a longer one the
+  paragraph goes on with those around it, so that a "don't" goes with what it is about, and a `…`
+  stands where something was left out. It writes no code and has no agents or tasks of its own, and
+  it stops, restarts or adds a manager only in a turn your own message started. A manager's routine
+  news does not wake it, only you and what is addressed to it. You can still talk to any manager
+  yourself, the managers go on without it when you stop it, and a project with one manager looks
+  and works as before. When one manager is left, rlx stops Bossman once it is idle, and it goes on
+  with the same conversation once there are several again. Its account, permission and persona are
+  in *⚙ Settings ▸ App settings*, below the manager's, while a project has several. If you go back
+  to 0.10.6, a Bossman that runs stays in the list as an agent called `bossman` and still answers
+  you there. 0.10.6 cannot restart it and says "unknown role"; its conversation is kept for when
+  you update again. More in
+  [docs/bossman.md](https://github.com/AISquare-Studio/rlx/blob/main/docs/bossman.md).
+- **`rlx fleet tell --quote`** is how Bossman passes on a person's own words. No other agent can
+  use it.
+- **You choose what your agents are called.** App settings ▸ Display ▸ *Names* has eight themes, each
+  shown with its names: *Plain*, the default, *Corporate*, *Family*, *Rides*, *Video game*, *School*,
+  *Space* and *Sizes*. With *Your own* you type a name for each role. The app's tabs, buttons and
+  rows say it at once: in Family, `coder-1` is *Kid 1*. An agent may answer to its name when you
+  speak with it. Only the names change: how agents work, what they write and what commands print
+  stay as they are. `rlx config set ui.names family` does the same. See [What you call your
+  agents](docs/names.md).
+- **Run every agent on one model and effort, with one tick.** On the Accounts page, tick
+  *One model for every agent* and pick a model and an effort; with accounts of several
+  coding agents, Claude Code, Codex and Kimi Code each have their own tick and list. It is
+  off until you tick it. New agents then start on your choice in every project, and agents
+  already running, managers and Bossman included, are restarted onto it with their
+  conversation, one at a time, each once its turn has ended and it waits at an empty prompt,
+  asked you nothing and has no work running. Nothing switches for the first 10 seconds, so a
+  wrong click is undone with `Ctrl+Z`. Each comes back with the permission it had. When a newer
+  Opus comes out, your running agents move to it at the end of a turn, once. A model you name
+  for one agent, in the Spawn dialog, with `--model` or with Claude Code's `/model` in its
+  window, stays until you change the choice; one an agent names for another is passed over, and
+  that agent is told, unless you asked for it. The line under the tick says how many agents run
+  it, how many are still to switch, and which wait or will not and why: where an account's plan
+  lacks the model, its first agent goes back to exactly what it was started with, its others
+  stay as they are, and *Try again* has that account asked once more. No choice restarts an
+  agent more than once each way. Only you change the choice: an agent that tries is refused. A
+  Claude Code account on Kimi or Amazon Ergo keeps its own model. Untick it and no running
+  agent changes, but for one still on its way back from a model its account lacks: new agents
+  use their role's own model again, which rlx kept. An older rlx ignores the setting and keeps
+  it in your file.
+- **What's new, shown once after an update.** The first time rlx opens after an update, a small
+  dialog shows the few things worth knowing about the release, with a link to each one's place in
+  the app. Beside them a tiny rlx acts each one out: it plays once and rests, and does not move
+  while power saver is on. Escape or *Got it* closes it, and it never comes back by itself. It waits
+  while another dialog is open, an agent waits for you or you type, and a release without notes
+  opens nothing. While agents run that were started before the update, it offers *Restart agents…*,
+  the one under `Q`. See it again under Settings ▸ *What's new* or in the command palette; turn it
+  off under App settings ▸ User preferences ([What's new](docs/whats-new.md)).
+
+### Fixed
+
+- **rlx no longer grows with each page you open.** The keys in the footer are drawn anew with every
+  page, and each one drawn before stayed in memory: about a third of a megabyte a page, until the
+  window changed its width a lot or rlx was started again.
+- **The outcomes report counts a long message that one agent sends another as that agent's**, as it
+  does a short one, and no longer as typed by a person.
+- **rlx no longer closes with an error when a page goes at a bad moment.** It could, when an
+  agent's or a manager's page went just after the window was resized, when Help or the Spawn
+  dialog was closed as it opened, or when an agent stopped while the question of a *Restart*
+  picked in its menu was still up. That restart now runs.
+- **A question Claude Code draws above its input box is no longer answered by what rlx types.**
+  Before its form to teach auto mode about your environment, Claude Code 2.1.358 asks whether you
+  want to, with its input box still drawn below: `rlx fleet ls` said *waiting*, and the Enter of a
+  tell said Yes to it, the tell lost. The agent now reads *needs you* there, and at any other
+  question drawn in that place, and rlx types nothing into it: Esc in its pane closes it. An agent
+  at such a question or at the form also stays *needs you* for as long as it stands there, not
+  only for the first half hour, and its captain leaves the answer to you.
+- **Adopt's list and the tmux page open whatever else runs on your computer.** One program started
+  with characters that are not UTF-8 in its arguments made both fail. On a Mac, while such a
+  program ran, *Tidy* also cleaned up after no ended session, and a copy made under `sudo` over
+  SSH went to that Mac's own clipboard.
+- **A folder shares a repository's folder trust only as one of its worktrees.** rlx now goes by
+  the repository's own list of them. A copied worktree, or one you moved by hand, counts as a
+  project of its own until you run `git worktree repair`.
+- **A restart that rlx refuses leaves the agent running** in more cases: the captain, when its agent
+  can no longer be kept to its own tools, and any agent, when the account cannot run the model you
+  name or rlx cannot write the launch record. It was stopped first and refused then.
+
+### For contributors
+
+- **A release's notes are one small file**, `src/aisquare/assets/whats_new/<version>.toml`.
+  [What's new](docs/whats-new.md) says how to write one and when to leave it out, and
+  `tests/test_whats_new.py` checks each file's version, length, keys, places and scenes. A scene is
+  a few frames of text, a ready one or your own.
 
 ## [0.10.6] - 2026-12-30
 
@@ -8665,7 +8769,8 @@ First release — a portable memory layer for coding agents.
 - **Diagnostics & config** — `status`, `doctor` (dependency + setup health with
   fixes), the `config` group, and `log` (captured prompt history).
 
-[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.6...HEAD
+[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.7...HEAD
+[0.10.7]: https://github.com/AISquare-Studio/rlx/compare/v0.10.6...v0.10.7
 [0.10.6]: https://github.com/AISquare-Studio/rlx/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/AISquare-Studio/rlx/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/AISquare-Studio/rlx/compare/v0.10.3...v0.10.4

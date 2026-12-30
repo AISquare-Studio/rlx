@@ -16,8 +16,14 @@ And the fleet reads an agent held at such a dialog ``attention`` (``fleet._deriv
 ``dialog_box``, before its first hook ``fleet._start_dialog``): a need, with its lane row
 (``tests/test_dialogs_need_you.py``).
 
-The 'Teach auto mode' screen is RECONSTRUCTED from Claude Code 2.1.335's own strings, not
-captured (``tests/captain_screens.TEACH_AUTO_MODE``).
+Claude Code 2.1.358 asks first, in a short question right ABOVE its input box, the box empty and
+as ever under it: Yes opens the form. The box was found, the pane read as at its prompt, and a
+tell's Enter answered Yes; the tell was lost (2026-12-30). The question is the same dialog now,
+and so is any other drawn there: a rule in the screen's first column, its rows indented, one of
+its options marked, its keys right on the box. A reply that shows one is under its bullet.
+
+Both screens are real captures of 2.1.358 (``tests/captain_screens.TEACH_AUTO_MODE_ASKED``,
+``TEACH_AUTO_MODE``), and what is narrower is wrapped by hand.
 """
 
 from __future__ import annotations
@@ -37,10 +43,11 @@ from aisquare.core.store import SqliteStore, store_session
 from aisquare.core.tmux import TmuxError
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
-from aisquare.services import needs
+from aisquare.services import hooks, needs
 from aisquare.services.captain import screen as pane_screen
 from tests import captain_screens as shots
 from tests import test_fleet_service as fleet_suite
+from tests.captain_screens import MARK
 from tests.test_delivery_guards import _deferred, _waiting
 from tests.test_fleet_service import (
     FakeTmux,
@@ -62,14 +69,26 @@ UNKNOWN = claude_screen.UNKNOWN_DIALOG_SAID
 DIALOGS = {
     "teach-auto-mode": (shots.TEACH_AUTO_MODE, TEACH),
     "teach-auto-mode-60-columns": (shots.TEACH_AUTO_MODE_60, TEACH),
-    "teach-auto-mode-with-a-footer": (shots.TEACH_AUTO_MODE_FOOTED, TEACH),
+    "teach-auto-mode-30-columns": (shots.TEACH_AUTO_MODE_30, TEACH),
+    "teach-auto-mode-without-its-footer": (shots.TEACH_AUTO_MODE_FOOTLESS, TEACH),
+    "teach-auto-mode-asked-first": (shots.TEACH_AUTO_MODE_ASKED, TEACH),
+    "teach-auto-mode-asked-first-40-columns": (shots.teach_question(40), TEACH),
     "a-boxed-chooser": (shots.BOXED_CHOOSER, UNKNOWN),
+    "a-question-in-other-words-over-the-box": (shots.QUESTION_IN_OTHER_WORDS, UNKNOWN),
 }
 """Each RA9 screen, and what the reader names it."""
 
 BUSY = {
     "a-turn-printing-a-boxed-chooser": shots.BUSY_BOXED_OUTPUT,
     "a-reply-quoting-the-form": shots.TEACH_AUTO_MODE_QUOTED,
+    "a-reply-showing-the-question": shots.QUESTION_SHOWN_IN_A_REPLY,
+    "a-message-showing-the-question": shots.QUESTION_IN_THE_PERSONS_MESSAGE,
+    "a-reply-showing-the-question-in-a-short-pane": shots.REPLY_FILLING_A_SHORT_PANE,
+    "a-reply-showing-the-question-over-the-effort-row": shots.REPLY_UNDER_THE_EFFORT_ROW,
+    "a-reply-showing-the-question-over-a-notice": shots.REPLY_OVER_A_NOTICE,
+    "one-marked-row-over-the-box": shots.ONE_MARKED_ROW_UNDER_A_RULE,
+    "a-list-without-keys-over-the-box": shots.A_LIST_WITHOUT_KEYS_UNDER_A_RULE,
+    "a-chooser-quoted-over-the-box": shots.REAL_QUOTED,
     "a-banner-in-a-box": shots.BOXED_BANNER,
     "working-mid-turn": shots.REAL_WORKING,
     "a-list-mid-turn": shots.MID_TURN_LIST,
@@ -104,7 +123,7 @@ def test_teach_auto_mode_and_an_unknown_boxed_chooser_read_as_dialogs(dialog: st
     assert read.modal(lines) == named
     assert pane_screen.modal_showing(_claude(), lines) == named
     assert not pane_screen.ready(_claude(), lines)
-    assert claude_screen.composer_text(lines) is None, "no box: nothing reads it as a draft"
+    assert not claude_screen.composer_text(lines), "no box or an empty one: no draft is read"
 
 
 @pytest.mark.parametrize("busy", sorted(BUSY))
@@ -119,6 +138,7 @@ def test_busy_output_is_no_dialog_where_its_dialog_is_one(busy: str) -> None:
 
 
 SCREENS = Path(__file__).parent / "fixtures" / "agent_screens" / "claude-code.json"
+INPUT_BOXES = Path(__file__).parent / "screens" / "claude_input_box_2_1_352.json"
 
 
 def _captures() -> dict[str, list[str]]:
@@ -149,12 +169,140 @@ def test_the_two_new_shapes_add_their_dialogs_and_take_no_real_capture_for_one(
     changed = {
         what: (unknown[what], known[what]) for what in screens if known[what] != unknown[what]
     }
-    assert changed == {"RA9: teach": (None, TEACH), "RA9: boxed chooser": (None, UNKNOWN)}
+    a_panel = "a dialog waiting for Enter or Esc"
+    assert changed == {"RA9: teach": (a_panel, TEACH), "RA9: boxed chooser": (None, UNKNOWN)}
+
+
+# --- a question right above the input box --------------------------------------------------------
+
+WIDTHS = (200, 120, 100, 80, 60, 49, 40, 33, 30, 24, 20)
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_question_before_the_form_is_the_same_dialog_at_every_width(width: int) -> None:
+    """Whichever option is marked: named as the form is, up by itself, no place for a typed line
+    or for our own text's Enter, and nothing the captain's *yes* could answer. Closed (Esc), the
+    same box is the agent's prompt again, though the question stands in the transcript."""
+    agent, transcript = _claude(), ["● Done.", ""]
+    for chosen in (1, 2, 3):
+        lines = [*transcript, *shots.teach_question(width, chosen=chosen)]
+        assert claude_screen.input_box_at(claude_screen.tail(lines)) is not None, "the premise"
+        assert pane_screen.unhooked_dialog(agent, lines) == TEACH
+        assert pane_screen.typing_refused(agent, lines) == TEACH
+        assert pane_screen.typing_refused(agent, lines, typed=TYPED) == TEACH
+        assert not pane_screen.ready(agent, lines)
+        assert pane_screen.prompt_showing(agent, lines) is None
+        assert pane_screen.input_unsafe(agent, lines) == claude_screen.QUESTION_REFUSED
+    asked = shots.teach_question(width)
+    closed = [*transcript, *asked[-4:]]
+    assert pane_screen.ready(agent, closed) and pane_screen.typing_refused(agent, closed) is None
+    assert pane_screen.input_unsafe(agent, closed) is None
+
+
+@pytest.mark.parametrize("width", [120, 40])
+def test_the_question_is_one_in_a_pane_too_short_for_all_of_it(width: int) -> None:
+    """Its title, its rule and its first rows out of the pane, down to its marked option: still
+    a dialog, and by its title or the row under it the one it is. Its keys stand on the box's
+    own rule, where a reply never does."""
+    whole = shots.teach_question(width)
+    marked = next(at for at, row in enumerate(whole) if row.startswith(f"  {MARK}"))
+    named = {top: claude_screen.modal_showing(whole[top:]) for top in range(marked + 1)}
+    assert set(named.values()) <= {TEACH, UNKNOWN} and named[0] == named[1] == TEACH, named
+    assert all(not claude_screen.box_idle(whole[top:]) for top in named)
+    said = next(at for at, row in enumerate(whole) if row.startswith("  Auto mode works better"))
+    assert named[said] == TEACH, "its title out of sight, the sentence under it names it"
+
+
+def test_the_question_over_a_draft_of_many_rows_is_a_dialog() -> None:
+    """The box under it grows with the person's draft, past the rows the strict reader takes."""
+    agent, asked = _claude(), shots.teach_question(typed="one")
+    lines = ["● Done.", "", *asked[:-2], *(f"  line {row}" for row in range(2, 15)), *asked[-2:]]
+    assert claude_screen.input_box_at(claude_screen.tail(lines)) is None, "the premise: a tall box"
+    assert pane_screen.typing_refused(agent, lines) == TEACH
+    assert pane_screen.input_unsafe(agent, lines) == claude_screen.QUESTION_REFUSED
+    assert pane_screen.input_held(agent, lines) == pane_screen.DRAFT_HELD
+
+
+def test_no_real_screen_of_claude_code_is_a_question_over_its_box() -> None:
+    """Every capture the suite holds, 2.1.282 to 2.1.352, its styles kept or not."""
+    held = json.loads(INPUT_BOXES.read_text(encoding="utf-8"))["captures"]
+    assert len(held) > 200
+    for what, rows in {**_captures(), **held}.items():
+        assert claude_screen.question_above(rows) is None, what
+    assert claude_screen.question_above(shots.TEACH_AUTO_MODE_ASKED) is not None
+
+
+@pytest.mark.parametrize("name", ["asked", "form"])
+def test_a_stop_at_it_presses_no_key_and_kills_the_window(
+    name: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """A stop's ``/exit`` and its Enter would answer it: the window is killed with no key
+    pressed, as at any dialog, and the receipt says what showed."""
+    lines = {"asked": shots.TEACH_AUTO_MODE_ASKED, "form": shots.TEACH_AUTO_MODE}[name]
+    agent = _coder(project)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = list(lines)
+
+    receipt = fleet_service.stop(project, agent.label)
+
+    where = {"asked": "over its input box", "form": "not its input box"}[name]
+    assert receipt.killed is not None and f"its screen shows {TEACH}, {where}" in receipt.killed
+    assert tmux.typed == [] and agent.pane_id in tmux.killed
+
+
+@pytest.mark.parametrize("verb", ["pause_agent", "restart"])
+def test_a_pause_or_a_restart_at_the_question_presses_no_key(
+    verb: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """Every way an agent is stopped to be brought back, a switch and a hand-over among them,
+    goes through the same exit."""
+    agent = _coder(project)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = list(shots.TEACH_AUTO_MODE_ASKED)
+
+    getattr(fleet_service, verb)(project, agent.label)
+
+    assert tmux.typed == [] and agent.pane_id in tmux.killed
+
+
+def test_a_stop_at_the_question_over_a_draft_loses_no_draft(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """Words the person had typed when it came up: nothing typed, nothing killed."""
+    agent = _coder(project)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = shots.teach_question(typed="my unsent words")
+
+    for verb in (fleet_service.stop, fleet_service.pause_agent, fleet_service.restart):
+        with pytest.raises(fleet_service.ExitHeld, match="has unsent text in its input box"):
+            verb(project, agent.label)
+
+    assert tmux.typed == [] and tmux.killed == []
+
+
+def test_a_move_before_the_limit_reads_the_question_as_no_prompt_taken(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """``hooks._pane_shows``: neither at its prompt, to be moved, nor at a turn it began."""
+    agent = _coder(project)
+    tmux.set_command(agent.pane_id, "claude")
+    shown = {}
+    for what, lines in {
+        "asked": shots.TEACH_AUTO_MODE_ASKED,
+        "idle": shots.REAL_IDLE,
+        "at work": shots.REAL_WORKING,
+    }.items():
+        tmux.screens[agent.pane_id] = list(lines)
+        shown[what] = hooks._pane_shows(agent)
+    assert shown == {"asked": "unknown", "idle": "idle", "at work": "busy"}
 
 
 # --- nothing types into it ---------------------------------------------------------------------
 
-TYPED_INTO = ["teach-auto-mode", "teach-auto-mode-60-columns", "a-boxed-chooser"]
+TYPED_INTO = sorted(DIALOGS)
 
 
 @pytest.mark.parametrize("dialog", TYPED_INTO)
@@ -306,6 +454,112 @@ def test_an_agent_held_at_it_mid_turn_is_a_need(
     (status,) = fleet_service.list_agents(project)
 
     assert (status.state, status.detail) == ("attention", fleet_service.unread_dialog_detail(TEACH))
+
+
+@pytest.mark.parametrize("state", ["waiting", "working"])
+@pytest.mark.parametrize("dialog", sorted(DIALOGS))
+def test_an_agent_held_at_it_stays_a_need_however_long_nobody_comes(
+    dialog: str,
+    state: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seen live: 30 minutes after its last hook an agent at the form read ``waiting`` again,
+    its row and its bell gone, the form still up. No hook comes while it stands there, so its
+    screen is what says so, for as long as it does; answered, it reads ``waiting``."""
+    lines, named = DIALOGS[dialog]
+    agent = _coder(project)
+    _board_session(agent, state)
+    tmux.set_command(agent.pane_id, "claude")
+    _drawn(tmux, agent, lines)
+    for later in (timedelta(minutes=29), timedelta(minutes=31), timedelta(hours=9)):
+        _later(monkeypatch, later)
+        (status,) = fleet_service.list_agents(project)
+        said = (status.state, status.detail)
+        assert said == ("attention", fleet_service.unread_dialog_detail(named)), later
+        assert needs.agent_need(status) == needs.WAITING
+    assert tmux.captured.count(agent.pane_id) == 1, "one look while the pane is unchanged"
+
+    _drawn(tmux, agent, shots.REAL_IDLE, at=10)
+    (status,) = fleet_service.list_agents(project)
+    assert (status.state, needs.agent_need(status)) == ("waiting", None)
+
+
+@pytest.mark.parametrize("state", ["waiting", "working"])
+@pytest.mark.parametrize("after", [timedelta(minutes=2), timedelta(minutes=31)])
+def test_a_hook_that_comes_while_it_stands_there_does_not_end_the_need(
+    after: timedelta,
+    state: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tool of a background agent's ends, say: the row is written again, later than anything
+    the pane drew, and the form is up as before."""
+    agent = _held(tmux, project, shots.TEACH_AUTO_MODE)
+    _drawn(tmux, agent, shots.TEACH_AUTO_MODE, at=-90)
+    _board_session(agent, state)
+    _later(monkeypatch, after)
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert (status.state, needs.agent_need(status)) == ("attention", needs.WAITING)
+
+
+def test_it_is_a_need_past_an_old_notice_too(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A permission prompt closed with Esc fires no hook, so the row says ``attention`` still when
+    the form comes up, and half an hour on that notice no longer holds: the form does."""
+    agent = _held(tmux, project, shots.TEACH_AUTO_MODE)
+    _board_session(agent, "attention")
+    _drawn(tmux, agent, shots.TEACH_AUTO_MODE, at=10)
+    _later(monkeypatch, timedelta(minutes=31))
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert (status.state, status.detail) == ("attention", fleet_service.unread_dialog_detail(TEACH))
+
+
+@pytest.mark.parametrize("state", ["waiting", "working"])
+def test_a_repaint_of_the_dialog_does_not_end_the_need_or_ring_again(
+    state: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The person opens the agent, its window takes their size, and Claude Code draws the form
+    again: output a second ago, which reads as work anywhere else. A pane last read at a dialog
+    is looked at again at once, so the need holds and one bell rings; and once it is answered,
+    that is read at once too."""
+    agent = _coder(project)
+    _board_session(agent, state)
+    tmux.set_command(agent.pane_id, "claude")
+    _drawn(tmux, agent, shots.TEACH_AUTO_MODE_ASKED)
+    _later(monkeypatch, QUIET * 10)
+    (held,) = fleet_service.list_agents(project)
+    assert held.state == "attention"
+
+    _drawn(tmux, agent, shots.teach_question(60), at=299)
+    (again,) = fleet_service.list_agents(project)
+    assert (again.state, again.detail) == (held.state, held.detail)
+    assert not needs.rings(needs.frame([held]), needs.frame([again])), "no second bell"
+
+    _drawn(tmux, agent, shots.REAL_IDLE, at=300)
+    looked = tmux.captured.count(agent.pane_id)
+    (answered,) = fleet_service.list_agents(project)
+    assert (answered.state, needs.agent_need(answered)) == (state, None)
+    assert tmux.captured.count(agent.pane_id) == looked + 1
+
+    _drawn(tmux, agent, shots.TEACH_AUTO_MODE, at=301)
+    (moving,) = fleet_service.list_agents(project)
+    assert (moving.state, tmux.captured.count(agent.pane_id)) == (state, looked + 1), (
+        "a pane that moves and was at no dialog is looked at once it is quiet, as before"
+    )
 
 
 def test_a_tick_that_could_not_read_the_output_times_reads_no_dialog(
@@ -951,33 +1205,30 @@ def test_a_boxed_table_or_log_with_one_marked_row_is_no_chooser(lines: Sequence[
     assert claude_screen.boxed_chooser(claude_screen.tail(shots.BOXED_CHOOSER)), "still one"
 
 
-def test_a_pane_quiet_since_before_its_stop_is_not_read(
+def test_a_pane_quiet_since_before_its_stop_is_read_once(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The tester of #774, NIT 3: only a pane that drew something at or after its last hook's
-    second is read for a dialog after a turn. One quiet since before its Stop shows what the
-    turn left, which the hook told of: no capture, and the row reads ``waiting``. Here it is
-    the form, drawn two seconds before the Stop, that the rule leaves unread."""
+    """The tester of #774, NIT 3, asked that such a pane be left unread: what it shows, the hook
+    told of. It is not so of a form no hook tells of, and any later hook of an agent held at one
+    made its pane "quiet since before" that hook, the need gone with the form still up. So the
+    screen decides, one capture for as long as the pane draws nothing."""
     agent = _coder(project)
     tmux.set_command(agent.pane_id, "claude")
     _drawn(tmux, agent, shots.TEACH_AUTO_MODE, at=-2)
     _board_session(agent, "waiting")
     _later(monkeypatch, QUIET)
 
-    (status,) = fleet_service.list_agents(project)
-
-    assert (status.state, needs.agent_need(status)) == ("waiting", None)
-    assert tmux.captured.count(agent.pane_id) == 0, "not read"
+    for _ in range(3):
+        (status,) = fleet_service.list_agents(project)
+        assert (status.state, needs.agent_need(status)) == ("attention", needs.WAITING)
+    assert tmux.captured.count(agent.pane_id) == 1, "read once"
 
 
 def test_a_dialog_drawn_in_its_hook_s_own_second_is_read(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """RA9b, the edge of the rule above: tmux keeps a pane's output time in whole seconds and
-    the hook stamps microseconds, so "at or after the hook" is at or after the hook's own
-    second. The form drawn in that second, a moment before the stamp, is one the turn did not
-    leave: read, a need. A strict "after", or the stamp's microseconds kept, reads it as left
-    by the turn, and the agent sits at it unseen."""
+    """RA9b: tmux keeps a pane's output time in whole seconds and the hook stamps microseconds,
+    so a form drawn right after the hook can carry an earlier time than it. Read, a need."""
     agent = _coder(project)
     tmux.set_command(agent.pane_id, "claude")
     _board_session(agent, "waiting")

@@ -64,7 +64,7 @@ from aisquare.models import (
     TeamTask,
     WorkBrief,
 )
-from aisquare.services import command_reports, install_route, store_broker, team
+from aisquare.services import command_reports, install_route, managers, store_broker, team
 
 #: Distinct failures by one task against one revision of a requirement that block
 #: the task, so the manager re-plans instead of the task looping through review.
@@ -524,7 +524,12 @@ def _write_brief(
     expected = brief.revision
     brief.revision += 1
     brief.updated_at = _now()
-    return store.save_brief(
+
+    def address(event: TeamEvent) -> TeamEvent:
+        wakes = event.kind in team.MANAGER_WAKE_KINDS
+        return managers.addressed(store, event, wakes=wakes)
+
+    stored = store.save_brief(
         brief.id,
         brief.project_id,
         expected=expected,
@@ -533,7 +538,13 @@ def _write_brief(
         updated_at=brief.updated_at,
         event=_event(brief, write, session),
         transitions=write.transitions,
+        address=address,
     )
+    for event in stored[1:]:  # each a task sent back, which may have been on a closed board
+        task = store.get_task(event.task_id) if event.task_id is not None else None
+        if task is not None:
+            managers.in_the_open(store, task)
+    return stored
 
 
 def _reopen_text(task: TeamTask, brief: WorkBrief, why: str) -> str:

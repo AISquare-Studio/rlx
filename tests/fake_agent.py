@@ -26,6 +26,7 @@ from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.transcripts import (
     YOU,
     PendingTool,
+    Prompted,
     TranscriptTail,
     dim_note,
     head_records,
@@ -44,6 +45,7 @@ from aisquare.core.agent_adapters.types import (
     AgentEvent,
     AgentHookTrust,
     AgentMark,
+    AgentModelList,
     AgentScreen,
     AgentStart,
     AgentTranscript,
@@ -392,6 +394,9 @@ class FakeTranscript:
                     return True
         return False
 
+    def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
+        return Prompted(True)  # it writes nothing of who did
+
     def reply_since(self, file: Path, since: datetime | None) -> str | None:
         # What it said since the newest thing it heard; a run or a pick answers with no words.
         said: list[str] = []
@@ -695,6 +700,8 @@ class FakeAgentAdapter:
     home_mode = None  # a flag puts it in a mode that asks
     telemetry_reader: TelemetryReader | None = None
     transcript_reader: AgentTranscript | None = FakeTranscript()
+    #: It takes no part in the one model for every agent (UM1): its roles' models stay its own.
+    model_list: AgentModelList | None = None
     price_table: PriceTable | None = PRICES
     screen: AgentScreen | None = AgentScreen(
         dialog_on_screen=dialog_on_screen,

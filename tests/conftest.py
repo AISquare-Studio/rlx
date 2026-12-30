@@ -1600,6 +1600,16 @@ def no_real_star(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def no_release_notes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No release has notes in a test but the ones it ships itself (WN1, ``services.whats_new``):
+    writing a release's notes changes no other test. ``tests/test_whats_new.py`` checks the
+    package's own files."""
+    from aisquare.services import whats_new
+
+    monkeypatch.setattr(whats_new, "FOLDER", tmp_path / "no-release-notes")
+
+
+@pytest.fixture(autouse=True)
 def no_real_tray(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

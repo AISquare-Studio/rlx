@@ -7,7 +7,9 @@ already offers in place:
 
 - *Pause* while the agent has a process (not on the captain's row), *Resume* in its place on
   a paused row;
-- *Stop* where the header's Stop shows (``STOP_STATES``);
+- *Stop* where the header's Stop shows (``STOP_STATES``), and *Remove* in its place on one of
+  several managers that has ended with none of its agents running, as its view and its line
+  on the project board say it (MM2);
 - *Restart* on every row but a paused one (restarting a paused row IS its resume);
 - *Rename*, always listed, and greyed with why under it when the row offers none (the manager,
   the captain, a paused or an ended agent): ``sidebar.rename_refusal_words``, the service's
@@ -39,7 +41,8 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.dont_ask import PAUSE, RESTART, STOP
-from aisquare.cli.ui.sidebar import STOP_STATES
+from aisquare.cli.ui.managers import REMOVE
+from aisquare.cli.ui.sidebar import STOP_STATES, row_name
 from aisquare.cli.ui.views.agent import MOVE, OFFER_WORKER, WAIT, MoveOffer, move_offer, parked
 from aisquare.models import FleetAgentStatus
 
@@ -72,11 +75,12 @@ def agent_menu_options(
     rename_refusal: str | None,
     offer: MoveOffer | None = None,
     asked: bool = False,
+    removes: bool = False,
 ) -> list[Option]:
     """The entries for ``status``'s row, in the header's order, Rename last; a limited
     agent's *Move* and *Wait* first, and a failed hand-over's however its state reads, as the
     view offers them (``views.agent.parked``) (``offer``: where *Move* takes it; ``asked``:
-    whether that was looked for already)."""
+    whether that was looked for already). ``removes``: its stop only takes it off the list."""
     paused = status.state == "paused"
     options: list[Option] = []
     if parked(status):
@@ -87,7 +91,7 @@ def agent_menu_options(
     elif pausable:
         options.append(Option(f"{icons.PAUSED_ICON} Pause", id=PAUSE))
     if status.state in STOP_STATES:
-        options.append(Option("■ Stop", id=STOP))
+        options.append(Option(f"■ {REMOVE if removes else 'Stop'}", id=STOP))
     if not paused:
         options.append(Option("↺ Restart", id=RESTART))
     options.append(Option("✎ Rename", id=RENAME, disabled=rename_refusal is not None))
@@ -118,6 +122,7 @@ class AgentMenu(ModalScreen[str | None]):
         *,
         pausable: bool,
         rename_refusal: str | None = None,
+        removes: bool = False,
     ) -> None:
         super().__init__()
         self.status = status
@@ -125,15 +130,20 @@ class AgentMenu(ModalScreen[str | None]):
         """Where the row is on screen: the menu opens under it."""
         self.pausable = pausable
         self.rename_refusal = rename_refusal
+        self.removes = removes
+        """*Stop* is *Remove* here (``managers.only_removes``)."""
         self.offer: MoveOffer | None = None
         """Where *Move* takes a limited agent, once found (:func:`views.agent.move_offer`)."""
 
     def compose(self) -> ComposeResult:
         with Vertical(id="agent-menu"):
-            yield Static(Text(self.status.agent.label), id="agent-menu-title")
+            yield Static(Text(row_name(self.status.agent)), id="agent-menu-title")
             yield OptionList(
                 *agent_menu_options(
-                    self.status, pausable=self.pausable, rename_refusal=self.rename_refusal
+                    self.status,
+                    pausable=self.pausable,
+                    rename_refusal=self.rename_refusal,
+                    removes=self.removes,
                 ),
                 id="agent-menu-options",
             )

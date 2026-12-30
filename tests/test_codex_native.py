@@ -4726,6 +4726,37 @@ UNIFIED_EXEC_TOOLS = {"exec_command", "write_stdin"}
 
 
 @pytest.mark.skipif(os.environ.get("AISQUARE_TEST_CODEX") != "1", reason="opt-in native Codex test")
+def test_real_codexs_own_model_list_is_what_rlx_reads_and_offers(tmp_path: Path) -> None:
+    """One model for every agent (UM1): rlx offers what an account's ``models_cache.json``
+    lists. Codex writes there the entries it prints here (one type, its ``ModelInfo``), so an
+    entry that changes its shape fails here. ``--bundled`` asks no server."""
+    binary = shutil.which("codex")
+    assert binary, "AISQUARE_TEST_CODEX requires an installed Codex"
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENAI_", "CODEX_"))}
+    printed = subprocess.run(
+        [binary, "debug", "models", "--bundled"], env={**env, "CODEX_HOME": str(home)},
+        capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+    assert printed.returncode == 0, printed.stderr
+    listed = json.loads(printed.stdout)["models"]
+    (home / "models_cache.json").write_text(
+        json.dumps({"fetched_at": "2026-12-30T00:00:00Z", "models": listed}), encoding="utf-8"
+    )
+    models = get_adapter("codex").model_list
+    assert models is not None
+    recommended, *offers = models.offers([home])
+    shown = [one for one in listed if one["visibility"] == "list"]
+    assert shown and {offer.name for offer in offers} == {one["slug"] for one in shown}
+    assert all(offer.label and offer.efforts for offer in offers), offers
+    first = min(shown, key=lambda one: one["priority"])["slug"]
+    assert models.asked(recommended.name, home) == first
+    assert models.start.effort in recommended.efforts
+    assert models.can_ask(first, home) and not models.can_ask("no-such-model", home)
+
+
+@pytest.mark.skipif(os.environ.get("AISQUARE_TEST_CODEX") != "1", reason="opt-in native Codex test")
 def test_real_codex_offers_the_headless_call_no_command_though_it_keeps_unified_exec_on(
     tmp_path: Path,
 ) -> None:

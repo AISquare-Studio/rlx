@@ -44,6 +44,7 @@ from textual.widgets import Button, Collapsible, ContentSwitcher, DataTable, Sta
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.fleet_top_render import duration
+from aisquare.cli.ui import names
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.cli.ui.sidebar import AgentSelected
@@ -176,6 +177,11 @@ class ConfirmPaneScreen(ModalScreen[bool]):
 
     def action_cancel(self) -> None:
         self.dismiss(False)
+
+
+def shown_name(pane: Pane) -> str:
+    """Whose window ``pane`` is, by the name that agent's row has; else what the service says."""
+    return names.shown_as(pane.agent) if pane.agent is not None else pane.label
 
 
 def stop_question(pane: Pane) -> Text:
@@ -492,7 +498,7 @@ class TmuxView(VerticalScroll):
 
     @staticmethod
     def _cells(pane: Pane, report: TmuxReport) -> list[Text]:
-        agent = Text(pane.label, style="" if pane.agent is not None else "yellow")
+        agent = Text(shown_name(pane), style="" if pane.agent is not None else "yellow")
         state = Text(pane.state, style="" if not pane.dead else "dim")
         return [
             Text(pane.project_name),
@@ -551,7 +557,7 @@ class TmuxView(VerticalScroll):
     @staticmethod
     def _offer(pane: Pane) -> str:
         if pane.agent is not None and not pane.dead:
-            return f"{pane.label}'s pane: Open shows its agent view, where it is stopped."
+            return f"{shown_name(pane)}'s pane: Open shows its agent view, where it is stopped."
         if pane.held is not None and not pane.dead:
             return (
                 f"{pane.held.label}'s fleet row names this pane, but "
@@ -679,8 +685,9 @@ class TmuxView(VerticalScroll):
                         if result.kept
                         else ": its old window was closed"
                     )
+                called = names.shown_as(result.spawned.agent)
                 self.notify(
-                    f"adopted into {_project(result.plan)} as {result.spawned.agent.label}{closed}",
+                    f"adopted into {_project(result.plan)} as {called}{closed}",
                     timeout=8,
                     markup=False,
                 )

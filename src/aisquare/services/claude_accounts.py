@@ -6061,7 +6061,7 @@ Tier = Literal["high", "normal", "low"]
 """How an agent weighs on the pick (:func:`agent_tier`): ``high`` goes where the runway is
 longest, ``low`` where the week resets soonest with room left, ``normal`` by room alone."""
 
-HIGH_TIER_ROLES = frozenset({"manager", "captain"})
+HIGH_TIER_ROLES = frozenset({"manager", "bossman", "captain"})
 """Roles whose agents are always ``high``: the ones the rest of the fleet waits on."""
 
 LOW_TIER_ROLES = frozenset({"tester", "reviewer", "validator", "ui-tester", "runner"})

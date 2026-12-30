@@ -50,7 +50,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Static
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.cli.ui.sidebar import STATE_CHIP, agent_name, project_name
@@ -236,7 +236,9 @@ def plan_text(plan: fleet_service.BulkPlan) -> Text:
 def row_text(action: fleet_service.BulkAction, row: fleet_service.BulkRow) -> Text:
     """``coder-30 · coder · ▶ working``, and what ``action`` does to it or why it leaves it: one
     row of :func:`plan_text`, and the label of its checkbox in :class:`ConfirmBulk`. A row the
-    action leaves (skipped, or refused) is dim. Every name is data."""
+    action leaves (skipped, or refused) is dim. Every name is data, and the agent's own: a question
+    that ends or changes agents says label and role as the fleet has them, whatever the person
+    calls the roles (NT1)."""
     agent, state = row.agent, row.status.state
     chip, chip_style = STATE_CHIP.get(state, ("·", "dim"))
     line = Text()
@@ -600,8 +602,14 @@ class ConfirmBulk(ModalScreen[fleet_service.BulkPlan | None]):
 
 
 def named(receipt: fleet_service.BulkReceipt) -> str:
-    """``coder-1 (alpha)``: the receipt's agent, as every toast names one (``agent_name``)."""
+    """``coder-1 (alpha)``: the receipt's agent by its label, as an error names one: the words
+    after it are the service's, which say the label too."""
     return agent_name(receipt.agent.label, receipt.project)
+
+
+def named_as_shown(receipt: fleet_service.BulkReceipt) -> str:
+    """``Kid 1 (alpha)``: the receipt's agent as every other toast names one."""
+    return agent_name(names.shown_as(receipt.agent), receipt.project)
 
 
 def agent_toast(node: Widget | App[Any], receipt: fleet_service.BulkReceipt, action: str) -> None:
@@ -628,7 +636,7 @@ def agent_toast(node: Widget | App[Any], receipt: fleet_service.BulkReceipt, act
         node.post_message(AgentRestarted(result))
     elif isinstance(result, fleet_service.StopReceipt):
         said = f"{icons.PAUSED_ICON} paused" if action == "pause" else "✓ stopped"
-        node.notify(f"{said} {named(receipt)}", timeout=5, markup=False)
+        node.notify(f"{said} {named_as_shown(receipt)}", timeout=5, markup=False)
         if result.release_failed:
             node.notify(
                 f"claims: {result.release_failed}", severity="warning", timeout=8, markup=False
@@ -717,8 +725,8 @@ def ask_and_start_the_rest(
 def not_started_said(receipts: Sequence[fleet_service.BulkReceipt]) -> str:
     """Which agents were not started, by name: ``Not started: coder-4 (alpha) and coder-5
     (alpha).``"""
-    names = [named(receipt) for receipt in receipts]
-    listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+    held = [named_as_shown(receipt) for receipt in receipts]
+    listed = held[0] if len(held) == 1 else f"{', '.join(held[:-1])} and {held[-1]}"
     return f"Not started: {listed}."
 
 

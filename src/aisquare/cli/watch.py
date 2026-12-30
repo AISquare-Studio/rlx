@@ -111,6 +111,7 @@ _KIND_VERB = {
     "agent_exited": ("💤", "exited"),
     "agent_paused": ("⏸", "paused"),  # Q4: ⏸ means paused everywhere
     "agent_renamed": ("🏷", "was renamed"),
+    "wrapped_up": ("🏁", "wrapped up"),
     "restarted": ("🔁", "restarted"),
     "switched": ("⇄", "switched accounts"),
     "limited": ("⏳", "hit a usage limit"),

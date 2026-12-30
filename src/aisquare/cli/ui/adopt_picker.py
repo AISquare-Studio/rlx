@@ -23,6 +23,7 @@ from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.core.agent_adapters import recorded_adapter
@@ -191,8 +192,8 @@ class AdoptFlow:
             if state is WorkerState.SUCCESS and isinstance(receipt, fleet_service.SpawnReceipt):
                 agent = receipt.agent
                 self.report_adoption(
-                    f"✓ adopted {(agent.session_id or '')[:8]} as {agent.label}: it runs in the "
-                    "fleet now, on its project's card in the sidebar",
+                    f"✓ adopted {(agent.session_id or '')[:8]} as {names.shown_as(agent)}: it runs "
+                    "in the fleet now, on its project's card in the sidebar",
                     "ok",
                 )
             elif state is WorkerState.ERROR and isinstance(worker.error, fleet_service.BusyHeld):

@@ -52,7 +52,7 @@ from aisquare.core.config import (
     save_config,
 )
 from aisquare.core.keys import Drop, Translation, translate
-from aisquare.core.store import SqliteStore, store_session
+from aisquare.core.store import TOLD, SqliteStore, store_session
 from aisquare.models import (
     ClaudeAccount,
     FleetAgent,
@@ -636,6 +636,36 @@ def test_a_queue_that_fails_leaves_the_message_on_the_board(
     assert told.delivered is False
     assert "could not queue it (error: thread not found)" in told.how and "board note" in told.how
     assert _notes_to(codex.project, codex.agent.label) == ["rebase on main first"]
+
+
+@pytest.mark.parametrize("refuses", [True, False], ids=["it says so", "it does not run"])
+def test_a_tell_its_queue_refused_is_waited_for_no_longer_at_a_managers_prompt(
+    refuses: bool, codex_agent: tuple[Codex, TeamTask], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing was queued: what its person writes next is not looked through for it (BM1)."""
+    codex, _ = codex_agent
+    codex.start(THREAD_ONE)
+    waited: list[str | None] = []
+    manager = _row(codex.agent.id).model_copy(update={"role": "manager", "label": "manager"})
+    session_id = manager.session_id or ""
+
+    def told() -> str | None:
+        with store_session() as store:
+            return store.get_meta(TOLD + session_id)
+
+    def refused(argv: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        waited.append(told())
+        if refuses:
+            return subprocess.CompletedProcess(argv, 1, "", "error: thread not found\n")
+        raise OSError("no such program")
+
+    monkeypatch.setattr(fleet_service, "_run_native", refused)
+    with store_session() as store:
+        session = store.get_session(session_id)
+    assert session is not None
+    how = fleet_service._queue_message(get_adapter("codex"), manager, session, "ok")
+    assert isinstance(how, str) and "could not queue it" in how
+    assert waited != [None] and told() == "[]"
 
 
 # --- the turn a queued tell starts is the tell's (SCOPE #113 092, row 11) ------------------

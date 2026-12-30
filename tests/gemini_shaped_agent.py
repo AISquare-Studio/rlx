@@ -40,6 +40,7 @@ from aisquare.core.agent_adapters.mcp_servers import runs_package
 from aisquare.core.agent_adapters.transcripts import (
     YOU,
     PendingTool,
+    Prompted,
     TranscriptTail,
     dim_note,
     head_records,
@@ -58,6 +59,7 @@ from aisquare.core.agent_adapters.types import (
     AgentHomeMode,
     AgentHookTrust,
     AgentMark,
+    AgentModelList,
     AgentScreen,
     AgentStart,
     AgentTranscript,
@@ -74,6 +76,7 @@ from aisquare.core.agent_adapters.types import (
     LastingInstall,
     LaunchPart,
     MessageDoor,
+    ModelOffer,
     NativeChoice,
     PermissionArgs,
     PermissionIntent,
@@ -473,6 +476,10 @@ class GeminiShapedTranscript:
                     return True
         return False
 
+    def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
+        """A person: its records say nothing of who did."""
+        return Prompted(True)
+
     def reply_since(self, file: Path, since: datetime | None) -> str | None:
         said: list[str] = []
         answered = False
@@ -803,6 +810,44 @@ class GeminiShapedAccounts:
         return hashlib.sha256(str(token).encode()).hexdigest() if token else None
 
 
+class GeminiShapedModels:
+    """Its models for the one model for every agent (UM1): two, no effort, no name whose model
+    changes, and an account that lacks one of them (``no-pro`` in its folder)."""
+
+    start = NativeChoice(model="gemini-shaped-pro")
+    _LABELS = MappingProxyType({"gemini-shaped-pro": "Pro", "gemini-shaped-flash": "Flash"})
+
+    def offers(self, homes: Sequence[Path]) -> tuple[ModelOffer, ...]:
+        return tuple(ModelOffer(name, label) for name, label in self._LABELS.items())
+
+    def efforts(self, name: str, homes: Sequence[Path]) -> tuple[str, ...]:
+        return ()
+
+    def asked(self, name: str, home: Path | None) -> str | None:
+        return name
+
+    def can_ask(self, name: str, home: Path) -> bool:
+        return not (name == "gemini-shaped-pro" and (home / "no-pro").exists())
+
+    def meets(self, name: str, runs: str, home: Path | None) -> bool:
+        return name == runs
+
+    def wrote(self, transcript: Path, since: datetime) -> str | None:
+        return None  # its sessions are read for no model here
+
+    def whole(self, name: str, given: str | None) -> bool:
+        return True
+
+    def refused(self, error: str | None, message: str | None) -> bool:
+        return error == "NOT_FOUND"
+
+    def later(self, model: str, than: str) -> bool:
+        return False
+
+    def shown(self, model: str, homes: Sequence[Path] = ()) -> str:
+        return self._LABELS.get(model, model)
+
+
 class GeminiShapedAdapter:
     id = AGENT
     label = "Gemini-shaped"
@@ -833,6 +878,7 @@ class GeminiShapedAdapter:
     home_mode: AgentHomeMode | None = None  # a flag puts it in a mode that asks
     telemetry_reader: TelemetryReader | None = GeminiShapedTelemetry()
     transcript_reader: AgentTranscript | None = GeminiShapedTranscript()
+    model_list: AgentModelList | None = GeminiShapedModels()
     price_table: PriceTable | None = PRICES
     screen: AgentScreen | None = None  # its screens are unmeasured: none is read
     model_flags: tuple[str, ...] = ("--model", "-m")

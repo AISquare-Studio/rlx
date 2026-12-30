@@ -21,11 +21,13 @@ from aisquare.core.agent_adapters.claude_screen import NO_BOX_REFUSED as NO_BOX_
 from aisquare.core.agent_adapters.claude_screen import OPTION as OPTION
 from aisquare.core.agent_adapters.claude_screen import PANE_ESCAPES as PANE_ESCAPES
 from aisquare.core.agent_adapters.claude_screen import PROMPT_MARK as PROMPT_MARK
+from aisquare.core.agent_adapters.claude_screen import QUESTION_REFUSED as QUESTION_REFUSED
 from aisquare.core.agent_adapters.claude_screen import RATING as RATING
 from aisquare.core.agent_adapters.claude_screen import RULE as RULE
 from aisquare.core.agent_adapters.claude_screen import SHELL_MARK as SHELL_MARK
 from aisquare.core.agent_adapters.claude_screen import SPINNER_LINES as SPINNER_LINES
 from aisquare.core.agent_adapters.claude_screen import TAIL_LINES as TAIL_LINES
+from aisquare.core.agent_adapters.claude_screen import TEACH_AUTO_MODE_SAID as TEACH_AUTO_MODE_SAID
 from aisquare.core.agent_adapters.claude_screen import TRUST as TRUST
 from aisquare.core.agent_adapters.claude_screen import WORKING as WORKING
 from aisquare.core.agent_adapters.claude_screen import YES_NO as YES_NO
@@ -58,11 +60,13 @@ __all__ = [
     "OPTION",
     "PANE_ESCAPES",
     "PROMPT_MARK",
+    "QUESTION_REFUSED",
     "RATING",
     "RULE",
     "SHELL_MARK",
     "SPINNER_LINES",
     "TAIL_LINES",
+    "TEACH_AUTO_MODE_SAID",
     "TRUST",
     "WORKING",
     "YES_NO",

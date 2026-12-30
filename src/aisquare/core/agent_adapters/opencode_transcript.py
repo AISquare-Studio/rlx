@@ -30,9 +30,10 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,7 @@ from aisquare.core.agent_adapters.transcripts import (
     TAIL_RECORDS,
     YOU,
     PendingTool,
+    Prompted,
     TranscriptTail,
     dim_note,
     first_question,
@@ -266,6 +268,14 @@ class OpencodeTranscript:
 
     def activity_since(self, file: Path, offset: int) -> bool:
         return _turn_begun(file, offset)
+
+    def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
+        """As the message's own records say, which one id holds together: ``queued`` right after
+        its hook, then ``prompt`` as the model gets it, or ``unqueued``."""
+        try:
+            return _whose(file, at, size) if file is not None else Prompted(None)
+        except (OSError, ValueError):
+            return Prompted(None)
 
     def related_files(self, file: Path) -> tuple[Path, ...]:
         return ()  # a subagent's journal is listed, and names its parent
@@ -522,6 +532,83 @@ def _turn_begun(file: Path, offset: int) -> bool:
 
 
 # --- who steered: the facts ``aisquare outcomes`` reads -----------------------------------------
+
+
+_WRITTEN_WITHIN = timedelta(seconds=30)
+"""How long after its hook looked at the clock a message is written down: opencode takes it once
+the hook has passed, which has 20 s."""
+_BESIDE = timedelta(seconds=1)
+"""How near a second message must be for the time not to say which of the two it is."""
+_READS_BACK = 33_554_432
+_READS_ON = 67_108_864
+"""Most bytes read back for one whose place is not known, and on for one that waits."""
+
+
+def _by_a_person(message: Mapping[str, Any]) -> bool:
+    """Whether a person wrote it: what they type has no ``metadata``, nor has a command of
+    theirs. rlx hands over a launch's own ``first``; any other word is no person's, one that
+    nobody has looked at too. (What opencode's schedule or a goal sends is a ``note``.)"""
+    given = message.get("metadata")
+    return not given or _object(given).get("rlx") == "first"
+
+
+def _since(file: Path, at: datetime, size: int | None) -> Iterator[tuple[datetime, dict[str, Any]]]:
+    """The session's own records from ``at`` on, each with its time: from byte ``size``, or
+    looked for from the end back where that is not known."""
+    facts = file.stat()
+    if not stat.S_ISREG(facts.st_mode):
+        return
+    start = facts.st_size if size is None or size > facts.st_size else size
+    if start != size:
+        for offset, raw in lines_backwards(file, start, budget=_READS_BACK):
+            when = record_time(parse_line(raw) or {})
+            if when is not None and when < at:
+                break
+            start = offset
+    for _offset, raw in lines_forward(file, start, budget=_READS_ON):
+        record = parse_line(raw)
+        when = record_time(record or {})
+        if record is not None and when is not None and when >= at and "was" not in record:
+            yield when, record
+
+
+def _sent(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The message a ``queued`` record holds; ``None`` for a note, and any other record."""
+    item = _object(record.get("item"))
+    return item if record.get("type") == "queued" and item.get("kind") == "prompt" else None
+
+
+def _whose(file: Path, at: datetime, size: int | None) -> Prompted:
+    """``AgentTranscript.who_typed``, of the first message taken after ``at``."""
+    records = _since(file, at, size)
+    for taken, record in records:
+        if taken > at + _WRITTEN_WITHIN:
+            return Prompted(None)
+        message = _sent(record)
+        if message is not None:
+            break
+    else:
+        return Prompted(None)
+    ident, theirs = record.get("id"), _by_a_person(message)
+    words = _string(message.get("text")) if "cut" not in message else None
+    found: Prompted | None = None
+    opens = False  # a turn began, and nothing was given to it yet
+    for when, record in records:
+        near = when < taken + _BESIDE
+        if found is not None and not near:
+            break
+        kind, other = record.get("type"), _sent(record)
+        if other is not None and near and _by_a_person(other) != theirs:
+            return Prompted(None)
+        if kind == "unqueued" and record.get("id") == ident:
+            found = Prompted(theirs, False, words=words)
+        elif kind == "prompt" and record.get("id") == ident:
+            found = Prompted(theirs, opens, when, words=words)
+        if kind == "turn":
+            opens = record.get("state") == "began"
+        elif kind == "prompt" or (kind == "note" and rlx_note(record) != "context"):
+            opens = False
+    return found or Prompted(theirs, waits=True, words=words)
 
 
 def _facts(file: Path, start: int) -> tuple[list[TranscriptFact], int]:

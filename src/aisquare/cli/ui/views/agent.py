@@ -56,10 +56,11 @@ from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli import fleet as fleet_cli
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_action import PAUSE, RESTART, ConfirmActionScreen, ask_first
+from aisquare.cli.ui.managers import keeps_running
 from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.cli.ui.sidebar import (
     BADGE_KEEP,
@@ -68,12 +69,14 @@ from aisquare.cli.ui.sidebar import (
     SUSPENDED_WORD,
     StopAgent,
     persona_badge,
+    row_name,
     says_suspended,
     used_percent_text,
 )
 from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
 from aisquare.cli.ui.theme import needs_you_style, rich_ink, role_ink, silenced
+from aisquare.cli.ui.ticks import whole
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.store import store_session
@@ -159,6 +162,8 @@ def info_line(
     task: str | None = None,
     mark_style: str | None = None,
     role_style: str | None = None,
+    word: str | None = None,
+    short: str | None = None,
 ) -> Text:
     """``□ coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
     — one agent at a glance.
@@ -197,6 +202,11 @@ def info_line(
     are left for it, as a sidebar row cuts and drops its own, so a line never ends in a
     bare ``·``; a line that does not fit even without it drops it whole.
 
+    ``word`` stands for the state's own while it works or waits: a manager told to wrap up says
+    ``wrapping up``, and what it waits for. One that needs the person, or has ended, says that.
+    A narrow row keeps it whole, before the account and its use; ``short`` stands for it where
+    it does not fit beside the whole label.
+
     ``width`` is the row's, once it has one (:class:`InfoLine`). A line wider than it gives
     way in its LABEL first, as the sidebar's rows do: the label is ellipsised so that
     ``<icon> <label…>  <chip> <state>  <account> · <pct>%`` and the ``…`` that cuts the rest
@@ -209,8 +219,12 @@ def info_line(
     at a glance; every one is appended as data. ``mark_style``: the needs-you mark's, in its
     theme's ink (``theme.needs_you_style``, OA3), else the sidebar's ``STATE_CHIP`` style.
     """
-    label = Text(status.agent.label, style=LABEL_STYLE)
-    text, essential = _info_line(status, label, labels, usage, named, task, mark_style, role_style)
+    label = Text(row_name(status.agent), style=LABEL_STYLE)
+    fields = (labels, usage, named, task, mark_style, role_style, word)
+    text, essential = _info_line(status, label, *fields)
+    if short and width is not None and essential + (text.cell_len > essential) > width:
+        fields = (*fields[:-1], short)
+        text, essential = _info_line(status, label, *fields)
     badge = persona_badge(status)
     if width is None or text.cell_len + badge.cell_len <= width:
         text.append_text(badge)
@@ -227,8 +241,8 @@ def info_line(
     rest = 1 if text.cell_len > essential else 0
     room = width - rest - (essential - label.cell_len)
     if label.cell_len > room:
-        label.truncate(max(room, LABEL_KEEP + 1), overflow="ellipsis")
-        text, _ = _info_line(status, label, labels, usage, named, task, mark_style, role_style)
+        label = Text(names.cut(label.plain, max(room, LABEL_KEEP + 1)), style=LABEL_STYLE)
+        text, _ = _info_line(status, label, *fields)
     return text
 
 
@@ -241,6 +255,7 @@ def _info_line(
     task: str | None = None,
     mark_style: str | None = None,
     role_style: str | None = None,
+    said: str | None = None,
 ) -> tuple[Text, int]:
     """:func:`info_line` with ``label`` as given, and the cells up to the end of what a narrow
     row keeps whole: the label, the state, and the account with its use. The task, and the
@@ -248,7 +263,8 @@ def _info_line(
     agent = status.agent
     session = status.session
     chip, chip_style = STATE_CHIP.get(status.state, ("·", "dim"))
-    word: str = status.state
+    says = bool(said) and status.state in ("working", "waiting")
+    word: str = said if said and says else status.state
     if status.state == "attention" and mark_style is not None:
         chip_style = mark_style
     if says_suspended(status):
@@ -267,6 +283,7 @@ def _info_line(
         text.append(f"{icons.DONE_ICON} done", style="dim")
     else:
         text.append(f"{chip} {word}{code}", style=chip_style)
+    essential = text.cell_len
     account = account_text(status, labels)
     if account:
         text.append(SEPARATOR)
@@ -278,12 +295,13 @@ def _info_line(
         if percent is not None:
             text.append(" · ", style="dim")
             text.append_text(used_percent_text(percent))
-    essential = text.cell_len
+    if not says:
+        essential = text.cell_len
     if task:
-        said = Text(task, style=TASK_STYLE)
-        said.truncate(TASK_KEEP, overflow="ellipsis")
+        title = Text(task, style=TASK_STYLE)
+        title.truncate(TASK_KEEP, overflow="ellipsis")
         text.append(SEPARATOR)
-        text.append_text(said)
+        text.append_text(title)
     if named and agent.agent:
         text.append(SEPARATOR)
         text.append(agent.agent, style=AGENT_STYLE)
@@ -580,7 +598,7 @@ def open_view(root: DOMNode, agent_id: str) -> AgentView | None:
     views = [
         view
         for view in (root, *root.query(AgentView))
-        if isinstance(view, AgentView) and view.status.agent.id == agent_id
+        if isinstance(view, AgentView) and view.status.agent.id == agent_id and whole(view)
     ]
     return next((view for view in views if view.is_on_screen), next(iter(views), None))
 
@@ -653,7 +671,15 @@ class InfoLine(Static):
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
         self._line: (
-            tuple[FleetAgentStatus, Mapping[int, str], Mapping[AccountKey, float], bool, str | None]
+            tuple[
+                FleetAgentStatus,
+                Mapping[int, str],
+                Mapping[AccountKey, float],
+                bool,
+                str | None,
+                str | None,
+                str | None,
+            ]
             | None
         ) = None
         self._painted: tuple[object, ...] | None = None
@@ -670,10 +696,12 @@ class InfoLine(Static):
         *,
         named: bool = False,
         task: str | None = None,
+        word: str | None = None,
+        short: str | None = None,
     ) -> None:
         """Paint ``status``'s info line, and keep it fitted to the width from here on;
-        ``named`` and ``task`` as :func:`info_line` takes them."""
-        self._line = (status, labels, usage, named, task)
+        ``named``, ``task``, ``word`` and ``short`` as :func:`info_line` takes them."""
+        self._line = (status, labels, usage, named, task, word, short)
         self._paint()
 
     def show_text(self, text: Text) -> None:
@@ -695,10 +723,13 @@ class InfoLine(Static):
         mark_style = needs_you_style(self.app)
         role_style = rich_ink(role_ink(self.app.current_theme, self._line[0].agent.role))
         quiet = silenced(self)
-        wanted = (*self._line, width, mark_style, role_style, icons.drawn(), quiet)
+        called = names.drawn()
+        wanted = (*self._line, width, mark_style, role_style, icons.drawn(), quiet, called)
         if wanted != self._painted:
+            # Another name for its role (NT1) is another width.
+            layout = layout or self._painted is None or self._painted[-1] != called
             self._painted = wanted
-            status, labels, usage, named, task = self._line
+            status, labels, usage, named, task, word, short = self._line
             # Silence mode (OA2): the state it waits at, with no needs-you mark.
             (status,) = needs_model.drawn([status], silenced=quiet)
             self.update(
@@ -711,6 +742,8 @@ class InfoLine(Static):
                     task=task,
                     mark_style=mark_style,
                     role_style=role_style,
+                    word=word,
+                    short=short,
                 ),
                 layout=layout,
             )
@@ -893,8 +926,9 @@ SESSION_PICKED_UP = (
 )
 
 
-def pause_question(status: FleetAgentStatus) -> Text:
-    """The Pause box's question, the label as data, and what happens in plain words."""
+def pause_question(status: FleetAgentStatus, own: int | None = None) -> Text:
+    """The Pause box's question, the label as data, and what happens in plain words. ``own``:
+    how many agents of its run, for one of a project's several managers."""
     text = Text("Pause ")
     text.append(status.agent.label, style="bold")
     text.append("?\n")
@@ -903,11 +937,8 @@ def pause_question(status: FleetAgentStatus) -> Text:
         "it was.",
         style="dim",
     )
-    if status.agent.label == fleet_service.MANAGER_LABEL:
-        text.append(
-            "\nThis is the project's manager; the agents it started keep running.",
-            style="yellow",
-        )
+    if status.agent.is_manager:
+        text.append(f"\n{keeps_running(own)}", style="yellow")
     return text
 
 
@@ -993,7 +1024,8 @@ def said_held_restart(
         return True
     if not isinstance(error, fleet_service.BusyHeld):
         return False
-    left = f"Nothing was started: {agent.label} is as it was."  # a Restart, or a Resume of one done
+    # A Restart, or a Resume of one done.
+    left = f"Nothing was started: {names.shown_as(agent)} is as it was."
     offer_spawn_anyway(app, error, left, RESTART_VIA, press_again)
     return True
 
@@ -1007,7 +1039,8 @@ def said_paused(node: Widget | App[Any], agent: FleetAgent, event: Worker.StateC
         receipt = event.worker.result
         if receipt.killed:
             node.notify(receipt.killed, severity="warning", timeout=8, markup=False)
-        node.notify(f"{icons.PAUSED_ICON} {agent.label} paused: {KEPT}.", timeout=6, markup=False)
+        said = f"{icons.PAUSED_ICON} {names.shown_as(agent)} paused: {KEPT}."
+        node.notify(said, timeout=6, markup=False)
     elif event.state is WorkerState.ERROR:
         error = event.worker.error
         why = str(error) if isinstance(error, fleet_service.FleetError) else repr(error)
@@ -1091,7 +1124,7 @@ class AgentView(Vertical):
         """What the line in place of *Move* says, ``None`` while it is hidden."""
 
     def _paint_info(self) -> None:
-        if self.is_mounted:
+        if whole(self):
             header = self.query_one("#agent-header", InfoLine)
             header.show_line(
                 self.status,
@@ -1124,6 +1157,7 @@ class AgentView(Vertical):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="agent-bar"):
+            yield from self.compose_tabs()
             header = InfoLine(id="agent-header")
             header.show_line(
                 self.status,
@@ -1136,6 +1170,7 @@ class AgentView(Vertical):
             # Guarded (``click_guard``): a click that was aimed at what this view replaced,
             # made before the view was painted, must not stop or restart the agent it shows
             # instead.
+            yield from self.compose_actions()
             yield GuardedButton("Pause", id="agent-pause", compact=True, variant="warning")
             yield GuardedButton("Resume", id="agent-resume", compact=True, variant="primary")
             yield GuardedButton("Stop", id="agent-stop", compact=True)
@@ -1154,7 +1189,7 @@ class AgentView(Vertical):
             escape_key=self.escape_key,
             placeholder=pane_words(self.status),
             agent=True,
-            label=self.status.agent.label,
+            label=names.shown_as(self.status.agent),
             id="agent-pane",
         )
         tell_pane(pane, self.status)
@@ -1163,17 +1198,34 @@ class AgentView(Vertical):
         yield pane
         yield bar.row  # its Resume, under the pane: after the agent's own suspended line
 
+    def compose_tabs(self) -> ComposeResult:
+        """Tabs at the bar's left: one of several managers' (``views/manager.py``); none here."""
+        yield from ()
+
+    def tabs_cells(self) -> int:
+        """The cells :meth:`compose_tabs`'s take of the bar."""
+        return 0
+
+    def compose_actions(self) -> ComposeResult:
+        """Buttons before Pause: one of several managers' (``views/manager.py``); none here."""
+        yield from ()
+
     def compose_bars(self) -> ComposeResult:
         """More bars between the header and the pane — the captain's (``views/captain.py``,
         T4); an ordinary agent has none."""
         yield from ()
 
     def on_mount(self) -> None:
+        names.follow(self, self._name_the_pane)
         self._paint_actions()
         self._paint_offer()
         self.labels.ask(self)
         self.current_task.ask(self, self.status)
         self._ask_offer()
+
+    def _name_the_pane(self) -> None:
+        """What the pane's own lines call the agent: the name its row has."""
+        self.pane.label = names.shown_as(self.status.agent)
 
     def _ask_offer(self) -> None:
         """Ask where *Move* would take the agent, in a thread worker, while it is limited: at
@@ -1264,6 +1316,10 @@ class AgentView(Vertical):
     def pane(self) -> TerminalPane:
         return self.query_one("#agent-pane", TerminalPane)
 
+    def takes_keys(self) -> Widget:
+        """What the keyboard goes to when the view is opened or come back to: what it shows."""
+        return self.pane
+
     @property
     def acting(self) -> bool:
         """Whether its own restart, pause or move still runs: removed now, it would never hear
@@ -1272,7 +1328,7 @@ class AgentView(Vertical):
 
     def show_silence(self) -> None:
         """Silence mode (OA2) turned on or off: the info line's needs-you mark again."""
-        if self.is_mounted:
+        if whole(self):
             self.query_one("#agent-header", InfoLine).show_silence()
 
     def refresh_status(self, status: FleetAgentStatus) -> None:
@@ -1283,7 +1339,7 @@ class AgentView(Vertical):
         says why in its place (:func:`pane_words`).
         """
         self.status = status
-        if not self.is_mounted:
+        if not whole(self):
             return
         self._paint_info()
         self._paint_actions()
@@ -1291,13 +1347,17 @@ class AgentView(Vertical):
         self.labels.ask(self)
         self.current_task.ask(self, status)
         self._ask_offer()
-        self.pane.label = status.agent.label
+        self._name_the_pane()
         if (words := pane_words(status)) != self.pane.placeholder:
             self.pane.placeholder = words
             self.pane.refresh()
-        if (wanted := shown_pane(status)) != self.pane.pane_id:
+        if (wanted := self.pane_of(status)) != self.pane.pane_id:
             self.pane.attach(wanted)
         tell_pane(self.pane, status)
+
+    def pane_of(self, status: FleetAgentStatus) -> str | None:
+        """The pane it shows for ``status`` (:func:`shown_pane`)."""
+        return shown_pane(status)
 
     @on(TerminalPane.SuspendedChanged, "#agent-pane")
     def _suspended_changed(self, event: TerminalPane.SuspendedChanged) -> None:
@@ -1365,23 +1425,27 @@ class AgentView(Vertical):
         :data:`INFO_ROOM` cells of info line take, they lose their padding and stand one cell
         apart (``-tight``). Three padded buttons needed 22 cells beside a 45-column terminal's
         sidebar, which leaves 21, and Restart was cut to ``Rest``."""
-        if not self.is_mounted:
-            return
+        if not whole(self):
+            return  # asked for once the screen is drawn, and the view has gone meanwhile
         bar = self.query_one("#agent-bar", Horizontal)
         width = bar.size.width
         if not width:
             return
-        shown = [button for button in bar.query(Button) if button.display]
+        shown = [
+            button
+            for button in bar.query(Button)
+            if button.display and isinstance(button.parent, Widget) and button.parent.display
+        ]
         restart = self.query_one("#agent-restart", Button)
         words = {button: str(button.label) for button in shown}
         words[restart] = self._restart_words
-        roomy = sum(cell_len(said) + 2 for said in words.values()) + INFO_ROOM
+        roomy = sum(cell_len(said) + 2 for said in words.values()) + INFO_ROOM + self.tabs_cells()
         tight = width < roomy
         bar.set_class(tight, "-tight")
         # ``Restart (resume)`` beside Stop is 21 cells alone: tight, it is ``Restart``, which
         # its tooltip says resumes the session.
         if restart.display and str(restart.label) != (
-            short := "Restart" if tight else words[restart]
+            short := words[restart].removesuffix(" (resume)") if tight else words[restart]
         ):
             restart.label = short
         for index, button in enumerate(shown):
@@ -1483,13 +1547,19 @@ class AgentView(Vertical):
     _moving: tuple[FleetAgent, MoveOffer] | None = None
     """The move this view started last: the row and where to, for its toast."""
 
+    def own_running(self) -> int | None:
+        """How many agents of its run, for one of several managers (``views/manager.py``)."""
+        return None
+
     def _ask_pause(self) -> None:
         """The Pause box, or the pause at once when it does not ask; the row is the one shown at
         the press, whatever the box's time open brings."""
         status = self.status
         if not self._pausable():
             return
-        box: ConfirmActionScreen[bool] = ConfirmActionScreen(PAUSE, pause_question(status))
+        box: ConfirmActionScreen[bool] = ConfirmActionScreen(
+            PAUSE, pause_question(status, self.own_running())
+        )
         ask_first(self.app, box, lambda: self._start_pause(status.agent))
 
     def _ask_restart(self) -> None:
@@ -1501,7 +1571,7 @@ class AgentView(Vertical):
         ask_first(self.app, box, lambda: self._start_restart(status.agent))
 
     def _start_pause(self, agent: FleetAgent) -> None:
-        if self._busy():
+        if self._busy() or not whole(self):  # gone, with its project, while the box was up
             return
         start_pause(self, agent)
         self._paint_actions()
@@ -1509,7 +1579,7 @@ class AgentView(Vertical):
     def _start_restart(
         self, agent: FleetAgent, *, press: fleet_service.PersonsPress | None = None
     ) -> None:
-        if self._busy():
+        if self._busy() or not whole(self):
             return
         width, height = self.pane.content_size
         size = (width, height) if width > 0 and height > 0 else None

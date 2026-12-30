@@ -15,21 +15,25 @@ from typing import Any
 import pytest
 from textual.app import App
 from textual.pilot import Pilot
-from textual.widgets import Button, Static
+from textual.widgets import Button, Static, TextArea
 
 from aisquare.cli.ui.adopt_picker import ADOPT_VIA
+from aisquare.cli.ui.manager_dialogs import ADD_VIA, AddManagerScreen, NewManager
 from aisquare.cli.ui.project_code import ProjectCodeScreen
 from aisquare.cli.ui.views import tmux_page
 from aisquare.cli.ui.views.agent import RESTART_VIA
 from aisquare.cli.ui.views.project import MANAGER_VIA
 from aisquare.models import ProjectInfo
 from aisquare.services import adopt as adopt_service
+from aisquare.services import bossman as bossman_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 from aisquare.services import tmux_panes
 from tests import test_spawn_when_busy_buttons as held_buttons
 from tests import test_tmux_page as tmux_tests
 from tests import test_ui_agent_actions as agent_actions
+from tests import test_ui_bossman as bossman_tests
+from tests import test_ui_managers as managers_tests
 from tests import test_ui_project as project_tests
 from tests.project_asks import QUESTION, Asks, answer_the_question
 from tests.test_ui_agent_actions import CODER, choose, one_coder, open_view, press, right_click
@@ -39,6 +43,7 @@ from tests.ui_workers import settle_page, settle_until
 no_real_tmux = agent_actions.no_real_tmux
 script = agent_actions.script
 posted = agent_actions.posted
+shop = managers_tests.shop
 switched = agent_actions.switched
 page_project = project_tests.project
 world, tmux, adopt_spy = tmux_tests.world, tmux_tests.tmux, tmux_tests.adopt_spy
@@ -224,6 +229,72 @@ def test_spawn_manager_asks_and_the_button_is_back_after_cancel(
     assert project_tests.drive(page_project, scenario)
     assert asks.pressed(MANAGER_VIA, None, None, True), asks.presses
     assert running["manager"] is not None
+
+
+# --- Add manager, and Bossman ---------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("button", ["trust", "cancel"])
+def test_add_manager_asks_and_its_dialog_stays_as_it_was_typed(button: str) -> None:
+    asks = Asks()
+
+    def add(new: NewManager, press: fleet_service.PersonsPress) -> fleet_service.SpawnReceipt:
+        asks(press)
+        return managers_tests.started(new.name)
+
+    async def act(pilot: Pilot[None]) -> None:
+        screen = await managers_tests.fill(pilot, "returns")
+        await pilot.click("#add-manager-submit")
+        await answer_the_question(pilot.app, pilot, button)
+        if button == "cancel":
+            await settle_until(pilot.app, lambda: pilot.app.screen is screen)
+            assert screen.query_one("#add-manager-work", TextArea).text == "returns"
+            assert not screen.query_one("#add-manager-submit", Button).disabled
+            assert not screen.query_one("#add-manager-status").display, "nothing went wrong"
+            await pilot.click("#add-manager-cancel")
+        await settle_until(pilot.app, lambda: screen not in pilot.app.screen_stack)
+
+    got = managers_tests.answers(AddManagerScreen("shop", managers_tests.SEATS, add), act)
+    answered = (None, True) if button == "trust" else (None,)
+    assert asks.pressed(ADD_VIA, *answered), asks.presses
+    assert [receipt and receipt.agent.label for receipt in got] == [
+        "returns" if button == "trust" else None
+    ]
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("button", ["trust", "cancel"])
+def test_opening_bossman_asks_and_after_cancel_its_button_is_there(
+    monkeypatch: pytest.MonkeyPatch, button: str
+) -> None:
+    asks, by_opening = Asks(), list[bool]()
+
+    def start(_project: ProjectInfo, *, opened: bool, size: object, press: object) -> None:
+        by_opening.append(opened)
+        asks(press)
+
+    monkeypatch.setattr(bossman_service, "start_bossman", start)
+
+    async def go(pilot: Pilot[None]) -> None:
+        view = await managers_tests.open_project(pilot)
+        app = fleet_app(pilot)
+        await pilot.click(bossman_tests.TAB)
+        await answer_the_question(app, pilot, button)
+        await settle(app)
+        tab = view.bossman_tab
+        assert tab is not None and tab.refused is None, "nothing went wrong"
+        if button == "cancel":
+            assert tab.query_one("#start-manager", Button).display and not tab.starting
+            view.active = "tab-board"
+            await settle(app)
+            view.active = "tab-bossman"
+            await settle(app)
+            assert len(asks.presses) == 1, "it does not ask again by itself"
+
+    managers_tests.run(go)
+    assert asks.pressed(MANAGER_VIA, *((None, True) if button == "trust" else (None,)))
+    assert by_opening == [True, False][: len(asks.presses)]
 
 
 # --- the question itself --------------------------------------------------------------------------

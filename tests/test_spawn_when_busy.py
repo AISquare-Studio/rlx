@@ -388,8 +388,9 @@ PERSONS_BUTTONS = {
     "cli/ui/adopt_picker.py",  # Accounts, Adopt a conversation
     "cli/ui/views/tmux_page.py",  # Settings, tmux, Adopt
     "cli/ui/views/settings_hub.py",  # Settings, Fleet, Restart all and Resume all
-    "cli/ui/views/project.py",  # a project's Spawn manager
+    "cli/ui/views/project.py",  # a project's Spawn manager, and Bossman's tab
     "cli/ui/app.py",  # a card's Resume agents
+    "cli/ui/manager_dialogs.py",  # Add manager, which only a person decides
 }
 """The modules a person's press is built in: the app's own buttons, and nothing else."""
 ANYWAY_BUTTONS = {"cli/ui/spawn.py", "cli/ui/busy_hold.py"}

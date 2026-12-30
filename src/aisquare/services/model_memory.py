@@ -443,9 +443,37 @@ def replay_from(agent: FleetAgent, session: TeamSession | None) -> Running | Non
         return None
     try:
         with store_session() as store:
-            record = _record(agent, store)
+            return model_running(agent, store)
     except Exception:  # a replay is never refused for this
-        record = None
+        return None
+
+
+def by_command(agent: FleetAgent, store: ContextStore) -> bool:
+    """Whether ``agent``'s last turn read was a command's (a custom command, a skill), which
+    may run on a model of its own: its reading says nothing of the session's."""
+    record = _record(agent, store)
+    return record is not None and record.turn == "command"
+
+
+def named_since(agent: FleetAgent, store: ContextStore) -> frozenset[str]:
+    """What the owner set in ``agent``'s window that no turn's end has read yet
+    (:func:`observe`): ``model``, ``effort``, both or neither. Reads only."""
+    record = _record(agent, store)
+    if record is None or not record.transcript:
+        return frozenset()
+    scan = transcripts.commands_since(Path(record.transcript), record.offset, since=record.since)
+    return frozenset(
+        found.setting
+        for event in (scan.events if scan is not None else ())
+        if isinstance(event, transcripts.SettingCommand)
+        for found in command_values(event)
+        if found.value is not None
+    )
+
+
+def model_running(agent: FleetAgent, store: ContextStore) -> Running | None:
+    """:func:`replay_from` in the caller's own store session; ``None`` with no record."""
+    record = _record(agent, store)
     if record is None:
         return None
     live, launch = record.live, record.launch
@@ -504,11 +532,16 @@ def caught_up(agent: FleetAgent, session: TeamSession | None) -> None:
         return
     try:
         with store_session() as store:
-            record = _record(agent, store)
-            if record is not None:
-                _read(store, agent, session, record.transcript, effort=None, turn_end=False)
+            read_window(store, agent, session)
     except Exception:  # a replay is never refused for this
         return
+
+
+def read_window(store: ContextStore, agent: FleetAgent, session: TeamSession) -> None:
+    """:func:`caught_up`, in the caller's own store session, and raising what goes wrong."""
+    record = _record(agent, store)
+    if record is not None:
+        _read(store, agent, session, record.transcript, effort=None, turn_end=False)
 
 
 def _read(
@@ -553,6 +586,7 @@ def _read(
         return None
     live, turn = record.live, record.turn
     picks: dict[str, str] = {}
+    named: datetime | None = None
     unread: list[str] = []
     understood = False
     for event in scan.events:
@@ -574,6 +608,7 @@ def _read(
             if found.value is None:
                 continue
             live = dataclasses.replace(live, **{found.setting: found.value})
+            named = event.at or datetime.now(tz=UTC)
             if found.pick:
                 picks[found.setting] = found.value
     launch = record.launch
@@ -588,6 +623,13 @@ def _read(
     elif understood and store.ui_state(_UNREAD_KEY) is not None:
         store.set_ui_state(_UNREAD_KEY, None)  # the answers read again: doctor stands down
     _board(store, session, live_model, live_effort)
+    if named is not None:
+        from aisquare.services import one_model
+
+        # The agent keeps it; under the one model for every agent it is that agent's alone, and
+        # no pick for the next ones (UM1).
+        if one_model.named_in_window(store, agent, named):
+            return None
     if not picks:
         return None
     written = Pick(picks.get("model"), picks.get("effort"))

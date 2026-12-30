@@ -1106,11 +1106,21 @@ def test_codexs_composer_is_never_read_as_claude_codes_box() -> None:
 
 @pytest.mark.parametrize(
     ("text", "refused"),
-    [("!ls -la", True), ("!", True), (" !ls", False), ("run it !", False), ("", False)],
+    [
+        ("!ls -la", True),
+        ("!", True),
+        (" !ls", False),
+        ("run it !", False),
+        ("", False),
+        ("\u200b!ls", True),
+        ("\u3164\ufeff!ls", True),
+        ("\u200b !ls", False),
+    ],
 )
 def test_a_text_that_starts_with_a_bang_is_never_typed(text: str, refused: bool) -> None:
     """Pasted into Claude Code's empty box, a text that starts with ``!`` turns it into its
-    shell mode (measured: ``! echo pasted``), and its Enter would run it as a command."""
+    shell mode (measured: ``! echo pasted``), and its Enter would run it as a command. With a
+    character of no width before it, 2.1.358 takes it for a prompt; it is refused all the same."""
     assert (claude_screen.text_unsafe(text) == claude_screen.SHELL_TEXT_REFUSED) is refused
     assert refused or claude_screen.text_unsafe(text) is None
 

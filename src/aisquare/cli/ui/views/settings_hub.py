@@ -1,6 +1,6 @@
 """The Settings hub: what *⚙ Settings* in the sidebar opens.
 
-Ten links, each a button, and what is behind it said in the page's panel at the bottom, for
+Its links, each a button, and what is behind it said in the page's panel at the bottom, for
 the link under the mouse or the keyboard (SU2, ``settings_kit.HelpPanel``) — *App
 settings* (the machine-wide settings, ``views.app_settings``), *Remote control* (the one
 Remote page, which ``R`` opens too: ``views.remote``, Q17; only while Remote is on, #46),
@@ -12,10 +12,11 @@ bundled ones, for every project: ``views.personas_tab`` with no project, R27), *
 stats* (what all your agents' sessions on this machine spent, ``views.usage_stats``), *Your
 week* (what got done in it, or in a month, and a card to keep, ``views.your_week``), *Agent
 resources* (what each live agent consumes, ``views.resources``), *tmux* (every window on rlx's
-tmux server, ``views.tmux_page``) and *Doctor* (the checks, which opening it runs). A link posts
-the message the app routes (*Remote control* and *tmux* show their pages themselves); the pages
-it opens keep *⚙ Settings* highlighted in the sidebar. ↑/↓ move between the links, Enter or a
-click opens one.
+tmux server, ``views.tmux_page``), *Doctor* (the checks, which opening it runs) and, in a release
+that has notes, *What's new* (them again, ``cli.ui.whats_new``). A link posts the message the app
+routes (*Remote control*, *tmux* and *What's new* show theirs themselves, :func:`open_link`); the
+pages it opens keep *⚙ Settings* highlighted in the sidebar. ↑/↓ move between the links, Enter or
+a click opens one.
 
 Under them, *Fleet*: *Restart all…* and *Stop all…*, for every running agent of every
 project, and *Pause all…* and *Resume all…*, ``fleet pause --all`` and ``fleet resume --all``
@@ -35,12 +36,13 @@ tabs (#41). Remote is one page of its own now; the Captain box ends App settings
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from dataclasses import replace
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from rich.text import Text
 from textual import on
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.message import Message
@@ -84,6 +86,10 @@ from aisquare.cli.ui.views.fleet_bulk import (
 from aisquare.core import experimental
 from aisquare.core.claude_accounts import account_agents_named
 from aisquare.services import fleet as fleet_service
+from aisquare.services import whats_new as whats_new_service
+
+WHATS_NEW = "whats-new"
+"""*What's new*'s stem: the one link that is there only while the release has notes (WN1)."""
 
 FLEET_VIA = "rlx app: Settings, Fleet, Restart all"
 """Where a person's *Restart all…* came from, as ``admission.jsonl`` logs a *Spawn anyway*
@@ -103,8 +109,9 @@ def links() -> tuple[tuple[str, str, str], ...]:
     under the link the mouse or the keyboard is on. Asked for when the hub is drawn, never
     built as this module is imported: the Accounts line (:func:`accounts_about`) names every
     agent that has accounts here, which asks an experimental agent's switch, and the AISquare
-    sign-in only while the app shows it."""
-    return (
+    sign-in only while the app shows it. *What's new* comes last, and only in a release that has
+    notes (``services.whats_new.releases_with_notes``)."""
+    listed = (
         (
             "app-settings",
             "App settings",
@@ -140,9 +147,43 @@ def links() -> tuple[tuple[str, str, str], ...]:
         ),
         ("doctor", "Doctor", "the checks — they run when the page opens"),
     )
+    if not whats_new_service.releases_with_notes():
+        return listed
+    return (*listed, (WHATS_NEW, "What's new", "what the last update brought, shown again"))
 
 
-"""The hub's links, top to bottom: each one's id stem, label and what it opens (the panel's)."""
+def open_link(app: App[Any], stem: str, post: Callable[[Message], object] | None = None) -> bool:
+    """Open what the link ``stem`` opens, from here or anywhere (*What's new* points at them,
+    ``cli.ui.whats_new.highlight_places``); whether there is one. ``post`` posts the message the
+    app routes: the app's own ``post_message`` when not given."""
+    if stem == "remote":  # the one Remote page, as R opens it (Q17)
+        from aisquare.cli.ui.views.remote import open_remote_page  # loaded: Remote is on
+
+        open_remote_page(app)
+        return True
+    if stem == "tmux":  # a page of its own, shown among the app's (``views.tmux_page``)
+        tmux_page.show_page(app)
+        return True
+    if stem == WHATS_NEW:
+        from aisquare.cli.ui import whats_new
+
+        whats_new.open_again(app)
+        return True
+    message: Message | None = {
+        "app-settings": AppSettingsSelected(),
+        "experimental": AppSettingsSelected(EXPERIMENTAL),
+        "accounts": AccountsSelected(),
+        "personas": PersonasSelected(),
+        "usage-stats": UsageStatsSelected(),
+        "your-week": YourWeekSelected(),
+        "resources": ResourcesSelected(),
+        "doctor": DoctorSelected(None),
+    }.get(stem)
+    if message is None:
+        return False
+    (post or app.post_message)(message)
+    return True
+
 
 DOCTOR_FOUND = "hub-doctor-found"
 """The line under *Doctor*: what the newest doctor run found, while it found something."""
@@ -239,29 +280,8 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         stem = (event.button.id or "").removeprefix("hub-")
-        if stem == "remote":  # the one Remote page, as R opens it (Q17)
+        if open_link(self.app, stem, self.post_message):
             event.stop()
-            from aisquare.cli.ui.views.remote import open_remote_page  # loaded: Remote is on
-
-            open_remote_page(self.app)
-            return
-        if stem == "tmux":  # a page of its own, shown among the app's (``views.tmux_page``)
-            event.stop()
-            tmux_page.show_page(self.app)
-            return
-        message: Message | None = {
-            "app-settings": AppSettingsSelected(),
-            "experimental": AppSettingsSelected(EXPERIMENTAL),
-            "accounts": AccountsSelected(),
-            "personas": PersonasSelected(),
-            "usage-stats": UsageStatsSelected(),
-            "your-week": YourWeekSelected(),
-            "resources": ResourcesSelected(),
-            "doctor": DoctorSelected(None),
-        }.get(stem)
-        if message is not None:
-            event.stop()
-            self.post_message(message)
 
     def action_step(self, delta: int) -> None:
         """↑/↓: the link above or below the focused one, stopping at the ends."""

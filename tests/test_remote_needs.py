@@ -1927,21 +1927,21 @@ def test_a_manager_at_the_usage_limit_dialog_does_not_wait_for_itself() -> None:
 
 
 def test_only_the_manager_the_fleets_nudge_wakes_keeps_work_off_the_phone() -> None:
-    """``fleet.nudge_manager`` wakes the project's live ``manager`` row and nobody else, for a
-    coder's board write and for an exit alike. A manager session no row holds and a
-    numbered seat were counted live, so a coder's question to the manager and a crash were
-    no card while nothing woke anyone for them (review of #243, round 21, 5/8). A row that
-    reads gone is no manager either, whatever its session says."""
+    """``fleet.nudge_manager`` wakes the project's live manager row, by its role, and nobody
+    else, for a coder's board write and for an exit alike. A manager session no row holds was
+    counted live, so a coder's question to the manager and a crash were no card while nothing
+    woke anyone for them (review of #243, round 21, 5/8). A row that reads gone is no manager
+    either, whatever its session says."""
 
     def seat(label: str, state: str = "working") -> FleetAgentStatus:
         row = _row(label, role="manager")
         return _status(row, state, _session(row))
 
     assert _scan(_crew_and_manager(seat("manager"))) == []
+    assert _scan(_crew_and_manager(seat("docs"))) == [], "a manager by its role, not its label"
     unheld = _crew_and_manager(seat("manager"))
     del unheld.agents[0]  # its session on the board, and no row of it
     for fleet, why in (
-        (_crew_and_manager(seat("manager-2")), "a numbered seat"),
         (unheld, "a manager session no row holds"),
         (_crew_and_manager(seat("manager", "lost")), "a manager row whose pane is gone"),
     ):
@@ -5652,34 +5652,37 @@ def _seated(
             False,
             (
                 _manager_of("alpha", rowed=False),
-                _manager_of("alpha", "manager-2"),
                 _Seat("alpha", "coder-1", asks=True),
                 _Seat("alpha", "coder-2", end="crash"),
             ),
             [("board_question", "alpha", "coder-1", 0), ("crashed", "alpha", "coder-2", 30)],
-            id="no hub, managers the nudge never wakes: no row, a numbered seat",
+            id="no hub, a manager no row holds, whom the nudge never wakes",
+        ),
+        pytest.param(
+            False,
+            (
+                _manager_of("alpha", "docs"),
+                _Seat("alpha", "coder-1", asks=True),
+                _Seat("alpha", "coder-2", end="crash"),
+            ),
+            [],
+            id="no hub, a manager of another name, woken as any",
         ),
         pytest.param(
             False,
             (
                 _manager_of("alpha", end="crash"),
-                _manager_of("alpha", "manager-2"),
+                _manager_of("alpha", "docs"),
                 _Seat("alpha", "coder-1", asks=True),
             ),
-            [("board_question", "alpha", "coder-1", 0), ("manager_down", "alpha", "manager", 60)],
-            id="no hub, a numbered seat that runs hides no crash of the manager",
-        ),
-        pytest.param(
-            False,
-            (_manager_of("alpha"), _manager_of("alpha", "manager-2", end="crash")),
             [],
-            id="no hub, a numbered seat's crash, the live manager woken for it",
+            id="no hub, a manager of another name in the crashed one's place",
         ),
         pytest.param(
             False,
-            (_manager_of("alpha", "manager-2", end="crash"), _Seat("alpha", "coder-1")),
-            [("crashed", "alpha", "manager-2", 30)],
-            id="no hub, a numbered seat's crash, no manager",
+            (_manager_of("alpha", "docs", end="crash"), _Seat("alpha", "coder-1")),
+            [("manager_down", "alpha", "docs", 60)],
+            id="no hub, a manager of another name crashed, and none in its place",
         ),
         pytest.param(
             True,
@@ -5786,14 +5789,12 @@ def test_a_live_manager_keeps_its_own_agents_items_off_the_phone(
     """Which manager would handle an item on a board several projects share had no answer
     that held: keyed by the board, the project or the spawner, each left items no card
     showed and no nudge reached (review of #243, rounds 18 to 21; 1/8 of round 21 a
-    silent stall). A project's live ``manager`` row, the one the fleet's nudge wakes for
+    silent stall). A project's live manager row, by its role, the one the fleet's nudge wakes for
     its agents on whatever board they write, keeps their question to it and their crash
     off the phone and holds back a limit's push; nothing else does. Under
     ``AISQUARE_TEAM_HUB`` that is as without one since the nudge wakes the writer's row's
     project's manager (review of #259, round 25, 7/10): another project's agents' items,
-    and a post by a session no row holds, are cards, each once. A crash of that
-    ``manager`` is ``manager_down`` whatever numbered seat runs (round 22, 5/7), and a
-    numbered seat's own crash is a crash like any agent's. A manager that is down is
+    and a post by a session no row holds, are cards, each once. A manager that is down is
     its own project's, from that project's rows: stopped whatever its crew, which may be
     another project's (round 22, 2/7), the hub's own project's too (round 23, 1/7). Any
     stop but a clean exit is down whatever its crew, with a hub or not (round 23, 3/7;

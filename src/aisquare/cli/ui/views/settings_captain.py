@@ -49,6 +49,7 @@ from textual.containers import Vertical
 from textual.message import Message
 from textual.widgets import Button, Checkbox, Label, Select, Static
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.save_model import page_of
 from aisquare.cli.ui.settings_kit import RowGroup, Section, SettingRow
 from aisquare.core import experimental
@@ -57,6 +58,13 @@ from aisquare.core.config import AppConfig, RoleLaunchProfile, load_config, save
 
 ABOUT = "the home-level agent that unblocks your agents: Start captain, atop the sidebar"
 """What the box is: the panel's words (SU2), never drawn under it."""
+
+
+def about() -> str:
+    """:data:`ABOUT`, naming *Start captain* as the sidebar has it now (NT1)."""
+    return ABOUT.replace("Start captain", f"Start {names.said('captain')}")
+
+
 FORCED_LINE = "captain-toggle-about"
 """The line under the box while its variable decides (:func:`forced_text`): what is so, drawn."""
 TITLE = ("Experimental", "features still being tried: each is off until you turn it on")
@@ -169,16 +177,25 @@ class CaptainToggle(RowGroup):
         yield SettingRow(
             None,
             Checkbox(
-                "Captain",
+                names.beside("captain", "Captain"),
                 value=shown if forced is None else forced,
                 disabled=forced is not None,
                 id="captain-toggle",
             ),
-            help=ABOUT,
+            help=about(),
             status=decides,
             id="captain-toggle-row",
         )
         yield from self._compose_agent()
+
+    def on_mount(self) -> None:
+        names.follow(self, self._names_changed)
+
+    def _names_changed(self) -> None:
+        box = self.query_one("#captain-toggle", Checkbox)
+        box.label = names.beside("captain", "Captain")
+        box.refresh(layout=True)
+        self.query_one("#captain-toggle-row", SettingRow).help = about()
 
     def _compose_agent(self) -> ComposeResult:
         from aisquare.cli.ui.views.app_settings import agent_options

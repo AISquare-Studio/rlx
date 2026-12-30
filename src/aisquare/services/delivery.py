@@ -153,16 +153,29 @@ def _dropped(char: str) -> bool:
     return char.isspace() or unicodedata.category(char) in _UNSEEN
 
 
-def paste(server: TmuxServer, pane_id: str, text: str, *, agent: str | None) -> None:
+def without_controls(text: str) -> str:
+    """``text`` without its control characters but the line breaks and the tab: as it is typed, so
+    that what is typed is what is checked and marked before (C0, DEL and C1 all go)."""
+    return "".join(char for char in text if char in "\n\t\r" or unicodedata.category(char) != "Cc")
+
+
+def paste(
+    server: TmuxServer, pane_id: str, text: str, *, agent: str | None, marked: bool = False
+) -> None:
     """Paste ``text`` into ``pane_id``, where ``agent`` runs as its launch record says (``None``:
     no agent's, as a pane the fleet did not start): the one step every message the fleet,
     the remote and the captain type into an agent goes through, and the one place
     :func:`typed_command` is enforced. A line the agent takes as its own command raises
     :class:`TypedCommand` before tmux is asked anything (a guard holds every other paste out
-    of ``services``: ``tests/test_one_paste_types_every_message.py``)."""
+    of ``services``: ``tests/test_one_paste_types_every_message.py``).
+
+    It leaves the text's marker, a ``tell`` of this process's sender, unless its caller has
+    (``marked``): a text rlx typed that said nothing of it would read as the person's typing."""
     refused = typed_command(agent, text)
     if refused is not None:
         raise TypedCommand(refused)
+    if not marked:
+        prompt_origin.mark_origin(text, prompt_origin.TELL)
     server.paste(pane_id, text)
 
 
@@ -699,7 +712,10 @@ def deliver_typed(
     pasted = (
         PaneWrite("yes", what)
         if waiting
-        else pane_write(what, lambda: paste(server, pane_id, text, agent=agent))
+        else pane_write(
+            what,
+            lambda: paste(server, pane_id, text, agent=agent, marked=origin is not None),
+        )
     )
     if pasted.typed != "yes":
         if pasted.typed == "no":
@@ -895,13 +911,18 @@ def _composer(server: TmuxServer, pane_id: str, reader: _BoxReader = _CLAUDE_BOX
     return reader.composer(lines) if lines is not None else None
 
 
+def in_the_box(server: TmuxServer, pane_id: str, *, agent: str | None) -> str | None:
+    """What ``agent``'s input box on ``pane_id`` holds, or ``None`` where none is to be read."""
+    return _composer(server, pane_id, _box_reader(agent))
+
+
 def wakes_in_box(server: TmuxServer, pane_id: str, *, agent: str | None) -> tuple[str, ...]:
     """What ``agent``'s input box on ``pane_id`` holds where that is the fleet's wake line, once
     or several times over, and nothing else (``prompt_origin.is_wake``); else nothing (WK1). Two
     posts at the same moment each typed the line, and the two read as a person's draft, which
     held back every later wake. A letter more, a space between two of them or a paste chip is a
     person's. Blanks at a row's end, or two in a row, are not to be seen on a screen."""
-    there = _composer(server, pane_id, _box_reader(agent))
+    there = in_the_box(server, pane_id, agent=agent)
     return (there,) if there and prompt_origin.is_wake(there) else ()
 
 
@@ -1210,7 +1231,9 @@ def type_then_enter(
     """
     _refuse_a_command(agent, text)
     marker = prompt_origin.mark_origin(text, origin) if origin is not None else None
-    pasted = pane_write(what, lambda: paste(server, pane_id, text, agent=agent))
+    pasted = pane_write(
+        what, lambda: paste(server, pane_id, text, agent=agent, marked=origin is not None)
+    )
     if pasted.typed != "yes":
         if pasted.typed == "no":
             prompt_origin.unmark_origin(marker)

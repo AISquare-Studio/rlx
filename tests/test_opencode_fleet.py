@@ -100,7 +100,9 @@ def team(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Team:
         store.onboard_project(project)
     homes = accounts_core.create_account("opencode"), accounts_core.create_account("opencode")
 
-    def hook(event: str, session: str, home: ClaudeAccount, **extra: object) -> str:
+    def hook(
+        event: str, session: str, home: ClaudeAccount, role: str = "coder", **extra: object
+    ) -> str:
         """A hook of the newest window's."""
         window = tmux.spawned[-1]["env"]
         assert isinstance(window, dict)
@@ -109,7 +111,7 @@ def team(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Team:
                 if name.startswith("AISQUARE_"):
                     inside.setenv(name, value)
             inside.setenv("AISQUARE_LAUNCH_ID", f"launch-{session}")
-            inside.setenv("AISQUARE_ROLE", "coder")
+            inside.setenv("AISQUARE_ROLE", role)
             told = {"hook_event_name": event, "session_id": session, "cwd": str(project.root)}
             return agent_events.handle(get_adapter("opencode"), {**told, **extra}, home.config_dir)
 

@@ -37,6 +37,7 @@ SDK's ``ToolError``.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -50,14 +51,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from aisquare.core import paths
+from aisquare.core import paths, prompt_origin, role_names
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters.types import PaneText
+from aisquare.core.config import load_config
 from aisquare.core.state_file import StateUnwritableError
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamTask
-from aisquare.services import delivery, fleet
+from aisquare.services import delivery, fleet, managers
 from aisquare.services import project as project_service
 from aisquare.services import team as team_service
 from aisquare.services.captain import gate as captain_gate
@@ -420,8 +422,9 @@ def _restarted(receipt: fleet.RestartReceipt, label: str) -> Callable[[TeamEvent
 def _live(target: ProjectInfo, label: str) -> FleetAgent:
     with store_session() as store:
         agent = store.fleet_agent_by_label(target.id, label, live_only=True)
+        known = "" if agent else fleet.called_that(store, target, label)
     if agent is None:
-        raise Refused(f"no live agent {label} in {_name(target)}")
+        raise Refused(f"no live agent {label} in {_name(target)}{known}")
     return _placed(agent)
 
 
@@ -644,12 +647,26 @@ def _since(target: ProjectInfo, agent: str | None, advance: bool) -> Outcome:
     return Outcome(data, said=said, after=moved)
 
 
+def _passed_on(text: str) -> contextlib.AbstractContextManager[None]:
+    """``text``, which the captain hands an agent: the owner's words in a turn that they wrote
+    (``managers.in_a_persons_turn``), as they are for its spawn; in any other, its own."""
+    with store_session() as store:
+        own = managers.acting(store)
+        asked = (
+            own is not None
+            and own.session_id is not None
+            and managers.in_a_persons_turn(store, own.session_id)
+        )
+    return prompt_origin.persons_words(text if asked else None)
+
+
 def _tell(target: ProjectInfo, label: str, text: str) -> Outcome:
     if not text.strip():
         raise Refused("nothing to tell")
     _before_telling(target, label, "told")
     before = team_service.last_delivery()
-    result = fleet.tell(target, label, text, sender=captain_state.ensure_session(target))
+    with _passed_on(text):
+        result = fleet.tell(target, label, text, sender=captain_state.ensure_session(target))
     return Outcome(
         {"delivered": result.delivered, "how": result.how},
         said=f"told {label}: {result.how}",
@@ -665,8 +682,11 @@ def _ask_manager(target: ProjectInfo, text: str, timeout: int) -> Outcome:
     sender = captain_state.ensure_session(target)
     with store_session() as store:
         cursor = store.latest_seq(target.id)
-    _before_telling(target, fleet.MANAGER_LABEL, "asked")
-    fleet.tell(target, fleet.MANAGER_LABEL, f"{text}\n\n{reply_line()}", sender=sender)
+    manager = fleet.manager_label(target)
+    _before_telling(target, manager, "asked")
+    asks = f"{text}\n\n{reply_line()}"
+    with _passed_on(asks):
+        fleet.tell(target, manager, asks, sender=sender)
     captain_state.set_waiting(target.id)
     try:
         deadline = _clock() + wait
@@ -952,6 +972,13 @@ def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
             raise Refused(f"the prompt on {label} offers no {key}: {before.question}")
     else:
         sent = KEYS[key]
+    if before is None and key != "esc" and screen.only_the_owner_answers(agent, lines):
+        # Claude Code's auto-mode setup and any question it puts right above its input box: an
+        # Enter, a number or a Space there says yes for the owner. Esc closes it unanswered.
+        raise Refused(
+            f"{label}: {screen.unhooked_dialog(agent, lines)} is up, and its answer is the "
+            "owner's: nothing pressed; Esc closes it"
+        )
     if sent == "Enter" and before is None:
         # Never at Claude Code's shell mode, where the Enter runs what its box holds as a shell
         # command (GS1's review, round 3), nor where it finds no box and no dialog it can name
@@ -1010,8 +1037,14 @@ def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
 
 
 def _paste(target: ProjectInfo, label: str, text: str, submit: bool = False) -> Outcome:
+    text = delivery.without_controls(text)
     if not text:
         raise Refused("nothing to paste")
+    try:
+        with store_session() as store:
+            managers.refuse_as_signed(store, text, None)
+    except managers.NotYours as exc:
+        raise Refused(f"{label}: {exc} — nothing pasted") from exc
     agent, _, srv, lines = _ready(target, label, verb="pasted")
     # Never a text to send that starts with `!`, which turns Claude Code's empty box into its
     # shell mode and its Enter runs as a shell command (GS1's review, round 3).
@@ -1027,8 +1060,13 @@ def _paste(target: ProjectInfo, label: str, text: str, submit: bool = False) -> 
     if unsafe is not None:
         raise Refused(f"{label}: {unsafe} — nothing pasted")
     try:  # one bracketed paste: its newlines submit nothing
-        delivery.paste(srv, agent.pane_id, text, agent=agent.agent)
+        with _passed_on(text):  # its prompt once it is sent, now or by a later `press`
+            with store_session() as store:
+                managers.tell_waits(store, agent, text)
+            delivery.paste(srv, agent.pane_id, text, agent=agent.agent)
     except delivery.TypedCommand as exc:  # Kimi Code's `/auto`, its `!` shell (#110)
+        with store_session() as store:
+            managers.tell_is_over(store, agent.session_id, text)
         raise Refused(f"{label}: {exc} — nothing pasted") from exc
     if submit:
         try:
@@ -1738,7 +1776,12 @@ def _named_at(
 
 
 def _names_another(
-    utterance: str, *, label: str | None, role: str | None, project: ProjectInfo
+    utterance: str,
+    *,
+    label: str | None,
+    role: str | None,
+    project: ProjectInfo,
+    its: Collection[str] = (),
 ) -> tuple[str, str] | None:
     """A different project, or (for an agent's call) a different agent of this project, that
     the words name — ``(what they named, what the call acts on)`` — or ``None`` (13570, M1).
@@ -1758,10 +1801,12 @@ def _names_another(
     - A hyphenated name that merely holds one of the call's own ("coder-1-2" for coder-1,
       "alpha-omega" for alpha) is another name too, whether the board carries it or the
       captain guessed.
+
+    ``its`` are the labels of agents the call acts on besides: a manager's, stopped with it.
     """
     heard = _heard(utterance)
     said, tied = heard
-    own_names = _own_names(label, project)
+    own_names = [*_own_names(label, project), *its]
     own = [span for name in own_names for span in _stands(heard, name)]
 
     def inside_own(span: tuple[int, int]) -> bool:
@@ -1779,7 +1824,7 @@ def _names_another(
             if name and stands_apart(name):
                 return name, _name(project)
     for other_label in labels:
-        if other_label != label and stands_apart(other_label):
+        if other_label != label and other_label not in its and stands_apart(other_label):
             return other_label, label or ""
     # One of the call's own names with more tied on: the whole hyphenated word is the name.
     for name in own_names:
@@ -1792,6 +1837,28 @@ def _names_another(
                 acts_on = label if label and name == label else _name(project)
                 return "-".join(said[start:end]), acts_on
     return None
+
+
+def _by_role(utterance: str, project: ProjectInfo) -> str:
+    """The owner's words with each name they call a role by (``[ui] names``, NT1) as the role's own
+    word: "Stop Big Sis" is "Stop manager", "Restart the Senior Manager" is bossman's restart. The
+    gate reads these, so it takes and refuses under every theme what it does in the plain names.
+
+    An agent's label, a project's name and the gate's own words are no such name here."""
+    try:
+        picked = load_config(copy=False).called
+    except Exception:  # a file that cannot be read names nobody, as everywhere
+        return utterance
+    if not picked.names:
+        return utterance
+    home = captain_state.home_project().id
+    with store_session() as store:
+        rows = [*store.fleet_agents(project.id), *store.live_fleet_agents()]
+        others = [p for p in store.list_projects() if p.id != home]
+    named = [name for p in others for name in (p.root.name, p.codename or "", p.id)]
+    return role_names.in_role_words(
+        utterance, picked, {*(row.label for row in rows), *named, *words.NO_ONES_NAME}
+    )
 
 
 def _confirmation(
@@ -1814,13 +1881,12 @@ def _confirmation(
     other refusal keeps its question, and records it, so the owner's "yes" can answer it.
     """
     key = f"{action} [{project.id}]"
-    other = _names_another(utterance, label=label, role=role, project=project)
+    heard = _by_role(utterance, project)
+    other = _names_another(heard, label=label, role=role, project=project)
     # A role word names the target only in words that name no other agent or project:
     # the "coder" of "leave coder-2 alone" is coder-2's label, not this coder's role.
-    named_at = _named_at(
-        utterance, label=label, role=role if other is None else None, project=project
-    )
-    if words.refusal(utterance, tool=tool, named_at=named_at):
+    named_at = _named_at(heard, label=label, role=role if other is None else None, project=project)
+    if words.refusal(heard, tool=tool, named_at=named_at) or words.refusal(utterance, tool=tool):
         captain_state.answer_pending(key, _wall(), ttl=CONFIRM_TTL_S)  # cleared, never revived
         return Refused(
             f"the owner said no ({utterance.strip()[:80]!r}) — nothing done, and the question "
@@ -1858,6 +1924,91 @@ def _confirmation(
     return Refused(
         f"the owner's words {quoted} name {other[0]}, not {other[1]}, so confirm=true is not "
         f'taken — ask first: "{action}?" and call again with their answer as the utterance'
+    )
+
+
+def _how_it_ends(
+    utterance: str, *, label: str, left: fleet.Leaves | None, project: ProjectInfo, confirm: bool
+) -> words.Ending:
+    """Which way the owner has the manager ``label``, one of several, end: let it wrap up, or
+    stop it and its running agents now (MM0, C), as ``fleet stop`` asks it at a shell where it
+    leaves agents or open tasks (``left``). Raises until their own words choose, and nothing is
+    done.
+
+    Wrapping up ends nothing at once and can be taken back, so words that name the manager
+    ask for it. Stopping now is only ever the answer to the question, which says who else
+    stops: "stop docs now" may come from an owner who does not know that its agents run. A yes
+    chooses neither. The project's name and the role name no manager here: it has several.
+    """
+    key = f"{words.ENDING_ASKED}{label} [{project.id}]"
+    agents = left.agents if left is not None else ()
+    by_role = _by_role(utterance, project)
+    heard = _heard(by_role)
+    named = [start for start, _ in _stands(heard, label)]
+    its = [start for name in agents for start, _ in _stands(heard, name)]
+    asked = captain_state.answer_pending(key, _wall(), ttl=CONFIRM_TTL_S)
+    if words.refusal(by_role, tool="stop", named_at=[*named, *its]) or words.refusal(
+        utterance, tool="stop"
+    ):
+        raise Refused(
+            f"the owner said no ({utterance.strip()[:80]!r}) — nothing done, and the question "
+            f"of how {label} ends is closed; ask again only if they raise it again"
+        )
+    other = _names_another(by_role, label=label, role=None, project=project, its=agents)
+    chosen = words.ending(utterance)
+    if chosen == "now" and not asked:
+        chosen = None
+    if confirm and other is None and chosen is not None and (asked or named):
+        return chosen
+    captain_state.ask_pending(key, _wall(), ttl=CONFIRM_TTL_S)
+    finish = "finish" if left is not None and left.wrapping else "wrap up"
+    question = (
+        f"Let {label} wrap up?"
+        if left is None
+        else f"{left.said(label)}. Stop {'them' if len(agents) > 1 else 'it'} now?"
+        if left.stopped
+        else f"{left.said(label)}. Let it {finish} first, or stop it"
+        f"{' and them' if agents else ''} now?"
+    )
+    quoted = repr(utterance.strip()[:80]) if utterance.strip() else "(no words)"
+    why = f"name {other[0]}, not {other[1]}" if other is not None else "do not answer this question"
+    raise Ask(
+        question,
+        reason=f"nothing was done: the owner's words {quoted} {why}; call stop again with "
+        "confirm=true and their answer as the utterance",
+    )
+
+
+def _end_a_manager(on: ProjectInfo, label: str, how: words.Ending, *, force: bool) -> Outcome:
+    """End the manager ``label``, one of several, as the owner chose."""
+    if how == "wrap-up":
+        told = fleet.wrap_up(on, label, said_by_a_person=True)
+        return Outcome(
+            {
+                "label": label,
+                "wrapping_up": True,
+                "agents": list(told.agents),
+                "open_tasks": told.tasks,
+                "waits": told.waits,
+            },
+            said=f"told {label} to wrap up: it quits by itself once its work is done"
+            if told.begun
+            else f"{label} is wrapping up already",
+        )
+    before = _seq_now(on.id)
+    done = fleet.stop_manager(on, label, actor="user", force=force, said_by_a_person=True)
+    exited = _effect_seq(on.id, before, ("agent_exited",), _by_agent(done.receipts[0].agent))
+    stopped = [receipt.agent.label for receipt in done.receipts]
+    left = f"; not stopped: {', '.join(name for name, _ in done.failed)}" if done.failed else ""
+    return Outcome(
+        {
+            "label": label,
+            "stopped": stopped,
+            "not_stopped": {name: why for name, why in done.failed},
+            "released": [task.id for receipt in done.receipts for task in receipt.released],
+        },
+        said=f"stopped {', '.join(stopped)}{left}{exited.note}",
+        receipt=exited.seq,
     )
 
 
@@ -1901,7 +2052,14 @@ def spawn(
         # No hub: this process carries the home's root as one, which is the captain's own
         # board and never a board for the seats it spawns (`fleet._spawn_board_and_hub`).
         receipt = fleet.spawn(
-            on, role, label=label, task_id=task, persona=persona, spawned_by="captain", hub=""
+            on,
+            role,
+            label=label,
+            task_id=task,
+            persona=persona,
+            spawned_by="captain",
+            owner_asked=True,  # `_confirmation` heard the owner's own words for it
+            hub="",
         )
         agent = receipt.agent
         return Outcome(
@@ -1937,9 +2095,23 @@ def stop(
 
     confirm=true is taken only when ``utterance`` names the agent, its role or its project
     (T1d): "Stop it." names nothing, so it is refused and the captain asks first.
+
+    One of several managers with agents running or tasks open is not stopped before the owner
+    chooses: ask them the question the refusal gives, then call again with their answer as the
+    utterance. "Wrap up docs" lets it finish its work first.
     """
 
     def run(target: ProjectInfo | None) -> Outcome:
+        left = fleet.leaves_agents(target, label) if target is not None else None
+        if target is not None and (
+            left is not None
+            or (
+                words.ending(utterance) == "wrap-up"
+                and fleet.agents_left(target, label) is not None
+            )
+        ):
+            how = _how_it_ends(utterance, label=label, left=left, project=target, confirm=confirm)
+            return _end_a_manager(target, label, how, force=force)
         if not confirm:
             raise Refused(
                 f"stopping {label} ends its session and gives its claims back to the pool — "

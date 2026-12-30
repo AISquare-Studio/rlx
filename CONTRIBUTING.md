@@ -42,6 +42,12 @@ another way takes the same file: `uv pip install -c ci/constraints.txt -e ".[dev
 > `No module named 'aisquare.cli'`. Install the extra in a separate,
 > non-editable environment instead. If you already did: `pip uninstall aisquare`.
 
+> **Give the checkout a home of its own.** Its `rlx` opens `~/.rlx` like the
+> one you installed, and a command that only reads would still bring your store
+> to the checkout's schema. It refuses to do that. Set `RLX_HOME` to a scratch
+> folder to try it, or `RLX_UPGRADE_FROM_SOURCE=1` if the upgrade is what you
+> want.
+
 ## Before you open a PR
 
 Run the full check suite — this is exactly what CI runs:

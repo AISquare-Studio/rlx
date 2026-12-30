@@ -103,7 +103,7 @@ opencode keeps the colours it started with, on its own ground, and stays readabl
 **opencode has no sandbox: its commands run with your rights.** An agent starts without asking you
 for permission. rlx refuses it file edits outside the project, force pushes, merges and deletes of
 remote branches and repositories, and commands that start another agent without these limits:
-opencode's own, and `rlx accounts run`. A reviewer may not edit. That is a check, not a wall: rlx
+opencode's own, and `rlx accounts run`. A reviewer and Bossman may not edit. That is a check, not a wall: rlx
 reads the commands an agent runs, not the scripts they run, and a command can still change files
 outside the project. Keep branch protection on the branches that matter.
 
@@ -201,5 +201,7 @@ folder. None of these touches your own opencode.
 ## Not there yet
 
 - Sessions you start yourself in opencode are not on the board.
+- [One model for every agent](one-model.md) has no row for opencode, whose accounts each have
+  models of their own: its agents go on with the model you gave them.
 - On Windows, opencode runs inside WSL2, as the fleet does. Outside it, rlx starts no opencode and
   signs in to none, and says so.

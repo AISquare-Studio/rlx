@@ -120,7 +120,7 @@ The old layout keeps everything at the top of the home:
 | Launch seals | `launch-seals/` | `fleet/launch-seals/` |
 | The fleet's tmux options | `fleet-tmux.conf` | `fleet/tmux.conf` |
 | Running instances | `instances/` | `run/instances/` |
-| Locks | `usage-sweep.lock`, `usage-share.lock`, `active-ping.lock`, `quit-choices.lock` | `run/locks/` |
+| Locks | `usage-sweep.lock`, `usage-share.lock`, `active-ping.lock`, `quit-choices.lock`, `one-model.lock` | `run/locks/` |
 | Remote | `remote.json`, `remote-audit.log`, `remote-dist/`, `remote-needs.json`, `remote-push.json`, `ngrok-authtoken`, `remote-ngrok-v*.yml` | `remote/remote.json`, `remote/audit.log`, `remote/dist/`, `remote/needs.json`, `remote/push.json`, `remote/ngrok-authtoken`, `remote/remote-ngrok-v*.yml` |
 
 Everything else has the same name in both.

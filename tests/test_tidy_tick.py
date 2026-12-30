@@ -641,7 +641,7 @@ def test_a_slow_pass_holds_no_tick_and_the_news_flows_meanwhile(
 
     monkeypatch.setattr(tidy, "periodic_pass", counted)
 
-    def deliver(project_id: str, items: Any, path: Path) -> bool:
+    def deliver(project_id: str, items: Any, path: Path, to: Any = None) -> bool:
         delivered.append([item.id for item in items])
         return True
 
@@ -730,7 +730,7 @@ def test_a_pass_thread_that_cannot_start_costs_no_tick_its_news(
     plans.items = [(tidy.ENDED_WORKTREE, 10, BOARD_A)]
     delivered: list[list[str]] = []
 
-    def deliver(project_id: str, items: Any, path: Path) -> bool:
+    def deliver(project_id: str, items: Any, path: Path, to: Any = None) -> bool:
         delivered.append([item.id for item in items])
         return True
 

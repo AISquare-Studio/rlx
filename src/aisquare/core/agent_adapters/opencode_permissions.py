@@ -89,10 +89,9 @@ def limits(intent: PermissionIntent) -> list[Rule]:
 
 
 def default_intent(role: str) -> PermissionIntent:
-    """Nobody is asked, as nobody may be watching: a reviewer reads, any other role works in its
-    project."""
-    reviewer = harness.base_role(role) == "reviewer"
-    return PermissionIntent("read_only" if reviewer else "workspace", "never")
+    """Nobody is asked, as nobody may be watching: a reviewer and Bossman read, any other role
+    works in its project."""
+    return PermissionIntent("read_only" if harness.only_reads(role) else "workspace", "never")
 
 
 def guard(intent: PermissionIntent, *, shut: Sequence[Path] = ()) -> dict[str, Any]:

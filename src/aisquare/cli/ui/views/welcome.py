@@ -89,6 +89,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState, get_current_worker
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
 from aisquare.cli.ui.sidebar import AccountsSelected, AgentSelected, short_path
 from aisquare.cli.ui.theme import MARK_STYLE, MarkStatic
@@ -150,6 +151,7 @@ onto the next folder's card (review of #257)."""
 
 MANAGER_UP = "Your manager is up."
 """The sentence step 3 ends on — stable, so a recording can wait for it."""
+
 
 SHORT_OF_MEMORY = (
     "There isn't enough free memory to start your manager right now. Close an app or two, "
@@ -568,7 +570,8 @@ def step_line(step: FleetStep) -> Text:
         text.append(f"{step.label}: {step.detail}")
     else:
         text.append("✓ ", style="green")
-        text.append(f"{step.label} — {'started' if step.outcome == 'started' else 'running'}")
+        called = names.shown_as(step.agent) if step.agent is not None else step.label
+        text.append(f"{called} — {'started' if step.outcome == 'started' else 'running'}")
     for note in step.notes:
         text.append(f"\n    note: {note}", style="dim")
     return text
@@ -811,7 +814,7 @@ class WelcomeView(VerticalScroll):
             yield Static(id="fleet-status")
             with Horizontal(id="fleet-actions", classes="row"):
                 yield Button("Try again", id="fleet-manager", variant="primary")
-                yield Button("Open the manager", id="fleet-open", variant="primary")
+                yield Button(f"Open {names.the('manager')}", id="fleet-open", variant="primary")
         yield Static(self._keys(), id="welcome-keys")
 
     def _intro(self, dim: str | None = None) -> Content:
@@ -834,6 +837,7 @@ class WelcomeView(VerticalScroll):
         )
 
     def on_mount(self) -> None:
+        names.follow(self, self.paint)
         self.paint()
         self.look(full=True)
         self.find_candidates()
@@ -1778,7 +1782,8 @@ class WelcomeView(VerticalScroll):
         live = self._live()
         manager = live.get("manager")
         up = manager is not None and manager.counts_as_running
-        title = Text("3  Manager", style="bold")
+        called = names.the("manager")
+        title = Text(f"3  {names.called('manager')}", style="bold")
         if up:
             title.append("  ✓", style="green")
         status = Text()
@@ -1792,16 +1797,16 @@ class WelcomeView(VerticalScroll):
                 status.append("\n")
             status.append_text(line)
         if manager is not None and not up:
-            status.append("\nOpen the manager to restart it.", style="dim")
+            status.append(f"\nOpen {called} to restart it.", style="dim")
         elif up:
             status.append(f"\n{MANAGER_UP}", style="bold green")
             if self._waiting_here():
                 status.append(
-                    f" Open the manager and {self._folder_question()}{self._hooks_review()}, "
+                    f" Open {called} and {self._folder_question()}{self._hooks_review()}, "
                     "then tell it what to build."
                 )
             else:
-                status.append(" Open the manager and tell it what to build.")
+                status.append(f" Open {called} and tell it what to build.")
         if self.fleet_error:
             status.append(f"\n✗ {self.fleet_error}", style="red")
         if not self.gh:
@@ -1822,7 +1827,8 @@ class WelcomeView(VerticalScroll):
             and "manager" not in self.busy  # its start is in flight: "Starting …" says so
         )
         start.disabled = not self._ready()
-        start.label = "Try again" if refused or self.fleet_error else "Start the manager"
+        names.reword("Try again" if refused or self.fleet_error else f"Start {called}", start)
+        names.reword(f"Open {called}", self.query_one("#fleet-open", Button))
         # A manager that is not running is restarted from its pane, so Open is the next step.
         self.query_one("#fleet-open", Button).display = manager is not None
         self._card("step-fleet", done=up, waiting=waiting, keep_keys=True)
@@ -1891,7 +1897,8 @@ class WelcomeView(VerticalScroll):
                 continue
             shown.add(label)
             if not row.counts_as_running:
-                lines.append(state_line(label, row.state or "unknown", row.detail))
+                called = names.shown_as(row.agent)
+                lines.append(state_line(called, row.state or "unknown", row.detail))
                 continue
             agent = row.agent
             step = self.steps.get(label)
@@ -1912,7 +1919,7 @@ class WelcomeView(VerticalScroll):
             elif step.agent is not None and step.agent.id in ended:
                 # Exited since this page started it. Left out, the card read as if nothing
                 # had been pressed, and each press started one more that exited unseen.
-                line = state_line(label, *ended[step.agent.id])
+                line = state_line(names.shown_as(step.agent), *ended[step.agent.id])
                 line.append("\n    its last screen is on its row in the sidebar", style="dim")
                 lines.append(line)
         return lines

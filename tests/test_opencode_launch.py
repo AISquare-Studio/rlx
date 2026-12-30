@@ -217,8 +217,9 @@ def test_an_agents_tools_stay_out_of_the_messages_folder(tmp_path: Path) -> None
                 assert hits[-1] == "deny", action
 
 
-def test_a_reviewer_reads_and_nobody_is_asked(tmp_path: Path) -> None:
-    _, _, settings = _finish(tmp_path, env={"AISQUARE_ROLE": "reviewer2"})
+@pytest.mark.parametrize("role", ["reviewer2", "bossman"])
+def test_a_role_that_changes_no_file_reads_and_nobody_is_asked(tmp_path: Path, role: str) -> None:
+    _, _, settings = _finish(tmp_path, env={"AISQUARE_ROLE": role})
     rules = settings["agents"]["rlx"]["permissions"]
     assert {"action": "edit", "resource": "*", "effect": "deny"} in rules
     assert not [rule for rule in rules if rule["effect"] == "ask"]

@@ -56,8 +56,22 @@ from aisquare.core.injection import (
 )
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.workspace import active_project
-from aisquare.models import ClaudeAccount, FleetAgent, FleetAgentStatus, ProjectInfo, TeamSession
-from aisquare.services import auto_mode, ci_augment, ci_client, model_memory, quiet_compact
+from aisquare.models import (
+    BOSSMAN,
+    ClaudeAccount,
+    FleetAgent,
+    FleetAgentStatus,
+    ProjectInfo,
+    TeamSession,
+)
+from aisquare.services import (
+    auto_mode,
+    ci_augment,
+    ci_client,
+    managers,
+    model_memory,
+    quiet_compact,
+)
 from aisquare.services import claude_accounts as claude_accounts_service
 from aisquare.services import code as code_service
 from aisquare.services import explainability as explainability_service
@@ -66,7 +80,7 @@ from aisquare.services import project as project_service
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
-    from aisquare.core.agent_adapters.types import AgentTranscript
+    from aisquare.core.agent_adapters.types import AgentAdapter, AgentTranscript
 
 
 def record_trace_join(session_id: str | None) -> str | None:
@@ -344,7 +358,14 @@ def prompt_submitted(
     handed: str | None = None,
 ) -> str:
     """Record a submitted prompt; return the team delta to add to context."""
-    retrieved = capture_prompt(prompt, cwd, session_id=session_id, source=source, handed=handed)
+    retrieved = capture_prompt(
+        prompt,
+        cwd,
+        session_id=session_id,
+        source=source,
+        handed=handed,
+        transcript_path=transcript_path,
+    )
     if session_id is None:
         return retrieved
     _observe(session_id, agent, native_session_id, transcript_path, account)
@@ -385,6 +406,15 @@ def session_ended(
         )
 
 
+def _answered_by(owner: AgentAdapter, transcript: Path) -> str | None:
+    """The model of the turn that just ended, off the session's own record, for an agent whose
+    ``Stop`` names none: its start named its home's default, whatever it runs (Kimi Code 2.9.0).
+    Less the provider it is listed under."""
+    models = owner.model_list
+    wrote = models.wrote(transcript, datetime.min.replace(tzinfo=UTC)) if models else None
+    return wrote.rpartition("/")[2] if wrote else None
+
+
 def turn_stopped(
     cwd: Path | None,
     *,
@@ -421,6 +451,8 @@ def turn_stopped(
     # nothing; another agent's Stop reports them (Codex's rollout), recorded as reported.
     owner = recorded_adapter(agent)
     reported = owner is not None and not owner.capabilities.model_ladders
+    if owner is not None and reported and model is None and transcript_path:
+        model = _answered_by(owner, Path(transcript_path))
     try:
         decision = team_service.hook_stop(
             session_id,
@@ -448,6 +480,7 @@ def turn_stopped(
     # Last, and it swallows its own errors too: auto-mode refusals in the
     # transcript's tail put the row in attention with one board line (#150).
     auto_mode.record_refusals(session_id)
+    _arm_wrap_up(session_id, last_message, decision)
     if decision is None:
         _arm_auto_stop(session_id)
         from aisquare.core.agent_adapters import recorded_adapter
@@ -464,6 +497,7 @@ def turn_stopped(
                     detach=_detach,
                 )
         # The turn is over: a decision keeps it going, and mid-turn is no place to move it.
+        check_one_model(session_id, stopped=True)
         check_before_limit(session_id, transcript_path=transcript_path)
     return decision
 
@@ -521,6 +555,87 @@ def _arm_auto_stop(session_id: str) -> None:
         autostop.arm(session_id, detach=_detach)
 
 
+def _arm_wrap_up(
+    session_id: str, last_message: str | None, decision: team_service.StopDecision | None
+) -> None:
+    """A Stop of a manager that wraps up, or of an agent of its (MM1): ``wrap_up.arm`` notes how
+    the turn ended, and starts the worker that ends the manager when nothing is left; not where
+    news keeps the turn going (``decision``), whose question it notes all the same. Never costs a
+    Stop: any other agent's asks its row and its manager's board, and loads nothing."""
+    with contextlib.suppress(Exception):
+        with store_session() as store:
+            row = store.fleet_agent_for_session(session_id)
+            if row is None or row.manager is None:
+                return  # of a project that never had several managers
+            boards = store.manager_boards(row.project_id)
+            if not any(one.name == row.manager and one.wrapping_since for one in boards):
+                return
+        from aisquare.services import wrap_up
+
+        wrap_up.arm(
+            session_id,
+            last_message=last_message,
+            detach=_detach,
+            ended=decision is None,
+            heard=decision.since if decision is not None else None,
+        )
+
+
+def start_wrap_up_check(session_id: str) -> None:
+    """Start the worker that looks whether ``session_id``'s manager has wrapped up, for one
+    whose own Stop started none (``fleet.tend_managers``), or that ends one which runs its own
+    Stop now (``fleet.stop_manager``)."""
+    from aisquare.services import wrap_up
+
+    _detach(wrap_up.worker(session_id))
+
+
+def wrap_up_check(session_id: str) -> str:
+    """The worker of a manager that wraps up (``rlx hook wrap-up``): see ``wrap_up.check``."""
+    from aisquare.services import wrap_up
+
+    return wrap_up.check(session_id)
+
+
+def check_one_model(session_id: str, *, stopped: bool = False) -> None:
+    """The one model for every agent at a safe point (UM1), a turn's end or the idle notice:
+    what the agent really runs is read, and the worker started when some agent is to be
+    switched (``one_model.turn_ended``); ``stopped`` at a turn's end. An extra on the turn end,
+    never part of it."""
+    try:
+        from aisquare.services import one_model
+
+        if one_model.turn_ended(session_id, stopped=stopped):
+            start_one_model()
+    except Exception as exc:  # the turn ended all the same; a later one asks again
+        sys.stderr.write(
+            f"rlx: the one model for every agent was not looked at ({type(exc).__name__}: {exc}) "
+            f"— the agent stays on the model it runs; run: {prog.word()} doctor\n"
+        )
+
+
+def start_one_model() -> None:
+    """Start the worker that switches agents to the one model (``rlx hook one-model``)."""
+    _detach(selfcli.argv_for(["--quiet", "hook", "one-model"]))
+
+
+def one_model_worker() -> int:
+    """The worker itself: see ``one_model.switch_ready``."""
+    from aisquare.services import one_model
+
+    return one_model.switch_ready()
+
+
+def _one_model_refused(session_id: str, error: str | None, message: str | None) -> None:
+    """A failed turn of the first agent an account runs the one model with: put back on what it
+    ran where it failed for its model (``one_model.turn_failed``). Never raises."""
+    with contextlib.suppress(Exception):
+        from aisquare.services import one_model
+
+        if one_model.turn_failed(session_id, error=error, message=message):
+            start_one_model()
+
+
 def auto_stop(session_id: str, *, after: float, token: str) -> str:
     """The auto-stop's worker (``aisquare hook auto-stop``): see :func:`autostop.check`."""
     from aisquare.services import autostop
@@ -551,6 +666,7 @@ def needs_attention(
             session_id, cwd, message, notification_type=notification_type
         )
         if team_service.is_idle_notice(notification_type, message):
+            check_one_model(session_id)
             check_before_limit(session_id, transcript_path=transcript_path)
 
 
@@ -649,6 +765,7 @@ def turn_failed(
     # hand-over: the first worker is at work, or has already moved the agent.
     if plan is not None and failure is not None and failure.limited and not failure.already_limited:
         _hand_over_if_configured(failure, plan)
+    _one_model_refused(session_id, error, message)
 
 
 def _provider_notice(
@@ -965,11 +1082,11 @@ _sleep = time.sleep
 """The settle's wait (:data:`BEFORE_LIMIT_SETTLE_SECONDS`), a name of its own for a test to
 replace."""
 
-_NOT_MOVED_EARLY = frozenset({team_service.MANAGER_ROLE, team_service.CAPTAIN_ROLE})
+_NOT_MOVED_EARLY = frozenset({team_service.MANAGER_ROLE, BOSSMAN, team_service.CAPTAIN_ROLE})
 """The roles ``before_limit`` leaves alone. The manager runs the fleet's loop — woken by board
 writes, its Stop often kept going — and a move resumes it on another account between two of
-its decisions, for no limit hit; the captain is the owner's own. A limit still moves either
-(``on_limit``)."""
+its decisions, for no limit hit; Bossman and the captain are who the person talks to. A limit
+still moves any of them (``on_limit``)."""
 
 _WARNED_KEY = "before-limit-warned:{project}:{label}"
 """The ``ui_state`` row saying ``before_limit = "warn"`` has named this crossing of the line for a
@@ -1465,6 +1582,8 @@ def _pane_shows(agent: FleetAgent) -> str:
         return "unknown"
     if pane_screen.ready(agent, lines):
         return "idle"
+    if pane_screen.unhooked_dialog(agent, lines) is not None:
+        return "unknown"  # one drawn over its prompt, which is drawn too, is no turn it began
     # Its blank rows dropped, as main read the box (`claude_screen.tail`): a footer drawn with
     # a gap in it counted the gap against its rows, and a turn read as no prompt at all
     # (review r28 of #113, n2).
@@ -1650,6 +1769,7 @@ def capture_prompt(
     session_id: str | None = None,
     source: str = "claude-code",
     handed: str | None = None,
+    transcript_path: str | None = None,
 ) -> str:
     """Record the prompt, consult CI, open this turn's row.
 
@@ -1683,9 +1803,10 @@ def capture_prompt(
     # finished task, else a person typed it, a slash command too (``core.prompt_origin``), but
     # for one ``handed`` to the agent past its keyboard.
     # Never raises.
-    origin = prompt_origin.origin_of_prompt(
+    start = prompt_origin.began_by(
         prompt, notice=prompt_origin.only_task_notifications(prompt), handed=handed
     )
+    origin = start.origin
     # ``capture.enabled``, read once a prompt (#268). Off, the prompt is neither stored nor
     # spooled; the turn row below still opens, without text, and the teammate delta is the
     # caller's, not capture. A config that cannot be read may have said off, so it records
@@ -1710,6 +1831,19 @@ def capture_prompt(
                 team_service.standby_turn_began(
                     store, session_id, by_person=origin.startswith(f"{prompt_origin.HUMAN}:")
                 )
+                own = orchestrator.env_fleet_agent()
+                if own is not None:
+                    # Whether a person wrote it, which its origin does not say (MM1).
+                    managers.prompt_came(
+                        store,
+                        session_id,
+                        began,
+                        agent_id=own,
+                        theirs=start.theirs,
+                        typed=start.origin == prompt_origin.HUMAN_TYPED,
+                        transcript=transcript_path,
+                        words=prompt,
+                    )
             project = active_project(store, cwd)
             # Before anything is written, even for an empty prompt: a metric row is
             # written for every turn below, and a row whose project_id has no

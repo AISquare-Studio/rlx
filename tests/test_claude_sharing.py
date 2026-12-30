@@ -271,6 +271,46 @@ def test_a_worktree_is_its_repositorys_however_the_two_name_each_other(
     assert scope.key == _key(repo) and scope.covering == (_key(repo), _key(tree))
 
 
+def _in_the_other_case(folder: Path) -> Path:
+    """``folder`` in the other case, a drive's letter too."""
+    return Path(str(folder).swapcase())
+
+
+def _by_its_short_name(folder: Path) -> Path:
+    """``folder`` as Windows also names it (``C:\\Users\\RUNNER~1``), or as it is."""
+    if sys.platform == "win32":
+        import ctypes
+
+        short = ctypes.create_unicode_buffer(1024)
+        if ctypes.windll.kernel32.GetShortPathNameW(str(folder), short, len(short)):
+            return Path(short.value)
+    return folder
+
+
+@pytest.mark.parametrize("written", [_in_the_other_case, _by_its_short_name])
+@pytest.mark.parametrize("where", ["in the list", "in the worktree", "in both", "as asked"])
+def test_a_worktree_written_in_another_way_is_still_its_repositorys(
+    where: str, written: Callable[[Path], Path], tmp_path: Path
+) -> None:
+    """Windows and a Mac know one folder by several spellings, and git writes the one it was
+    given. The two still name each other, so a yes to the repository covers the worktree."""
+    repo, tree = _repo(tmp_path / "the repository"), tmp_path / "the worktree"
+    _git("worktree", "add", "-q", "-b", "tree", str(tree), cwd=repo)
+    if written(tree) == tree or not (written(tree) / ".git").exists():
+        pytest.skip("a folder has one spelling here")
+    (own,) = (repo / ".git" / "worktrees").iterdir()  # by git's own name for it
+    if where in ("in the list", "in both"):
+        listed = (written(tree) / ".git").as_posix()
+        _rewrite(own / "gitdir", f"{listed}\n")
+    if where in ("in the worktree", "in both"):
+        named = (written(repo) / ".git" / "worktrees" / own.name).as_posix()
+        _rewrite(tree / ".git", f"gitdir: {named}\n")
+    scope = sharing.trust_scope(written(tree) if where == "as asked" else tree)
+    assert os.path.samefile(scope.key, repo), "the repository's yes covers it"
+    if os.name == "nt":
+        assert scope.key == _key(repo), "and as Claude Code spells it there"
+
+
 def test_a_worktree_not_made_yet_has_the_scope_it_will_have_once_made(tmp_path: Path) -> None:
     """Review of #259, round 22, 8/9: a spawn shares the trust before ``git worktree add``
     makes the tree. Asked of that path, ``trust_scope`` walked up into the main checkout and

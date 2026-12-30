@@ -2671,9 +2671,9 @@ def test_a_transcripts_records_are_its_lines_newest_first_each_at_its_offset(
     ]
 
 
-def test_the_screen_is_one_optional_reader_of_twenty_parts() -> None:
+def test_the_screen_is_one_optional_reader_of_twenty_one_parts() -> None:
     """``AgentAdapter.screen``: the screen-reading capabilities are one ``AgentScreen``, each
-    of its twenty parts optional, and none of them on ``AgentCapabilities`` any more.
+    of its twenty-one parts optional, and none of them on ``AgentCapabilities`` any more.
     ``suspended_on_screen`` is CZ1's; ``background_on_screen`` is AS1's: what runs in the
     background of the agent's own, as its screen counts it; ``input_on_screen`` is TL1's: its
     own input at any height, which the dialog guard reads as no dialog; ``view_on_screen`` is
@@ -2681,7 +2681,8 @@ def test_the_screen_is_one_optional_reader_of_twenty_parts() -> None:
     is GS1's: the rows in plain text, Claude Code's suggested next prompt said as one;
     ``unsafe_on_screen`` GS1's too: why no text may be typed into its input now;
     ``doubted_on_screen`` GS1's: a dialog its own reader names that may be none; and
-    ``composer_on_screen`` and ``paste_chip`` are #117's: what a kickoff is read back off."""
+    ``composer_on_screen`` and ``paste_chip`` are #117's: what a kickoff is read back off; and
+    ``mode_now`` is UM1's: the permission mode a restart would lose."""
     from dataclasses import fields
 
     from aisquare.core.agent_adapters.types import AgentCapabilities, AgentScreen
@@ -2707,6 +2708,7 @@ def test_the_screen_is_one_optional_reader_of_twenty_parts() -> None:
         "doubted_on_screen",  # GS1
         "composer_on_screen",  # #117
         "paste_chip",  # #117
+        "mode_now",  # UM1
     }
     assert {f.name for f in fields(AgentScreen)} == parts
     assert all(f.default is None for f in fields(AgentScreen))
