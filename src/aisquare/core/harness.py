@@ -1848,8 +1848,8 @@ def _role_cycle_core(
             # for both escalations; the lane rule then adds no "Never merge" after it.
             "Never write code. Merge a PR only when a person approved it on GitHub and every CI "
             "check on its head is green. Never push.",
-            _once_merged(rlx, sid, fleet),
             f"Blocked twice on one task? {asks}",
+            _once_merged(rlx, sid, fleet),
             "Asked what the user was working on in Claude outside rlx? Only then: "
             f"`{rlx} fleet adopt --list`, let them pick, `{rlx} fleet adopt <id>`, and check the "
             "new pane is working.",

@@ -453,21 +453,21 @@ def test_the_list_names_the_task_a_reviewer_with_none_of_its_own_judged(
 
 
 def test_the_managers_start_pack_names_the_step(tmux: FakeTmux, project: ProjectInfo) -> None:
-    def merge_rule() -> str:
+    def once_merged() -> str:
         return next(
             line
             for line in harness.role_cycle("manager", "ses-1", fleet=lambda verb: f"fleet {verb}")
             or []
-            if "Merge a PR only" in line
+            if line.startswith("Merged, ")
         )
 
-    rule = merge_rule()
+    rule = once_merged()
     assert "task done <id> --merged --as ses-1`" in rule and "leave the task open" in rule
     assert "fleet stop" not in rule
     config = load_config()
     config.fleet.auto_stop_finished = False
     save_config(config)
-    assert "fleet stop" in merge_rule(), "nothing is parked then: it stops them itself"
+    assert "fleet stop" in once_merged(), "nothing is parked then: it stops them itself"
 
 
 def test_a_mark_that_cannot_be_read_costs_the_tick_nothing(
