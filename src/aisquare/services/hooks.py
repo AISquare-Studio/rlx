@@ -593,6 +593,13 @@ def start_one_model() -> None:
     _detach(selfcli.argv_for(["--quiet", "hook", "one-model"]))
 
 
+def one_model_worker() -> int:
+    """The worker itself: see ``one_model.switch_ready``."""
+    from aisquare.services import one_model
+
+    return one_model.switch_ready()
+
+
 def _one_model_refused(session_id: str, error: str | None, message: str | None) -> None:
     """A failed turn of the first agent an account runs the one model with: put back on what it
     ran where it failed for its model (``one_model.turn_failed``). Never raises."""

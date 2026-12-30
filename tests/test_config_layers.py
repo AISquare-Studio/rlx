@@ -278,8 +278,9 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
         },
         "projects": {"capture": False},
         # Added with the coding-agent adapters (#113): each agent's own role arguments (under
-        # fleet, below), its model pins and whether its MCP server is wired.
-        "agents": {"mcp": False, "models": {}},
+        # fleet, below), its model pins and whether its MCP server is wired. The one model for
+        # every agent (UM1): chosen for none.
+        "agents": {"mcp": False, "models": {}, "one_model": {}},
         # The persona train and the captain's switch, added since (#201, #240).
         "persona": {
             "system_prompt": True,

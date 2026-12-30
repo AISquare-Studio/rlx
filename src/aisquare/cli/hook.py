@@ -29,7 +29,6 @@ from aisquare.core import experimental, paths
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters.types import GENERIC_HOOK, AgentAdapter
 from aisquare.services import hooks as hooks_service
-from aisquare.services import one_model as one_model_service
 from aisquare.services.team import ManagerWakeupError, TurnEndDeliveryError
 
 KIMI_ONLY_HOOKS = frozenset({"kimi-asks"})
@@ -320,7 +319,7 @@ def one_model() -> None:
     that could not be made.
     """
     try:
-        one_model_service.switch_ready()
+        hooks_service.one_model_worker()
     except Exception as exc:  # the board carries a refusal; nothing else to disrupt
         _cost_of_failing_open("one-model", exc, cost="agents were not switched to the one model")
 

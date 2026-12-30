@@ -18,7 +18,6 @@ from aisquare.models import ClaudeAccount, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import one_model
 from tests import test_fleet_service as fleet_suite
-from tests.gemini_shaped_agent import GeminiShapedAdapter
 from tests.one_model_fleet import OPUS, SONNET, Fleet, fleet_of
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
 from tests.test_codex_accounts import _sign_in as _codex_sign_in
@@ -32,6 +31,7 @@ from tests.test_fleet_service import FakeTmux, _command
 from tests.test_kimi_agent_defaults import K28, K31, _account, _models
 from tests.test_kimi_cli_accounts import kimi_on_path  # noqa: F401 - fixture, by name
 from tests.test_kimi_fleet import _kimi
+from tests.test_third_agent_seams import SYNTHETIC_AGENTS
 
 tmux = fleet_suite.tmux
 clock = fleet_suite.clock
@@ -168,10 +168,10 @@ def test_a_claude_code_account_on_another_provider_keeps_its_own_model(
 
 @pytest.fixture
 def later_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Any]:
-    """An agent no shared code names, on the PATH."""
+    """An agent no shared code names, on the PATH: the synthetic one that brings a list."""
     from tests import fakebin
 
-    adapter = GeminiShapedAdapter()
+    adapter = next(one for each in SYNTHETIC_AGENTS if (one := each()).model_list is not None)
     monkeypatch.delenv(adapter.home_env, raising=False)
     script = fakebin.executable_fake(
         tmp_path / "later-bin", adapter.binary, windows="set /p line=", posix="read line"
@@ -185,16 +185,17 @@ def later_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Any
 
 
 def test_an_agent_with_a_list_joins_with_its_adapter_alone(fleet: Fleet, later_agent: Any) -> None:
+    pro, flash = (offer.name for offer in later_agent.model_list.offers(()))
     row = next(one for one in one_model.read_rows([later_agent.id]) if one.agent == later_agent.id)
-    assert (row.label, row.on, row.model) == (later_agent.label, False, "gemini-shaped-pro")
+    assert (row.label, row.on, row.model) == (later_agent.label, False, pro)
     assert [label for _, label in row.models] == ["Pro", "Flash"] and row.efforts == ()
 
-    fleet.tick("gemini-shaped-flash", None, agent=later_agent.id)
+    fleet.tick(flash, None, agent=later_agent.id)
     fleet.later()
     agent = fleet.spawn(agent=later_agent.id)
-    assert "gemini-shaped-flash" in " ".join(_command(fleet.tmux))
+    assert flash in " ".join(_command(fleet.tmux))
     assert _state(agent.label) == "on"
-    fleet.tick("gemini-shaped-pro", None, agent=later_agent.id)
+    fleet.tick(pro, None, agent=later_agent.id)
     assert _state(agent.label) == "due"
     (later_agent.config_dir(Path.home(), {})).mkdir(parents=True, exist_ok=True)
     (later_agent.config_dir(Path.home(), {}) / "no-pro").touch()
@@ -204,7 +205,7 @@ def test_an_agent_with_a_list_joins_with_its_adapter_alone(fleet: Fleet, later_a
 def test_an_agent_that_takes_no_part_has_no_row_and_no_look(
     fleet: Fleet, later_agent: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(GeminiShapedAdapter, "model_list", None)
+    monkeypatch.setattr(type(later_agent), "model_list", None)
     assert one_model.read_rows([later_agent.id]) == ()
     fleet.tick("opus", "high")
     agent = fleet.spawn(agent=later_agent.id)

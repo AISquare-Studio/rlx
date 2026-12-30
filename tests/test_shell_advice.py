@@ -333,6 +333,7 @@ ALLOWED: dict[str, str] = {
     ),
     "services/hooks.py::capture_prompt": "agent: a hook's stderr, in the agent's own pane",
     "services/hooks.py::check_before_limit": "agent: a hook's stderr, in the agent's own pane",
+    "services/hooks.py::check_one_model": "agent: a hook's stderr, in the agent's own pane",
     "services/hooks.py::hand_over": (
         "agent: a stored board event agents act on; asq's board drops its tail "
         "(watch.drop_switch_tail)"

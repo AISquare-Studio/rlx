@@ -15,7 +15,7 @@ from aisquare.core.agent_adapters import kimi_config
 from aisquare.core.agent_adapters.types import ModelOffer, NativeChoice
 
 
-def _text(table: dict[str, object], *names: str) -> str | None:
+def _first_text(table: dict[str, object], *names: str) -> str | None:
     return next((v for n in names if isinstance(v := table.get(n), str) and v), None)
 
 
@@ -44,8 +44,12 @@ class KimiModels:
         for model, table in (found if isinstance(found, dict) else {}).items():
             if isinstance(table, dict):
                 over = table.get("overrides")
-                own = _text(over, "display_name", "displayName") if isinstance(over, dict) else None
-                label = own or _text(table, "display_name", "displayName")
+                own = (
+                    _first_text(over, "display_name", "displayName")
+                    if isinstance(over, dict)
+                    else None
+                )
+                label = own or _first_text(table, "display_name", "displayName")
                 named[str(model)] = label or str(model).rpartition("/")[2]
         return named
 

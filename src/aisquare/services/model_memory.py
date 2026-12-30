@@ -435,7 +435,7 @@ def replay_from(agent: FleetAgent, session: TeamSession | None) -> Running | Non
         return None
     try:
         with store_session() as store:
-            return running(agent, store)
+            return model_running(agent, store)
     except Exception:  # a replay is never refused for this
         return None
 
@@ -447,7 +447,7 @@ def by_command(agent: FleetAgent, store: ContextStore) -> bool:
     return record is not None and record.turn == "command"
 
 
-def running(agent: FleetAgent, store: ContextStore) -> Running | None:
+def model_running(agent: FleetAgent, store: ContextStore) -> Running | None:
     """:func:`replay_from` in the caller's own store session; ``None`` with no record."""
     record = _record(agent, store)
     if record is None:

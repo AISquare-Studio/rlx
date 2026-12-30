@@ -626,7 +626,7 @@ class _Looking:
         choice, store = held.choice, self.store
         session = store.get_session(row.session_id) if row.session_id else None
         slot, spec, kept = _slot(kind, row, session), row.launch_spec, _agent(store, row)
-        ran = model_memory.running(row, store) if kind.capabilities.model_ladders else None
+        ran = model_memory.model_running(row, store) if kind.capabilities.model_ladders else None
         gave = NativeChoice(
             spec.model if spec is not None else None, spec.effort if spec is not None else None
         )
