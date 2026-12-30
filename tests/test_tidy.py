@@ -2310,6 +2310,26 @@ def test_a_process_list_that_cannot_be_read_ends_no_session(
     ]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no ps there: none is asked")
+def test_one_process_with_any_bytes_in_its_arguments_does_not_hide_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A program may be started with any bytes, and macOS's ``ps`` hands them on. One of them
+    made the whole list unreadable: no session was taken for ended while it ran, and nothing
+    of any was tidied."""
+    ps = tmp_path / "bin" / "ps"
+    ps.parent.mkdir()
+    ps.write_text("#!/bin/sh\nprintf 'worker --name caf\\351 \\377\\nclaude --resume here-1\\n'\n")
+    ps.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ps.parent}{os.pathsep}{os.environ['PATH']}")
+
+    commands = COMMAND_LINES()
+
+    assert commands == [os.fsdecode(b"worker --name caf\xe9 \xff"), "claude --resume here-1"]
+    assert tidy._named_running("here-1", commands) is True
+    assert tidy._named_running("gone-1", commands) is False, "told, so its session has ended"
+
+
 def test_the_system_temp_dir_is_found_without_this_processs_tmpdir(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

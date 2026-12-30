@@ -207,29 +207,37 @@ def test_a_process_whose_arguments_are_no_utf8_ends_neither_the_list_nor_the_tmu
     """A program may be started with any bytes. ``ps`` hands them on, and one such process ended
     Adopt's list and the tmux page with a ``UnicodeDecodeError``. It is one process like any
     other now, and the ones listed with it still say who holds what: a claude whose transcript's
-    own path has such bytes among them, named as Python names that path."""
+    own path has such bytes among them, named as Python names that path. The page asks ``ps``
+    twice, the second time for ages, and that answer may have such a name in it too: on Linux
+    ``ps`` is the PATH's there as well, and here it is on every platform."""
     odd = os.fsdecode(b"/work/caf\xe9/" + SESSION.encode() + b".jsonl")
     ps = tmp_path / "bin" / "ps"
     ps.parent.mkdir()
     ps.write_text(
         "#!/bin/sh\n"
+        'case "$*" in *etime*)\n'
+        "printf '  4240     1 0.0 900    01:00 S caf\\351\\377\\n"
+        " 4241  4240 0.0 900    02:00 S claude\\n"
+        " 4242     1 0.0 900    03:00 S claude\\n'\n"
+        "exit;; esac\n"
         f"printf '  4240     1 worker --name caf\\351 \\377\\n"
         f" 4241  4240 claude --resume /work/caf\\351/{SESSION}.jsonl\\n"
         f" 4242     1 claude --resume {SESSION}\\n'\n"
     )
     ps.chmod(0o755)
     monkeypatch.setenv("PATH", f"{ps.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(process_table, "_BSD_PS", str(ps))
     monkeypatch.setattr(adopt_service, "_process_args", real_process_args)
     _transcript(core.create_account(), SESSION, project.root)
 
     (listed,) = adopt_service.recent()
-    shown = {each.pid: (each.parent, each.args) for each in tmux_panes.processes()}
+    shown = {each.pid: (each.parent, each.elapsed, each.args) for each in tmux_panes.processes()}
 
     assert (listed.session_id, listed.held_by) == (SESSION, 4242)
     assert shown == {
-        4240: (1, os.fsdecode(b"worker --name caf\xe9 \xff")),
-        4241: (4240, f"claude --resume {odd}"),
-        4242: (1, f"claude --resume {SESSION}"),
+        4240: (1, 60, os.fsdecode(b"worker --name caf\xe9 \xff")),
+        4241: (4240, 120, f"claude --resume {odd}"),
+        4242: (1, 180, f"claude --resume {SESSION}"),
     }
 
 
