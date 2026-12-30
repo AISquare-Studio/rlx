@@ -86,13 +86,15 @@ permissions:
 # HOW MANY SHARDS (2026-12-30). Until 0.10.6 every Linux leg had 4. Its suite, 38-40k
 # tests, then took a py3.12 shard 27-45 minutes, and one was cut at its limit of 50, 98%
 # through (runs 52736502973, 52740260048, 52742866627 and 52747280751); the other Linux
-# legs' took 16-31 of their 35. With every test of 0.10.7 in, by those runs' own times:
-#   py3.12   4 shards: the slowest usually 39 minutes, 51 on a slow runner
-#            6: 27 and 35    8: 20 and 27
-#   others   4 shards: 24-27 and 31-35    5: 19-21 and 25-27
-# A slow runner is the slowest of the 63 that finished, 1.3 times its tests' mean. So the
-# suite can grow by about a quarter before a slow one takes 35 minutes. Add shards then:
-# the limit is for a shard that hangs.
+# legs' took 16-31 of their 35. With 8 and 5, 0.10.6's suite takes 13-27 minutes a py3.12
+# shard and 14-22 a shard of the others (runs 52769812466 and 52769902137). Reckoned from
+# all six runs with every test of 0.10.7 in, the slowest shard of a run, in minutes:
+#   py3.12   8 shards: 28, and 31 at most in 19 runs of 20    10: 23 and 25
+#   others   5 shards: 25, and 27                              6: 21 and 23
+# What is left is the runners: one is up to twice as fast as another, and the same shard
+# took 14 minutes in one run and 25 in the next. The split itself is even within 3%. When
+# the slowest passes 35 minutes, or 30 on the others, add shards here: the limit is for a
+# shard that hangs.
 #
 # Every job has a timeout of about twice its usual time, so a hung shard fails in
 # minutes, not at GitHub's six hours. Installs are uv's, not pip's, compiled as
