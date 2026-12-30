@@ -60,58 +60,88 @@ class Turns:
 
     def turn(self, label: str, model: str) -> FleetAgent:
         """A whole turn of ``label``'s agent, answered by ``model``."""
-        row, resumed = self.fleet.row(label), label in self.native
+        self.starts(label, model)
+        self.begins(label, model)
+        self.says(label, model)
+        self.ends(label, model)
+        return self.fleet.row(label)
+
+    # --- a turn in parts: what the agent's hooks and its own record say as each comes
+
+    def starts(self, label: str, model: str | None = None) -> None:
+        """Its session starts, or is resumed: Codex names the ``model`` it was started on, Kimi
+        Code its home's default."""
+        resumed = label in self.native
+        self._said(label, "SessionStart", model, source="resume" if resumed else "startup")
+
+    def begins(self, label: str, model: str | None = None) -> None:
+        """A prompt is taken."""
         self.count += 1
         if self.agent == "kimi":
-            self._kimi(row, model, resumed)
+            self._said(label, "UserPromptSubmit", model)
+            prompt = [{"type": "text", "text": "carry on"}]
+            asked = self._record("turn.prompt", input=prompt, origin={"kind": "user"})
+            self._write(self._file(label), asked)
+            return
+        turn = f"turn-{self.count}"
+        self._said(label, "UserPromptSubmit", model, turn_id=turn, prompt="carry on")
+
+    def says(self, label: str, model: str) -> None:
+        """A reply by ``model`` is in its record, and the turn goes on."""
+        if self.agent == "kimi":
+            spent = {"inputOther": 1200, "output": 30, "inputCacheRead": 0, "inputCacheCreation": 0}
+            used = self._record("usage.record", model=model, usage=spent, usageScope="turn")
+            self._write(self._file(label), used)
+            return
+        stamp = datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
+        cwd = str(self.fleet.project.root)
+        context = {"turn_id": f"turn-{self.count}", "cwd": cwd, "model": model}
+        said = {"type": "message", "role": "assistant", "content": []}
+        self._write(
+            self._file(label),
+            {"timestamp": stamp, "type": "turn_context", "payload": context},
+            {"timestamp": stamp, "type": "response_item", "payload": said},
+        )
+
+    def ends(self, label: str, model: str) -> None:
+        """The turn ends, its last reply by ``model``."""
+        if self.agent == "kimi":
+            wire = self._file(label)
+            self._said(label, "Stop", model, turn_id=self.count, transcript_path=str(wire))
+            reply = {"provider": "kimi", "model": model.rpartition("/")[2]}
+            ended = self._record("turn.ended", turnId=0, reason="completed", replyModel=reply)
+            self._write(wire, ended)
+            return
+        ended = {"turn_id": f"turn-{self.count}", "last_assistant_message": "Done."}
+        self._said(label, "Stop", model, stop_hook_active=False, **ended)
+
+    def _native(self, label: str) -> str:
+        """The agent's own id of the session."""
+        fresh = f"session_{uuid.uuid4()}" if self.agent == "kimi" else str(uuid.uuid4())
+        return self.native.setdefault(label, fresh)
+
+    def _file(self, label: str) -> Path:
+        native = self._native(label)
+        if self.agent == "kimi":
+            return self.home / "sessions" / "wd_w" / native / "agents" / "main" / "wire.jsonl"
+        rollout = self.home / "sessions" / "2026" / "12" / "30"
+        return rollout / f"rollout-2026-12-30T10-00-00-{native}.jsonl"
+
+    def _said(self, label: str, event: str, model: str | None, **changes: Any) -> None:
+        row = self.fleet.row(label)
+        if self.agent == "kimi":
+            names = {"model": self.default} if event == "SessionStart" else {}
+            payload = {**EVENTS[event]["payload"], "session_id": self._native(label), **names}
         else:
-            self._codex(row, model, resumed)
-        return self.fleet.row(label)
+            payload = {"session_id": self._native(label), "transcript_path": str(self._file(label))}
+            payload["model"] = model or self.default
+        self._hook(row, event, {**payload, **changes})
+
+    def _record(self, kind: str, **fields: Any) -> dict[str, Any]:
+        at = int(datetime.now(tz=UTC).timestamp() * 1000)
+        return {"type": kind, "agentId": "main", **fields, "time": at}
 
     def _write(self, file: Path, *records: dict[str, Any]) -> None:
         file.parent.mkdir(parents=True, exist_ok=True)
         with file.open("a", encoding="utf-8") as handle:
             handle.writelines(json.dumps(record) + "\n" for record in records)
-
-    def _kimi(self, row: FleetAgent, model: str, resumed: bool) -> None:
-        native = self.native.setdefault(row.label, f"session_{uuid.uuid4()}")
-        wire = self.home / "sessions" / "wd_w" / native / "agents" / "main" / "wire.jsonl"
-
-        def said(event: str, **changes: Any) -> None:
-            self._hook(row, event, {**EVENTS[event]["payload"], "session_id": native, **changes})
-
-        def record(kind: str, **fields: Any) -> dict[str, Any]:
-            at = int(datetime.now(tz=UTC).timestamp() * 1000)
-            return {"type": kind, "agentId": "main", **fields, "time": at}
-
-        said("SessionStart", source="resume" if resumed else "startup", model=self.default)
-        said("UserPromptSubmit")
-        spent = {"inputOther": 1200, "output": 30, "inputCacheRead": 0, "inputCacheCreation": 0}
-        prompt = [{"type": "text", "text": "carry on"}]
-        self._write(
-            wire,
-            record("turn.prompt", input=prompt, origin={"kind": "user"}),
-            record("usage.record", model=model, usage=spent, usageScope="turn"),
-        )
-        said("Stop", turn_id=self.count, transcript_path=str(wire))
-        reply = {"provider": "kimi", "model": model.rpartition("/")[2]}
-        self._write(wire, record("turn.ended", turnId=0, reason="completed", replyModel=reply))
-
-    def _codex(self, row: FleetAgent, model: str, resumed: bool) -> None:
-        native = self.native.setdefault(row.label, str(uuid.uuid4()))
-        rollout = self.home / "sessions" / "2026" / "12" / "30"
-        rollout = rollout / f"rollout-2026-12-30T10-00-00-{native}.jsonl"
-        asked = {"session_id": native, "transcript_path": str(rollout), "model": model}
-        self._hook(row, "SessionStart", {**asked, "source": "resume" if resumed else "startup"})
-        turn = f"turn-{self.count}"
-        self._hook(row, "UserPromptSubmit", {**asked, "turn_id": turn, "prompt": "carry on"})
-        stamp = datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
-        context = {"turn_id": turn, "cwd": str(self.fleet.project.root), "model": model}
-        said = {"type": "message", "role": "assistant", "content": []}
-        self._write(
-            rollout,
-            {"timestamp": stamp, "type": "turn_context", "payload": context},
-            {"timestamp": stamp, "type": "response_item", "payload": said},
-        )
-        ended = {"turn_id": turn, "stop_hook_active": False, "last_assistant_message": "Done."}
-        self._hook(row, "Stop", {**asked, **ended})

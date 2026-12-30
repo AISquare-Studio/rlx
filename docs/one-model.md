@@ -40,7 +40,9 @@ conversation, when all of this holds:
 - Its project is not paused, and its manager is not wrapping up.
 
 Nothing changes but the model and the effort. The agent comes back with the permission it was
-started with, so one that may only read still may only read.
+started with, so one that may only read still may only read. Claude Code's *auto* mode is not there
+on every model: an agent started with it on Sonnet 4.5 runs in *manual*, and in *auto* once it is on
+Opus. The other way round, one moved to a model without it asks you before it acts.
 
 An agent held up by one of these is named under the tick with the reason: *coder-1 waits: its
 permission mode was changed in its window.* It is asked again when its next turn ends. If you only
@@ -54,7 +56,9 @@ how many agents run your choice, how many are still to switch, and which will no
 If rlx is killed in the middle of a switch, it starts that agent again the next time it runs, within
 a day. After that, or if the agent does not start, *NEEDS YOU* says that it is stopped, with
 *Restart*. Quitting rlx, and stopping, pausing or restarting every agent, waits for the one that is
-switching. An agent whose project is paused in that moment is paused with the others.
+switching. So does stopping or pausing just that one: it is stopped as soon as its prompt is there
+again, and stays so. An agent whose project is paused in that moment is paused with the others, and
+so is one that rlx had stopped when it was killed.
 
 ## What wins
 
@@ -72,7 +76,16 @@ A Claude Code account on Kimi or Amazon Ergo keeps that account's own model.
 
 The first agent of each account is switched alone. If it turns out to run another model, because the
 plan lacks the one you picked, say, rlx puts it back on exactly what it was started with, names the
-account, and leaves its other agents as they are.
+account, and leaves its other agents as they are. An agent you restarted onto your choice goes back
+the same way.
+
+What an agent runs is read from its own replies, so rlx knows with its first words. Until then it
+keeps in mind what the agent goes back to, whatever you press or pick meanwhile.
+
+If an agent cannot be put back, because its worktree is gone, say, the line names it and says which
+model it stays on and why. rlx does not try that again by itself. Restart the agent, and it starts
+on what it had. If one was stopped for that and did not start, the others of its account wait up to
+an hour, or until it runs, so that none follows it.
 
 An agent that stops with an error as it starts on the model is named too. The other agents of its
 account stay as they are until it runs, or until a new agent on that account runs the model.
@@ -92,9 +105,9 @@ refused, and an agent's `rlx config reset` leaves your choice as it is.
 
 ## Turning it off
 
-Untick it. No running agent changes, and one that you restart later goes on with the model it runs.
-New agents start on their role's own model again. The model and effort stay picked for the next
-time.
+Untick it. No running agent changes. One that you restart later goes on with the model it runs, or,
+if it has not answered by that yet, with what it had before. New agents start on their role's own
+model again. The model and effort stay picked for the next time.
 
 One exception: an agent that rlx had just switched, and whose account turns out not to run the
 model, still goes back to what it was started with. It does so too when you pick another model

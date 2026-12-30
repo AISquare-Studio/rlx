@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import shlex
 import time
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -368,23 +369,43 @@ def _cycled(native: Native, pane: str) -> str | None:  # noqa: F811
     return _mode(native, pane)
 
 
+def _started_on(native: Native, pane: str) -> dict[str, str]:  # noqa: F811
+    """The options that the pane's Claude Code was started with, by its command line. A window's
+    row is written before rlx's launch in it has become the agent's own process."""
+
+    def words() -> list[str] | None:
+        try:
+            return native.agent_argv(pane)
+        except AssertionError:
+            return None
+
+    found = native.until(words, 30, "its process", pane)
+    return dict(pairwise(found))
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-4-5", "claude-sonnet-4-6"])
 @options()
 def test_real_claude_code_that_waits_is_switched_to_the_latest_opus_with_its_conversation(
     native: Native,  # noqa: F811
+    model: str,
 ) -> None:
     """One model for every agent (UM1). Which Opus ``opus`` is, the Claude Code that starts
-    says: rlx passes the name, and reads the version off what the agent then runs."""
-    first = native.spawn(prompt="before the switch", model="claude-sonnet-4-5").agent
-    assert native.heard("before the switch").model == "claude-sonnet-4-5"
+    says: rlx passes the name, and reads the version off what the agent then runs.
+
+    Its start line asks for the permission mode that its first one asked for. What Claude Code
+    makes of ``auto`` is the model's, not rlx's: Sonnet 4.5 has none and shows ``manual`` in its
+    place, Sonnet 4.6 and Opus show it (measured, 2.1.358)."""
+    first = native.spawn(prompt="before the switch", model=model).agent
+    assert native.heard("before the switch").model == model
     native.until(lambda: native.state(first.session_id) == "waiting", 30, "idle", first.pane_id)
+    asked = _started_on(native, first.pane_id or "")
     settings.set_one_model(AGENT, on=True, model="opus", effort="high")
     [row] = one_model.read_rows([AGENT])
     assert row.line == "1 agent switches when its turn ends."
     assert one_model.switch_ready() == 0, "a click can still be undone"
 
     # A person puts it in plan mode, which no restart brings back: it is left alone until they
-    # take it out again. What it is in then, it was started in: asked for auto, this account's
-    # Claude Code runs another.
+    # take it out again. What it is in then, it was started in.
     pane = first.pane_id or ""
     began = _mode(native, pane)
     native.until(lambda: _cycled(native, pane) == "plan", 30, "plan mode", pane)
@@ -405,9 +426,10 @@ def test_real_claude_code_that_waits_is_switched_to_the_latest_opus_with_its_con
 
     back = native.until(switched, 90, "the switch", first.pane_id)
     assert back.session_id == first.session_id
-    args = " ".join(native.agent_argv(back.pane_id))
-    assert "--model opus" in args and "--effort high" in args, args
-    native.until(lambda: _mode(native, back.pane_id or "") == began, 30, "its mode", back.pane_id)
+    given = _started_on(native, back.pane_id or "")
+    assert (given["--model"], given["--effort"]) == ("opus", "high"), given
+    assert given["--permission-mode"] == asked["--permission-mode"] == "auto"
+    native.until(lambda: _mode(native, back.pane_id or "") == "auto", 30, "its mode", back.pane_id)
     turn = native.heard("the one model chosen for every agent")
     assert turn.model.startswith("claude-opus-"), turn.model
     assert "before the switch" in turn.everything, "the same conversation"

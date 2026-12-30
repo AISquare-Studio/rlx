@@ -16,13 +16,15 @@ from typing import Any
 
 import pytest
 
+from aisquare.cli.ui.views.fleet_bulk import picked_plan
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
-from aisquare.services import one_model, quit_choices, revive
+from aisquare.services import one_model, quit_choices, revive, team
 from tests import test_fleet_service as fleet_suite
+from tests.captain_screens import INPUT_BOX, MARK
 from tests.one_model_fleet import OPUS, SONNET, Fleet, fleet_of
-from tests.test_fleet_service import FakeTmux, _events
+from tests.test_fleet_service import FakeTmux, _events, _task
 
 tmux = fleet_suite.tmux
 clock = fleet_suite.clock
@@ -67,6 +69,11 @@ def _killed_in(fleet: Fleet, name: str) -> None:
         patched.setattr(fleet_service, "_unmark_handing_over", lambda session: None)
         with pytest.raises(Killed):
             fleet.work()
+
+
+def _box_with(text: str) -> list[str]:
+    """Claude Code's screen with ``text`` in its input box."""
+    return [INPUT_BOX[0], f"{MARK} {text}", *INPUT_BOX[2:]]
 
 
 def _live(fleet: Fleet) -> list[FleetAgent]:
@@ -125,6 +132,23 @@ def test_it_is_brought_back_with_the_choice_unticked_since(fleet: Fleet) -> None
     assert fleet.row(agent.label).session_id == agent.session_id
     assert "sonnet" in (fleet.launched()[0] or "") and fleet.launched()[1] == "low"
     assert _left() is None and one_model.switch_waiting() is False
+
+
+def test_brought_back_while_another_choice_can_be_undone_it_is_as_it_was_started(
+    fleet: Fleet,
+) -> None:
+    """It names no model, and came back with the one named that its home had started it on."""
+    agent = fleet.spawn()
+    fleet.turn(agent.label, SONNET)
+    fleet.tick("opus", "high")
+    fleet.later()
+    _killed_in(fleet, "_respawn")
+    fleet.tick("fable", "high")
+    fleet.work()
+    assert fleet.launched() == (None, None) and _left() is None
+    fleet.turn(agent.label, SONNET)
+    fleet.later()
+    assert fleet.work() == 1 and fleet.launched() == ("fable", "high")
 
 
 def test_one_that_will_not_start_is_said_to_be_stopped(fleet: Fleet) -> None:
@@ -441,12 +465,370 @@ def test_stop_all_is_of_an_agent_that_a_cut_off_switch_left_too(fleet: Fleet) ->
     assert fleet.work() == 0 and _live(fleet) == []
 
 
+def _claims(fleet: Fleet, agent: FleetAgent) -> str:
+    """A task that ``agent`` has claimed."""
+    task = _task(fleet.project, "the parser")
+    team.claim_task(task.id, session_ref=agent.session_id)
+    return task.id
+
+
+def _task_of(task_id: str) -> tuple[str, str | None]:
+    with store_session() as store:
+        task = store.get_task(task_id)
+    assert task is not None
+    return task.status, task.claimed_by
+
+
+def _stop_all(fleet: Fleet, agent: FleetAgent) -> None:
+    fleet_service.bulk("stop")
+
+
+def _stop_it(fleet: Fleet, agent: FleetAgent) -> None:
+    receipt = fleet_service.stop(fleet.project, agent.label, actor="user")
+    assert (receipt.agent.id, len(receipt.released)) == (agent.id, 1)
+
+
+def _stop_its_row(fleet: Fleet, agent: FleetAgent) -> None:
+    receipt = fleet_service.stop(fleet.project, agent.label, agent_id=agent.id, actor="user")
+    assert (receipt.agent.id, len(receipt.released)) == (agent.id, 1)
+
+
+@pytest.mark.parametrize("stops", [_stop_all, _stop_it, _stop_its_row])
+def test_a_stop_of_that_agent_ends_it_as_any_other(
+    fleet: Fleet, stops: Callable[[Fleet, FleetAgent], None]
+) -> None:
+    """It kept the claims it held until their lease ran out, and no exit of it was said."""
+    agent = _due(fleet)
+    task = _claims(fleet, agent)
+    _killed_in(fleet, "_respawn")
+    assert _task_of(task) == ("doing", agent.session_id)
+    stops(fleet, agent)
+    assert _task_of(task) == ("todo", None)
+    [said] = _events(fleet.project, "agent_exited")
+    assert agent.label in said and fleet_service.HANDOVER_FAILED not in said
+    assert _left() is None and fleet.work() == 0 and _live(fleet) == []
+
+
+def test_a_pause_of_just_that_agent_keeps_it_for_a_resume(fleet: Fleet) -> None:
+    agent = _due(fleet)
+    task = _claims(fleet, agent)
+    _killed_in(fleet, "_respawn")
+    receipt = fleet_service.pause_agent(fleet.project, agent.label, agent_id=agent.id)
+    assert receipt.agent.id == agent.id and receipt.withheld and _paused(agent)
+    assert _task_of(task) == ("doing", agent.session_id)
+    assert _left() is None and fleet.work() == 0 and _live(fleet) == []
+    _resumes(fleet, agent)
+
+
+@pytest.mark.parametrize("picked", ["the other one", "both", "a list without it"])
+def test_a_stop_of_those_that_a_person_picked(fleet: Fleet, picked: str) -> None:
+    """Only the other one was ticked, and the one that a cut-off switch left stayed down with it,
+    which nobody said."""
+    fleet.tmux.box_at_once = True  # a stop types /exit there
+    agent = _due(fleet)
+    other = fleet.spawn(model="haiku").label  # named for it alone: no switch comes to it
+    shown = fleet_service.bulk_plan("stop")
+    _killed_in(fleet, "_respawn")
+    if picked == "a list without it":
+        shown = fleet_service.bulk_plan("stop")
+        assert [row.agent.label for row in shown.targets] == [other]
+    if picked == "the other one":
+        shown = picked_plan(shown, {fleet.row(other).id})
+    fleet_service.bulk("stop", shown=shown)
+    fleet.work()
+    kept = picked == "the other one"
+    assert [row.label for row in _live(fleet)] == ([agent.label] if kept else [])
+
+
+@no_shared_lock
+@pytest.mark.parametrize("pinned", [True, False])
+@pytest.mark.parametrize("during", ["_stop_row", "_respawn"])
+@pytest.mark.parametrize("action", ["stop", "pause"])
+def test_what_is_done_to_one_agent_waits_while_it_is_switched(
+    fleet: Fleet, action: str, during: str, pinned: bool
+) -> None:
+    """Between its stop and its start the press was refused, and it came up a moment later."""
+    fleet.tmux.box_at_once = True  # a stop types /exit there
+    agent, receipts = _due(fleet), list[fleet_service.StopReceipt]()
+
+    def pressed() -> None:
+        does = fleet_service.stop if action == "stop" else fleet_service.pause_agent
+        its = agent.id if pinned else None
+        receipts.append(does(fleet.project, agent.label, agent_id=its, actor="user"))
+
+    with _pressed(fleet, during, pressed):
+        assert fleet.work() == 1
+    [receipt] = receipts
+    assert receipt.agent.id != agent.id and receipt.agent.session_id == agent.session_id
+    assert _live(fleet) == [] and _paused(receipt.agent) == (action == "pause")
+
+
+def test_a_stop_of_the_row_that_was_shown_is_of_the_agent_that_rlx_switched_since(
+    fleet: Fleet,
+) -> None:
+    fleet.tmux.box_at_once = True
+    agent = _due(fleet)
+    assert fleet.work() == 1
+    fleet_service.stop(fleet.project, agent.label, agent_id=agent.id, actor="user")
+    assert _live(fleet) == []
+
+
+def test_a_stop_of_a_row_that_a_person_restarted_since_is_not_of_the_new_one(fleet: Fleet) -> None:
+    agent = _due(fleet)
+    fleet_service.restart(fleet.project, agent.label)
+    with contextlib.suppress(fleet_service.FleetError):
+        fleet_service.stop(fleet.project, agent.label, agent_id=agent.id, actor="user")
+    assert fleet.row(agent.label).session_id == agent.session_id
+
+
 def test_pause_all_is_of_an_agent_that_a_cut_off_switch_left_too(fleet: Fleet) -> None:
     agent = _due(fleet)
     _killed_in(fleet, "_respawn")
     fleet_service.bulk("pause")
     assert _left() is None and _paused(agent) and fleet.work() == 0
     _resumes(fleet, agent)
+
+
+# --- cut off after its exit command, before its end is on record ---------------------------------
+
+
+@pytest.fixture(params=["its window is gone", "its window stands, dead"])
+def gone(fleet: Fleet, request: pytest.FixtureRequest) -> FleetAgent:
+    """An agent whose process ended by the switch's own exit command, and the worker with it: its
+    row says that it runs."""
+    fleet.tmux.box_at_once = True  # a stop types /exit there
+    agent = _due(fleet)
+    if request.param == "its window is gone":
+        _killed_in(fleet, "_record_the_branch")
+    else:
+
+        def dies(self: Any) -> None:
+            fleet.tmux.die(agent.pane_id, 0)
+            raise Killed
+
+        with fleet.monkeypatch.context() as patched:
+            patched.setattr(fleet_service.PlacedPane, "kill", dies)
+            patched.setattr(fleet_service, "_unmark_handing_over", lambda session: None)
+            with pytest.raises(Killed):
+                fleet.work()
+    with store_session() as store:
+        row = store.get_fleet_agent(agent.id)
+    assert row is not None and row.ended_at is None and _left() is not None
+    assert fleet_service.still_there(agent) is False
+    return agent
+
+
+def _looks(fleet: Fleet) -> list[FleetAgentStatus]:
+    """rlx is opened, or a listing goes by."""
+    return fleet_service.list_agents(fleet.project)
+
+
+@pytest.mark.parametrize("pauses", ["all of them", "just that one", "its project, and rlx looks"])
+def test_a_pause_keeps_an_agent_whose_end_was_not_recorded(
+    fleet: Fleet, gone: FleetAgent, pauses: str
+) -> None:
+    """It was skipped as "exited", its resume as "not paused", and nothing said that it was
+    down."""
+    if pauses == "all of them":
+        fleet_service.bulk("pause")
+    elif pauses == "just that one":
+        fleet_service.pause_agent(fleet.project, gone.label)
+    else:
+        fleet_service.pause(fleet.project)
+        fleet.work()
+    _looks(fleet)
+    assert _paused(gone) and _left() is None and fleet.work() == 0 and _live(fleet) == []
+    _resumes(fleet, gone)
+
+
+def test_a_stop_ends_an_agent_whose_end_was_not_recorded(fleet: Fleet, gone: FleetAgent) -> None:
+    task = _claims(fleet, gone)
+    fleet_service.bulk("stop")
+    assert _task_of(task) == ("todo", None)
+    [said] = _events(fleet.project, "agent_exited")
+    assert gone.label in said and fleet_service.HANDOVER_FAILED not in said
+    assert _left() is None and fleet.work() == 0 and _live(fleet) == []
+
+
+def test_it_is_brought_back_whose_end_was_not_recorded(fleet: Fleet, gone: FleetAgent) -> None:
+    fleet.work()
+    assert fleet.row(gone.label).session_id == gone.session_id
+    assert fleet.launched() == ("opus", "high") and _left() is None
+    assert _events(fleet.project, "agent_exited") == []
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_after_more_than_a_day_needs_you_names_it_too(
+    fleet: Fleet, gone: FleetAgent, listed: bool
+) -> None:
+    """The line under the tick named it alone. ``listed``: a listing found it first, its
+    hand-over's mark long past."""
+    left = _left()
+    assert left is not None
+    with store_session() as store:
+        one_model._note_switching(store, replace(left, at=left.at - timedelta(hours=25)))
+    fleet.monkeypatch.setattr(fleet_service, "HANDOVER_GRACE", timedelta(0))
+    if listed:
+        _looks(fleet)
+    fleet.work()
+    assert _live(fleet) == [] and _left() is None
+    assert [one.agent.id for one in _looks(fleet) if one.not_restarted] == [gone.id]
+    assert "it was not started again" in fleet.line()
+
+
+def _killed_as_it_types(fleet: Fleet, agent: FleetAgent) -> None:
+    """The worker is killed between the switch's exit command and its Enter. The box takes
+    Backspaces, as Claude Code's does."""
+
+    def typed(self: Any, text: str, **how: Any) -> None:
+        assert text == "/exit"
+        fleet.tmux.screens[agent.pane_id] = _box_with(text)
+        raise Killed
+
+    def keys(pane: str, *pressed: str) -> None:
+        if pressed == ("BSpace",) * len("/exit"):
+            del fleet.tmux.screens[pane]
+        else:
+            sends(pane, *pressed)
+
+    sends = fleet.tmux.send_keys
+    fleet.monkeypatch.setattr(fleet.tmux, "send_keys", keys)
+    with fleet.monkeypatch.context() as patched:
+        patched.setattr(fleet_service.PlacedPane, "type_line", typed)
+        patched.setattr(fleet_service, "_unmark_handing_over", lambda session: None)
+        with pytest.raises(Killed):
+            fleet.work()
+    assert fleet_service.quiet_prompt_refusal(agent) == "a draft is in its input box"
+
+
+@pytest.mark.parametrize("asked", ["the worker looks", "a stop", "a pause", "a quit"])
+def test_no_end_is_recorded_while_tmux_does_not_answer(fleet: Fleet, asked: str) -> None:
+    """The worker was killed before the stop: its agent runs, and nothing can say so now."""
+    fleet.tmux.box_at_once = True
+    agent = _due(fleet)
+    _killed_in(fleet, "stop")
+    fleet.later(61)
+    fleet.tmux.answers_raises = "tmux did not answer within 30s"
+    if asked == "the worker looks":
+        assert fleet.work() == 0
+    elif asked == "a quit":
+        assert one_model.left_stopped() is None
+    else:
+        with pytest.raises(fleet_service.FleetError):
+            does = fleet_service.stop if asked == "a stop" else fleet_service.pause_agent
+            does(fleet.project, agent.label, actor="user")
+    assert [row.id for row in _live(fleet)] == [agent.id]
+    assert _events(fleet.project, "agent_exited") == []
+    fleet.tmux.answers_raises = None
+    fleet.work()
+    assert fleet.row(agent.label).session_id == agent.session_id and _left() is None
+
+
+def test_an_exit_command_that_rlx_left_in_its_box_is_no_draft(fleet: Fleet) -> None:
+    """The worker was killed between typing it and its Enter: "a draft is in its input box" kept
+    it from every pause and switch."""
+    fleet.tmux.box_at_once = True
+    agent = _due(fleet)
+    _killed_as_it_types(fleet, agent)
+    fleet.later(61)
+    assert fleet.work() == 0 and _left() is None and fleet.row(agent.label).id == agent.id
+    assert fleet_service.quiet_prompt_refusal(agent) is None
+
+
+@pytest.mark.parametrize("action", ["stop", "pause"])
+@pytest.mark.parametrize("whom", ["all of them", "just that one"])
+def test_a_stop_pressed_before_it_is_taken_back_goes_through(
+    fleet: Fleet, action: str, whom: str
+) -> None:
+    fleet.tmux.box_at_once = True
+    agent = _due(fleet)
+    _killed_as_it_types(fleet, agent)
+    if whom == "all of them":
+        [receipt] = fleet_service.bulk("stop" if action == "stop" else "pause").receipts
+        assert receipt.outcome == "done", receipt.why
+    elif action == "stop":
+        fleet_service.stop(fleet.project, agent.label, actor="user")
+    else:
+        fleet_service.pause_agent(fleet.project, agent.label, actor="user")
+    assert _live(fleet) == [] and _paused(agent) == (action == "pause") and _left() is None
+    assert fleet.work() == 0 and _live(fleet) == []
+
+
+def test_a_persons_own_words_in_its_box_stay_theirs(fleet: Fleet) -> None:
+    fleet.tmux.box_at_once = True
+    agent = _due(fleet)
+    _killed_in(fleet, "stop")
+    fleet.tmux.screens[agent.pane_id] = _box_with("/exit the loop early")
+    fleet.later(61)
+    assert fleet.work() == 0 and _left() is None
+    assert fleet.tmux.screens[agent.pane_id] == _box_with("/exit the loop early")
+    assert fleet_service.quiet_prompt_refusal(agent) == "a draft is in its input box"
+
+
+# --- a stop in the first moment after the start --------------------------------------------------
+
+
+@pytest.mark.parametrize("action", ["stop", "pause"])
+@pytest.mark.parametrize("whom", ["all of them", "just that one"])
+def test_a_stop_waits_for_the_box_of_an_agent_that_rlx_has_just_started(
+    fleet: Fleet, action: str, whom: str
+) -> None:
+    """Refused, as "rlx cannot find its input box", it ran on: rlx had started it by itself."""
+    fleet.tmux.box_at_once = True
+    agent = _due(fleet)
+    assert fleet.work() == 1
+    started, looks = fleet.row(agent.label), list[float]()
+    fleet.tmux.screens[started.pane_id] = []  # nothing drawn yet
+
+    def draws(seconds: float) -> None:
+        looks.append(seconds)
+        if len(looks) == 4:
+            del fleet.tmux.screens[started.pane_id]
+
+    fleet.monkeypatch.setattr(fleet_service, "_sleep", draws)
+    if whom == "all of them":
+        [receipt] = fleet_service.bulk("stop" if action == "stop" else "pause").receipts
+        assert receipt.outcome == "done", receipt.why
+    elif action == "stop":
+        fleet_service.stop(fleet.project, agent.label, actor="user")
+    else:
+        fleet_service.pause_agent(fleet.project, agent.label, actor="user")
+    assert _live(fleet) == [] and _paused(started) == (action == "pause")
+
+
+def test_one_whose_box_never_comes_is_refused_as_ever(fleet: Fleet) -> None:
+    """It is asked for as long as a start takes, and no longer; nothing is typed or killed."""
+    fleet.tmux.box_at_once = True
+    agent = _due(fleet)
+    assert fleet.work() == 1
+    started, clock = fleet.row(agent.label), [0.0]
+    fleet.tmux.screens[started.pane_id] = []
+    fleet.monkeypatch.setattr(fleet_service, "_monotonic", lambda: clock[0])
+    fleet.monkeypatch.setattr(
+        fleet_service, "_sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    )
+    with pytest.raises(fleet_service.ExitHeld, match="cannot find"):
+        fleet_service.stop(fleet.project, agent.label, actor="user")
+    assert 5 <= clock[0] <= 60 and fleet.row(agent.label).id == started.id
+
+
+@pytest.mark.parametrize("which", ["a person's", "long since"])
+def test_a_stop_of_any_other_waits_for_no_box(fleet: Fleet, which: str) -> None:
+    """What stands on the screen of one that has been up a while is not about to be a box."""
+    fleet.tmux.box_at_once = True
+    agent = _due(fleet)
+    if which == "a person's":
+        fleet_service.restart(fleet.project, agent.label)
+    else:
+        assert fleet.work() == 1
+        now = fleet_service._now
+        fleet.monkeypatch.setattr(fleet_service, "_now", lambda: now() + timedelta(minutes=5))
+    row, looks = fleet.row(agent.label), list[float]()
+    fleet.tmux.screens[row.pane_id] = []
+    fleet.monkeypatch.setattr(fleet_service, "_sleep", looks.append)
+    with pytest.raises(fleet_service.ExitHeld):
+        fleet_service.stop(fleet.project, row.label, actor="user")
+    assert looks == [] and fleet.row(agent.label).id == row.id
 
 
 def test_a_stop_of_others_leaves_that_agent_to_be_brought_back(fleet: Fleet) -> None:

@@ -120,6 +120,10 @@ class Fleet:
     def begin(self, agent: FleetAgent, prompt: str = "carry on") -> None:
         """A prompt taken: the agent is in a turn."""
         self.hook("session-start", agent, source="startup")
+        self.asks(agent, prompt)
+
+    def asks(self, agent: FleetAgent, prompt: str = "carry on") -> None:
+        """A prompt taken by an agent whose session has started."""
         self.hook("user-prompt-submit", agent, prompt=prompt)
         self.write(
             agent,

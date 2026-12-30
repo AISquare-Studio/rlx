@@ -13,10 +13,10 @@ import pytest
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
-from aisquare.services import one_model
+from aisquare.services import one_model, team
 from tests import test_fleet_service as fleet_suite
 from tests.one_model_fleet import FABLE, OPUS, SONNET, Fleet, fleet_of
-from tests.test_fleet_service import FakeTmux
+from tests.test_fleet_service import FakeTmux, _events, _task
 
 HAIKU = "claude-haiku-5-5"
 
@@ -305,3 +305,91 @@ def test_an_agent_goes_back_once(fleet: Fleet) -> None:
     before: FleetAgent = fleet.row(label)
     _rests(fleet, label)
     assert fleet.row(label).id == before.id
+
+
+def _notes(fleet: Fleet, said: str) -> list[str]:
+    return [note for note in _events(fleet.project, "note") if said in note]
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_a_way_back_that_is_refused_before_the_stop_is_had(
+    fleet: Fleet, claude_on_path: Path, ticked: bool
+) -> None:
+    """It was asked for again at each look, with a note to the board each time (review of
+    #1068). The agent's program is gone: that refusal comes before anything is stopped."""
+    label = _on_the_stand_in(fleet)
+    if not ticked:
+        fleet.untick()
+    before = fleet.row(label).id
+    with fleet.monkeypatch.context() as patched:
+        patched.setenv("PATH", str(claude_on_path.parent / "none"))
+        for _ in range(8):
+            assert fleet.work() == 0
+            fleet.later(15)
+            one_model.switch_waiting()
+    assert fleet.row(label).id == before
+    [note] = _notes(fleet, f"{label}: not put back on ")
+    assert "opus" in note.lower()
+    line = fleet.line()
+    assert f"{label} stays on Sonnet 5.6, as it could not be put back on Opus 5.6: " in line, line
+    _rests(fleet, label)
+    assert len(_notes(fleet, "not put back on")) == 1
+
+
+def test_one_that_could_not_go_back_does_so_by_a_persons_restart(fleet: Fleet) -> None:
+    label = _on_the_stand_in(fleet)
+    _refused(fleet)
+    assert "could not be put back on Opus 5.6: no room." in fleet.line()
+    fleet_service.restart(fleet.project, label)
+    assert fleet.launched() == ("opus", "low")
+    fleet.turn(label, OPUS)
+    _rests(fleet, label)
+    assert "could not be put back" not in fleet.line()
+
+
+def test_one_that_could_not_go_back_is_moved_on_by_another_choice(fleet: Fleet) -> None:
+    """With the way back it had until then, should this one not take either."""
+    label = _on_the_stand_in(fleet)
+    _refused(fleet)
+    fleet.tick("haiku", "medium")
+    fleet.later()
+    assert fleet.work() == 1 and fleet.launched() == ("haiku", "medium")
+    fleet.turn(label, SONNET)
+    assert fleet.work() == 1 and fleet.launched() == ("opus", "low")
+
+
+def test_the_page_counts_the_others_beside_the_one_that_could_not_go_back(fleet: Fleet) -> None:
+    others = [fleet.spawn(model="opus", effort="low").label for _ in range(2)]
+    label = _on_the_stand_in(fleet)
+    _refused(fleet)
+    for other in others:
+        fleet.turn(other, OPUS)
+    assert fleet.line() == (
+        "plain claude cannot use Fable: its 2 agents stay on Opus 5.6. "
+        f"{label} stays on Sonnet 5.6, as it could not be put back on Opus 5.6: no room."
+    )
+
+
+# --- an agent whose own task is closed -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("closed", ["done", "dropped"])
+def test_one_that_works_on_after_its_own_task_is_switched_too(fleet: Fleet, closed: Any) -> None:
+    """A start for a closed task is refused, so it could never be moved, nor put back."""
+    own, other = (_task(fleet.project, title) for title in ("its own", "the next one"))
+    label = fleet.spawn(model="opus", effort="low", task_id=own.id).label
+    agent = fleet.turn(label, OPUS)
+    with store_session() as store:
+        store.set_task_status(own.id, closed)
+    team.claim_task(other.id, session_ref=agent.session_id)
+    fleet.tick("fable", "high")
+    fleet.later()
+    assert fleet.work() == 1 and fleet.launched() == ("fable", "high")
+    now = fleet.row(label)
+    assert (now.session_id, now.task_id) == (agent.session_id, None)
+    fleet.turn(label, SONNET)
+    assert fleet.work() == 1 and fleet.launched() == ("opus", "low")
+    with store_session() as store:
+        held = store.get_task(other.id)
+    assert held is not None and (held.status, held.claimed_by) == ("doing", agent.session_id)
+    assert _notes(fleet, "not switched") == _notes(fleet, "not put back") == []

@@ -171,6 +171,40 @@ def test_a_record_that_says_nothing_judges_nothing(
     due.rests()
 
 
+def test_what_a_home_starts_on_by_itself_is_no_word_of_an_agent(fleet: Fleet) -> None:
+    """Nobody named a model for it, so rlx started it on K3.1 Pro, while its ``SessionStart``
+    names the home's default: ticked in that moment, that model was taken for one it ran, and its
+    first reply for the account's answer to it."""
+    account = _account(K31, K28)
+    turns = Turns(fleet, account, default="kimi-for-coding")
+    label = turns.spawn(account=str(account.slot))
+    turns.starts(label)
+    fleet.tick(K28, None, agent="kimi")
+    line = next(row for row in one_model.read_rows(["kimi"]) if row.agent == "kimi").line
+    assert line == "1 agent switches when its turn ends."
+    fleet.later()
+    assert fleet.work() == 0
+    with store_session() as store:
+        assert one_model._agent(store, fleet.row(label)).moves == ()
+    turns.turn(label, K31)
+    line = next(row for row in one_model.read_rows(["kimi"]) if row.agent == "kimi").line
+    assert line == "1 agent switches when its turn ends."
+    assert fleet.work() == 1 and K28 in _to_the_agent(fleet)
+
+
+@pytest.mark.parametrize("home", ["codex", "kimi"])
+def test_a_restart_by_hand_where_the_list_lacks_the_choice_keeps_its_model(
+    fleet: Fleet, home: str
+) -> None:
+    due = Due(fleet, home)
+    fleet.untick(due.agent)
+    fleet.later()
+    fleet.tick("not-in-its-list", None, agent=due.agent)
+    fleet.later()
+    fleet_service.restart(fleet.project, due.label)
+    assert due.had in _to_the_agent(fleet)
+
+
 def test_a_codex_agent_whose_record_cannot_be_read_stays_where_it_is(fleet: Fleet) -> None:
     """Its rollout is gone, or another user's: nothing of what it runs is known, and its hooks'
     word is not taken for it. Neither it nor the other is stopped again."""

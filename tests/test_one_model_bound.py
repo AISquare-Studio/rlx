@@ -9,6 +9,7 @@ processes that find another version."""
 from __future__ import annotations
 
 import itertools
+import os
 import random
 from collections import Counter
 from collections.abc import Callable
@@ -90,7 +91,7 @@ def test_an_agent_that_is_always_due_is_stopped_twice_at_most(
 ) -> None:
     """Two agents, and a day of looks by two processes that find another version each, one of
     them started anew each time."""
-    look = 0
+    look, path = 0, os.environ["PATH"]
     said = [state] if state != "in turn" else ["due", "back"]
     monkeypatch.setattr(one_model, "_state", lambda facts: said[look % len(said)])
     labels = [fleet.spawn(model="sonnet", effort="low").label for _ in range(2)]
@@ -104,7 +105,7 @@ def test_an_agent_that_is_always_due_is_stopped_twice_at_most(
         monkeypatch.setattr(
             ClaudeCodeAdapter, "layout_version", lambda self, binary, now=version: now
         )
-        monkeypatch.setenv("PATH", f"/process/{look % 2}:{_path()}")
+        monkeypatch.setenv("PATH", os.pathsep.join([f"/process/{look % 2}", path]))
         monkeypatch.setattr(one_model, "_ticked_at", None)
         before = {label: fleet.row(label).id for label in labels}
         if one_model.tick_due():
@@ -115,12 +116,6 @@ def test_an_agent_that_is_always_due_is_stopped_twice_at_most(
             fleet.turn(label, [OPUS, SONNET, HAIKU][look % 3])
         fleet.later(1800)
     assert stops and all(0 < count <= 2 for count in stops.values()), stops
-
-
-def _path() -> str:
-    import os
-
-    return os.environ["PATH"].rpartition(":/process/")[0] or os.environ["PATH"]
 
 
 def test_the_bound_is_asked_again_as_the_agent_is_about_to_be_stopped(fleet: Fleet) -> None:

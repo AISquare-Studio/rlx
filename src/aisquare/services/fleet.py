@@ -13179,7 +13179,8 @@ def _woken_for(store: ContextStore, agent: FleetAgent, *, parked: bool) -> str |
     back by the owner's own Resume; a closed task given as its assignment refused every such
     wake (``spawn for a task that still needs work``). So with one rlx's own quit or restart of
     every agent stopped (QR1, ``services.come_back``): a reviewer that waited after its task was
-    done ran until then, so it comes back."""
+    done ran until then, so it comes back. So with one that rlx switches to the one model for
+    every agent (UM1), which runs on for another task or for its person."""
     if not parked or agent.task_id is None:
         return agent.task_id
     try:
@@ -16006,6 +16007,11 @@ def stop(
     not send is sent, and is no draft of a person's (:func:`_left_exit`).
     """
     if not (handover or live_only) and ended_by == "stopped":
+        is_it = _named_by(project, label, agent_id)
+        agent_id = one_model.after_its_switch(is_it, agent_id)
+        down = _down_with_them(is_it, paused=False, actor=actor, reason=reason, nudge=nudge)
+        if down is not None:
+            return down
         unpaused = _stop_a_paused_agent(
             project, label, agent_id=agent_id, actor=actor, reason=reason
         )
@@ -16092,6 +16098,8 @@ def stop(
                         "window is left — nothing was changed; run the stop again"
                     ) from None
                 return StopReceipt(store.mark_fleet_agent_stopped(ended.id), [], marked_only=True)
+    if not (handover or force):
+        _wait_until_it_is_up(agent)
     return _stop_row(
         project,
         agent,
@@ -17174,6 +17182,69 @@ def _paused_by_the_owner(
         f"{label} is paused, and only the owner ends a pause — ask the owner: their "
         f"`{resume}` (or Resume agents… in rlx) {ends}; nothing was changed"
     )
+
+
+def _named_by(
+    project: ProjectInfo, label: str, agent_id: str | None
+) -> Callable[[FleetAgent], bool]:
+    """Whether a row is the one that ``label``, or the pinned ``agent_id``, names."""
+    return lambda row: (
+        row.project_id == project.id
+        and (row.label == label if agent_id is None else row.id == agent_id)
+    )
+
+
+_UP_WITHIN = timedelta(seconds=30)
+"""How long after its start an agent that rlx has started by itself may draw its input box, for a
+stop or a pause of it (:func:`_wait_until_it_is_up`)."""
+
+
+def _wait_until_it_is_up(agent: FleetAgent) -> None:
+    """For a stop or a pause that types ``agent``'s exit command: where rlx itself has just
+    started it, on the one model for every agent (UM1), wait until its input box is drawn, for as
+    long as a start takes. Refused for a box that was not there yet (:func:`_exit_held`), it ran
+    on after a *Stop all*, by nobody's doing but rlx's. Before any mark on its session, which its
+    own start takes away."""
+    if agent.spawned_by != one_model.SPAWNER or recorded_adapter(agent.agent) is None:
+        return
+    placement = resolve_place(agent)
+    left = (_UP_WITHIN - (_now() - agent.created_at)).total_seconds()
+    if not isinstance(placement, Placed) or left <= 0:
+        return
+    deadline = _monotonic() + left
+    with suppress(TmuxError, OSError):
+        while _pane_alive(placement.pane) and _monotonic() < deadline:
+            rows = placement.pane.captured()
+            if pane_screen.input_held(agent, rows, draft=False, unnamed_no_box=True) is None:
+                return
+            _sleep(_POLL_INTERVAL)
+
+
+def _down_with_them(
+    these: Callable[[FleetAgent], bool],
+    *,
+    paused: bool,
+    actor: str | None,
+    reason: str | None = None,
+    nudge: bool = True,
+) -> StopReceipt | None:
+    """A stop or a pause of ``these`` agents is of the one that a switch which was cut off left
+    stopped too (UM1, ``one_model.stays_down``): the receipt for it, or ``None`` where there is
+    none. Its claims waited for its return. A pause keeps them (:func:`pause_over_a_stop`); a
+    stop gives them back, and says its exit, as a stop of it running would have."""
+    down = one_model.stays_down(these, paused=paused, actor=actor)
+    if down is None:
+        return None
+    if paused:
+        return StopReceipt(down, [], withheld=True)
+    with store_session() as store:
+        released, failed = _release_or_say(store, down, why="agent stopped")
+        wakes = _emit_exit(
+            store, down, actor=actor, released=len(released), reason=reason
+        ) and not _managers_own(store, down, actor)
+    if nudge and wakes:  # outside the store session, as `_stop_row` nudges
+        nudge_manager(down.project_id, reason=f"{down.label} exited", board=_board_of_row(down))
+    return StopReceipt(down, released, failed)
 
 
 def _stop_a_paused_agent(
@@ -21017,7 +21088,9 @@ def restart(
             # `spawn`'s refusal for the task (done, dropped, gone from the board), on the
             # board the replacement will read, as `switch` asks it.
             board_and_hub = _board_and_hub(store, current, agent, session)
-            wanted = _woken_for(store, agent, parked=parked or by_the_quit)
+            # As a switch to the one model for every agent, which asks nothing of its task (UM1).
+            taskless = parked or by_the_quit or spawned_by == one_model.SPAWNER
+            wanted = _woken_for(store, agent, parked=taskless)
             task = _task_for(store, board_and_hub[0], wanted)
         except FleetError as exc:
             raise FleetError(f"cannot {verb} {label!r}: {exc}") from exc
@@ -21275,8 +21348,8 @@ def restart(
         else None
     )
     # A parked agent whose own task closed comes back for none (`_woken_for`), and so does one
-    # rlx's quit stopped: spawn refuses a closed task as an assignment.
-    for_none = (parked or by_the_quit) and task is None and agent.task_id is not None
+    # rlx's quit stopped, or its switch: spawn refuses a closed task as an assignment.
+    for_none = taskless and task is None and agent.task_id is not None
     returning = agent.model_copy(update={"task_id": None}) if for_none else agent
     try:
         receipt, resumed, more = _respawn(
@@ -22594,8 +22667,17 @@ def pause_agent(
     waking nobody), saying it wakes when told, not ``agent_paused``. A pause without
     ``finished`` drops any such mark the row has: it is the owner's pause, never a park.
     """
+    if finished is None:
+        is_it = _named_by(project, label, agent_id)
+        agent_id = one_model.after_its_switch(is_it, agent_id)
+        down = _down_with_them(is_it, paused=True, actor=actor)
+        if down is not None:
+            return down
     with store_session() as store:
         agent = _live_agent(store, project, label, agent_id=agent_id)
+    if finished is None and not force:
+        _wait_until_it_is_up(agent)
+    with store_session() as store:
         session = store.get_session(agent.session_id) if agent.session_id else None
         if finished is not None:
             # Marked before the stop: the row reads paused the moment it ends, and a listing
@@ -23532,11 +23614,12 @@ def bulk(
             (only is None or agent.project_id in only)
             and (manager is None or agent.manager == manager)
             and (agent.is_manager or not managers_only)
+            and _is_picked(shown, agent)
         )
 
     try:
         if action in ("stop", "pause"):
-            one_model.stays_down(covers, paused=action == "pause")
+            _down_with_them(covers, paused=action == "pause", actor=acting_session or "user")
         now = bulk_plan(
             action,
             managers_only=managers_only,
@@ -23613,6 +23696,15 @@ def bulk(
         owners=owners,
         manager=manager,
     )
+
+
+def _is_picked(shown: BulkPlan | None, agent: FleetAgent) -> bool:
+    """Whether a person who confirmed ``shown`` meant ``agent``, which a cut-off switch left
+    stopped, too: they ticked its row, or unticked none of a list that has it no more."""
+    if shown is None:
+        return True
+    own = [row for row in shown.rows if row.agent.id == agent.id]
+    return all(row.skip != NOT_CHOSEN for row in own or shown.rows)
 
 
 def _fully_picked(projects: Sequence[ProjectInfo], shown: BulkPlan | None) -> list[ProjectInfo]:
@@ -25711,10 +25803,39 @@ def loses_its_mode(agent: FleetAgent, session: TeamSession, home: Path) -> str |
     return asks(lines, runs)
 
 
-def still_there(agent: FleetAgent) -> bool:
-    """Whether ``agent``'s process runs in the pane its launch record places."""
+def still_there(agent: FleetAgent) -> bool | None:
+    """Whether ``agent``'s process runs in the pane its launch record places; ``None`` where
+    tmux does not say, which is no word that it is gone (:func:`_refuse_unless_gone`). Never
+    raises."""
     placement = resolve_place(agent)
-    return isinstance(placement, Placed) and _pane_alive(placement.pane)
+    if not isinstance(placement, Placed):
+        return False
+    pane = placement.pane
+    try:
+        facts = pane.facts_or_raise()
+        if facts is None or pane.outlived(facts.server_started):
+            _refuse_unless_gone(project_of(agent), placement.agent, pane.server())
+            return False
+    except (TmuxError, OSError, FleetError):
+        return None
+    return not facts.dead
+
+
+def end_as_stopped(agent: FleetAgent) -> FleetAgent:
+    """Record the end of ``agent``, whose process is gone (:func:`still_there`), for a restart
+    that was cut off after its exit command and before that: as the restart would have, nothing
+    given back or said, and what is left of its window closed. Its row as it is now; one that
+    ended already keeps the end it has, and one that no record places, and that may run all the
+    same, is left as it is."""
+    if isinstance(resolve_place(agent), Unplaced) and not _cannot_run(agent):
+        return agent
+    with store_session() as store:
+        ended = store.end_fleet_agent_if_live(agent.id, exit_status=None, ended_by="stopped")
+        project = store.get_project(agent.project_id)
+        if ended is None or project is None:
+            return ended or store.get_fleet_agent(agent.id) or agent
+        _kill_lingering_window(store, project, ended)
+        return ended
 
 
 def never_came_back(stopped: FleetAgent) -> None:

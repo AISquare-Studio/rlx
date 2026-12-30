@@ -1,12 +1,9 @@
 """Where one agent stands against the one model for every agent (UM1), and what leads from one
-state to the next: the table ``one_model.LEADS_TO``, each line of it walked with a fleet, and
-random walks in which every reader looks in the middle of every switch."""
+state to the next: the table ``one_model.LEADS_TO``, each line of it walked with a fleet. Random
+walks across it, with Codex and Kimi Code too, are tests/test_one_model_walks.py's."""
 
 from __future__ import annotations
 
-import contextlib
-import random
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import fields, replace
 from itertools import product
@@ -15,15 +12,13 @@ from typing import Any, get_args
 
 import pytest
 
-from aisquare.core.agent_adapters import recorded_adapter
-from aisquare.core.config import load_config
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.models import ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import one_model, settings
 from tests import test_fleet_service as fleet_suite
 from tests.one_model_fleet import CLAUDE, OPUS, SONNET, Fleet, fleet_of
-from tests.test_fleet_service import FakeTmux, _events
+from tests.test_fleet_service import FakeTmux
 
 HAIKU, NEWER = "claude-haiku-5-5", "claude-opus-5-7"
 
@@ -255,6 +250,7 @@ EVENTS: dict[one_model.Event, Callable[[Fleet, str], None]] = {
 ANOTHER_WAY_THERE: dict[tuple[one_model.State, one_model.Event], Callable[[Fleet], str]] = {
     ("cannot", "its account, that sent it back, turns out to run the choice"): _sent_back,
     ("started", "a reply there is by a newer model"): _strayed,
+    ("started", "a person has its account tried again"): _strayed,
 }
 """The agent that a line of the table is of, where not each one in that state is."""
 IN_THE_MIDDLE = ("switching", "that is refused for the moment")
@@ -378,180 +374,3 @@ def test_the_table_and_the_decision_speak_of_the_same_states() -> None:
             assert facts.ran_it or not facts.refused, "nor on an account that cannot"
         if state == "on":
             assert facts.ran_it and facts.asked, "only by a reply"
-
-
-# --- random walks --------------------------------------------------------------------------------
-
-
-class Walk:
-    """A fleet to which anything happens in any order. Every reader looks after each step, and
-    in the middle of each switch, between its stop and its start."""
-
-    def __init__(self, fleet: Fleet, seed: int) -> None:
-        self.fleet, self.dice = fleet, random.Random(seed)
-        self.labels: list[str] = []
-        self.stopped: set[str] = set()
-        """Those that a person stopped or that exited: nothing has to run in their place."""
-        self.switched: Counter[tuple[str, str]] = Counter()
-        """How often each was stopped for a switch, by the choice that stood."""
-        self.refuted: set[str] = set()
-        """The choices that an agent was started on and answered by another model."""
-        self.steps: list[str] = []
-        self.dies = False
-        self._watch_the_switches()
-
-    def _watch_the_switches(self) -> None:
-        restart, respawn = fleet_service.restart, fleet_service._respawn
-
-        def watched(project: ProjectInfo, label: str, **kwargs: Any) -> Any:
-            after = kwargs.get("after_mark")
-            if kwargs.get("spawned_by") != one_model.SPAWNER or after is None:
-                return restart(project, label, **kwargs)
-
-            def marked() -> None:
-                after()
-                self.switched[label, self.choice()] += 1
-                self.look()
-
-            return restart(project, label, **{**kwargs, "after_mark": marked})
-
-        def between(*args: Any, **kwargs: Any) -> Any:
-            self.look()
-            if self.dies:
-                self.dies = False
-                raise Killed
-            return respawn(*args, **kwargs)
-
-        self.fleet.monkeypatch.setattr(fleet_service, "restart", watched)
-        self.fleet.monkeypatch.setattr(fleet_service, "_respawn", between)
-
-    def choice(self) -> str:
-        """The choice that stands, by since when."""
-        kind = recorded_adapter(CLAUDE)
-        assert kind is not None
-        with store_session() as store:
-            return one_model.standing(store, kind, now=_now()).since.isoformat()
-
-    def look(self) -> None:
-        for row in self.live():
-            one_model.turn_ended(row.session_id or "", stopped=False)
-        assert self.fleet.line()
-        for look in _looks().values():
-            assert look.state in one_model.LEADS_TO
-            if look.state in ("back", "cannot"):
-                assert self.choice() in self.refuted, ("its account can", self.steps)
-            if look.state == "back":
-                assert self.switched[look.row.label, self.choice()], ("never tried", self.steps)
-
-    def live(self) -> list[FleetAgent]:
-        with store_session() as store:
-            rows = store.live_fleet_agents()
-        return [row for row in rows if row.project_id == self.fleet.project.id]
-
-    def step(self) -> None:
-        running = {row.label for row in self.live()}
-        doing: list[Callable[[], None]] = [self.choose, self.time, self.work, self.work, self.kill]
-        doing += [self.untick]
-        if len(self.labels) < 3:
-            doing += [self.spawn, self.spawn]
-        if running:
-            label = self.dice.choice(sorted(running))
-            doing += [lambda: self.turn(label)] * 5
-            doing += [lambda: self.exit(label), lambda: self.stop(label)]
-        if self.labels:
-            again = self.dice.choice(self.labels)
-            doing += [lambda: self.start(again)]
-        self.dice.choice(doing)()
-        self.look()
-
-    def say(self, what: str) -> None:
-        self.steps.append(what)
-
-    def spawn(self) -> None:
-        self.say("spawn")
-        self.fleet.later(60)
-        label = self.fleet.spawn(model="sonnet", effort="low").label
-        self.labels.append(label)
-        self.fleet.turn(label, SONNET)
-
-    def choose(self) -> None:
-        model = self.dice.choice(["opus", "sonnet", "fable"])
-        self.say(f"choose {model}")
-        self.fleet.tick(model, self.dice.choice(["low", "high"]))
-        self.fleet.later(self.dice.choice([1, 60]))
-
-    def untick(self) -> None:
-        self.say("untick")
-        if CLAUDE in load_config().agents.one_model:
-            self.fleet.untick()
-            self.fleet.later(self.dice.choice([1, 60]))
-
-    def time(self) -> None:
-        self.say("time")
-        self.fleet.later(self.dice.choice([5, 60, 3600]))
-
-    def turn(self, label: str) -> None:
-        if self.fleet.session(label).state == "switching":
-            return  # its worker was killed as it stopped it: it is on its way out
-        model = self.dice.choice([OPUS, OPUS, NEWER, SONNET, HAIKU])
-        self.say(f"turn {label} {model}")
-        look = _looks().get(label)
-        on_it = look is not None and look.state in ("started", "on")
-        if look is not None and on_it and look.choice.model not in model:
-            self.refuted.add(self.choice())
-        self.fleet.turn(label, model)
-
-    def exit(self, label: str) -> None:
-        self.say(f"exit {label}")
-        self.stopped.add(label)
-        _exits(self.fleet, label)
-
-    def stop(self, label: str) -> None:
-        self.say(f"stop {label}")
-        self.stopped.add(label)
-        fleet_service.stop(self.fleet.project, label, force=True)
-
-    def start(self, label: str) -> None:
-        self.say(f"start {label}")
-        with contextlib.suppress(fleet_service.FleetError):
-            fleet_service.restart(self.fleet.project, label)
-        self.stopped.discard(label)
-
-    def work(self) -> None:
-        self.say("work")
-        self.fleet.work()
-
-    def kill(self) -> None:
-        self.say("work, killed")
-        self.dies = True
-        with contextlib.suppress(Killed):
-            self.fleet.work()
-        self.dies = False
-
-
-@pytest.mark.parametrize("seed", range(12))
-def test_whatever_happens_no_agent_is_lost_nor_switched_for_ever(fleet: Fleet, seed: int) -> None:
-    walk = Walk(fleet, seed)
-    walk.spawn()
-    for _ in range(30):
-        walk.step()
-    for _ in range(4):  # what is left to do is done
-        fleet.later(3600)
-        walk.work()
-    walk.look()
-    running = {row.label for row in walk.live()}
-    said = " ".join(_events(fleet.project, "agent_exited"))
-    for label in set(walk.labels) - walk.stopped - running:  # killed there again and again
-        assert f"{label} exited (0): {fleet_service.HANDOVER_FAILED}" in said, walk.steps
-    assert "switching" not in {look.state for look in _looks().values()}
-    for row in walk.live():  # nobody at rest is left on its way back, whatever the choice says
-        kind = recorded_adapter(row.agent)
-        with store_session() as store:
-            look = one_model._Looking(store, _now()).to_move(row, kind) if kind else None
-            kept = one_model._agent(store, row)
-        still = look is not None and look.state == "back" and kept.may(look.key, _now(), back=True)
-        waits = fleet.session(row.label).state == "waiting"
-        assert not (still and waits), (row.label, kept, walk.steps)
-    # Once onto the choice and once back, and the same for the one newer model there is.
-    most = walk.switched.most_common(1)
-    assert not most or most[0][1] <= 4, (most, walk.steps)
