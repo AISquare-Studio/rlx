@@ -1,0 +1,28 @@
+title = "Everyone comes back"
+
+[[highlight]]
+name = "Quit, and your agents come back"
+text = "Quit with your agents. Open rlx again and each is back where it was."
+key = "Q"
+scene = "all-come-back"
+
+[[highlight]]
+name = "Killed by accident? It comes back"
+text = "If something outside rlx ends an agent, rlx starts it again by itself."
+scene = "one-comes-back"
+
+[[highlight]]
+name = "Back after a network outage"
+text = "Agents that lost the network carry on by themselves once it is back."
+scene = "work-carries-on"
+
+[[highlight]]
+name = "Your unsent text is yours"
+text = "rlx never types into a message you are still writing."
+scene = "message-waits"
+
+[[highlight]]
+name = "Your week"
+text = "What got done in a week or a month, and a picture of it to keep."
+place = "your-week"
+scene = "bars-grow"

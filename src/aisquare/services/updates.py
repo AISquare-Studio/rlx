@@ -31,7 +31,8 @@ start reads no record.
 A reattached agent still runs as the release before started it. Every asq a person opens
 records the release it runs (:data:`STARTED_KEY`), and the first one after an update into
 :data:`FILES_IN_TREE_SINCE` says once that the agents running from before need a restart
-(:func:`restart_after_update`), whichever way the update came.
+(:func:`restart_after_update`), whichever way the update came. It records the release before it
+too (:data:`BEFORE_KEY`), which *What's new* starts from (``services.whats_new``).
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from aisquare.core.config import load_config
-from aisquare.core.store import store_session
+from aisquare.core.store import ContextStore, store_session
 from aisquare.core.version import __version__, release_name
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -61,6 +62,10 @@ PRESSED_KEY = "updates.pressed"
 STARTED_KEY = "updates.started"
 """``ui_state``: the release the last asq a person opened ran (:func:`restart_after_update`).
 Releases before 0.10.3 write none."""
+BEFORE_KEY = "updates.before"
+"""``ui_state``: the release that ran before :data:`STARTED_KEY`'s, a space, and when that one was
+first opened (:class:`Before`): what an update changed from, for *What's new*
+(``services.whats_new``)."""
 
 FILES_IN_TREE_SINCE = "0.10.3.dev0"
 """The first release whose board commands read a file an agent names (a task's detail file)
@@ -665,10 +670,32 @@ def restart_after_update(alive: bool) -> bool:
         with store_session() as store:
             previous = store.ui_state(STARTED_KEY)
             if previous is None or not install_route.same_version(previous, version):
+                if previous is not None:  # first, so a start cut off between them does it again
+                    now = datetime.now(UTC).isoformat()
+                    store.set_ui_state(BEFORE_KEY, f"{previous} {now}")
                 store.set_ui_state(STARTED_KEY, version)
     except Exception:
         return False
     return alive and _gains_the_rule(previous, version)
+
+
+@dataclass(frozen=True)
+class Before:
+    """The release that ran here before the one that runs now (:data:`BEFORE_KEY`)."""
+
+    version: str
+    at: datetime
+    """When the one that runs now was first opened."""
+
+
+def release_before(store: ContextStore) -> Before | None:
+    """The release this home ran before this one; ``None`` when it ran no other, or what is on
+    record does not read."""
+    version, _, at = (store.ui_state(BEFORE_KEY) or "").partition(" ")
+    try:
+        return Before(version, datetime.fromisoformat(at)) if version else None
+    except ValueError:
+        return None
 
 
 def _gains_the_rule(previous: str | None, version: str) -> bool:

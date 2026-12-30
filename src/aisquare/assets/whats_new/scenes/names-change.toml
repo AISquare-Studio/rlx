@@ -1,0 +1,85 @@
+# The same agents under each theme of names; their icons stay.
+
+[[frame]]
+seconds = 1.3
+rows = '''
+ shop         [muted] 4[/] │ [accent]▸ Plain[/]
+ ✦ manager       │   [muted]Corporate[/]
+ λ coder         │   [muted]Family[/]
+ ✓ tester        │   [muted]Rides[/]
+ ◉ reviewer      │   [muted]Video game[/]
+                 │   [muted]School[/]
+                 │   [muted]Space[/]
+'''
+
+[[frame]]
+seconds = 1.3
+rows = '''
+ shop         [muted] 4[/] │   [muted]Plain[/]
+ ✦ Manager       │ [accent]▸ Corporate[/]
+ λ Engineer      │   [muted]Family[/]
+ ✓ QA            │   [muted]Rides[/]
+ ◉ Auditor       │   [muted]Video game[/]
+                 │   [muted]School[/]
+                 │   [muted]Space[/]
+'''
+
+[[frame]]
+seconds = 1.3
+rows = '''
+ shop         [muted] 4[/] │   [muted]Plain[/]
+ ✦ Big Sis       │   [muted]Corporate[/]
+ λ Kid           │ [accent]▸ Family[/]
+ ✓ Baby          │   [muted]Rides[/]
+ ◉ Auntie        │   [muted]Video game[/]
+                 │   [muted]School[/]
+                 │   [muted]Space[/]
+'''
+
+[[frame]]
+seconds = 1.1
+rows = '''
+ shop         [muted] 4[/] │   [muted]Plain[/]
+ ✦ Car           │   [muted]Corporate[/]
+ λ Bike          │   [muted]Family[/]
+ ✓ Crash Dummy   │ [accent]▸ Rides[/]
+ ◉ Traffic Cop   │   [muted]Video game[/]
+                 │   [muted]School[/]
+                 │   [muted]Space[/]
+'''
+
+[[frame]]
+seconds = 1.1
+rows = '''
+ shop         [muted] 4[/] │   [muted]Plain[/]
+ ✦ Mini-Boss     │   [muted]Corporate[/]
+ λ Player        │   [muted]Family[/]
+ ✓ Button Masher │   [muted]Rides[/]
+ ◉ Judge         │ [accent]▸ Video game[/]
+                 │   [muted]School[/]
+                 │   [muted]Space[/]
+'''
+
+[[frame]]
+seconds = 1.1
+rows = '''
+ shop         [muted] 4[/] │   [muted]Plain[/]
+ ✦ Teacher       │   [muted]Corporate[/]
+ λ Student       │   [muted]Family[/]
+ ✓ Class Clown   │   [muted]Rides[/]
+ ◉ Examiner      │   [muted]Video game[/]
+                 │ [accent]▸ School[/]
+                 │   [muted]Space[/]
+'''
+
+[[frame]]
+seconds = 1.1
+rows = '''
+ shop         [muted] 4[/] │   [muted]Plain[/]
+ ✦ Planet        │   [muted]Corporate[/]
+ λ Moon          │   [muted]Family[/]
+ ✓ Meteor        │   [muted]Rides[/]
+ ◉ Telescope     │   [muted]Video game[/]
+                 │   [muted]School[/]
+                 │ [accent]▸ Space[/]
+'''

@@ -316,6 +316,8 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "board_autoscroll": True,
             "ask_for_star": True,
             "offer_your_week": True,
+            # What's new after an update (WN1): shown.
+            "show_whats_new": True,
             # Power saver's quick toggle at the end of the Settings row (QT1, 0.10.4): shown.
             "show_power_saver_toggle": True,
             # The look of the app's own marks (IC1, 0.10.3): the owner's default.

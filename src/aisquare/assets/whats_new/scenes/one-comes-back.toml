@@ -1,0 +1,73 @@
+# One agent drops out, and a moment later it is back.
+
+[[frame]]
+seconds = 1
+rows = '''
+ shop          [muted]4[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ▶ │ ● ────── ───
+ λ coder-cart  ▶ │   ──────── ─
+ λ coder-pay   ▶ │ ● ─────────
+ ✓ tester-cart ▶ │   ───── ────
+                 │ ● ──── ─────
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 1.1
+rows = '''
+ shop          [muted]3[/] │
+ ✦ manager     ▶ │ [muted]11:01:04[/]
+ λ coder-cart  ▶ │ coder-pay
+ λ [muted]coder-pay[/]   ✗ │ [bad]was killed[/]
+ ✓ tester-cart ▶ │
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 0.9
+rows = '''
+ shop          [muted]3[/] │
+ ✦ manager     ▶ │ [muted]11:01:04[/]
+ λ coder-cart  ▶ │ coder-pay
+                 │ [bad]was killed[/]
+ ✓ tester-cart ▶ │
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 0.6
+rows = '''
+ shop          [muted]3[/] │
+ ✦ manager     ▶ │ [muted]11:01:04[/]
+ λ coder-cart  ▶ │ coder-pay
+ λ [muted]coder-pay[/]   ◌ │ [bad]was killed[/]
+ ✓ tester-cart ▶ │
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 0.6
+rows = '''
+ shop          [muted]4[/] │
+ ✦ manager     ▶ │ [muted]11:01:04[/]
+ λ coder-cart  ▶ │ coder-pay
+ λ coder-pay   ◦ │ [bad]was killed[/]
+ ✓ tester-cart ▶ │ [muted]11:01:19[/]
+                 │ [good]it is back[/]
+                 │
+'''
+
+[[frame]]
+seconds = 1
+rows = '''
+ shop          [muted]4[/] │
+ ✦ manager     ▶ │ [muted]11:01:04[/]
+ λ coder-cart  ▶ │ coder-pay
+ λ coder-pay   ▶ │ [bad]was killed[/]
+ ✓ tester-cart ▶ │ [muted]11:01:19[/]
+                 │ [good]it is back[/]
+                 │
+'''

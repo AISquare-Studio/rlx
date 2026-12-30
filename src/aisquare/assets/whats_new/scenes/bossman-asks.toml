@@ -1,0 +1,85 @@
+# One question to Bossman, and the answers of all managers come back as one.
+
+[[frame]]
+seconds = 0.8
+rows = '''
+ shop         [muted] 4[/] │ ❯
+ [manager]❖[/] Bossman     ◦ │
+ ✦ checkout    ▶ │
+ ✦ search      ▶ │
+ ✦ release     ▶ │
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 1
+rows = '''
+ shop         [muted] 4[/] │ ❯ on track?
+ [manager]❖[/] Bossman     ◦ │
+ ✦ checkout    ▶ │
+ ✦ search      ▶ │
+ ✦ release     ▶ │
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 1
+rows = '''
+ shop         [muted] 4[/] │ ❯ on track?
+ [manager]❖[/] Bossman     ▶ │ [muted]asks them all[/]
+ ✦ checkout    ▶ │
+ ✦ search      ▶ │
+ ✦ release     ▶ │
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 0.6
+rows = '''
+ shop         [muted] 4[/] │ ❯ on track?
+ [manager]❖[/] Bossman     ▶ │ [muted]asks them all[/]
+ ✦ checkout    ▶ │ checkout: yes
+ ✦ search      ▶ │
+ ✦ release     ▶ │
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 0.6
+rows = '''
+ shop         [muted] 4[/] │ ❯ on track?
+ [manager]❖[/] Bossman     ▶ │ [muted]asks them all[/]
+ ✦ checkout    ▶ │ checkout: yes
+ ✦ search      ▶ │ search: yes
+ ✦ release     ▶ │
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 0.6
+rows = '''
+ shop         [muted] 4[/] │ ❯ on track?
+ [manager]❖[/] Bossman     ▶ │ [muted]asks them all[/]
+ ✦ checkout    ▶ │ checkout: yes
+ ✦ search      ▶ │ search: yes
+ ✦ release     ▶ │ release: yes
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 1
+rows = '''
+ shop         [muted] 4[/] │ ❯ on track?
+ [manager]❖[/] Bossman     ◦ │ [muted]asks them all[/]
+ ✦ checkout    ▶ │ checkout: yes
+ ✦ search      ▶ │ search: yes
+ ✦ release     ▶ │ release: yes
+                 │
+                 │ ● Yes, all 3.
+'''

@@ -1195,6 +1195,7 @@ def test_an_app_a_test_builds_runs_no_release_check_and_run_ui_runs_the_real_one
             "release_check": updates.check_for_release,
             "restart_check": updates.restart_after_update,
             "star": True,  # the GitHub star ask (ST1), in the asq a person opens alone
+            "whats_new": True,  # What's new after an update (WN1), there alone too
             "service_start": service_host.start_when_meant,
             # The agents a "Quit rlx and stop agents" stopped come back (QR1), the same alone.
             "bring_back": quit_choices.bring_back_waiting,

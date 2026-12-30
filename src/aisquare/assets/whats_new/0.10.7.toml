@@ -1,0 +1,19 @@
+# A block a feature. One that is not in the release after all: delete its block.
+
+title = "More managers, less to manage"
+
+[[highlight]]
+name = "Several managers in one project"
+text = "Add a manager for each area. Each has its own agents and its own board."
+scene = "second-manager"
+
+[[highlight]]
+name = "Bossman talks to them for you"
+text = "Say it once. Bossman tells the right manager and brings you the answers."
+scene = "bossman-asks"
+
+[[highlight]]
+name = "Call your agents what you like"
+text = "Pick a theme of names, such as Family or Space, or type your own."
+place = "display"
+scene = "names-change"
