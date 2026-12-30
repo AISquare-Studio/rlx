@@ -77,6 +77,7 @@ from aisquare.cli.ui.board import BoardPanel, board_help
 from aisquare.cli.ui.confirm_action import PAUSE as AGENT_PAUSE
 from aisquare.cli.ui.confirm_action import RESTART, STOP, ConfirmActionScreen, ask_first
 from aisquare.cli.ui.divider import Divider, floor_of
+from aisquare.cli.ui.free_memory import FREE_WORKER, LOOK_WORKER, FreeMemory
 from aisquare.cli.ui.fresh import ConfirmFresh, FreshChoice, StartFresh
 from aisquare.cli.ui.groups import (
     DropGroup,
@@ -163,6 +164,7 @@ from aisquare.cli.ui.sidebar import (
     CaptainRequested,
     CloneProject,
     DoctorSelected,
+    FreeMemorySelected,
     HomeRequested,
     OpenAgentMenu,
     OpenProjectMenu,
@@ -309,6 +311,7 @@ from aisquare.services import (
     revive,
     service_host,
 )
+from aisquare.services import file_events as file_events_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fresh as fresh_service
 from aisquare.services import lifecycle as lifecycle_service
@@ -2145,6 +2148,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """Asked once, at the start, off the UI thread: bring back the agents a *Quit rlx and
         stop agents* stopped (``quit_choices.bring_back_waiting``, QR1). ``None`` in an app
         a test builds without one."""
+        self._free_memory = FreeMemory(self)
+        """The ⚠ row while macOS's file-event service holds a GB or more (FS2)."""
         self._release_asked_at = 0.0
         """When the release check was last asked (``time.monotonic``): the housekeeping tick
         asks again once ``updates.ASK_EVERY_SECONDS`` have passed (:meth:`_housekeeping`)."""
@@ -2361,6 +2366,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def on_mount(self) -> None:
         feature_use.record("tui.launch")
+        file_events_service.may_ask()
         restore_theme(self)
         self._theme_restored = True
         self.watch(self.content, "current", self._content_switched, init=False)
@@ -2964,7 +2970,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.notify(news.text, title="Remote", severity=severity, timeout=10, markup=False)
 
     def _housekeeping(self) -> None:
-        """Every :data:`HOUSEKEEPING_SECONDS`: Remote's auto-off, the release check's ask
+        """Every :data:`HOUSEKEEPING_SECONDS`: Remote's auto-off, the look at what macOS's
+        file-event service holds (``cli.ui.free_memory``), the release check's ask
         once :data:`~aisquare.services.updates.ASK_EVERY_SECONDS` have passed since the last,
         the usage sweep (:meth:`_sweep_usage`) once :data:`USAGE_SWEEP_FIRST_SECONDS` after
         start and every ``SWEEP_EVERY`` after that, and the usage shipper's look
@@ -2978,6 +2985,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         timers failed on Windows CI, the same seven twice (runs 39991862850, 40013337378)."""
         self.service_client.take_back()  # the rlx service died: what it hosted is ours again
         self._remote_auto_off()
+        self._free_memory.look_if_due()
         if (
             self._release_check is not None
             and time.monotonic() - self._release_asked_at >= updates_service.ASK_EVERY_SECONDS
@@ -3042,6 +3050,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # for it once the terminal is back.
         if self._remote is not None:
             self._remote.shutdown_for_exit(wait=False)
+        # Python waits for the thread behind macOS's dialog, whichever button asked for it.
+        file_events_service.stop_asking()
         # Every saver — the theme's here, the divider's — started first and joined
         # against ONE deadline, so quit waits once, not once per preference.
         self.unsaved = Autosave.flush_all(self)
@@ -3860,6 +3870,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
             if quit_menu.worker_done(self, event):
                 return
+        if self._free_memory.worker_done(event):
+            return
         if event.worker.name == PROJECT_REMOVE_WORKER:
             self._project_removal(event)
             return
@@ -5856,6 +5868,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             offer = replace(offer, runnable=planned[1])
         return offer
 
+    def on_free_memory_selected(self, event: FreeMemorySelected) -> None:
+        """The ⚠ row: ask macOS to give its file-event service's memory back (FS2)."""
+        event.stop()
+        self._free_memory.press()
+
     def on_update_selected(self, event: UpdateSelected) -> None:
         """The ⬆ row: read how this install updates, off the UI thread; the dialog opens on
         the answer (:meth:`_update_planned`). Pressed again while an update's hand-over waits
@@ -7223,6 +7240,7 @@ def _waited_reads() -> dict[str, str]:
         POWER_SAVER_WORKER: "power saver's tick",
         NET_WORKER: "the network check",
         FLUSH_WORKER: "the DNS flush",
+        LOOK_WORKER: "the look at what macOS's file-event service holds",
         REVIVE_WORKER: "bringing back agents killed from outside rlx",
         doctor.ROUTE_WORKER: "how rlx was installed",
         accounts.USAGE_WORKER: "the accounts' usage",
@@ -7286,7 +7304,9 @@ def _cut_off_workers() -> frozenset[str]:
     Waited for, it held Update and Uninstall for the device code's lifetime, 10 to 15
     minutes (round 16 of #257). Welcome's wait for the manager's folder-trust answer, for the
     same reason: it waits on a human for up to half an hour and writes nothing (the coders
-    then start in a worker of their own, which is waited for). And the usage sweep and the
+    then start in a worker of their own, which is waited for). macOS's administrator dialog, asked
+    for by the ⚠ memory row, for the same reason: up to five minutes, nothing written, and the
+    service restarts or does not without rlx. And the usage sweep and the
     Usage & stats page's read, and Your week's of its figures:
     the sweep records each session in a transaction of its own and resumes from where
     the record stopped, so a quit mid-way costs the sessions not yet read and nothing
@@ -7300,6 +7320,7 @@ def _cut_off_workers() -> frozenset[str]:
             your_week.LOAD_WORKER,
             accounts.SIGN_IN_WORKER,
             welcome.TRUST_WORKER,
+            FREE_WORKER,
             USAGE_SWEEP_WORKER,
             usage_stats.LOAD_WORKER,
             usage_stats.SWEEP_WORKER,

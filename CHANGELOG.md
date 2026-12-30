@@ -57,6 +57,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **rlx tells you while macOS's file-event service takes your memory, and gives it back with one
+  press.** After days of file activity that service (`fseventsd`) can stop freeing memory and then
+  take gigabytes an hour, a known macOS problem. rlx said so on the Doctor's page and once a day on
+  a board, so a service that grew from 1 to 51 GB in nine hours was named once, at 1 GB. Now
+  *⚠ Free 1.2 GB of memory* stands under *⚙ Settings* from 1 GB until the memory is back, whatever
+  page is open. Press it and macOS asks for an administrator; rlx never sees the password. Your
+  manager (the first, of several) is told at 1 GB and again at 2, 4, 8 GB and so on, and a held
+  spawn names the service whatever it was held for. Only on macOS.
 - **rlx no longer grows with each page you open.** The keys in the footer are drawn anew with every
   page, and each one drawn before stayed in memory: about a third of a megabyte a page, until the
   window changed its width a lot or rlx was started again.
