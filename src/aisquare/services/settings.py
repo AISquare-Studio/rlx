@@ -14,6 +14,7 @@ from aisquare.core import program as prog
 from aisquare.core.config import (
     DONT_ASK_STOP,
     ICON_STYLES,
+    MANAGER_LINES,
     POWER_SAVER_RANGES,
     AccountsSettings,
     AppConfig,
@@ -246,6 +247,17 @@ def set_icon_style(style: str, *, unset: Collection[Key] = ()) -> UiSettings:
     config = load_config()
     config.ui.icons = style
     save_config(config, chosen=[("ui", "icons")], unset=unset)
+    return config.ui
+
+
+def set_manager_line(line: str, *, unset: Collection[Key] = ()) -> UiSettings:
+    """Display's *Managers' line* (``[ui] manager_line``, MM2), saved as :func:`set_icon_style`
+    saves *Icons*. ``ValueError`` for a line that is not one of ``MANAGER_LINES``."""
+    if line not in MANAGER_LINES:
+        raise ValueError(f"no such line: {line!r}")
+    config = load_config()
+    config.ui.manager_line = line
+    save_config(config, chosen=[("ui", "manager_line")], unset=unset)
     return config.ui
 
 
