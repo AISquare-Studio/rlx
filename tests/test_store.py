@@ -3579,7 +3579,7 @@ def test_a_store_at_the_v40_schema_reaches_the_schema_a_fresh_store_has() -> Non
     open_store().close()
     schema, rows = _contents(db)
 
-    assert rows["PRAGMA user_version"] == [(SCHEMA_VERSION,)] == [(54,)]
+    assert rows["PRAGMA user_version"] == [(SCHEMA_VERSION,)] == [(55,)]
     assert schema == _fresh_schema(), "a migrated v40 store is not a fresh store's schema"
 
 
