@@ -537,7 +537,8 @@ def allocated_bytes(root: Path) -> int:
     counted as links, never followed; a mount is not walked (it is not this disk's, M3); what
     cannot be read counts nothing. Only a file with more than one name can turn up twice, so
     only those are remembered: a walk of millions of files kept each one's number, and the
-    watcher held 160 MB more while Tidy counted (WT1)."""
+    watcher held 160 MB more while Tidy counted (WT1). Folders have several on
+    macOS and most of Linux, so they are remembered too: there are far fewer of them."""
     seen: set[tuple[int, int]] = set()
 
     def counted(info: os.stat_result) -> int:
