@@ -23,6 +23,7 @@ import tomli_w
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
+from aisquare.core import role_names
 from aisquare.core.config import (
     _V1_DEFAULTS,
     CONFIG_VERSION,
@@ -322,6 +323,9 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "icons": DEFAULT_ICON_STYLE,
             # The line beside a manager's group (MM2, 0.10.7): the thin one, the owner's pick.
             "manager_line": DEFAULT_MANAGER_LINE,
+            # What the roles are called (NT1, 0.10.7): the plain names, and none of the person's.
+            "names": "plain",
+            "own_names": dict.fromkeys(role_names.ROLES, ""),
         },
         # The fleet's admission (#283), the role tool policy (#280: the reviewer's deny is its
         # own, not its extra_args), the first message's two (P0-W1a, #122), the idle check's

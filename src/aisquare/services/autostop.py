@@ -105,7 +105,7 @@ from aisquare.services.captain import screen
 
 ACTOR = "auto-stop"
 """The ``actor`` of an auto-stop's ``agent_exited`` (P1 WS-2)."""
-_NEVER = frozenset({"manager", "captain"})
+_NEVER = frozenset({"manager", "bossman", "captain"})
 _REVIEW_ROLES = frozenset({"tester", "runner", "reviewer", "ui-tester"})
 _SETTLE = 5.0
 """Seconds the worker waits past the idle window, so the idle clause holds when it asks."""

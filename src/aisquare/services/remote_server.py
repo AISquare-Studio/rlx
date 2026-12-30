@@ -3920,14 +3920,14 @@ def _remote_ref_unknown(
         with contextlib.suppress(Exception):
             boards = reach()
             with store_session() as store:
-                for field, kind in named:
+                for sent_by, kind in named:
                     found = (
                         store.get_session(ref, project_ids=boards)
                         if kind == "session"
                         else store.get_task(ref, project_ids=boards)
                     )
                     if found is None:
-                        return field, kind
+                        return sent_by, kind
     return named[0]
 
 
@@ -4090,8 +4090,14 @@ def live_writes(*, clock: Callable[[], float] = time.monotonic) -> Writes:
                     if task is None
                     else _remote_task(task, reach, session=session, project=project, board=board).id
                 )
-                # The person's who holds the phone; posted as a session, that session's.
-                with prompt_origin.persons_words(None if session is not None else text):
+                # The person's who holds the phone, whatever process started the server; posted as
+                # a session, that session's.
+                with (
+                    prompt_origin.persons_words(None if session is not None else text),
+                    prompt_origin.sent_by(prompt_origin.HUMAN)
+                    if session is None
+                    else contextlib.nullcontext(),
+                ):
                     event = team_service.add_note(
                         text,
                         session_ref=session,

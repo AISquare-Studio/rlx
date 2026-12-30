@@ -42,6 +42,7 @@ from aisquare.core import program as prog
 from aisquare.core.ids import new_prompt_id
 from aisquare.core.session_runs import SessionRun, SessionRuns
 from aisquare.models import (
+    BOSSMAN,
     CLAIM_KEEPING_STATUSES,
     CLOSED_STATUSES,
     UNKNOWN_KEY_UID,
@@ -629,6 +630,28 @@ def _own_new_rows(connection: sqlite3.Connection) -> None:
                 connection.execute(statement)
 
 
+#: Bossman talks to every manager and is nobody's agent (BM1), whoever writes its row and
+#: whatever :data:`_OWNER_TRIGGERS` found in it: what gives it a manager is undone at once.
+_BOSSMAN_TRIGGER = f"""
+CREATE TRIGGER IF NOT EXISTS fleet_agent_bossman AFTER UPDATE OF manager ON fleet_agent
+WHEN NEW.role = '{BOSSMAN}' AND NEW.manager IS NOT NULL
+BEGIN
+ UPDATE fleet_agent SET manager = NULL WHERE id = NEW.id;
+END;
+"""
+
+
+def _bossman_is_nobodys(connection: sqlite3.Connection) -> None:
+    """v53 → v54 (BM1): :data:`_BOSSMAN_TRIGGER`, and each row it should have held."""
+    if _has_table(connection, "fleet_agent"):
+        for statement in _statements(_BOSSMAN_TRIGGER):
+            connection.execute(statement)
+        connection.execute(
+            "UPDATE fleet_agent SET manager = NULL WHERE role = ? AND manager IS NOT NULL",
+            (BOSSMAN,),
+        )
+
+
 _PREPARE: dict[int, Callable[[sqlite3.Connection], None]] = {
     11: _retire_v1_metric_table,
     12: _converge_v11_fork,
@@ -637,6 +660,7 @@ _PREPARE: dict[int, Callable[[sqlite3.Connection], None]] = {
     44: _date_team_meta_writes,
     45: _redate_team_meta,
     51: _own_new_rows,
+    53: _bossman_is_nobodys,
 }
 
 
@@ -1626,6 +1650,10 @@ CREATE TABLE IF NOT EXISTS manager_board (
 # ``wrapping_waits`` is what one that wraps up waits for, as the last look at it found.
 # The columns are the whole step, so the script is empty: they are in :data:`_PRODUCTS`.
 _SCHEMA_V53 = ""
+# v54: Bossman is no manager's agent (BM1): a trigger that holds it, and the rows that say
+# otherwise put right, both where the table is (:func:`_bossman_is_nobodys`). A step of its own,
+# as v52 stays as it ran.
+_SCHEMA_V54 = ""
 # Ordered migrations; index i upgrades the db from user_version i to i+1.
 _MIGRATIONS = (
     _SCHEMA_V1,
@@ -1681,6 +1709,7 @@ _MIGRATIONS = (
     _SCHEMA_V51,
     _SCHEMA_V52,
     _SCHEMA_V53,
+    _SCHEMA_V54,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -1801,6 +1830,7 @@ _PRODUCTS: dict[int, _Products] = {
             ("manager_board", "wrapping_waits", "TEXT"),
         )
     ),
+    53: _Products(("fleet_agent_bossman",)),
 }
 
 _PROJECT_COLUMNS = (
@@ -2492,7 +2522,8 @@ def _row_to_fleet_agent(row: sqlite3.Row) -> FleetAgent:
         first_prompt=row["first_prompt"],
         first_prompt_at=_maybe_dt(row["first_prompt_at"]),
         paused_at=_maybe_dt(row["paused_at"]),
-        manager=row["manager"],
+        # Nobody's, in a store no v54 has put right yet too (:data:`_BOSSMAN_TRIGGER`).
+        manager=None if row["role"] == BOSSMAN else row["manager"],
     )
 
 
@@ -7527,9 +7558,9 @@ class SqliteStore:
 
     def projects_to_tend(self) -> list[str]:
         """The projects the net under several managers visits (``fleet.tend_managers``), by id:
-        those with more than one open manager board, one whose last manager wraps up, and one
-        where a manager's end was cut off (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may
-        have left it the only one."""
+        those with more than one open manager board, one whose last manager wraps up, one where
+        a manager's end was cut off (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may have left
+        it the only one, and one whose Bossman runs (``services.bossman``)."""
         ends = (
             "SELECT fleet_agent.project_id FROM team_meta JOIN fleet_agent "
             "ON fleet_agent.session_id = substr(team_meta.key, ?) "
@@ -7538,11 +7569,18 @@ class SqliteStore:
         rows = self._conn.execute(
             "SELECT project_id FROM manager_board WHERE closed_at IS NULL "
             "GROUP BY project_id HAVING COUNT(*) > 1 OR COUNT(wrapping_since) > 0 "
-            f"UNION {ends} UNION {ends} AND fleet_agent.ended_at IS NULL ORDER BY project_id",
+            f"UNION {ends} UNION {ends} AND fleet_agent.ended_at IS NULL "
+            "UNION SELECT manager_board.project_id FROM manager_board JOIN fleet_agent "
+            "ON fleet_agent.project_id = manager_board.project_id AND fleet_agent.label = ? "
+            "AND fleet_agent.role = fleet_agent.label AND fleet_agent.ended_at IS NULL "
+            "ORDER BY project_id",
             [
-                param
-                for prefix in (WRAP_UP_QUITS, STOP_NOW)
-                for param in (len(prefix) + 1, prefix, _just_past(prefix))
+                *(
+                    param
+                    for prefix in (WRAP_UP_QUITS, STOP_NOW)
+                    for param in (len(prefix) + 1, prefix, _just_past(prefix))
+                ),
+                BOSSMAN,
             ],
         ).fetchall()
         return [str(row["project_id"]) for row in rows]
@@ -7616,7 +7654,7 @@ class SqliteStore:
     def _own_everything(self, board: ManagerBoard, *, but: str) -> None:
         """Every row of ``board``'s project that says no manager becomes its manager's
         (:meth:`open_manager_boards`), and every open task left on a board that is closed, other
-        than that of ``but``, which opens again."""
+        than that of ``but``, which opens again. Not Bossman, who is nobody's agent."""
         self._conn.execute(
             "UPDATE team_task SET manager = ? WHERE project_id = ? AND manager != ? "
             "AND status NOT IN ('done', 'dropped') AND manager IN (SELECT name FROM manager_board "
@@ -7624,8 +7662,9 @@ class SqliteStore:
             (board.name, board.board_id, but, board.project_id, board.board_id),
         )
         self._conn.execute(
-            "UPDATE fleet_agent SET manager = ? WHERE project_id = ? AND manager IS NULL",
-            (board.name, board.project_id),
+            "UPDATE fleet_agent SET manager = ? WHERE project_id = ? AND manager IS NULL "
+            "AND role != ?",
+            (board.name, board.project_id, BOSSMAN),
         )
         if board.board_id == board.project_id:
             for table in ("team_task", "team_event"):
@@ -8387,22 +8426,28 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
 
 _SESSION_META_KINDS: tuple[str, ...] = (
     "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
-    "net-wait", "checking", "prompts", "wrap-up", "wrap-up-tried", "wrap-up-held",
-    "wrap-up-worker", "wrap-up-ends", "wrap-up-quits", "stop-now",
+    "net-wait", "checking", "prompts", "told", "wrap-up", "wrap-up-tried", "wrap-up-held",
+    "wrap-up-worker", "wrap-up-ends", "wrap-up-quits", "stop-now", "names_told",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
 its newest refusal and its latest arm (P1 WS-4), the fleet row a session was before
 the row moved on (:data:`FLEET_HELD`), its turn that failed on the network (NR1,
 ``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), its newest prompts, back
-to a person's (:data:`PROMPTS`), and what a manager's end keeps of it and of its agents
-(``services.wrap_up``)."""
+to a person's (:data:`PROMPTS`), what other agents told it that has not come yet (:data:`TOLD`),
+what a manager's end keeps of it and of its agents (``services.wrap_up``), and which names of the
+roles it was last told (NT1, ``team._names_told``)."""
 
 PROMPTS = "prompts:"
 """The ``team_meta`` key ``prompts:<session id>``: the session's newest prompts since one that a
 person may have written, in a project with several managers (of an only one, theirs), a JSON
 list, each when it came, whose it is as far as its hook can tell, and how long the transcript
 was (``services.managers.prompt_came``). Nothing of its words."""
+
+TOLD = "told:"
+"""The ``team_meta`` key ``told:<session id>``, of a manager's or Bossman's session: what other
+agents had typed at its prompt since its last prompt came, a JSON list, each how many words it has,
+the digests of the first and of all, and when (``services.managers.tell_waits``)."""
 
 ANSWERED = "answered/{}/{}"
 """The ``team_meta`` key ``answered/<board id>/<name>``: when a manager, or an agent of one, of a

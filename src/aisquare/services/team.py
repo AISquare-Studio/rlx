@@ -42,6 +42,7 @@ from aisquare.core import (
     orchestrator,
     paths,
     procs,
+    role_names,
     workspace,
 )
 from aisquare.core import claude_accounts as claude_accounts_core
@@ -62,6 +63,7 @@ from aisquare.core.store import (
 from aisquare.core.tmux import TmuxError
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.models import (
+    BOSSMAN,
     CLOSED_STATUSES,
     FleetAgent,
     FleetAgentStatus,
@@ -1512,6 +1514,15 @@ def _task_to_change(
     return task
 
 
+def _refuse_as_signed(store: ContextStore, session: TeamSession | None, *texts: str | None) -> None:
+    """``managers.refuse_as_signed`` for what a command of ``session``'s writes about a task: its
+    title, its contract, or why it is blocked, open again or done. Each is read by itself: a
+    reason stands on the board behind the title."""
+    for text in texts:
+        if text:
+            managers_service.refuse_as_signed(store, text, session.id if session else None)
+
+
 def _own_task(store: ContextStore, ref: str, board_id: str | Callable[[], str]) -> TeamTask:
     """The task ``ref`` names (:func:`find_task`: a number on ``board_id``, the caller's,
     else an id); for a command a sandboxed agent's broker runs, only one of its launch's
@@ -2022,6 +2033,17 @@ def _wake_the_answered(board_id: str) -> None:
             fleet.wake_for_answer(agent, at)
     except Exception:
         _log.debug("an agent was not woken for its answer", exc_info=True)
+
+
+def _wake_bossman(board_id: str) -> None:
+    """Wake the Bossman that a post just written on ``board_id`` is addressed to
+    (``services.bossman``). An observer of the write, as :func:`_nudge_manager`."""
+    with suppress(Exception):
+        from aisquare.services import bossman  # lazy: it imports this module
+
+        with store_session() as store:
+            projects = store.manager_projects(board_id)
+        bossman.wake_bossmen(projects)
 
 
 def _nudge_manager(project_id: str, *, reason: str, board: str) -> None:
@@ -2764,6 +2786,7 @@ def _refuse_the_fleets_signal(store: ContextStore, name: str, session: TeamSessi
     several managers' to set, nor its agent's (``managers.refuse_a_persons``)."""
     writer = session.id if session is not None else None
     row = managers_service.one_of_several(store, writer)
+    row = row or managers_service.bossman_acting(store, writer)
     if row is not None:
         managers_service.refuse_a_persons(
             store, row.project_id, f"setting the signal {name}", writer
@@ -3039,8 +3062,12 @@ def add_note(
     board_id: str | None = None,
     project_id: str | None = None,
     manager: str | None = None,
+    passed_on: bool = False,
 ) -> TeamEvent:
     """Put a note/decision/question/result on the team pipe.
+
+    ``passed_on``: it is what Bossman tells a manager, whose word it is said in it
+    (``services.bossman``); it posts nothing else.
 
     ``manager``: the one of several whose board it goes on, for a caller that knows (its row);
     left out, ``services.managers.addressed`` says.
@@ -3075,7 +3102,9 @@ def add_note(
                 _out_of_board(f"--task {task_ref}: that task belongs to another project's board")
             task_id = task.id
         writer = session.id if session else None
-        managers_service.refuse_note(store, board.id, to_role, writer)
+        managers_service.refuse_note(
+            store, board.id, to_role, writer, text=text, passed_on=passed_on
+        )
         by_name = managers_service.by_name(store, board.id, to_role, writer)
         if by_name is not None:
             to_role, manager = by_name[0], manager or by_name[1]
@@ -3122,6 +3151,8 @@ def add_note(
         _nudge_manager(fleet, reason=f"{kind}_to_manager", board=board.id)
     if answers:
         _wake_the_answered(board.id)
+    if (to_role or "").strip().lower() == BOSSMAN:
+        _wake_bossman(board.id)
     _flush_routed()
     return stored
 
@@ -3229,6 +3260,8 @@ def add_task(
     _SUPERSEDES.set(None)
     with store_session() as store:
         session = _resolve_session(store, session_ref)
+        managers_service.refuse_bossman(store, "adding a task", session.id if session else None)
+        _refuse_as_signed(store, session, title, detail)
         if project is not None and session is None and brokered():
             session = _delegating_session(store, project)
         board = _board(store, session, cwd, write=True)
@@ -3792,6 +3825,7 @@ def _finish_task(
             if wakes
             else task.project_id
         )
+        _refuse_as_signed(store, session, note)
         if status == "done":
             # The evidence gate (docs/work-briefs.md): a task linked to a requirement needs
             # a fresh pass from it for each, and the check's briefs are compared again in
@@ -3907,6 +3941,7 @@ def reopen_task(ref: str, *, reason: str, session_ref: str | None = None) -> Tea
     with store_session() as store:
         session = _resolve_session(store, session_ref)
         task = _task_to_change(store, ref, lambda: _caller_board_id(store, session, None), session)
+        _refuse_as_signed(store, session, reason)
         manager = _nudge_target(store, session.id if session else None, task.project_id, task=task)
         reopened = managers_service.in_the_open(store, store.reopen_task(task.id))
         event = _emit(
@@ -3947,6 +3982,9 @@ def next_task(
         raise ValueError("--claim only applies to todo tasks")
     with store_session() as store:
         session = _resolve_session(store, session_ref)
+        if claim:
+            writer = session.id if session is not None else None
+            managers_service.refuse_bossman(store, "taking a task", writer)
         board = _board(store, session, cwd, write=claim)
         claimant = session.id if session else "cli"
         lease = _now() + timedelta(minutes=orchestrator.lease_minutes())
@@ -4183,9 +4221,14 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
     those whose text names its label or one of those tasks while it is open; decisions; and
     what a manager or a person says to everyone. A task added for its role only while that
     task is open. Chosen in the query, so forty others cannot hide one. A manager reads
-    everything, whatever the variable says: the board is its job.
+    everything, whatever the variable says: the board is its job. Bossman reads what is
+    addressed to it, whatever the variable says.
     """
     context = orchestrator.board_context()
+    if session.role == BOSSMAN:
+        # Not each manager's news: it asks for that when its person does.
+        names = (BOSSMAN, *sorted(session_ids(session.id)))
+        return True, Relevance(names=names, decisions=False)
     if context == "all" or session.role == MANAGER_ROLE:
         return True, None
     if context == "none":
@@ -4434,11 +4477,14 @@ def hook_session_start(
             # would never answer. The captain has no task, so there is nothing to brief.
             _assignment(store, session.id, project.id, named=named)
             _settle_owed_persona(store, session)  # this start briefs the persona itself
+            named_as = _names_line(store, session) or ""
+            reserve += _names_over(named_as)
             # The captain's own briefing (T2, 13121): it has no shell, so no `aisquare
             # task …` protocol lines, and the home board's captain_action lines are the
             # OWNER's audit, not the captain's context.
             room = START_CAP - reserve - hook_size(collision)
-            return collision + _captain_briefing(project, session, persona_note, room=room)
+            briefed = _captain_briefing(project, session, persona_note, room=room)
+            return collision + _with_names(store, session, named_as, briefed)
         # Before the board is read below: the assignment may move this agent's
         # claims onto its new id, and a board read first still named the old one.
         # ``source`` plays no part — see rule 1 of the fleet-row section. The row the window
@@ -4448,11 +4494,19 @@ def hook_session_start(
         if known is None and source in (None, "startup"):
             session = _behind_notes_to_its_row(store, session)
         _settle_owed_persona(store, session)  # this start briefs the persona itself
+        named_as = _names_line(store, session) or ""
+        reserve += _names_over(named_as)
         fleet = _cycle_project(store, project, cwd, session.id, named=named)
+        if session.role == BOSSMAN:
+            room = START_CAP - reserve - hook_size(collision)
+            pack = _bossmans_pack(
+                store, project, session, persona_note=persona_note, fleet=fleet, cwd=cwd, room=room
+            )
+            return collision + _with_names(store, session, named_as, pack)
         if base_role(session.role) == MANAGER_ROLE:
             # Every source: a compaction, a restart and a resume all start from this, not
             # from the board a new manager then re-read in full (P1 WS-4, #281).
-            return collision + _start_pack(
+            pack = _start_pack(
                 store,
                 project,
                 session,
@@ -4463,10 +4517,12 @@ def hook_session_start(
                 room=START_CAP - reserve - hook_size(collision),
                 named=named,
             )
+            return collision + _with_names(store, session, named_as, pack)
         # Presence is board state, not feed traffic: /clear cycles, resumes and
         # ephemeral `claude -p` children would otherwise spam join/left pairs.
         sessions, tasks = _own_board(store, project.id, session, named)
         events = _briefing_events(store, project.id, session)
+        authors = _authors_of(store, project.id, events, sessions)
         links = _link_marks(project.id, store)
         standing = standing_by(store, sessions)
 
@@ -4484,6 +4540,7 @@ def hook_session_start(
                 labels=lambda: slot_labels_via(store),
                 fleet=fleet,
                 links=links,
+                authors=authors,
                 standing=standing,
                 room=room,
             )
@@ -4496,13 +4553,98 @@ def hook_session_start(
         shown = rendered_within(room)
         linked = _requirements_block(store, session, assigned, room)
         if not linked:
-            return shown
+            return _with_names(store, session, named_as, shown)
         if hook_size(shown) + hook_size(linked) > room + hook_size(collision):
             shown = rendered_within(room - hook_size(linked))
             left = room + hook_size(collision) - hook_size(shown)
             if hook_size(linked) > left:
                 linked = _requirements_block(store, session, assigned, left)
-        return shown + linked
+        return _with_names(store, session, named_as, shown) + linked
+
+
+# --- what the person calls their agents (NT1) ---------------------------------------------
+#
+# Dressing, never behaviour: ONE line, the same start around it whatever the names are, and
+# nothing in the default ones. The words are ``core.role_names.agent_line``'s.
+
+_NAMES_ROOM: Final = 360
+"""What the line may take past :data:`START_CAP`, of the room :data:`HOOK_OUTPUT_CAP` leaves
+over it, so that it takes none from the rest of a start: every theme's is shorter. A longer one,
+of long names a person typed in a script of several bytes a letter, takes the excess from the
+lists."""
+
+
+def _names_told(session_id: str) -> str:
+    """The ``team_meta`` key of the line ``session_id`` was last told: a digest of it, so that no
+    name a person picked is in the store."""
+    return f"names_told:{session_id}"
+
+
+def _names_digest(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()[:16]
+
+
+def _names_line(store: ContextStore, session: TeamSession) -> str | None:
+    """What ``session`` is told of the names its person picked, ``""`` in the plain ones, and
+    ``None`` where the settings could not be read. With the label of the row it is recorded on,
+    which its person reads the name of (*Kid 1*): asked after :func:`_assignment`, which moves the
+    row onto this session. And beside every live agent's label, as the app's rows are, so that
+    both say the same name. NEVER raises: it is part of every start."""
+    try:
+        picked = load_config().called
+        if not picked.names:
+            return ""
+        label = board_name(session, fleet_labels(store, [session]))
+        picked = picked.among(agent.label for agent in store.live_fleet_agents())
+        return role_names.agent_line(base_role(session.role), picked, label)
+    except Exception:
+        _log.debug("could not read what session %s is called", session.id, exc_info=True)
+        return None
+
+
+def _names_over(line: str) -> int:
+    """What ``line`` takes from the room of the start it is in."""
+    return max(0, _lines_size([line]) - _NAMES_ROOM) if line else 0
+
+
+def _with_names(store: ContextStore, session: TeamSession, line: str, start: str) -> str:
+    """``start``, a session's first injection, with ``line`` under the one saying who it is, and
+    every other line as it was. In the plain names it is ``start``: a session resumed after it
+    was told other ones hears of that with its next message (:func:`_owed_names`)."""
+    if not line:
+        return start
+    before, tag, block = start.partition("<aisquare-team>\n")
+    who, newline, rest = block.partition("\n")
+    if not newline:
+        return start
+    try:
+        store.set_meta(_names_told(session.id), _names_digest(line))
+    except Exception:  # told again with its next message, which is no harm
+        _log.debug("could not record what session %s is called", session.id, exc_info=True)
+    return f"{before}{tag}{who}\n{line}\n{rest}"
+
+
+def _owed_names(store: ContextStore, session: TeamSession) -> str:
+    """The line for a session told another one, or none, since its person changed the names: once,
+    with the message that prompted this, so a change wakes nobody. Back in the plain names it is
+    told so. Only after the write that settles it held, as a persona owed is
+    (:func:`_owed_persona_briefing`), and NEVER raises."""
+    line = _names_line(store, session)
+    if line is None:
+        return ""
+    try:
+        key = _names_told(session.id)
+        told, now = store.get_meta(key) or "", _names_digest(line) if line else ""
+        if told == now:
+            return ""
+        if line:
+            store.set_meta(key, now)
+        else:
+            store.delete_meta(key)
+        return f"rlx: {line or role_names.BACK_TO_PLAIN}\n"
+    except Exception:
+        _log.debug("could not tell session %s what it is called", session.id, exc_info=True)
+        return ""
 
 
 def _own_board(
@@ -4731,15 +4873,18 @@ def hook_prompt_heartbeat(
             store.renew_leases(session.id, now + timedelta(minutes=orchestrator.lease_minutes()))
             _settle_owed_persona(store, session)  # this injection briefs the persona itself
             sessions, tasks = _own_board(store, project.id, session, named)
-            return _render_board(
+            events = _briefing_events(store, project.id, session)
+            named_as = _names_line(store, session) or ""
+            board = _render_board(
                 project,
                 sessions,
                 tasks,
-                _briefing_events(store, project.id, session),
+                events,
                 me=session,
                 assigned=assigned,
                 briefing=True,
                 persona_note=persona_note,
+                authors=_authors_of(store, project.id, events, sessions),
                 labels=lambda: slot_labels_via(store),
                 fleet=_cycle_project(store, project, cwd, session.id, named=named),
                 cwd=cwd,
@@ -4747,7 +4892,9 @@ def hook_prompt_heartbeat(
                 manager=managers_service.name_of(
                     named or store.fleet_agent_for_session(session.id)
                 ),
+                room=START_CAP - _names_over(named_as),
             )
+            return _with_names(store, session, named_as, board)
         session = agent_sessions.adopt_local_session(store, session)
         # What this turn runs with, where the start said nothing of it (Codex's effort).
         store.set_session_model(
@@ -4774,6 +4921,8 @@ def hook_prompt_heartbeat(
         briefing = "\n".join(_assignment_lines(late, session)) + "\n" if late is not None else ""
         # What `persona attach` owed an agent that was busy is handed over here, to it alone.
         briefing += _owed_persona_briefing(store, session)
+        # And what its person calls it, once after each change of theirs (NT1).
+        briefing += _owed_names(store, session)
         lease = _now() + timedelta(minutes=orchestrator.lease_minutes())
         store.renew_leases(session.id, lease)
         store.mark_prompted(session.id, _now(), agent_id=orchestrator.env_fleet_agent())
@@ -4808,7 +4957,7 @@ def hook_prompt_heartbeat(
             return collision + briefing
         truncated = len(events) > page
         shown = events[:page]
-        authors = authors_of(store.team_sessions(session.project_id))
+        authors = _authors_of(store, session.project_id, shown)
         board = _board_of(store, session.project_id).name
         # One read, and only when a line names a task: this runs on every prompt.
         numbers = store.task_numbers(session.project_id) if any(e.task_id for e in shown) else {}
@@ -4868,17 +5017,22 @@ def _brief_when_a_team_forms(store: ContextStore, session: TeamSession, cwd: Pat
     named = _hook_named_row(store)
     assigned = _assignment(store, session.id, session.project_id, named=named)
     sessions = store.team_sessions(session.project_id)
-    return _render_board(
+    events = _briefing_events(store, session.project_id)
+    named_as = _names_line(store, session) or ""
+    board = _render_board(
         project,
         sessions,
         store.team_tasks(session.project_id),
-        _briefing_events(store, session.project_id),
+        events,
         me=session,
         assigned=assigned,
+        authors=_authors_of(store, session.project_id, events, sessions),
         labels=lambda: slot_labels_via(store),
         fleet=_cycle_project(store, project, cwd, session.id, named=named),
         standing=standing_by(store, sessions),
+        room=START_CAP - _names_over(named_as),
     )
+    return _with_names(store, session, named_as, board)
 
 
 def hook_stop(
@@ -5013,6 +5167,8 @@ def _turn_end_delivery(
     # label a `fleet tell` addresses, and live (P0-W2) a coder read "→ busy-head" as
     # someone else's note and left it.
     you = row.label if row is not None else me.role
+    both = f"{you} or to {base_role(me.role)}"
+    names_you = you if row is not None and row.is_bossman else both
     # Its board context, as its prompt's delta reads the board (P1 WS-2): `relevant` keeps
     # its tasks, what is addressed to it and decisions. `none` reads no board at all, but a
     # note addressed to it is no board update: it is handed that and nothing else, or a
@@ -5031,8 +5187,8 @@ def _turn_end_delivery(
         relevant=relevant,
         keep=None if reads else addressed,
         act=(
-            f"You are {you}: what is addressed to {you} or to {base_role(me.role)} is "
-            "addressed to you. Act on it, then carry on with your cycle."
+            f"You are {you}: what is addressed to {names_you} is addressed to you. Act on it, "
+            "then carry on with your cycle."
         ),
     )
 
@@ -5225,7 +5381,7 @@ def _wakeup(
         return None
     truncated = len(events) > page
     shown = events[:page]
-    authors = authors_of(store.team_sessions(me.project_id))
+    authors = _authors_of(store, me.project_id, shown)
     board = _board_of(store, me.project_id).name
     numbers = store.task_numbers(me.project_id) if any(e.task_id for e in shown) else {}
     store.set_meta(key, str(used + 1))
@@ -6392,8 +6548,9 @@ def _whose(
 
 
 def _its_manager(session: TeamSession, whose: Mapping[str, str | None] | None) -> str:
-    """``manager docs``, for an agent of one of several managers; nothing for a manager."""
-    if not whose or base_role(session.role) == managers_service.MANAGER:
+    """``manager docs``, for an agent of one of several managers; nothing for a manager, nor for
+    who talks to all of them."""
+    if not whose or base_role(session.role) in (managers_service.MANAGER, BOSSMAN):
         return ""
     name = whose.get(session.id, "")
     return "no manager" if name is None else f"manager {name}" if name else ""
@@ -6610,6 +6767,7 @@ def _render_board(
     cwd: Path | None = None,
     links: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
+    authors: Mapping[str, str] | None = None,
     standing: Collection[str] = frozenset(),
     room: int = START_CAP,
     manager: str | None = None,
@@ -6628,7 +6786,8 @@ def _render_board(
     (:func:`hook_size`): its assignment, the protocol and its cycle whole, then its persona,
     then the lists, each saying what it left out (:func:`_fit`). ``manager``: what ``me`` is
     called, when it is a manager of another name than the first's (its state file is by it).
-    ``whose``: as for :func:`_human_board`."""
+    ``whose``: as for :func:`_human_board`. ``authors``: who wrote each event, for ``me``
+    (:func:`_authors_of`)."""
     now = _now()
     numbers = {t.id: t.number for t in tasks if t.number is not None}
     lines = ["<aisquare-team>"]
@@ -6736,7 +6895,7 @@ def _render_board(
             roles = {s.id: s.role for s in sessions}
             rows = [f"  - {event_line(event, roles, numbers, names)}" for event in events]
         else:
-            authors = authors_of(sessions)
+            authors = authors if authors is not None else authors_of(sessions)
             rows = [f"  - {short_line(event, authors, numbers)}" for event in events]
         lists.append(_Cuttable("recent updates:", rows, board_command, rank=2))
     if me is None:  # what `aisquare board` prints is no hook's: nothing of it is cut
@@ -7029,7 +7188,7 @@ def _start_pack(
         agents = [agent for agent in agents if seat.sees(agent.manager)]
     numbers = {t.id: t.number for t in tasks if t.number is not None}
     labels = {a.session_id: a.label for a in agents if a.session_id}
-    authors = {**authors_of(sessions), **labels}
+    authors = {**_authors_of(store, project.id, None, sessions), **labels}
     pack = [
         "<aisquare-team>",
         f"You are team session {short_id(me.id)} (role: {me.role}) in "
@@ -7063,6 +7222,65 @@ def _start_pack(
     shown = _fit(lists, room - _STATE_LEAST)
     state = _state_lines(home.id, now, room - _lines_size(shown), name)
     return "\n".join([*pack, *persona, *shown, *state, "</aisquare-team>"])
+
+
+def _bossmans_pack(
+    store: ContextStore,
+    project: ProjectInfo,
+    me: TeamSession,
+    *,
+    persona_note: str | None,
+    fleet: ProjectInfo | None,
+    cwd: Path | None,
+    room: int = START_CAP,
+) -> str:
+    """Bossman's context at every SessionStart (``services.bossman``), in at most ``room``: the
+    managers it talks to, with what each works on and has running, its cycle, and the open tasks
+    by whose they are. Of the board's news it is given none: it asks when its person does."""
+    home = fleet or project
+    boards = store.manager_boards(home.id)
+    agents = store.fleet_agents(home.id, live_only=True)
+    live = {s.id: s for s in store.team_sessions(project.id) if s.ended_at is None}
+    tasks = [task for task in store.team_tasks(project.id) if task.status not in CLOSED_STATUSES]
+    managers = []
+    for board in boards:
+        seat = next((a for a in agents if managers_service.name_of(a) == board.name), None)
+        session = live.get(seat.session_id or "") if seat is not None else None
+        up = "not running" if seat is None else session.state if session is not None else "starting"
+        its = ", ".join(a.label for a in agents if a.manager == board.name and not a.is_manager)
+        count = sum(task.manager == board.name for task in tasks)
+        managers.append(
+            f"  - {board.name}: {board.work or 'what no other manager has'} · {up} · "
+            f"{count} open task{'' if count == 1 else 's'} · agents: {its or 'none'}"
+            + (" · wraps up" if board.wrapping_since is not None else "")
+        )
+    pack = [
+        "<aisquare-team>",
+        f"You are {BOSSMAN} (team session {short_id(me.id)}) in project "
+        f"{project.root.name or project.id}: you talk to its managers for the person who writes "
+        "to you.",
+        "The managers, all equal, and what each works on:",
+        *managers,
+        *_role_cycle(me, fleet),
+    ]
+    labels = {a.session_id: a.label for a in agents if a.session_id}
+    lines = []
+    for task in tasks:
+        holder = (
+            f" @{labels.get(task.claimed_by) or short_id(task.claimed_by)}"
+            if (task.claimed_by)
+            else ""
+        )
+        whose = managers_service.whose(task.manager)
+        ref = f"#{task.number}" if task.number is not None else task.id
+        lines.append(
+            f"  - {ref} [{task.status}{holder}] {task.title}" + (f" ({whose})" * bool(whose))
+        )
+    listed = _Cuttable("open tasks:", lines, f" — `{prog.word()} task list`", rank=0)
+    room -= _lines_size([*pack, "</aisquare-team>"])
+    persona = _persona_lines(me, persona_note, fleet, cwd, room=room - listed.least())
+    shown = _fit([listed], room - _lines_size(persona)) if lines else ["open tasks: none"]
+    return "\n".join([*pack, *persona, *shown, "</aisquare-team>"])
 
 
 def _wrapping_lines(
@@ -8464,6 +8682,9 @@ def event_line(
 #: is one command away (``aisquare team show <seq>``), and an injected line is carried by
 #: every later request until compaction.
 SHORT_TEXT = 160
+#: The same of a note that opens with what a person said through Bossman: a "not before" of theirs
+#: is not cut off.
+PERSONS_TEXT = 280
 
 
 def short_line(
@@ -8473,7 +8694,8 @@ def short_line(
     as an agent reads it (P1 WS-2, #279): its seq, who wrote it (``authors``: a session id →
     its label, else its role; ``cli`` for none), the kind, the addressee, the task's board
     number (its id when it has none), and the first line of the text up to
-    :data:`SHORT_TEXT` characters. Anything more is marked, with the command that prints it.
+    :data:`SHORT_TEXT` characters (:data:`PERSONS_TEXT` of a person's words through Bossman).
+    Anything more is marked, with the command that prints it.
     The human board (``rlx board``) keeps full text (:func:`event_line`)."""
     who = authors.get(event.session_id, "?") if event.session_id else "cli"
     target = f" → {event.to_role}" if event.to_role else ""
@@ -8481,8 +8703,9 @@ def short_line(
     task = f" #{number}" if number is not None else (f" {event.task_id}" if event.task_id else "")
     first, _, rest = event.text.strip().partition("\n")
     first = first.rstrip()
-    more = bool(rest.strip()) or len(first) > SHORT_TEXT
-    text = first[:SHORT_TEXT].rstrip() if len(first) > SHORT_TEXT else first
+    most = PERSONS_TEXT if managers_service.opens_with_a_persons(first) else SHORT_TEXT
+    more = bool(rest.strip()) or len(first) > most
+    text = first[:most].rstrip() if len(first) > most else first
     pointer = f" … → {prog.word()} team show {event.seq}" if more else ""
     return f"#{event.seq} {who} {event.kind.replace('task_', '')}{target}{task}: {text}{pointer}"
 
@@ -8490,6 +8713,23 @@ def short_line(
 def authors_of(sessions: Sequence[TeamSession]) -> dict[str, str]:
     """Session id → how :func:`short_line` names its author: its label, else its role."""
     return {s.id: s.label or s.role for s in sessions}
+
+
+def _authors_of(
+    store: ContextStore,
+    board_id: str,
+    events: Sequence[TeamEvent] | None,
+    sessions: Sequence[TeamSession] | None = None,
+) -> dict[str, str]:
+    """:func:`authors_of` for the lines of ``events`` (``None``: of any). Each of several managers
+    has the role "manager": where the board has them, a line names who wrote it by its label in
+    the list, as ``rlx board`` does (:func:`fleet_labels`)."""
+    sessions = store.team_sessions(board_id) if sessions is None else sessions
+    authors = authors_of(sessions)
+    if len(store.board_managers(board_id)) < 2:
+        return authors
+    wrote = {event.session_id for event in events} if events is not None else set(authors)
+    return authors | fleet_labels(store, [one for one in sessions if one.id in wrote])
 
 
 def _render_delta(
@@ -8528,9 +8768,12 @@ _WAKEUP_REASON_BUDGET = 8_000
 #: the reason shows has to stay legible, because ``_manager_wakeup`` advances the cursor
 #: past all of them.
 _WAKEUP_LINE_BUDGET = 400
+#: The same of a line that opens with what a person said through Bossman: :data:`PERSONS_TEXT`
+#: characters, their words in any script (``bossman.with_its_persons_word``), and the pointer.
+_PERSONS_LINE_BUDGET = 540
 
 
-def _output_cost(text: str) -> int:
+def output_cost(text: str) -> int:
     """What ``text`` costs in the hook's JSON output, escaping included.
 
     Measured rather than assumed: ``cli/hook.py`` prints the decision through
@@ -8554,10 +8797,10 @@ def _clip(text: str, budget: int) -> str:
     pass, and the loop terminates because ``keep`` strictly decreases (at most
     ~log2(budget) passes, each encoding at most ``budget`` characters).
     """
-    if _output_cost(text) <= budget:
+    if output_cost(text) <= budget:
         return text
     keep = budget
-    while keep > 1 and _output_cost(_shorten(text, keep)) > budget:
+    while keep > 1 and output_cost(_shorten(text, keep)) > budget:
         keep //= 2
     return _shorten(text, keep)
 
@@ -8571,7 +8814,7 @@ def _shorten(text: str, keep: int) -> str:
 
 #: What the mark a clip leaves behind costs on its own — the floor for a line's
 #: share, because a line clipped to less than this still costs this.
-_ELLIPSIS_COST = _output_cost("…")
+_ELLIPSIS_COST = output_cost("…")
 
 
 def _render_wakeup(
@@ -8613,12 +8856,12 @@ def _render_wakeup(
         *([more] if truncated else []),
         f"{act} {WAKEUP_CLOSE}",
     ]
-    spent = _output_cost(head) + sum(_output_cost(line) + 2 for line in frame)
+    spent = output_cost(head) + sum(output_cost(line) + 2 for line in frame)
     share = max((_WAKEUP_REASON_BUDGET - spent) // max(len(events), 1) - 4, _ELLIPSIS_COST)
-    per_line = min(_WAKEUP_LINE_BUDGET, share)
-    lines = [
-        head,
-        *(f"- {_clip(short_line(event, authors, numbers), per_line)}" for event in events),
-        *frame,
-    ]
+    lines = [head]
+    for event in events:
+        theirs = managers_service.opens_with_a_persons(event.text.strip())
+        most = _PERSONS_LINE_BUDGET if theirs else _WAKEUP_LINE_BUDGET
+        lines.append(f"- {_clip(short_line(event, authors, numbers), min(most, share))}")
+    lines += frame
     return "\n".join(lines)

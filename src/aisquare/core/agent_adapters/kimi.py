@@ -732,7 +732,7 @@ class KimiAdapter:
         reviewer's read-only (``read_only:never``), any other role's ``full:never``. Its deny
         rules hold there as in every mode: a force push, a remote delete, a merge and a
         repository delete are refused (``kimi_asks``), as nobody answers an ask."""
-        write: WriteScope = "read_only" if harness.base_role(role) == "reviewer" else "full"
+        write: WriteScope = "read_only" if harness.only_reads(role) else "full"
         return PermissionIntent(write, "never")
 
     def _permission_flags(self, intent: PermissionIntent, native: Sequence[str]) -> list[str]:

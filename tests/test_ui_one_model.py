@@ -8,6 +8,8 @@ import asyncio
 import tomllib
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -27,10 +29,11 @@ from aisquare.cli.ui.one_model_block import (
 )
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.cli.ui.views.accounts import AccountsView
+from aisquare.cli.ui.views.app_settings import UiSettingsChanged
 from aisquare.core.config import load_config
 from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
 from aisquare.core.paths import config_path
-from aisquare.models import AccountsOverview, ClaudeAccountStatus, ProjectInfo
+from aisquare.models import AccountsOverview, ClaudeAccountStatus, FleetAgent, ProjectInfo
 from aisquare.services import model_memory, one_model
 from aisquare.services import settings as settings_service
 from tests import test_the_spawn_dialog_opens_on_the_owners_last_model as dialog_suite
@@ -315,6 +318,42 @@ def test_a_row_fits_the_page_at_every_width(
     _on_the_page(frame, body, size=(width, 45))
 
 
+def test_its_line_names_an_agent_as_the_agents_row_does(
+    no_network: dict[str, Any],  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In the theme the person picked, and at once in another picked while the page is open."""
+    agent = FleetAgent(
+        id="agt_1",
+        project_id="prj_1",
+        label="coder-1",
+        role="coder",
+        pane_id="%1",
+        tmux_socket="rlx-tests-none",
+        cwd=tmp_path,
+        created_at=datetime.now(tz=UTC),
+    )
+    read = one_model.read_rows
+
+    def rows(signed_in: Any, *, called: Callable[[FleetAgent], str]) -> tuple[one_model.Row, ...]:
+        line = f"{called(agent)} waits: it is in plan mode."
+        return tuple(replace(row, line=line) for row in read(signed_in, called=called))
+
+    monkeypatch.setattr(one_model, "read_rows", rows)
+
+    async def body(pilot: Pilot[None], view: AccountsView, block: OneModelBlock) -> None:
+        app = view.app
+        assert isinstance(app, FleetApp)
+        said = _row(block).query_one(".one-model-said", Static)
+        for theme, called in (("family", "Kid 1"), ("plain", "coder-1")):
+            app.post_message(UiSettingsChanged(settings_service.set_names(theme)))
+            await settle(app)
+            assert _said(said) == f"{called} waits: it is in plan mode."
+
+    _on_the_page(ONE, body)
+
+
 # --- an account that could not run the choice ----------------------------------------------------
 
 TWO_ACCOUNTS = ((1, "plain claude"), (2, "a second account with a rather long name"))
@@ -324,10 +363,10 @@ def _cannot(monkeypatch: pytest.MonkeyPatch, *slots: tuple[int, str]) -> list[tu
     """``slots``' accounts may be tried again, until they are; the list says which still may."""
     left, read = list(slots), one_model.read_rows
 
-    def rows(signed_in: Any) -> tuple[one_model.Row, ...]:
+    def rows(signed_in: Any, **called: Any) -> tuple[one_model.Row, ...]:
         return tuple(
             replace(row, again=tuple(left)) if row.agent == CLAUDE else row
-            for row in read(signed_in)
+            for row in read(signed_in, **called)
         )
 
     def tried(agent: str, slot: int) -> None:

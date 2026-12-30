@@ -79,7 +79,7 @@ from textual.widgets.option_list import Option, OptionDoesNotExist
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli import board_names, watch
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import (
     LABEL_MIN,
@@ -315,13 +315,24 @@ def work_icon_styles(theme: Theme, terminal: TerminalTheme) -> dict[str, str]:
 
 EMPTY_TASKS = "No open tasks. The manager writes them when you give it a goal on the Manager tab."
 """The task table's body with no open task: where tasks come from (NN/g's empty state)."""
+
+
+def empty_tasks() -> str:
+    """:data:`EMPTY_TASKS`, by the names the person picked (NT1)."""
+    tab = names.called("manager")
+    return f"No open tasks. The manager writes them when you give it a goal on the {tab} tab."
+
+
 EMPTY_TASKS_ALONE = (
     "No open tasks. The manager writes them when you give it a goal: in rlx, on this "
     "project's Manager tab."
 )
 """:data:`EMPTY_TASKS` in ``board -w``, which has no Manager tab of its own (B1 #8)."""
+
 EMPTY_TASKS_SHARED = "No open tasks here. Each manager's own are on its board."
 """:data:`EMPTY_TASKS` on the board several managers share."""
+
+
 EMPTY_TASKS_STOPPED = "No open tasks."
 """:data:`EMPTY_TASKS` on the board of a manager that is not running."""
 EMPTY_ROW = "__no-open-tasks__"
@@ -403,6 +414,14 @@ FLEET_DOWN_WHAT_TO_DO = (
 )
 """The ``fleet_down`` pick's one action line (#7523, NIT 5)."""
 NOTHING_NEEDS_YOU = "nothing needs you — the manager is working; talk to it on the Manager tab"
+
+
+def nothing_needs_you() -> str:
+    """:data:`NOTHING_NEEDS_YOU`, by the names the person picked (NT1)."""
+    tab = names.called("manager")
+    return f"nothing needs you — the manager is working; talk to it on the {tab} tab"
+
+
 NOTHING_NEEDS_YOU_ALONE = (
     "nothing needs you — the manager is working; talk to it in rlx, on this project's Manager tab"
 )
@@ -444,6 +463,8 @@ WHAT_TO_DO_HERE: tuple[tuple[str, str], ...] = (
 )
 """What a human does on the board (#286), as the help screens list it. A question to the owner
 is read on the Stream, not the lane (RA7)."""
+
+
 WHAT_TO_DO_ALONE: tuple[tuple[str, str], ...] = (
     (needs_model.MARK, "needs you: click one for what it shows; answer in rlx"),
     ("❓", "asks you: its line on the Stream (/❓ finds them); answer in rlx"),
@@ -1290,7 +1311,8 @@ class BoardPanel(Vertical):
         self._tasks_by_id: dict[str, TeamTask] = {}
         self._roles: dict[str, str] = {}
         self._names: dict[str, str] = {}
-        """Each session's name as asq's left pane gives its agent (``cli.board_names``, #140)."""
+        """Each session's name as asq's left pane gives its agent (``cli.board_names``, #140): *Kid
+        1* for ``coder-1`` where the person calls coders that (NT1)."""
         self._fleet_labels: dict[str, str] = {}
         """Each session's fleet row's label, live or ended (``team.fleet_labels``), the last
         refresh's."""
@@ -1418,7 +1440,7 @@ class BoardPanel(Vertical):
         table = self.query_one("#tasks", DataTable)
         table.add_columns(*TASK_COLUMNS)
         table.border_title = "tasks"
-        self.query_one("#sessions", Static).border_title = "managers" if self.managers else "team"
+        self._title_team()
         feed = self.query_one("#feed", OptionList)
         feed.border_title = self._feed_title()
         self.watch(feed, "scroll_y", self._feed_scrolled, init=False)
@@ -1426,12 +1448,18 @@ class BoardPanel(Vertical):
         self._restore_view()
         self.refresh_data()
         self.set_interval(self.interval, self._tick)
+        # Before the blocks below draw again: they say these names.
+        names.follow(self, self._name_sessions_again)
         # Doing's and done's icons are worked out from the theme (BF11): drawn again as it
         # changes, as a person browses themes, not at the next tick.
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self._rework())
         # The needs-you mark is in its theme's ink: a theme change draws the team block and
         # the lane again (OA3).
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self._recolour())
+
+    def _title_team(self) -> None:
+        title = "managers" if self.managers else "team"
+        self.query_one("#sessions", Static).border_title = title
 
     def _rework(self) -> None:
         """Work again, from the tasks it last showed: its icons in the active theme's styles."""
@@ -1442,6 +1470,7 @@ class BoardPanel(Vertical):
         """The team block, the lane and select mode's frozen feed in the theme now, from what
         the panel holds (the frozen feed's lines as they were frozen); and the reader and a
         Stream line's detail, whose authors are in their roles' inks (BF13), where they stand."""
+        self._title_team()
         self._paint_team()
         self._show_lane()
         if self._select_mode:
@@ -1586,11 +1615,7 @@ class BoardPanel(Vertical):
             return
         self._roles = {s.id: s.role for s in sessions}
         self._fleet_labels = dict(read.fleet_labels)
-        self._rename(
-            board_names.board_names(
-                sessions, self._fleet_labels, cells=board_names.BOARD_NAME_CELLS
-            )
-        )
+        self._name_sessions(sessions)
         self._sessions = {s.id: s for s in sessions}
         statuses = {t.id: str(t.status) for t in tasks}
         statuses.update(read.statuses)  # and those of the tasks it names but did not read
@@ -1644,7 +1669,7 @@ class BoardPanel(Vertical):
             return
         self.managers = seats
         if self.is_mounted:
-            self.query_one("#sessions", Static).border_title = "managers" if seats else "team"
+            self._title_team()
             if self.size.width > 0 and self.size.height > 0:
                 self._fit(self.size.width, self.size.height)
             self.start_over()
@@ -1851,7 +1876,8 @@ class BoardPanel(Vertical):
             chip, style = watch.state_chip(row.state if row else "exited", marks)
             plain[seat.id] = (row, chip, style, agents)
         # A long name gives way before what every line says of its manager does.
-        wide = max((cell_len(seat.name) for seat in self.managers), default=0)
+        shown = {seat.id: names.labelled(seat.name, MANAGER_ROLE) for seat in self.managers}
+        wide = max(map(cell_len, shown.values()), default=0)
         if width > 0:
             running = [plain[seat.id] for seat in self.managers if not seat.ended]
             says = max((cell_len(chip + agents) for _, chip, _, agents in running), default=0)
@@ -1901,7 +1927,7 @@ class BoardPanel(Vertical):
         for seat, (chip, style, agents, work) in zip(self.managers, lines, strict=True):
             text.append("\n" if text else "")
             text.append(f"{icons.role_icon(MANAGER_ROLE)} ", style=ink)
-            name = fit_label(seat.name, wide)
+            name = fit_label(shown[seat.id], wide)
             text.append(name + " " * (wide - cell_len(name)), style=ink)
             pad = 0 if seat.ended else column - cell_len(chip)
             text.append(f"  {chip}{' ' * pad}", style=style)
@@ -2060,14 +2086,13 @@ class BoardPanel(Vertical):
                     _number_cell(task),
                     status_icon(task.status, waiting=waiting, styles=icon_styles),
                     title.append(task.title, "not dim"),
-                    Text(owner, style="dim", no_wrap=True, overflow="ellipsis"),
+                    Text(names.cut(owner, OWNER_CELLS), "dim", no_wrap=True, overflow="ellipsis"),
                     Text(team_service.age_text(task.updated_at, now), style="dim"),
                 ]
-                cells[3].truncate(OWNER_CELLS, overflow="ellipsis")
                 rows.append((task.id, cells))
         if not open_count:
             # The empty state: where tasks come from, wrapped to the room the table has.
-            empty = EMPTY_TASKS_ALONE if self.standalone else EMPTY_TASKS
+            empty = EMPTY_TASKS_ALONE if self.standalone else empty_tasks()
             if self.managers:
                 empty = EMPTY_TASKS_SHARED
             elif self._no_one_to_talk_to():
@@ -2169,7 +2194,7 @@ class BoardPanel(Vertical):
         elif silenced(self):
             lead = Text(silenced_lane_alone(), style="dim") if self.standalone else silenced_lane()
         else:
-            nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else NOTHING_NEEDS_YOU
+            nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else nothing_needs_you()
             if self._no_one_to_talk_to():
                 nothing = NOTHING_SHORT
             lead = Text(nothing, style="dim")
@@ -2185,8 +2210,7 @@ class BoardPanel(Vertical):
         why" (a row whose key selects nobody, ``fleet_down``) said it again on each. The
         needs-you dot is in its theme's ink (OA3); ✗, ❗, ⊘ and ◌ are in the row's own."""
         ink = needs_you_style(self.app) if glyph == needs_model.MARK else ""
-        said = self._agent_said(kind, target)
-        name = needs_model.named(kind, target, said)
+        name, said = self._need_words(kind, target)
         if said.startswith(name):
             short = needs_model.short_said(said).removeprefix(name)
             return NeedRow(glyph, name, said.removeprefix(name), short, ink=ink)
@@ -2201,6 +2225,17 @@ class BoardPanel(Vertical):
         if kind == needs_model.HANDOVER:
             return team_service.handover_failed_said(label)
         return f"{label} waits for you in its pane"
+
+    def _need_words(self, kind: str, label: str) -> tuple[str, str]:
+        """The name a lane row starts with, and all it says: the agent's row to go to has that name
+        (NT1), so *the manager* is *Big Sis* here too, and ``coder-1`` *Kid 1*."""
+        said = self._agent_said(kind, label)
+        name = needs_model.named(kind, label, said)
+        status = self._agent_named(label)
+        shown = names.shown_as(status.agent) if status is not None else label
+        if shown == label or not said.startswith(name):
+            return name, said
+        return shown, f"{shown}{said.removeprefix(name)}"
 
     def _failure_cause(self, kind: str, label: str) -> str:
         """A fleet failure's cause (RA4, RA5), for a pick's detail, from the last fleet rows the
@@ -2288,6 +2323,21 @@ class BoardPanel(Vertical):
         except Exception:
             return None
 
+    def _name_sessions(self, sessions: Sequence[TeamSession]) -> None:
+        """What each of ``sessions`` is called now: by its label, in the names the person picked."""
+        self._rename(
+            board_names.board_names(
+                sessions,
+                self._fleet_labels,
+                cells=board_names.BOARD_NAME_CELLS,
+                called=names.labelled,
+                cut=names.cut,
+            )
+        )
+
+    def _name_sessions_again(self) -> None:
+        self._name_sessions(list(self._sessions.values()))
+
     def _rename(self, names: dict[str, str]) -> None:
         """Take this refresh's names (#140), and redraw each feed line whose author's name moved:
         a restart that gave an earlier session's name to a new one tells the earlier's lines
@@ -2374,15 +2424,17 @@ class BoardPanel(Vertical):
     def _shows(self, event: TeamEvent) -> bool:
         """Whether the Stream's filter lets ``event`` through: read over the whole line
         (:func:`stream_filter_text`), never the line as drawn, whose folds leave out its
-        author on a run's later lines (B2) and what the B3 folds leave out (BF1). No filter, no
-        line is built."""
+        author on a run's later lines (B2) and what the B3 folds leave out (BF1); its author's
+        label too, where the line says another name for it (NT1). No filter, no line is built."""
         wanted = self.stream_filter.casefold()
         if not wanted:
             return True
         text = stream_filter_text(
             event, self._roles, self._names, self._statuses, quiet=silenced(self)
         )
-        return wanted in text.casefold()
+        author = self._sessions.get(event.session_id or "")
+        label = team_service.board_name(author, self._fleet_labels) if author is not None else ""
+        return wanted in text.casefold() or wanted in label.casefold()
 
     def _last_shown(self, feed: OptionList) -> TeamEvent | None:
         """The event of the Stream's last line, which a new line's run continues or not."""

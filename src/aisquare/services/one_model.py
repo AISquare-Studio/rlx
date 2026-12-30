@@ -51,6 +51,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
+from operator import attrgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -1072,7 +1073,7 @@ class Look:
     trial: bool = False
     """Its account's first agent on the choice has not finished a turn yet: it waits."""
     after: str | None = None
-    """The label of that agent where it stopped as it was started on the choice: this one waits
+    """What that agent is called where it stopped as it was started on the choice: this one waits
     until that one runs."""
     ends: bool = False
     """It is about to be stopped for good: finished, or its manager's work is wrapping up."""
@@ -1195,10 +1196,16 @@ def _asked_for(kind: AgentAdapter, spec: LaunchSpec | None) -> NativeChoice:
 
 
 class _Looking:
-    """One pass over the running agents: what several of them share is read once."""
+    """One pass over the running agents: what several of them share is read once. ``called`` is
+    what a line of the page calls an agent."""
 
-    def __init__(self, store: ContextStore, now: datetime) -> None:
-        self.store, self.now = store, now
+    def __init__(
+        self,
+        store: ContextStore,
+        now: datetime,
+        called: Callable[[FleetAgent], str] = attrgetter("label"),
+    ) -> None:
+        self.store, self.now, self.called = store, now, called
         self._standings: dict[str, Standing] = {}
         self._homes: dict[tuple[str, int], Path] = {}
         self._routed: dict[tuple[str, int], bool] = {}
@@ -1308,16 +1315,15 @@ class _Looking:
             return replace(found, runs=runs, untried=account.can is None and first is None)
         if found.state == "failed":
             sent = f"its account could not run {models.shown(choice.model, (home,))} when it tried"
-            stays = _why_it_stays(kept, row, found.runs, models, home)
+            stays = _why_it_stays(kept, self.called(row), found.runs, models, home)
             return replace(found, why=kept.failed or sent, again=True, stays=stays)
         if found.state == "cannot":
-            return replace(
-                found, again=True, stays=_why_it_stays(kept, row, found.runs, models, home)
-            )
+            stays = _why_it_stays(kept, self.called(row), found.runs, models, home)
+            return replace(found, again=True, stays=stays)
         if found.state != "due" or account.can is not None:
             return found
         gone = store.get_fleet_agent(account.row) if account.row is not None else None
-        after = account.label if gone is not None and gone.ended_at is not None else None
+        after = self.called(gone) if gone is not None and gone.ended_at is not None else None
         return replace(
             found,
             trial=first is not None and first != row.id,
@@ -1436,9 +1442,9 @@ def _by_the_choice(
 
 
 def _why_it_stays(
-    kept: _Agent, row: FleetAgent, runs: str | None, models: AgentModelList, home: Path
+    kept: _Agent, called: str, runs: str | None, models: AgentModelList, home: Path
 ) -> str | None:
-    """What the page says of an agent whose way back was refused."""
+    """What the page says of the agent ``called`` so, whose way back was refused."""
     was = kept.unsettled
     if was is None or not kept.could_not_go_back:
         return None
@@ -1446,7 +1452,7 @@ def _why_it_stays(
     ran = was.ran or was.model
     own = models.shown(ran, (home,)) if ran else "its own model"
     why = (kept.failed or "").rstrip(".")
-    return f"{row.label} stays on {now}, as it could not be put back on {own}: {why}."
+    return f"{called} stays on {now}, as it could not be put back on {own}: {why}."
 
 
 def _why_it_waits(kept: _Agent, held: Standing, session: TeamSession | None) -> str | None:
@@ -2423,10 +2429,13 @@ class Row:
     """The accounts the person may have tried again (:func:`try_again`), as ``(slot, name)``."""
 
 
-def read_rows(signed_in: Sequence[str]) -> tuple[Row, ...]:
+def read_rows(
+    signed_in: Sequence[str], *, called: Callable[[FleetAgent], str] = attrgetter("label")
+) -> tuple[Row, ...]:
     """The page's rows: each kind of agent that has a list and an account signed in (its id in
-    ``signed_in``), or whose choice is on. Off the UI thread: it reads the accounts' folders and
-    the store."""
+    ``signed_in``), or whose choice is on. Its lines name an agent as ``called`` does: by the name
+    that the app's own rows have, or its label. Off the UI thread: it reads the accounts' folders
+    and the store."""
     settings = load_config(copy=False).agents.one_model
     kinds = [
         kind
@@ -2437,7 +2446,7 @@ def read_rows(signed_in: Sequence[str]) -> tuple[Row, ...]:
     stay: dict[str, list[str]] = {}
     try:
         with store_session() as store:
-            looking = _Looking(store, _now())
+            looking = _Looking(store, _now(), called)
             for kind in kinds:
                 if looking.standing(kind).choice is None:  # a change is noted from now
                     stay[kind.id] = _stay_where_nobody_put_them(looking, kind)
@@ -2450,6 +2459,7 @@ def read_rows(signed_in: Sequence[str]) -> tuple[Row, ...]:
             settings.get(kind.id),
             [one for one in looks if one.kind.id == kind.id],
             stay.get(kind.id, ()),
+            called,
         )
         for kind in kinds
     )
@@ -2465,7 +2475,8 @@ def _stay_where_nobody_put_them(looking: _Looking, kind: AgentAdapter) -> list[s
             continue
         session = store.get_session(row.session_id) if row.session_id else None
         home = looking.home(kind, _slot(kind, row, session))
-        stays = _why_it_stays(kept, row, _says(store, models, row, session), models, home)
+        runs = _says(store, models, row, session)
+        stays = _why_it_stays(kept, looking.called(row), runs, models, home)
         said += [stays] if stays is not None else []
     return said
 
@@ -2517,7 +2528,11 @@ def _not_started(looking: _Looking) -> Iterator[Look]:
 
 
 def _page_row(
-    kind: AgentAdapter, held: OneModelSettings | None, looks: Sequence[Look], stay: Sequence[str]
+    kind: AgentAdapter,
+    held: OneModelSettings | None,
+    looks: Sequence[Look],
+    stay: Sequence[str],
+    called: Callable[[FleetAgent], str],
 ) -> Row:
     models = kind.model_list
     assert models is not None
@@ -2540,7 +2555,7 @@ def _page_row(
         effort,
         tuple(offers),
         models.efforts(model, homes),
-        said_of(looks, models, homes) if on else " ".join([OFF_LINE, *stay]),
+        said_of(looks, models, homes, called) if on else " ".join([OFF_LINE, *stay]),
         tuple((slot, account_name(kind, slot)) for slot in again),
     )
 
@@ -2561,9 +2576,14 @@ def _listed(names: Sequence[str]) -> str:
     return " and ".join([", ".join(shown[:-1]), shown[-1]]) if len(shown) > 1 else shown[0]
 
 
-def said_of(looks: Sequence[Look], models: AgentModelList, homes: Sequence[Path]) -> str:
+def said_of(
+    looks: Sequence[Look],
+    models: AgentModelList,
+    homes: Sequence[Path],
+    called: Callable[[FleetAgent], str],
+) -> str:
     """The line under a ticked row: how many run the choice, how many are still to switch, and
-    each one that will not, with why."""
+    each one that will not, ``called`` by its name, with why."""
 
     def shown(look: Look) -> str:
         return models.shown(look.runs, homes) if look.runs else "its own model"
@@ -2588,12 +2608,12 @@ def said_of(looks: Sequence[Look], models: AgentModelList, homes: Sequence[Path]
             else f"{who} switch when their turn ends."
         )
     for look in held[:3]:
-        said.append(f"{look.row.label} waits: {look.waits}.")
+        said.append(f"{called(look.row)} waits: {look.waits}.")
     if len(held) > 3:
         said.append(f"{_so_do(len(held) - 3)}.")
     for look in of("named")[:3]:
         what = shown(look)
-        said.append(f"{look.row.label} keeps {what}: you chose it for that agent.")
+        said.append(f"{called(look.row)} keeps {what}: you chose it for that agent.")
     if len(of("named")) > 3:
         said.append(f"{_so_do(len(of('named')) - 3)} you chose a model for.")
     by_slot: dict[int, list[Look]] = {}
@@ -2618,12 +2638,12 @@ def said_of(looks: Sequence[Look], models: AgentModelList, homes: Sequence[Path]
         said.append(f"{_agents(len(own))} on {where} {keep} that account's own model.")
     for look in of("failed")[:3]:
         why = look.why or f"it still runs {shown(look)}"
-        said.append(look.stays or f"{look.row.label} could not switch: {why.rstrip('.')}.")
+        said.append(look.stays or f"{called(look.row)} could not switch: {why.rstrip('.')}.")
     after = Counter((look.slot, look.after) for look in due if look.after is not None)
-    for (slot, label), count in after.items():
+    for (slot, first), count in after.items():
         stay = "stays as it is" if count == 1 else "stay as they are"
         said.append(
-            f"{_agents(count)} on {account_name(looks[0].kind, slot)} {stay} until {label} runs."
+            f"{_agents(count)} on {account_name(looks[0].kind, slot)} {stay} until {first} runs."
         )
     ends = len(of("due", "switching")) - len(due)
     if ends:

@@ -111,6 +111,8 @@ DOCUMENTED = (
     "docs/multi-instance.md",
     # Several managers in one project (MM2): adding one, wrapping up, stopping, the line's setting.
     "docs/several-managers.md",
+    # What a person calls their agents (NT1): the setting, from a shell.
+    "docs/names.md",
     # The rlx service's page (#32): `rlx service start`, `status`, `stop`, `restart` and `run`
     # are what a reader types.
     "docs/service.md",
@@ -827,6 +829,8 @@ CENSUS = {
     # Measured 2026-12-30, on the day the page was written: `fleet spawn manager` twice,
     # `fleet wrap-up`, `fleet stop --now`, and `config set` and `unset` of `ui.manager_line`.
     "docs/several-managers.md": (6, 0),
+    # Measured 2026-12-30, on the day the page was written: `config set` three times and `unset`.
+    "docs/names.md": (4, 0),
     # Measured 2026-10-14 on the day the page was written: three fenced commands
     # (`remember`, `doctor`, `agents disconnect codex`) and six classified mentions
     # (`aisquare-cli` and `aisquare@aisquare-cli` in the `codex plugin` and `uv tool

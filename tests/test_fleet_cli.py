@@ -690,7 +690,7 @@ def test_tell_reports_how_the_message_travelled(
     assert result.exit_code == 0, result.output
     assert "✓ coder-auth: typed into pane %7" in _plain(result.stdout)
     assert tell.args == (PROJECT, "coder-auth", "ship it")
-    assert tell.kwargs == {"sender": "mgr"}
+    assert tell.kwargs == {"sender": "mgr", "passed_on": True}
 
 
 def test_tell_to_a_busy_agent_is_marked_as_a_note_not_a_delivery(
@@ -705,7 +705,8 @@ def test_tell_to_a_busy_agent_is_marked_as_a_note_not_a_delivery(
     assert result.exit_code == 0, result.output
     assert "→ coder-auth: agent is working; filed a board note" in _plain(result.stdout)
     assert "✓" not in result.stdout
-    assert tell.kwargs == {"sender": None}  # no --as: the user spoke
+    # no --as: the user spoke
+    assert tell.kwargs == {"sender": None, "passed_on": True}
 
 
 @pytest.mark.parametrize("typed", ["unsent", "maybe"])

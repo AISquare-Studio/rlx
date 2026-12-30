@@ -12,8 +12,9 @@ from typer.testing import CliRunner, Result
 
 from aisquare.cli.app import app
 from aisquare.core import experimental, paths
-from aisquare.core.config import OneModelSettings, held_keys, load_config
+from aisquare.core.config import Key, OneModelSettings, held_keys, load_config
 from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
+from aisquare.core.role_names import OWN
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 
@@ -97,12 +98,63 @@ def test_a_reset_says_under_json_what_it_kept(in_an_agent: None) -> None:
     assert "power_saver_kept" not in said and _held() == CHOICE
 
 
-def test_both_are_kept_together(chosen: None, monkeypatch: pytest.MonkeyPatch) -> None:
+ALL_KEPT = (
+    settings_service.POWER_SAVER_KEPT,
+    settings_service.ONE_MODEL_KEPT,
+    settings_service.NAMES_KEPT,
+)
+
+
+def _all_three() -> tuple[bool, OneModelSettings | None, dict[str, str]]:
+    held = load_config()
+    shared = held.agents.one_model.get(CLAUDE)
+    return held.power_saver.enabled, shared, dict(held.called.names)
+
+
+def _their_keys() -> list[Key]:
+    held = held_keys()
+    return [
+        *settings_service.power_saver_held(held),
+        *settings_service.one_model_held(held),
+        *settings_service.role_names_held(held),
+    ]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("config", "reset", "--yes"),
+        ("--json", "config", "reset", "--yes"),
+        ("init", "--reinit", "--yes"),
+    ],
+)
+def test_all_that_is_the_persons_is_kept_together(
+    chosen: None, monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...]
+) -> None:
+    """Power saver, the one model and the names: an agent's reset keeps each and says each, the
+    person's own keeps none."""
     settings_service.set_power_saver(True)
+    settings_service.set_names(OWN, {"coder": "Bix"})
+    keys = _their_keys()
+    assert _rlx("config", "set", "ui.confirm_stop", "false").exit_code == 0
+    theirs = (True, CHOICE, {"coder": "Bix"})
+    assert _all_three() == theirs
     monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
-    out = _rlx("config", "reset", "--yes").output
-    assert settings_service.ONE_MODEL_KEPT in out and settings_service.POWER_SAVER_KEPT in out
-    assert _held() == CHOICE and load_config().power_saver.enabled is True
+    result = _rlx(*argv)
+    assert result.exit_code == 0, result.output
+    if "--json" in argv:
+        said = json.loads(result.stdout)
+        assert [said[f"{one}_kept"] for one in ("power_saver", "one_model", "names")] == [True] * 3
+    else:
+        assert [one for one in ALL_KEPT if one in result.output] == list(ALL_KEPT)
+    assert _all_three() == theirs and load_config().ui.confirm_stop is True
+    assert keys and _their_keys() == keys, "each is the person's still, for the next reset too"
+
+    monkeypatch.delenv(FLEET_AGENT_ENV_VAR)
+    own = _rlx(*argv)
+    assert own.exit_code == 0 and "_kept" not in own.output
+    assert not [one for one in ALL_KEPT if one in own.output]
+    assert _all_three() == (False, None, {})
 
 
 @pytest.mark.needs_captain

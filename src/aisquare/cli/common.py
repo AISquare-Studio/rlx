@@ -629,8 +629,9 @@ def emit_config_overrides(overrides: Mapping[str, Any]) -> None:
 def emit_config_reset(config: Path, backup: Path | None, *, kept: Sequence[str] = ()) -> None:
     """Report ``config reset``: where the user's file went, or that there was nothing to reset;
     and, from a fleet agent's environment, what stayed as it was (``settings.kept_by_a_reset``:
-    ``[power_saver]``, PS1, and ``[agents.one_model]``, UM1)."""
-    from aisquare.services.settings import ONE_MODEL_KEPT, POWER_SAVER_KEPT
+    ``[power_saver]``, PS1, ``[agents.one_model]``, UM1, and what the person calls their roles,
+    NT1)."""
+    from aisquare.services.settings import NAMES_KEPT, ONE_MODEL_KEPT, POWER_SAVER_KEPT
 
     if get_state().json_output:
         payload: dict[str, Any] = {
@@ -644,6 +645,8 @@ def emit_config_reset(config: Path, backup: Path | None, *, kept: Sequence[str] 
             payload["power_saver_kept"] = True
         if ONE_MODEL_KEPT in kept:
             payload["one_model_kept"] = True
+        if NAMES_KEPT in kept:
+            payload["names_kept"] = True
         typer.echo(json.dumps(payload))
     elif backup is None:
         stdout_console().print(

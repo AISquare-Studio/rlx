@@ -21,6 +21,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Checkbox, Input, Select, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.save_model import page_of
 from aisquare.cli.ui.terminal import InPlaceField
 from aisquare.cli.ui.theme import OutlinedCheckbox
@@ -286,6 +287,7 @@ class OneModelBlock(Vertical):
 
     def on_mount(self) -> None:
         self.set_interval(LOOK_SECONDS, self._again)
+        names.follow(self, self.read_rows_again)  # its lines name agents as their rows do
 
     def on_show(self, event: events.Show) -> None:
         self.read_rows_again()
@@ -314,7 +316,7 @@ class OneModelBlock(Vertical):
         def rows_now() -> tuple[one_model.Row, ...]:
             if switch:
                 one_model.switch_waiting()
-            return one_model.read_rows(asked)
+            return one_model.read_rows(asked, called=names.shown_as)
 
         self.run_worker(
             rows_now,

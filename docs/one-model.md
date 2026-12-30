@@ -28,8 +28,8 @@ one that was started without it is switched.
 
 ## When a running agent switches
 
-New agents start on your choice at once. An agent already running is restarted on it, with its
-conversation, when all of this holds:
+New agents start on your choice at once. An agent already running, a manager, Bossman or the
+captain too, is restarted on it, with its conversation, when all of this holds:
 
 - 10 seconds have passed since your last change. Until then `Ctrl+Z` on the page takes a wrong click
   back, and nothing has switched. An agent you restart yourself follows the page at once.
@@ -45,7 +45,8 @@ on every model: an agent started with it on Sonnet 4.5 runs in *manual*, and in 
 Opus. The other way round, one moved to a model without it asks you before it acts.
 
 An agent held up by one of these is named under the tick with the reason: *coder-1 waits: its
-permission mode was changed in its window.* It is asked again when its next turn ends. If you only
+permission mode was changed in its window.* The page calls it by the name on its row, also with
+[names you picked](names.md). It is asked again when its next turn ends. If you only
 clear your draft or leave plan mode, it can take up to half an hour until it switches. rlx knows a
 question by its question mark: an agent that ends with "Tell me which of the two you want." may be
 switched, and still has the conversation.

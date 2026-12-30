@@ -126,6 +126,10 @@ ALLOWED: dict[str, str] = {
         " wraps it"
     ),
     "core/harness.py::_lane_rule": "agent: the role cycle an agent reads",
+    "core/harness.py::_bossman_cycle": "agent: the role cycle an agent reads",
+    "services/bossman.py::passed_on": "agent: what a manager is told, and how it answers",
+    "services/managers.py::_pass_it_on": "data: the command its last line wraps",
+    "services/team.py::_bossmans_pack": "agent: the start pack an agent reads",
     "services/fleet.py::_tell_the_split": "agent: what a manager that was split is told to do",
     "services/managers.py::split_link": "agent: where a new manager reads the old conversation",
     "services/wrap_up.py::what_it_means": "agent: what a manager that wraps up is to do",

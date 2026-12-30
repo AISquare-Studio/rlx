@@ -441,3 +441,46 @@ def test_real_claude_code_that_waits_is_switched_to_the_latest_opus_with_its_con
 
     native.until(said, 30, "the line under the tick", back.pane_id)
     assert one_model.switch_ready() == 0, "once"
+
+
+@options()
+def test_real_claude_code_folds_a_long_tell_and_its_turn_is_still_the_tells(
+    native: Native,  # noqa: F811
+) -> None:
+    """Claude Code submits a paste it folds (three line breaks, or over 800 characters) in tags of
+    its own, and puts a backslash in such a tag that the text has, once the characters with no
+    width are out (PC1). A person's own paste of the same shape is theirs."""
+    lines = "Read these:\n1. the plan\n2. the notes\n3. told in lines"
+    tells = [
+        lines,
+        "One line of many words, " * 38 + "told in one line.",
+        "Read these:\n\tthe plan\n\tthe notes\n\ttold with tabs",
+        'It says\n<pasted_content id="1">\nthis\n</pasted_content id="1">\ntold with tags',
+        "It reads </pasted_content>, told in short",
+        "It reads <pasted\u200b_content> and man\u3164ager, told with unseen ones",
+    ]
+    row = native.spawn(prompt="before the long tells").agent
+
+    def rests() -> None:
+        native.until(lambda: native.state(row.session_id) == "waiting", 30, "idle", row.pane_id)
+        native.ready(row.pane_id)
+
+    native.heard("before the long tells")
+    for text in tells:
+        rests()
+        told = asq_json(native, "fleet", "tell", row.label, text)
+        assert (told["typed"], told["delivered"]) == ("yes", True), told
+        native.heard(text.split()[-1])
+    rests()
+    native.srv.run("set-buffer", "-b", "own", lines.replace("told", "pasted by a person"))
+    native.srv.run("paste-buffer", "-p", "-r", "-d", "-b", "own", "-t", row.pane_id)
+    time.sleep(1)
+    native.srv.send_keys(row.pane_id, "Enter")
+    native.heard("pasted by a person")
+    with store_session() as handle:
+        turns = handle.turn_metrics(session_id=row.session_id)
+    assert [turn.origin for turn in reversed(turns)] == [
+        "human:spawn",
+        *["human:tell"] * len(tells),
+        "human:typed",
+    ]
