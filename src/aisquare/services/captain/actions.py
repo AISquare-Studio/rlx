@@ -972,6 +972,13 @@ def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
             raise Refused(f"the prompt on {label} offers no {key}: {before.question}")
     else:
         sent = KEYS[key]
+    if before is None and key != "esc" and screen.only_the_owner_answers(agent, lines):
+        # Claude Code's auto-mode setup and any question it puts right above its input box: an
+        # Enter, a number or a Space there says yes for the owner. Esc closes it unanswered.
+        raise Refused(
+            f"{label}: {screen.unhooked_dialog(agent, lines)} is up, and its answer is the "
+            "owner's: nothing pressed; Esc closes it"
+        )
     if sent == "Enter" and before is None:
         # Never at Claude Code's shell mode, where the Enter runs what its box holds as a shell
         # command (GS1's review, round 3), nor where it finds no box and no dialog it can name

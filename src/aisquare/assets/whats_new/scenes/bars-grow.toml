@@ -1,0 +1,101 @@
+# A week's bars grow to its picture.
+
+[[frame]]
+seconds = 0.5
+rows = '''
+  This week                [accent]0 h[/]
+
+
+
+
+   [muted]M   T   W   T   F   S   S[/]
+'''
+
+[[frame]]
+seconds = 0.16
+rows = '''
+  This week                [accent]7 h[/]
+
+
+
+  ▃▃▃ ▄▄▄ ▂▂▂ ▅▅▅ ▅▅▅ ▁▁▁ ▃▃▃
+   [muted]M   T   W   T   F   S   S[/]
+'''
+
+[[frame]]
+seconds = 0.16
+rows = '''
+  This week               [accent]14 h[/]
+
+
+              ▂▂▂ ▃▃▃
+  ▆▆▆ ███ ▃▃▃ ███ ███ ▂▂▂ ▆▆▆
+   [muted]M   T   W   T   F   S   S[/]
+'''
+
+[[frame]]
+seconds = 0.16
+rows = '''
+  This week               [accent]21 h[/]
+
+                  ▁▁▁
+  ▂▂▂ ▄▄▄     ▇▇▇ ███     ▂▂▂
+  ███ ███ ▅▅▅ ███ ███ ▄▄▄ ███
+   [muted]M   T   W   T   F   S   S[/]
+'''
+
+[[frame]]
+seconds = 0.16
+rows = '''
+  This week               [accent]28 h[/]
+
+              ▃▃▃ ▆▆▆
+  ▅▅▅ ███     ███ ███     ▅▅▅
+  ███ ███ ▇▇▇ ███ ███ ▅▅▅ ███
+   [muted]M   T   W   T   F   S   S[/]
+'''
+
+[[frame]]
+seconds = 0.16
+rows = '''
+  This week               [accent]34 h[/]
+                  ▂▂▂
+      ▃▃▃     ▇▇▇ ███
+  ▇▇▇ ███     ███ ███     ▇▇▇
+  ███ ███ ███ ███ ███ ▆▆▆ ███
+   [muted]M   T   W   T   F   S   S[/]
+'''
+
+[[frame]]
+seconds = 0.16
+rows = '''
+  This week               [accent]38 h[/]
+              ▂▂▂ ▅▅▅
+  ▁▁▁ ▆▆▆     ███ ███     ▁▁▁
+  ███ ███ ▁▁▁ ███ ███     ███
+  ███ ███ ███ ███ ███ ▆▆▆ ███
+   [muted]M   T   W   T   F   S   S[/]
+'''
+
+[[frame]]
+seconds = 0.16
+rows = '''
+  This week               [accent]41 h[/]
+              ▅▅▅ ███
+  ▃▃▃ ███     ███ ███     ▃▃▃
+  ███ ███ ▂▂▂ ███ ███     ███
+  ███ ███ ███ ███ ███ ▇▇▇ ███
+   [muted]M   T   W   T   F   S   S[/]
+'''
+
+[[frame]]
+seconds = 1
+rows = '''
+  This week               [accent]41 h[/]
+              ▅▅▅ ███
+  ▃▃▃ ███     ███ ███     ▃▃▃
+  ███ ███ ▂▂▂ ███ ███     ███
+  ███ ███ ███ ███ ███ ▇▇▇ ███
+   [muted]M   T   W   T   F   S   S[/]
+  [good]✓[/] 12 pull requests merged
+'''

@@ -341,6 +341,32 @@ def test_lsof_output_this_locale_cannot_decode_is_not_told(
     assert process_table.open_files([os.getpid()], proc=tmp_path / "no-proc") is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no ps there: none is asked")
+def test_a_program_named_in_any_bytes_is_one_process_of_the_table(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A program's name may be any bytes. A ``ps`` that hands them on ended the read with a
+    ``UnicodeDecodeError``, out of a reader that never raises, and with it the tmux page, a
+    ``fleet top`` or a tick. The process is listed like the others, its name fit to be shown."""
+    ps = tmp_path / "ps"
+    ps.write_text(
+        "#!/bin/sh\n"
+        "printf '  10     1 1.0 100 00:05 S caf\\351\\377\\n  11    10 2.0 200 00:04 S zsh\\n'\n"
+    )
+    ps.chmod(0o755)
+    monkeypatch.setattr(process_table, "_BSD_PS", str(ps))
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    table = process_table.read()
+
+    assert table is not None
+    assert table.procs == {
+        10: Proc(10, 1, 1.0, 100, 5, "S", "caf\ufffd\ufffd"),
+        11: Proc(11, 10, 2.0, 200, 4, "S", "zsh"),
+    }
+    assert table.procs[10].command.encode()  # one kept as fsdecode keeps it cannot be printed
+
+
 def test_lsofs_escaped_names_are_read_back_to_the_paths_they_name(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

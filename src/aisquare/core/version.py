@@ -25,8 +25,9 @@ the ``aisquare`` and ``asq`` commands and every other name are unchanged."""
 
 PRODUCT_LOGO = r"r\x"
 """The product's logo, ``r\\x``: r, a backslash, x, in the terminal's own font (the owner,
-2026-11-17, R23). Only the app's top-left corner draws it, where :data:`PRODUCT_NAME` was
-(``cli.ui.sidebar.fleet_title``); everything else says rlx. Plain text, never markup."""
+2026-11-17, R23). The app's top-left corner draws it, where :data:`PRODUCT_NAME` was
+(``cli.ui.sidebar.fleet_title``), and so does the small picture of the app in *What's new*
+(``cli.ui.whats_new_scene``); everything else says rlx. Plain text, never markup."""
 
 try:
     __version__ = version(DISTRIBUTION)

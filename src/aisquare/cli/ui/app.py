@@ -110,6 +110,7 @@ from aisquare.cli.ui.managers import (
     grouped,
     is_up,
     not_up,
+    only_removes,
     running_of,
     seat_of,
     seats_of,
@@ -214,7 +215,7 @@ from aisquare.cli.ui.theme import (
     theme_autosave,
     theme_variable_defaults,
 )
-from aisquare.cli.ui.ticks import while_running
+from aisquare.cli.ui.ticks import while_running, whole
 from aisquare.cli.ui.update import (
     CHECK_WORKER,
     PLAN_WORKER,
@@ -317,6 +318,7 @@ from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import updates as updates_service
 from aisquare.services import usage_stats as usage_service
+from aisquare.services import whats_new as whats_new_service
 from aisquare.services import wrap_up as wrap_up_service
 
 if TYPE_CHECKING:
@@ -328,6 +330,7 @@ if TYPE_CHECKING:
     from aisquare.cli.ui.views.clone import RepoCloned
     from aisquare.cli.ui.views.onboard import OnboardFailed, ProjectOnboarded
     from aisquare.cli.ui.views.welcome import WelcomeView
+    from aisquare.cli.ui.whats_new import WhatsNew
 
 #: Views and dialogs imported where each is first opened, not at the start (#45): a TUI
 #: that never opens Settings never loads them. :func:`_opened` asks for one by these.
@@ -1491,6 +1494,8 @@ class HelpScreen(ModalScreen[None]):
     def _show_the_board(self) -> None:
         """Scroll the Board heading to the top. It is found among the lines as laid out:
         keys above it wrap at the box's width, and its line in the text was rows short."""
+        if not whole(self):
+            return  # closed before it was drawn
         box = self.query_one("#helpbox", VerticalScroll)
         keys = box.query_one(Static)
         lines = keys.render_lines(Region(0, 0, keys.size.width, keys.size.height))
@@ -2069,6 +2074,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         scope: Collection[str] | None = None,
         sharing: usage_sharing.Sharing | None = None,
         star: bool = False,
+        whats_new: bool = False,
         bring_back: Callable[..., object] | None = None,
     ) -> None:
         super().__init__()
@@ -2127,6 +2133,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._share = ShareAsk(self) if star else None
         """*Your week* pointed out (SHR1, ``cli.ui.share_ask``), in the asq a person opens alone, as
         the star's: never both in one run."""
+        self._whats_new_wanted = whats_new
+        self._whats_new: WhatsNew | None = None
+        """*What's new* after an update (WN1, ``cli.ui.whats_new``), in the asq a person opens, as
+        the star's; built at the start, and only in a release that has notes."""
         self._service_start = service_start
         """Asked once, at the start: start rlx's service when it is meant to run and none does
         (:meth:`_start_the_service`). ``None`` in an app a test builds without one."""
@@ -2407,6 +2417,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._star.star_opened()  # its good moments, from here on (ST1)
         if self._share is not None:
             self._share.share_opened()
+        if self._whats_new_wanted and whats_new_service.releases_with_notes():
+            from aisquare.cli.ui.whats_new import WhatsNew
+
+            self._whats_new = WhatsNew(self)
+            self._whats_new.app_opened()
         if self._release_check is not None:
             self.check_release()
         if self._remote is not None:
@@ -2995,6 +3010,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 "Remote control",
                 "Remote on/off, link + QR, password, devices (R)",
                 self.action_remote_panel,
+            )
+        if whats_new_service.releases_with_notes():
+            yield SystemCommand(
+                "What's new",
+                "What the last update brought, shown again",
+                self.action_whats_new,
             )
         if self._net is not None and self._net.stale and netcheck.can_flush():
             yield SystemCommand(
@@ -3594,7 +3615,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 show_seat(seat, several=several)
             elif (left := self._without_a_row(agent, rows, over or {})) is not None:
                 seat, running, wrapped, now = left
-                agent_view.show_over(seat, running, wrapped=wrapped, now=now)  # type: ignore[attr-defined]
+                gone = (over or {}).get(agent.id)
+                last = gone.row if gone is not None and now is None else None
+                agent_view.show_over(seat, running, wrapped=wrapped, now=now, last=last)  # type: ignore[attr-defined]
             agent_view.show_agents(rows)  # type: ignore[attr-defined]
         for project_view in content.query_children(ProjectView):
             fresh_project = snapshot.project(project_view.project.id)
@@ -3694,8 +3717,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
           lost, and a quit would no longer wait for its write. The frame that brings the
           stopped row starts the labels' and the task's reads itself (``refresh_status``), so
           the view goes at the frame after it;
-        - the keyboard in it while a dialog is up: the dialog gives the keyboard back to it
-          as it closes. With no dialog up, the keyboard leaves it first
+        - a dialog that is up: it gives the keyboard back to the view that had it as it
+          closes, and it may be a view's own question, a Restart picked in its agent's menu,
+          which that view is to act on. With no dialog up, the keyboard leaves it first
           (:meth:`_keyboard_from`).
 
         A worker that has just finished keeps nothing. Its state setter queues its answer on
@@ -3712,13 +3736,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         for frame after frame of its widgets' own layout traffic (#644, round 3: CI
         46097779329; reviewer #3797 for the child's bubble).
         """
-        content = self.content
-        under_a_dialog = content.screen.focused if self.screen is not content.screen else None
+        if self.screen is not self.content.screen:
+            return []
         busy = [worker.node for worker in self.workers if not worker.is_finished]
         return [
             view
             for view in self._views_stopped_off_screen()
-            if not any(_inside(node, view) for node in (under_a_dialog, *busy))
+            if not any(_inside(node, view) for node in busy)
         ]
 
     async def _remove_views_left(self) -> None:
@@ -4231,8 +4255,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             view.active = "tab-board"
             board = next(iter(view.query(BoardPanel)), None)
             if board is not None:
-                # The page's own screen: a dialog may be up by then, whose keyboard this is not.
-                self.call_after_refresh(lambda: view.screen.set_focus(board.takes_keys()))
+                self.call_after_refresh(self._focus_board, board)
+
+    def _focus_board(self, board: BoardPanel) -> None:
+        """The keyboard to ``board``, unless its page has gone meanwhile: on that page's own
+        screen, as a dialog may be up by now, whose keyboard this is not."""
+        if whole(board):
+            board.screen.set_focus(board.takes_keys())
 
     def on_add_manager(self, event: AddManager) -> None:
         """*Add manager* on a project's page or in its card's menu: the dialog."""
@@ -4587,8 +4616,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """Focus what ``view`` shows by now — unless an in-place field holds the keys. A
         double-click's second click lands while the first one's view is still being shown, and
         opens a field over the agent's row (its rename): taken from it, the field closed unsaved, as
-        a blur closes it (validator of #455, minor 2)."""
-        if isinstance(self.focused, InPlaceField):
+        a blur closes it (validator of #455, minor 2). Nor once ``view`` has gone."""
+        if isinstance(self.focused, InPlaceField) or not whole(view):
             return
         if any(row.renaming for row in self.sidebar.query(AgentRow)):
             return
@@ -5026,7 +5055,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
                 from_menu(self, status, choice, menu.offer)
 
-        menu = AgentMenu(status, event.anchor, pausable=pausable(status), rename_refusal=refusal)
+        menu = AgentMenu(
+            status,
+            event.anchor,
+            pausable=pausable(status),
+            rename_refusal=refusal,
+            # With an agent of its running, Stop asks about those (``_ask_how_to_stop``).
+            removes=only_removes(status) and not self._own_running(status),
+        )
         self.push_screen(menu, chosen)
 
     def _rename_from_menu(self, agent_id: str) -> None:
@@ -6615,10 +6651,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.notify(said, timeout=4, markup=False)
 
     def person_pressed(self) -> None:
-        """A key or a press: the person is here, which Your week's card waits for (SHR1,
-        ``ShareAsk.person_is_here``)."""
+        """A key, a press or a paste: the person is here, which Your week's card waits for (SHR1,
+        ``ShareAsk.person_is_here``) and *What's new* gives way to (WN1)."""
         if self._share is not None:
             self._share.person_is_here()
+        if self._whats_new is not None:
+            self._whats_new.person_is_here()
 
     def on_share_offer_off(self, event: ShareOfferOff) -> None:
         """Your week's *Don't ask again* (SHR1): ``[ui] offer_your_week`` saved off and applied
@@ -6761,6 +6799,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         self.quit_line = quit_line(len(self._live_agents()))
         await super().action_quit()
+
+    def action_whats_new(self) -> None:
+        """The palette's *What's new* (WN1), as Settings' link opens it."""
+        from aisquare.cli.ui import whats_new
+
+        whats_new.open_again(self)
 
     def action_quit_menu(self) -> None:
         """``Q`` and the palette's *Quit…*: quit rlx, quit rlx and stop agents, or restart the
@@ -7147,6 +7191,7 @@ def _waited_reads() -> dict[str, str]:
         remote_workers,
         spawn,
         terminal,
+        whats_new,
         wrapped,
     )
     from aisquare.cli.ui.views import (
@@ -7220,6 +7265,7 @@ def _waited_reads() -> dict[str, str]:
         terminal.WSLPATH_WORKER: "a pasted Windows path's conversion",
         fresh.PLAN_WORKER: "Start fresh's read of the project",
         STAR_WORKER: "the GitHub star ask's look at gh",
+        whats_new.WHATS_NEW_WORKER: "the look for what's new in this release",
         SHARE_WORKER: "the look at your weeks",
         your_week.PICTURE_WORKER: "the card's picture",
         your_week.SHOW_WORKER: "the folder's window",
@@ -7380,6 +7426,7 @@ def _run_registered(
             "release_check": updates_service.check_for_release,
             "restart_check": updates_service.restart_after_update,
             "star": True,
+            "whats_new": True,
             "service_start": service_host.start_when_meant,
             # The agents a "Quit rlx and stop agents" stopped come back (QR1).
             "bring_back": quit_choices.bring_back_waiting,

@@ -145,23 +145,39 @@ def _git_top(folder: Path) -> Path | None:
 def _canonical_root(top: Path) -> Path:
     """The main checkout of the repository ``top`` is the top level of.
 
-    ``top`` itself for a checkout; for a worktree, the folder holding the ``.git`` its
-    ``gitdir``'s ``commondir`` names (``git worktree add`` writes both). A ``.git`` file
-    with no ``commondir`` behind it is a submodule's, its own repository's root.
+    ``top`` itself for a checkout; for a worktree, the folder holding the shared ``.git``, or
+    a bare repository's own. A worktree is one its repository lists, as ``git worktree add``
+    writes the two: ``top``'s ``.git`` file names a folder in the shared ``worktrees``, whose
+    ``gitdir`` names that file. Any other ``.git`` file is its own repository's root: a
+    submodule's, a copied tree's, and a moved one's until ``git worktree repair``.
     """
     marker = top / ".git"
-    if not marker.is_file():
-        return top
     try:
-        line = marker.read_text(encoding="utf-8").strip()
-        if not line.startswith("gitdir:"):
+        if not stat.S_ISREG(os.lstat(marker).st_mode):
             return top
-        gitdir = top / line.removeprefix("gitdir:").strip()  # an absolute gitdir wins the join
-        common = (gitdir / "commondir").read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
+        own = _git_names(marker, "gitdir: ")
+        shared = _git_names(own / "commondir")
+        listed = _git_names(own / "gitdir")
+        if not (
+            os.path.samefile(own.parent, shared / "worktrees")
+            and listed.name == marker.name
+            and os.path.samefile(listed.parent, top)
+        ):
+            return top
+    except (OSError, ValueError):
         return top
-    shared = Path(os.path.realpath(gitdir / common))
     return shared.parent if shared.name == ".git" else shared
+
+
+def _git_names(file: Path, before: str = "") -> Path:
+    """The path one of git's small files names after ``before``, resolved: a relative one is
+    from the file's folder. ``ValueError`` for a file that names none, ``OSError`` for one that
+    cannot be read or is no regular file."""
+    text = regular_files.read_regular_text(file).rstrip("\r\n")
+    named = text.removeprefix(before)
+    if not named or not text.startswith(before):
+        raise ValueError(f"{file} names no path")
+    return Path(os.path.realpath(file.parent / named))
 
 
 def trusted_by(data: Mapping[str, Any] | None, scope: TrustScope) -> str | None:

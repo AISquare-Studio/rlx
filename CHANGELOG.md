@@ -52,9 +52,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   off until you tick it. New agents then start on your choice in every project, and agents
   already running, managers and Bossman included, are restarted onto it with their
   conversation, one at a time, each once its turn has ended and it waits at an empty prompt,
-  asked you nothing and has no work running. Nothing switches for the first 10 seconds, so a wrong click is
-  undone with `Ctrl+Z`. Each comes back with the permission it had. When a newer Opus comes
-  out, your running agents move to it at the end of a turn, once. A model you name for one
+  asked you nothing and has no work running. Nothing switches for the first 10 seconds, so a
+  wrong click is undone with `Ctrl+Z`. Each comes back with the permission it had. When a
+  newer Opus comes out, your running agents move to it at the end of a turn, once. A model you name for one
   agent, in the Spawn dialog, with `--model` or with `/model` in its window, stays until you
   change the choice; one an agent names for another is passed over, and that agent is told,
   unless you asked for it. The line under the tick says how many agents run it, how many are
@@ -66,6 +66,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   agent changes, but for one still on its way back from a model its account lacks: new
   agents use their role's own model again, which rlx kept. An older rlx ignores the setting
   and keeps it in your file.
+- **What's new, shown once after an update.** The first time rlx opens after an update, a small
+  dialog shows the few things worth knowing about the release, with a link to each one's place in
+  the app. Beside them a tiny rlx acts each one out: it plays once and rests, and does not move
+  while power saver is on. Escape or *Got it* closes it, and it never comes back by itself. It waits
+  while another dialog is open, an agent waits for you or you type, and a release without notes
+  opens nothing. While agents run that were started before the update, it offers *Restart agents…*,
+  the one under `Q`. See it again under Settings ▸ *What's new* or in the command palette; turn it
+  off under App settings ▸ User preferences ([What's new](docs/whats-new.md)).
 
 ### Fixed
 
@@ -74,6 +82,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window changed its width a lot or rlx was started again.
 - **The outcomes report counts a long message that one agent sends another as that agent's**, as it
   does a short one, and no longer as typed by a person.
+- **rlx no longer closes with an error when a page goes at a bad moment.** It could, when an
+  agent's or a manager's page went just after the window was resized, when Help or the Spawn
+  dialog was closed as it opened, or when an agent stopped while the question of a *Restart*
+  picked in its menu was still up. That restart now runs.
+- **A question Claude Code draws above its input box is no longer answered by what rlx types.**
+  Before its form to teach auto mode about your environment, Claude Code 2.1.358 asks whether you
+  want to, with its input box still drawn below: `rlx fleet ls` said *waiting*, and the Enter of a
+  tell said Yes to it, the tell lost. The agent now reads *needs you* there, and at any other
+  question drawn in that place, and rlx types nothing into it: Esc in its pane closes it. An agent
+  at such a question or at the form also stays *needs you* for as long as it stands there, not
+  only for the first half hour, and its captain leaves the answer to you.
+- **Adopt's list and the tmux page open whatever else runs on your computer.** One program started
+  with characters that are not UTF-8 in its arguments made both fail. On a Mac, while such a
+  program ran, *Tidy* also cleaned up after no ended session, and a copy made under `sudo` over
+  SSH went to that Mac's own clipboard.
+- **A folder shares a repository's folder trust only as one of its worktrees.** rlx now goes by
+  the repository's own list of them. A copied worktree, or one you moved by hand, counts as a
+  project of its own until you run `git worktree repair`.
+
+### For contributors
+
+- **A release's notes are one small file**, `src/aisquare/assets/whats_new/<version>.toml`.
+  [What's new](docs/whats-new.md) says how to write one and when to leave it out, and
+  `tests/test_whats_new.py` checks each file's version, length, keys, places and scenes. A scene is
+  a few frames of text, a ready one or your own.
 
 ## [0.10.6] - 2026-12-30
 

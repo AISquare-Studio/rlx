@@ -220,6 +220,11 @@ def _in_another_mode_since(fleet: Fleet, agent: FleetAgent) -> None:
     fleet.tmux.screens[agent.pane_id or ""] = [*INPUT_BOX[:3], "  ⏸ manual mode on · ? for help"]
 
 
+def _a_question_over_its_box(fleet: Fleet, agent: FleetAgent) -> None:
+    """Claude Code's own, which no hook tells of: a stop there kills its window."""
+    fleet.tmux.screens[agent.pane_id or ""] = list(captain_screens.TEACH_AUTO_MODE_ASKED)
+
+
 def _it_has_finished(fleet: Fleet, agent: FleetAgent) -> None:
     fleet.monkeypatch.setattr(hooks_service, "_auto_stop_has_it", lambda *args: True)
 
@@ -242,6 +247,7 @@ WAITS = "{label} waits: %s."
         (_a_message_queued, WAITS % "a message for it is queued"),
         (_work_in_the_background, WAITS % "work of its own is still running"),
         (_a_menu_on_screen, WAITS % "a numbered choice is showing"),
+        (_a_question_over_its_box, WAITS % "the 'Teach auto mode' dialog is showing"),
         (_its_fleet_paused, TO_COME),
         (_it_has_finished, "1 agent is about to stop and does not switch."),
         (_rlx_is_quitting, TO_COME),

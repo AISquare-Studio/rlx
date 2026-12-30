@@ -1574,6 +1574,8 @@ def _pane_shows(agent: FleetAgent) -> str:
         return "unknown"
     if pane_screen.ready(agent, lines):
         return "idle"
+    if pane_screen.unhooked_dialog(agent, lines) is not None:
+        return "unknown"  # one drawn over its prompt, which is drawn too, is no turn it began
     # Its blank rows dropped, as main read the box (`claude_screen.tail`): a footer drawn with
     # a gap in it counted the gap against its rows, and a turn read as no prompt at all
     # (review r28 of #113, n2).

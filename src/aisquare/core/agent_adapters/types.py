@@ -723,7 +723,8 @@ class AgentScreen:
     in the owner's words, or ``None`` for a screen a line may go into: what the captain's
     ``say`` refuses before it types, naming it (:meth:`modal`). Claude Code's
     ``claude_screen.modal_showing``: its chooser and trust dialog, the session-rating survey
-    just above its box, and any other dialog with an Enter or Esc footer and no box. ``None``
+    just above its box, a question of its own right above it (``claude_screen.question_above``),
+    and any other dialog with an Enter or Esc footer and no box. ``None``
     takes :attr:`dialog_on_screen`'s words (Codex's), else :attr:`screen_prompt`'s
     question."""
     unhooked_dialog: Callable[[Sequence[str]], str | None] | None = None
@@ -731,7 +732,8 @@ class AgentScreen:
     screen (its visible rows) while its hooks say it waits or works, in the owner's words; or
     ``None`` for a screen with none (RA9). The fleet reads an agent held there as a need
     (``services.fleet._held_at_dialog``). Claude Code's ``claude_screen.raised_dialog``: its
-    auto-mode setup and a chooser known only by its box, never its own pickers (``/model``,
+    auto-mode setup and a chooser known only by its box or by its place right above the input
+    box, never its own pickers (``/model``,
     ``/config``…), which the person opened and is at, though :attr:`modal_on_screen` names
     them. ``None`` for an agent whose screen the fleet does not read for one after its
     start: Codex's dialogs after a turn reach Remote by :attr:`dialog_on_screen`."""
@@ -808,8 +810,9 @@ class AgentScreen:
     """Why no text may be typed into the agent's own input on this screen (the rows as
     captured, escapes kept), in plain words, or ``None`` where it may (GS1). Claude Code's
     ``claude_screen.box_unsafe``: its input box in its shell mode (``!`` where its prompt
-    mark stands), where typed words run as a shell command, a mark no reader here knows, or
-    no box found at all. fleet tell typed into an owner's ``!`` draft, and Claude Code ran
+    mark stands), where typed words run as a shell command, a mark no reader here knows, no
+    box found at all, or a question of its own right above the box, which takes the keys.
+    fleet tell typed into an owner's ``!`` draft, and Claude Code ran
     the two joined as one command. Asked where rlx types into an input it does not see ready
     (``services.captain.screen.input_unsafe``): the fleet's ``/compact`` and its auto-stop,
     Adopt, the captain's paste; ``services.delivery`` asks Claude Code's own before every

@@ -333,6 +333,7 @@ _SAID = {
     "accounts-share-trust": "share folder trust",
     "accounts-share-settings": "share settings.json",
     "updates-check": "the daily release check",
+    "ui-show-whats-new": "what's new after an update",
     "tidy-limit": "the size rlx's folders may take",
     "tidy-limit-gb": "the size rlx's folders may take",
 }
@@ -444,9 +445,11 @@ def limit_typed(setting: float | str) -> str:
     return "" if value in offered else value
 
 
-_UI_SWITCHES: dict[str, str] = {}
-"""*User preferences*' ``[ui]`` switches saved by Save, by id → field: none since R17, whose
-*Display* tab saves each of its own as it is ticked (:data:`DISPLAY_CHOICES`)."""
+SHOW_WHATS_NEW = "ui-show-whats-new"
+_UI_SWITCHES: dict[str, str] = {SHOW_WHATS_NEW: "show_whats_new"}
+"""*User preferences*' ``[ui]`` switches, by id → field: what's new after an update (WN1), beside
+the release check. The *Display* tab's are its own (:data:`DISPLAY_CHOICES`), and full: at 80x24
+one more row there pushes the last off the screen."""
 DISPLAY_CHOICES = {
     "ui-show-usage": "show_usage",
     "ui-show-agent-marks": "show_agent_marks",
@@ -1282,9 +1285,15 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         "the actions whose box says Don't ask again",
     )
     DISPLAY_SECTION: ClassVar[tuple[str, str]] = ("Display", "each applies as you tick it")
-    UPDATES_SECTION: ClassVar[tuple[str, str]] = ("Updates", "whether rlx looks for a new release")
+    UPDATES_SECTION: ClassVar[tuple[str, str]] = (
+        "Updates",
+        "looking for a new release, and what came with it",
+    )
     # One line: at 80x24, beside the sidebar, three pushed the tab's Advanced one scroll down.
     UPDATES_CHECK_ABOUT: ClassVar[str] = "Off: no PyPI lookup, no ⬆ row in the sidebar."
+    SHOW_WHATS_NEW_ABOUT: ClassVar[str] = (
+        "Once, after an update. Off: it opens only from Settings ▸ What's new."
+    )
     DISK_SECTION: ClassVar[tuple[str, str]] = ("Disk", "how much rlx's folders may take")
     LIMIT_LABEL: ClassVar[str] = "Free space by itself when rlx's folders take more than"
     LIMIT_TYPED_LABEL: ClassVar[str] = "or another size, in GB"
@@ -1882,10 +1891,19 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
 
         yield PowerSaverSection(id="settings-power-saver")
         yield Section(*self.UPDATES_SECTION)
-        yield SettingRow(
-            "Check for a new release daily",
-            Switch(self.updates.check, id=UPDATES_CHECK),
-            help=self.UPDATES_CHECK_ABOUT,
+        # Packed, and a label of one line there: a blank line between them, or a second one of
+        # the label's on Linux, where power saver says a line more, pushes a row off at 80x24.
+        yield RowGroup(
+            SettingRow(
+                "Check for a new release daily",
+                Switch(self.updates.check, id=UPDATES_CHECK),
+                help=self.UPDATES_CHECK_ABOUT,
+            ),
+            SettingRow(
+                "Show what's new",
+                Switch(self.ui.show_whats_new, id=SHOW_WHATS_NEW),
+                help=self.SHOW_WHATS_NEW_ABOUT,
+            ),
         )
         with Collapsible(
             title="Advanced", collapsed=True, id=PREFERENCES_ADVANCED, classes="advanced"

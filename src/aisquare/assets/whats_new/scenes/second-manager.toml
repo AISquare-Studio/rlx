@@ -1,0 +1,98 @@
+# A second manager comes, with its own agents and its own board. The line beside a manager and its
+# agents comes with the second one, as in the sidebar.
+
+[[frame]]
+seconds = 1
+rows = '''
+ shop         [muted] 3[/] │
+ ✦ checkout    ▶ │
+ λ coder-cart  ▶ │
+ ✓ tester-cart ▶ │
+                 │
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 1
+rows = '''
+ shop         [muted] 3[/] │
+ ✦ che╭───────────────────╮
+ λ cod│ [accent]✚ Add a manager…[/]  │
+ ✓ tes╰───────────────────╯
+                 │
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 0.5
+rows = '''
+ shop         [muted] 4[/] │
+╷✦ checkout    ▶ │
+│λ coder-cart  ▶ │
+╵✓ tester-cart ▶ │
+╷✦ search      ◦ │
+                 │
+                 │
+'''
+
+[[frame]]
+seconds = 0.4
+rows = '''
+ shop         [muted] 5[/] │
+╷✦ checkout    ▶ │
+│λ coder-cart  ▶ │
+╵✓ tester-cart ▶ │
+╷✦ search      ▶ │
+│λ coder-index ◦ │
+                 │
+'''
+
+[[frame]]
+seconds = 0.4
+rows = '''
+ shop         [muted] 6[/] │
+╷✦ checkout    ▶ │
+│λ coder-cart  ▶ │
+╵✓ tester-cart ▶ │
+╷✦ search      ▶ │
+│λ coder-index ▶ │
+╵◉ reviewer    ◦ │
+'''
+
+[[frame]]
+seconds = 0.6
+rows = '''
+ shop         [muted] 6[/] │
+╷✦ checkout    ▶ │
+│λ coder-cart  ▶ │
+╵✓ tester-cart ▶ │
+╷✦ search      ▶ │
+│λ coder-index ▶ │
+╵◉ reviewer    ▶ │
+'''
+
+[[frame]]
+seconds = 0.9
+rows = '''
+ shop         [muted] 6[/] │
+╷✦ checkout    ▶ │ [muted]its board[/]
+│λ coder-cart  ▶ │ [good]✓[/] cart page
+╵✓ tester-cart ▶ │ ▶ gift cards
+╷✦ search      ▶ │
+│λ coder-index ▶ │
+╵◉ reviewer    ▶ │
+'''
+
+[[frame]]
+seconds = 1
+rows = '''
+ shop         [muted] 6[/] │
+╷✦ checkout    ▶ │ [muted]its board[/]
+│λ coder-cart  ▶ │ [good]✓[/] cart page
+╵✓ tester-cart ▶ │ ▶ gift cards
+╷✦ search      ▶ │ [muted]its board[/]
+│λ coder-index ▶ │ ▶ filters
+╵◉ reviewer    ▶ │ ◦ typo fixes
+'''

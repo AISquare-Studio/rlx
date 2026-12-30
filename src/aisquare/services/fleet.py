@@ -5460,7 +5460,7 @@ def _derive(
     held: bool = False,
     idle_box: Callable[[], bool] | None = None,
     quiet: timedelta = timedelta(seconds=30),
-    dialog_box: Callable[[], str | None] | None = None,
+    dialog_box: Callable[[bool], str | None] | None = None,
 ) -> tuple[FleetAgentState, str | None]:
     """State from the board first, tmux second (§5.1) — with two honest exceptions.
 
@@ -5474,10 +5474,14 @@ def _derive(
 
     And one more (RA9): ``dialog_box`` (:func:`_held_at_dialog`, one capture per change of the
     pane) is asked whether the agent is held at a dialog no hook tells of, for a fresh
-    ``working`` row in that quiet state whose box is not idle, and for a fresh ``waiting`` row
-    whose pane drew something after its last hook and has been quiet since. Held there, the
-    row reads ``attention`` (:func:`unread_dialog_detail`): Claude Code's auto-mode setup
-    (#6420), or a chooser the screen reader knows only by its frame. A pane whose output time
+    ``working`` row in that quiet state whose box is not idle, and for a ``waiting`` row, or one
+    no longer fresh, whose pane has been quiet for :data:`ACTIVITY_WINDOW`. Held there, the row
+    reads ``attention`` (:func:`unread_dialog_detail`): Claude Code's auto-mode setup (#6420), or
+    a chooser the screen reader knows only by its frame. The screen alone says so, for as long
+    as it shows it, whenever the last hook was: none comes for the dialog, and half an hour in
+    the row read ``waiting`` with the dialog still up; one that comes of something else, a
+    background agent's say, does not close it. Nor does a repaint: a pane last read at one is
+    looked at again at once, not when it is quiet. A pane whose output time
     this tick did not read is asked nothing (:func:`_held_at_dialog`).
 
     A dead or vanished pane is a hard fact no board row can contradict: a
@@ -5578,23 +5582,27 @@ def _derive(
             )
             if quiet_pane and idle_box is not None and idle_box():
                 return "waiting", IDLE_SAID_WORKING
-            if quiet_pane and dialog_box is not None and (asking := dialog_box()) is not None:
+            if (
+                observed
+                and dialog_box is not None
+                and (asking := dialog_box(quiet_pane)) is not None
+            ):
                 return "attention", unread_dialog_detail(asking)
             return "working", None
-        elif fresh and board_state == "waiting" and dialog_box is not None:
-            # A dialog no hook tells of, drawn after the row's last hook (RA9): Claude Code's
-            # auto-mode setup at its start, or one it puts up after a turn. The pane drew it
-            # at or after the hook's own second and has been quiet since.
-            drawn = (
-                observed
-                and pane is not None
+        elif board_state is not None and dialog_box is not None:
+            # A dialog no hook tells of (RA9): Claude Code's auto-mode setup at its start, or
+            # one it puts up after a turn. Fresh or not, and whenever the last hook was: the
+            # agent fires none for as long as it stands there, and one it fires for something
+            # else closes nothing. The screen says it, and it alone.
+            settled = (
+                pane is not None
                 and pane.last_output is not None
-                and pane.last_output >= session.last_seen_at.replace(microsecond=0)
                 and now - pane.last_output > ACTIVITY_WINDOW
             )
-            if drawn and (asking := dialog_box()) is not None:
+            if observed and (asking := dialog_box(settled)) is not None:
                 return "attention", unread_dialog_detail(asking)
-            return "waiting", None
+            if fresh:
+                return board_state, None
         elif fresh and board_state is not None:
             return board_state, None
     if not observed or pane is None:
@@ -5637,6 +5645,11 @@ _LOOKS_KEPT = 512
 """How many panes each of these remembers before it starts again."""
 
 
+def _look_key(placement: Placed) -> tuple[str, str, str]:
+    """What a look at ``placement``'s pane is remembered by: its server, its pane, its agent."""
+    return str(placement.pane.address), placement.pane.pane_id, placement.agent.id
+
+
 def _look_once(
     looks: _Looks[_Said],
     placement: Placed,
@@ -5651,7 +5664,7 @@ def _look_once(
     lays a screen out anew with no output of the program's, and one laid out too narrow to read
     would be said of it at any width. ``None`` when no capture could be made, which is not
     remembered: the next read tries again."""
-    key = (str(placement.pane.address), placement.pane.pane_id, placement.agent.id)
+    key = _look_key(placement)
     shown = (last_output, size)
     seen = looks.get(key)
     if seen is not None and seen[0] == shown:
@@ -5685,17 +5698,17 @@ def _one_capture(placement: Placed) -> Callable[[], list[str] | None]:
 
 def _dialog_box(
     placement: Placed, pane: _PaneView | None, rows: Callable[[], list[str] | None]
-) -> Callable[[], str | None] | None:
+) -> Callable[[bool], str | None] | None:
     """``_derive``'s ``dialog_box`` for ``placement`` (:func:`_held_at_dialog`), reading
     ``rows``: none for a pane tmux did not report, or an agent whose screen is not read for
     a dialog it put up by itself (``AgentScreen.unhooked_dialog``)."""
     if pane is None or not pane_screen.reads_unhooked_dialogs(placement.agent):
         return None
-    return lambda: _held_at_dialog(placement, pane, rows)
+    return lambda settled: _held_at_dialog(placement, pane, rows, settled=settled)
 
 
 def _held_at_dialog(
-    placement: Placed, pane: _PaneView, rows: Callable[[], list[str] | None]
+    placement: Placed, pane: _PaneView, rows: Callable[[], list[str] | None], *, settled: bool
 ) -> str | None:
     """The screen reader's words for a dialog ``placement``'s agent put up by itself and is
     held at, or ``None`` (RA9): ``AgentScreen.unhooked_dialog``, Claude Code's auto-mode
@@ -5706,11 +5719,17 @@ def _held_at_dialog(
     and none again while the pane has printed nothing since (:data:`_DIALOG_READS`); a
     screen tmux would not show holds nothing.
 
+    A pane not ``settled``, one that printed a moment ago, is not looked at: an agent at work, or
+    a person typing. Unless its last look read a dialog: a resize or an arrow key repaints it,
+    and read as gone meanwhile it left the needs and rang again a few seconds later.
+
     Nor does a pane whose output time this tick did not read, and it is not captured: that
     read is fail-open (:func:`_activity_times`), so "quiet" there is unknown, and what the
     screen holds may be long gone (a Codex past its start dialogs). As :func:`_prompt_held`
     holds nothing without one (review of #752 at b5cc800f)."""
     if pane.last_output is None:
+        return None
+    if not settled and _DIALOG_READS.get(_look_key(placement), (None, None))[1] is None:
         return None
     return _look_once(
         _DIALOG_READS,
@@ -17156,7 +17175,8 @@ def _dialog_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
     """Why :func:`_stop_row` types no exit command into ``agent``'s pane and kills its window
     instead, as ``--force`` does, or ``None`` to type it: Claude Code's screen shows no input box
     but a dialog its own reader names (``captain.screen.modal_showing``: a permission prompt, a
-    question, a picker), where ``/exit`` and its Enter would answer it (GS1's review, round 4).
+    question, a picker), or one right above its box (``claude_screen.question_above``), where
+    ``/exit`` and its Enter would answer it (GS1's review, round 4).
     The menu guess names nothing here (``captain.screen.MENU_SAID``: a numbered list on a screen
     with no box is as often the owner's, round 6's review).
     The window is killed with no key pressed, and the receipt names what showed: the agent's
@@ -17165,7 +17185,7 @@ def _dialog_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
     says where typed words go (``AgentScreen.unsafe_on_screen``, Claude Code's) alone: another's
     dialogs are read by :func:`_exit_withheld`. A screen tmux cannot read is no such evidence.
     Never raises."""
-    from aisquare.core.claude_screen import NO_BOX_REFUSED
+    from aisquare.core.claude_screen import NO_BOX_REFUSED, QUESTION_REFUSED
 
     if recorded_adapter(agent.agent) is None:
         return None
@@ -17173,13 +17193,15 @@ def _dialog_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
         rows = pane.captured()
     except TmuxError:
         return None
-    if pane_screen.input_unsafe(agent, rows) != NO_BOX_REFUSED:
+    unsafe = pane_screen.input_unsafe(agent, rows)
+    if unsafe not in (NO_BOX_REFUSED, QUESTION_REFUSED):
         return None
     named = pane_screen.dialog_named(agent, rows)
     if named is None:
         return None
+    where = "over its input box" if unsafe == QUESTION_REFUSED else "not its input box"
     return (
-        f"its exit command could not be typed: its screen shows {named}, not its input box, so "
+        f"its exit command could not be typed: its screen shows {named}, {where}, so "
         "its window was killed without one, and its session-end note may be missing"
     )
 
