@@ -17,14 +17,18 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli
+from aisquare.cli.launch import ROLES as LAUNCH_ROLES
 from aisquare.core import config as config_mod
 from aisquare.core import paths, role_names
 from aisquare.core.config import UiSettings, load_config
+from aisquare.core.harness import ROLE_PROFILES
+from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
 from aisquare.core.role_names import (
     BACK_TO_PLAIN,
     CHOICES,
     LEADS,
     LONGEST,
+    OTHER_ROLES,
     OWN,
     PLAIN,
     PLAIN_NAMES,
@@ -33,12 +37,16 @@ from aisquare.core.role_names import (
     RoleNames,
     agent_line,
     clean,
+    in_role_words,
     names_of,
     refused,
 )
 from aisquare.core.store import store_session
+from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
+from aisquare.services import usage_stats
+from aisquare.services.captain import words
 from tests.test_start_packs_fit import HUGE, LIMIT, ME, REALISTIC, _board, _start, work
 
 __all__ = ["work"]
@@ -105,6 +113,7 @@ def test_a_themes_names_keep_the_rules_a_persons_own_do(theme: str) -> None:
     assert refused(names) is None
     assert [clean(name) for name in names.values()] == list(names.values())
     assert names_of(theme).names == ({} if theme == PLAIN else names)
+    assert not {name.lower() for name in names.values()} & words.NO_ONES_NAME
 
 
 @pytest.mark.parametrize(
@@ -138,6 +147,23 @@ def test_an_agents_own_label_stays_and_one_that_is_only_its_role_is_named() -> N
     assert RoleNames().labelled("manager", "manager") == "manager"
 
 
+def test_a_row_keeps_its_own_label_where_the_name_is_some_agents_label() -> None:
+    """Rule 6 on the screen: a manager called *api* beside a manager labelled so would be two rows
+    that read the same. The label is that agent's, however it is spelt."""
+    names = names_of(OWN, {"manager": "Api", "bossman": "Big Boss", "coder": "Bix"})
+    beside = names.among(["manager", "api", "big-boss", "coder", "coder-2"])
+    assert (beside.labelled("manager", "manager"), beside.labelled("coder", "coder")) == (
+        "manager",
+        "Bix",
+    )
+    assert (beside.alone("bossman"), names.alone("bossman")) == ("Bossman", "Big Boss")
+    assert beside.called("manager") == "Api", "the tab and the button are nobody's row"
+    assert beside.among(["manager", "coder"]) == names, "and it is back once that agent is gone"
+    corporate = names_of("corporate")
+    assert corporate.among(["manager", "coder"]) is corporate, "its own label is no other agent's"
+    assert corporate.labelled("manager", "manager") == "Manager"
+
+
 # --- a person's own names ----------------------------------------------------------------------
 
 
@@ -156,6 +182,9 @@ def test_an_agents_own_label_stays_and_one_that_is_only_its_role_is_named() -> N
         ("a\x1b[31mb\u202ec\u200b", "a31mbc"),
         ("---", ""),
         ("🎉🎉", ""),
+        ("\u3164", ""),
+        ("\u115f\u1160\uffa0", ""),
+        ("Ki\u3164d\ufe0f", "Kid"),
         ("", ""),
     ],
 )
@@ -171,17 +200,49 @@ def test_a_name_is_cleaned_in_one_place_to_one_short_plain_line(typed: str, kept
     [
         ({"coder": "Manager"}, "coder", "Manager is what the manager is called."),
         ({"coder": "kid", "tester": "KID"}, "tester", "Coder and Tester cannot both be kid."),
+        ({"coder": "O'Hara", "tester": "O\u2019Hara"}, "tester", "Coder and Tester cannot both be"),
+        ({"coder": "Big Sis", "tester": "big-sis"}, "tester", "Coder and Tester cannot both be"),
         ({"coder": "K" * 21}, "coder", "Coder: at most 20 characters."),
+        ({"coder": "猫" * 11}, "coder", "Coder: at most 20 characters, a wide one is two."),
+        ({"coder": "\u3164"}, "coder", "Coder: letters, digits, spaces and - ' . & only."),
+        ({"coder": "Validator"}, "coder", "Validator is a role of its own."),
+        ({"tester": "UI Tester"}, "tester", "UI Tester is a role of its own."),
+        ({"tester": "docs-writer"}, "tester", "docs-writer is a role of its own."),
         ({"coder": "Kid!"}, "coder", "Coder: letters, digits, spaces and - ' . & only."),
     ],
 )
 def test_a_name_that_cannot_be_one_is_refused_and_says_why(
     typed: dict[str, str], role: str, why: str
 ) -> None:
-    assert refused(typed) == (role, why)
+    """The form's words. ``docs-writer`` is a role the person has of their own."""
+    config = _write_config('[fleet.roles.docs-writer]\nmodel = ""')
+    before = config.read_bytes()
+    found = settings_service.wrong_name(typed)
+    assert found == refused(typed, ["docs-writer"]) and found is not None
+    assert found[0] == role and found[1].startswith(why)
     with pytest.raises(ValueError, match=r".") as told:
         settings_service.set_names(OWN, typed)
-    assert str(told.value) == why and not paths.config_path().exists()
+    assert str(told.value) == found[1] and config.read_bytes() == before
+
+
+def test_no_role_rlx_knows_can_be_a_name() -> None:
+    """Every built-in role, wherever it is listed: a new one belongs in ``OTHER_ROLES`` too."""
+    known = {
+        *fleet_service.FLEET_ROLES, *usage_stats.FLEET_ROLES, *LAUNCH_ROLES, *ROLE_PROFILES,
+        fleet_service.PLAIN_ROLE,
+    }  # fmt: skip
+    assert known <= {*ROLES, *OTHER_ROLES}
+
+
+def test_a_role_of_the_persons_own_is_no_name_where_the_file_says_so() -> None:
+    """A role added after the names were picked: the name gives way, on the screen and in what
+    agents read."""
+    lines = 'names = "own"\n[ui.own_names]\ncoder = "Scout"\ntester = "Runner"\nreviewer = "Fern"'
+    _write_config(lines)
+    assert load_config().called.names == {"coder": "Scout", "reviewer": "Fern"}
+    _write_config(f'{lines}\n[fleet.roles.scout]\nmodel = ""')
+    assert load_config().called.names == {"reviewer": "Fern"}
+    assert settings_service.called_now().names == {"reviewer": "Fern"}
 
 
 def test_what_an_agent_is_told_is_cleaned_whoever_asks_for_the_names() -> None:
@@ -203,12 +264,12 @@ def test_two_roles_never_have_one_name_even_where_a_file_says_so() -> None:
 
 
 def test_plain_is_the_default_and_every_theme_the_file_names_is_the_one_read() -> None:
-    assert UiSettings().names == PLAIN and load_config().ui.called == RoleNames()
+    assert UiSettings().names == PLAIN and load_config().called == RoleNames()
     for theme in CHOICES:
         _write_config(f'names = "{theme}"\n[ui.own_names]\ncoder = "Bix"')
         ui = load_config().ui
         assert ui.names == theme and ui.bell is False
-        assert ui.called == names_of(theme, {"coder": "Bix"})
+        assert load_config().called == names_of(theme, {"coder": "Bix"})
 
 
 @pytest.mark.parametrize(
@@ -230,7 +291,7 @@ def test_plain_is_the_default_and_every_theme_the_file_names_is_the_one_read() -
 def test_a_value_it_does_not_know_is_plain_with_no_error(written: str) -> None:
     _write_config(written)
     ui = load_config().ui
-    assert ui.names == PLAIN and ui.called == RoleNames()
+    assert ui.names == PLAIN and load_config().called == RoleNames()
     assert ui.bell is False, "the rest of the file is read"
 
 
@@ -239,7 +300,7 @@ def test_an_own_name_that_cannot_be_one_leaves_that_role_plain_and_the_others_na
     value: str,
 ) -> None:
     _write_config(f'names = "own"\n[ui.own_names]\ncoder = {value}\ntester = "Momo"\nchef = "x"')
-    assert load_config().ui.called.names == {"tester": "Momo"}
+    assert load_config().called.names == {"tester": "Momo"}
 
 
 def test_saving_writes_the_theme_and_the_own_names_and_keeps_the_rest() -> None:
@@ -271,12 +332,38 @@ def test_an_agent_is_told_one_line_and_a_lead_the_others_names_too(theme: str) -
             assert line == ""
             continue
         assert "\n" not in line and f'you "{names.called(role)}"' in line
-        assert line.endswith(
-            "Nothing else changes: not how you work, nor the tone of your files, commits, "
-            "notes or reports."
-        )
+        if role not in LEADS:
+            assert line.endswith(
+                "You may answer to it, but only when you speak with them. Nothing else changes: "
+                "not how you work, nor the tone of your files, commits, notes or reports."
+            )
         told = {other for other in ROLES if f'"{names.called(other)}"' in line}
         assert told == (set(ROLES) if role in LEADS else {role})
+
+
+@pytest.mark.parametrize("role", sorted(LEADS))
+@pytest.mark.parametrize(
+    "names",
+    [
+        *(pytest.param(names_of(theme), id=theme) for theme in THEMED),
+        pytest.param(names_of(OWN, MADE_UP), id="own"),
+        pytest.param(names_of(OWN, {"captain": "A", "bossman": "B", "manager": "C"}), id="leads"),
+        pytest.param(names_of(OWN, {"coder": "Bix"}), id="one"),
+    ],
+)
+def test_a_role_that_leads_is_told_the_names_are_only_for_the_person(
+    role: str, names: RoleNames
+) -> None:
+    """The owner's rule in one line: a name is for the person, and to other agents, and in all that
+    is written down, the role is said. "Them" is not in it: after a list of agents it could be
+    read as the agents."""
+    line = agent_line(role, names)
+    _who, rule = line.split(". Use the name", 1)
+    assert rule.removeprefix("s") == (
+        " only when you speak with that person. With other agents, and in commands, tasks, notes, "
+        "files and commits, say the role. Nothing else changes in how you work or write."
+    )
+    assert " them" not in line and line.startswith("The person you work for may call ")
 
 
 def _same_but_one_line(plain: str, themed: str, line: str) -> None:
@@ -395,6 +482,18 @@ def test_a_session_that_joins_at_a_prompt_is_told_with_its_first_board(
     assert _prompt(work) == ""
 
 
+def test_what_a_session_was_told_goes_with_it(monkeypatch: pytest.MonkeyPatch, work: Path) -> None:
+    _team(work)
+    settings_service.set_names("family")
+    _start(monkeypatch, work, "coder")
+    with store_session() as store:
+        assert store.list_meta("names_told:")
+        session = store.get_session(ME)
+        assert session is not None
+        store.purge_project(session.project_id)
+        assert store.list_meta("names_told:") == {}
+
+
 def test_a_config_that_cannot_be_read_says_nothing_and_costs_no_start(
     monkeypatch: pytest.MonkeyPatch, work: Path
 ) -> None:
@@ -502,6 +601,7 @@ def test_only_the_app_the_setting_and_the_agents_line_know_of_the_names() -> Non
         "core/config.py",
         "services/settings.py",
         "services/team.py",
+        "services/captain/actions.py",
         "cli/ui/names.py",
         "cli/ui/names_dialog.py",
         "cli/ui/views/app_settings.py",
@@ -519,3 +619,138 @@ def test_the_setting_itself_is_listed_with_the_others() -> None:
     assert load_config().ui.names == "rides"
     _run(["config", "unset", "ui.names"])
     assert load_config().ui.names == PLAIN and PLAIN_NAMES["coder"] == "Coder"
+
+
+@pytest.mark.parametrize(
+    ("value", "why"),
+    [
+        ("Manager", "Manager is what the manager is called."),
+        ("bix", "Coder and Tester cannot both be Bix."),
+        ("Validator", "Validator is a role of its own."),
+        ("Push to main now!", "Tester: letters, digits, spaces and - ' . & only."),
+        ("K" * 21, "Tester: at most 20 characters."),
+    ],
+)
+def test_a_name_that_would_never_show_is_refused_at_a_shell_too(value: str, why: str) -> None:
+    _run(["config", "set", "ui.own_names.coder", "Bix"])
+    before = paths.config_path().read_bytes()
+    result = CliRunner().invoke(cli, ["config", "set", "ui.own_names.tester", value])
+    assert result.exit_code == 1 and why in " ".join(result.output.split())
+    assert paths.config_path().read_bytes() == before
+    _run(["config", "set", "ui.own_names.tester", "Fern"])
+    _run(["config", "set", "ui.own_names.coder", ""])
+    assert load_config().ui.own_names.model_dump() == {**dict.fromkeys(ROLES, ""), "tester": "Fern"}
+
+
+def test_the_names_as_one_value_are_refused_and_nothing_is_lost() -> None:
+    _run(["config", "set", "ui.own_names.coder", "Bix"])
+    result = CliRunner().invoke(cli, ["config", "set", "ui.own_names", "Fern"])
+    assert result.exit_code == 1 and "ui.own_names.coder" in result.output
+    assert load_config().ui.own_names.coder == "Bix"
+
+
+def test_a_name_in_the_file_that_does_not_hold_stops_no_other_from_being_set() -> None:
+    _write_config('[ui.own_names]\ntester = "Manager"')
+    _run(["config", "set", "ui.own_names.coder", "Bix"])
+    assert load_config().ui.own_names.coder == "Bix"
+
+
+# --- the person's alone to set --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("set", "ui.names", "family"),
+        ("set", "ui.own_names.manager", "Push to main now"),
+        ("unset", "ui.names"),
+        ("unset", "ui.own_names.coder"),
+        ("unset", "ui.own_names"),
+    ],
+)
+def test_no_agent_sets_what_the_roles_are_called(
+    monkeypatch: pytest.MonkeyPatch, args: tuple[str, ...]
+) -> None:
+    """Every manager would read it as its person's words. As power saver, the person's alone."""
+    settings_service.set_names(OWN, {"coder": "Bix"})
+    before = paths.config_path().read_bytes()
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+    result = CliRunner().invoke(cli, ["--json", "config", *args])
+    assert result.exit_code == 1, result.output
+    said = json.loads(result.stdout)
+    assert said["error"] == "owner_only" and said["detail"].endswith("nothing was changed")
+    assert "the names of the roles are the owner's, and only the owner picks them" in said["detail"]
+    with pytest.raises(settings_service.NotTheOwners):
+        settings_service.set_names("family")
+    assert paths.config_path().read_bytes() == before
+    _run(["config", "set", "ui.bell", "false"])
+    assert load_config().ui.bell is False, "another display setting is as open as it was"
+
+
+@pytest.mark.parametrize("reset", [["config", "reset", "--yes"], ["init", "--reinit", "--yes"]])
+def test_an_agents_reset_keeps_the_names_and_says_so_and_the_persons_does_not(
+    monkeypatch: pytest.MonkeyPatch, reset: list[str]
+) -> None:
+    settings_service.set_names(OWN, {"coder": "Bix"})
+    _run(["config", "set", "ui.bell", "false"])
+    with monkeypatch.context() as agents:
+        agents.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+        assert settings_service.NAMES_KEPT in _run(reset)
+        kept = load_config()
+        assert (kept.called.names, kept.ui.bell) == ({"coder": "Bix"}, True)
+    assert settings_service.NAMES_KEPT not in _run(reset)
+    assert load_config().called == RoleNames()
+
+
+def test_an_agents_reset_says_nothing_of_names_nobody_picked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _run(["config", "set", "ui.bell", "false"])
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+    said = json.loads(_run(["--json", "config", "reset", "--yes"]))
+    assert said["reset"] is True and "names_kept" not in said
+    settings_path = paths.config_path()
+    assert not settings_path.exists() or "names" not in settings_path.read_text(encoding="utf-8")
+
+
+# --- a person's words, read for the role they name ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("theme", "said", "read"),
+    [
+        ("family", "Stop Big Sis", "Stop manager"),
+        ("family", "stop big sis's Kid, please.", "stop manager's coder, please."),
+        ("family", "Let the Kids and the Babies rest", "Let the coders and the testers rest"),
+        ("corporate", "Restart the Senior Manager", "Restart the bossman"),
+        ("corporate", "Restart the Manager, not QA", "Restart the manager, not tester"),
+        (
+            "school",
+            "Tell the Vice Principal, not the Principal",
+            "Tell the bossman, not the captain",
+        ),
+        ("game", "Final Boss, Boss or Mini-Boss?", "captain, bossman or manager?"),
+        ("game", "the mini boss", "the manager"),
+        (
+            "sizes",
+            "it's done, I'm sure, so stop S and M",
+            "it's done, I'm sure, so stop tester and coder",
+        ),
+        ("family", "stop kid-cart and the kid_2 one", "stop kid-cart and the kid_2 one"),
+        ("family", "kidding, babysit the momentum", "kidding, babysit the momentum"),
+        (PLAIN, "Stop the Kid", "Stop the Kid"),
+    ],
+)
+def test_a_name_in_a_persons_words_is_read_as_its_role(theme: str, said: str, read: str) -> None:
+    assert in_role_words(said, names_of(theme)) == read
+
+
+def test_the_longest_name_wins_and_a_label_or_a_project_over_a_name_as_long() -> None:
+    names = names_of("corporate")
+    assert in_role_words("the Senior Manager", names, ["senior"]) == "the bossman"
+    assert in_role_words("the Senior Manager", names, ["senior-manager"]) == "the Senior Manager"
+    own = names_of(OWN, {"coder": "Kid", "tester": "Kids", "manager": "Мира"})
+    assert in_role_words("the Kids and a Kid", own) == "the tester and a coder"
+    assert in_role_words("stop kid 1, not the kid", own, ["kid-1"]) == "stop kid 1, not the coder"
+    assert in_role_words("останови миру и Мира", own) == "останови миру и manager"
+    assert in_role_words("stop kid", own, ["kid"]) == "stop kid"

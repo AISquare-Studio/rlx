@@ -50,7 +50,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Static
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import icons, names
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.sidebar import STATE_CHIP, agent_name, project_name
 from aisquare.cli.ui.views.agent import AgentRestarted
@@ -233,12 +233,13 @@ def plan_text(plan: fleet_service.BulkPlan) -> Text:
 def row_text(action: fleet_service.BulkAction, row: fleet_service.BulkRow) -> Text:
     """``coder-30 · coder · ▶ working``, and what ``action`` does to it or why it leaves it: one
     row of :func:`plan_text`, and the label of its checkbox in :class:`ConfirmBulk`. A row the
-    action leaves (skipped, or refused) is dim. Every name is data."""
+    action leaves (skipped, or refused) is dim. Every name is data, and the agent's own: a question
+    that ends or changes agents says label and role as the fleet has them, whatever the person
+    calls the roles (NT1)."""
     agent, state = row.agent, row.status.state
     chip, chip_style = STATE_CHIP.get(state, ("·", "dim"))
     line = Text()
-    called = names.labelled(agent.label, agent.role)
-    line.append(f"{called} · {names.said(agent.role)} · ")
+    line.append(f"{agent.label} · {agent.role} · ")
     line.append(f"{chip} {state}", style=chip_style)
     if row.skip is not None:
         line.append(f" — left: {row.skip}")

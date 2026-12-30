@@ -1,9 +1,10 @@
 """What a person calls each role: the themes of names, and the one line an agent reads of it.
 
-A name here is dressing. The app shows it to the person at it (``cli.ui.names``), and an agent is
-told in one line what its person may call it (:func:`agent_line`). Nothing else reads it: role ids,
-labels, commands and what they print, the board, tasks, notes, briefs, files and logs say the role
-(``manager``, ``coder``) whatever the person picked.
+A name here is dressing. The app shows it to the person at it (``cli.ui.names``), an agent is told
+in one line what its person may call it (:func:`agent_line`), and where the captain checks a
+person's own words, a name in them counts as its role (:func:`in_role_words`). Nothing else reads
+it: role ids, labels, commands and what they print, the board, tasks, notes, briefs, files and logs
+say the role (``manager``, ``coder``) whatever the person picked.
 
 The table is :data:`THEMES`: a row a theme, a column a role. A theme that changes, or a new one,
 changes there alone.
@@ -12,13 +13,17 @@ changes there alone.
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Final, NamedTuple
 
 ROLES: Final = ("captain", "bossman", "manager", "coder", "tester", "reviewer")
 """The roles with a name of their own in every theme, who leads whom first. Any other role, a
 custom one among them, is called what it is."""
+
+OTHER_ROLES: Final = frozenset({"agent", "planner", "runner", "validator", "ui-tester"})
+"""rlx's other roles. No name a person types can be one, nor a role of their own
+(``[fleet.roles]``): *start a validator* has to mean one thing."""
 
 LEADS: Final = frozenset({"captain", "bossman", "manager"})
 """The roles that speak with their person about the others, so are told the others' names too."""
@@ -67,6 +72,9 @@ LONGEST: Final = 20
 """The most characters, and cells, of a name a person types."""
 MARKS: Final = "-'.&"
 """The marks a name may have, beside letters, digits and spaces."""
+_UNSEEN: Final = frozenset("\u115f\u1160\u3164\uffa0\u034f\u17b4\u17b5\u180b\u180c\u180d\u180f")
+"""Letters and marks that draw nothing: a name of them is a blank tab, and one beside them reads
+as another name does. The variation selectors, which are marks too, are left out by number."""
 
 
 def theme_of(value: object) -> str:
@@ -82,6 +90,10 @@ def _too_long(name: str) -> bool:
     return len(name) + wide > LONGEST
 
 
+def _unseen(char: str) -> bool:
+    return char in _UNSEEN or 0xFE00 <= ord(char) <= 0xFE0F or 0xE0100 <= ord(char) <= 0xE01EF
+
+
 def clean(value: object) -> str:
     """``value`` as a name: one line of letters, digits, single spaces and :data:`MARKS`, at most
     :data:`LONGEST`; ``""`` for one that has no letter or digit. The one place a name a person
@@ -90,6 +102,8 @@ def clean(value: object) -> str:
         return ""
     kept: list[str] = []
     for char in unicodedata.normalize("NFC", value.replace("\u2019", "'")):
+        if _unseen(char):
+            continue
         if char.isspace():
             char = " "
         elif unicodedata.category(char)[0] == "M":  # a vowel sign: part of the letter before it
@@ -105,21 +119,54 @@ def clean(value: object) -> str:
     return words if any(char.isalnum() for char in words) else ""
 
 
+_Word = tuple[str, int, int]
+"""A word in lower case, and where it starts and ends in its text."""
+
+
+def _words(text: str) -> list[_Word]:
+    """The words of ``text``: letters and digits, each with its marks."""
+    found: list[_Word] = []
+    begun: int | None = None
+    for at, char in enumerate(f"{text} "):
+        inside = char.isalnum() or (begun is not None and unicodedata.category(char)[0] == "M")
+        if inside and begun is None:
+            begun = at
+        elif not inside and begun is not None:
+            found.append((text[begun:at].casefold(), begun, at))
+            begun = None
+    return found
+
+
+def _sound(name: str) -> tuple[str, ...]:
+    """``name`` as it is heard: *Mini-Boss* is *mini boss*."""
+    return tuple(word for word, _, _ in _words(unicodedata.normalize("NFC", name)))
+
+
 def _heard_as(one: str, other: str) -> bool:
-    return one.casefold() == other.casefold()
+    return _sound(one) == _sound(other)
 
 
-def refused(typed: Mapping[str, str]) -> tuple[str, str] | None:
+def _roles_of_their_own(roles: Iterable[str]) -> set[str]:
+    return {*OTHER_ROLES, *roles} - set(ROLES)
+
+
+def refused(typed: Mapping[str, str], roles: Iterable[str] = ()) -> tuple[str, str] | None:
     """What is wrong with the names a person typed, role by role: the role it is about and the
-    words to say it in; ``None`` where they can be kept as typed."""
+    words to say it in; ``None`` where they can be kept as typed. ``roles`` are the person's own
+    (``[fleet.roles]``)."""
+    known = _roles_of_their_own(roles)
     names = {role: " ".join(typed.get(role, "").split()) for role in ROLES}
     for role, name in names.items():
         if not name:
             continue
-        if _too_long(name):
+        if len(name) > LONGEST:
             return role, f"{PLAIN_NAMES[role]}: at most {LONGEST} characters."
+        if _too_long(name):
+            return role, f"{PLAIN_NAMES[role]}: at most {LONGEST} characters, a wide one is two."
         if clean(name) != unicodedata.normalize("NFC", name.replace("\u2019", "'")):
             return role, f"{PLAIN_NAMES[role]}: letters, digits, spaces and {' '.join(MARKS)} only."
+        if any(_heard_as(name, other) for other in known):
+            return role, f"{name} is a role of its own."
         for other in ROLES:
             if other == role:
                 continue
@@ -131,13 +178,14 @@ def refused(typed: Mapping[str, str]) -> tuple[str, str] | None:
     return None
 
 
-def _own(typed: Mapping[str, str]) -> dict[str, str]:
+def _own(typed: Mapping[str, str], roles: Iterable[str]) -> dict[str, str]:
     """The names of ``typed`` that hold, cleaned: a name another role has, by the person's pick or
     as its plain one, is left out, and that role keeps its plain name."""
     held: dict[str, str] = {}
+    known = _roles_of_their_own(roles)
     for role in ROLES:
         name = clean(typed.get(role, ""))
-        others = [PLAIN_NAMES[other] for other in ROLES if other != role]
+        others = [*known, *(PLAIN_NAMES[other] for other in ROLES if other != role)]
         if name and not any(_heard_as(name, taken) for taken in (*others, *held.values())):
             held[role] = name
     return held
@@ -150,6 +198,19 @@ class RoleNames:
 
     theme: str = PLAIN
     names: Mapping[str, str] = field(default_factory=dict)
+    shared: frozenset[str] = frozenset()
+    """The roles whose name is some agent's label too (:meth:`among`)."""
+
+    def among(self, labels: Iterable[str]) -> RoleNames:
+        """These names beside agents called ``labels``. A name one of them has is that agent's: a
+        row that is another's says its own label, so no two rows read the same."""
+        heard = {_sound(label) for label in labels} if self.names else set()
+        shared = frozenset(
+            role
+            for role, name in self.names.items()
+            if _sound(name) in heard and not _heard_as(name, role)
+        )
+        return self if shared == self.shared else replace(self, shared=shared)
 
     def called(self, role: str) -> str:
         """``role``'s name as a title: a tab, a button. ``Manager``, or ``Big Sis``."""
@@ -177,8 +238,13 @@ class RoleNames:
 
     def labelled(self, label: str, role: str) -> str:
         """``label``, an agent's, as the person reads it: where it is only its role's id, as the
-        first manager's and the captain's are, the role's name. Any other is the agent's own."""
-        return self.said(role) if label == role else label
+        first manager's and the captain's are, the role's name. Any other is the agent's own, and
+        so is this one where another agent is called what the role is (:attr:`shared`)."""
+        return self.said(role) if label == role and role not in self.shared else label
+
+    def alone(self, role: str) -> str:
+        """:meth:`called` on the row of a role a project has one agent of, as Bossman's."""
+        return PLAIN_NAMES.get(role, role) if role in self.shared else self.called(role)
 
 
 def listed(words: Sequence[str]) -> str:
@@ -186,23 +252,33 @@ def listed(words: Sequence[str]) -> str:
     return f"{', '.join(words[:-1])} and {words[-1]}" if len(words) > 1 else "".join(words)
 
 
-def names_of(theme: object, own: Mapping[str, str] | None = None) -> RoleNames:
-    """The names of ``theme`` (``[ui] names``), ``own`` being ``[ui.own_names]``."""
+def names_of(
+    theme: object, own: Mapping[str, str] | None = None, roles: Iterable[str] = ()
+) -> RoleNames:
+    """The names of ``theme`` (``[ui] names``), ``own`` being ``[ui.own_names]`` and ``roles`` the
+    person's own roles (``[fleet.roles]``), whose names are taken."""
     known = theme_of(theme)
     if known == PLAIN:
         return RoleNames()
     if known != OWN:
         # Corporate's Manager too, though it is the plain name: a title beside CEO and QA.
         return RoleNames(known, dict(zip(ROLES, THEMES[known].names, strict=True)))
-    typed = _own(own or {})
+    typed = _own(own or {}, roles)
     return RoleNames(OWN, {role: said for role, said in typed.items() if said != PLAIN_NAMES[role]})
 
 
 # --- what an agent reads of it ------------------------------------------------------------
 
 _ONLY_A_NAME: Final = (
-    "Nothing else changes: not how you work, nor the tone of your files, commits, notes or reports."
+    "You may answer to it, but only when you speak with them. Nothing else changes: not how you "
+    "work, nor the tone of your files, commits, notes or reports."
 )
+
+_ONLY_WITH_THEM: Final = (
+    "only when you speak with that person. With other agents, and in commands, tasks, notes, files "
+    "and commits, say the role. Nothing else changes in how you work or write."
+)
+"""What one of :data:`LEADS` is told: it speaks with other agents all day, and writes to them."""
 
 BACK_TO_PLAIN: Final = (
     "The person you work for uses the plain role names again, yours too. Nothing else changes."
@@ -224,22 +300,82 @@ def agent_line(role: str, names: RoleNames) -> str:
     tell: what its person may call it, and, for one of :data:`LEADS`, the others."""
     if role not in ROLES:
         return ""
-    mine = names.names.get(role)
-    told = [f'you "{mine}"'] if mine else []
-    others = [
-        f'{_ANOTHER[other]} "{names.names[other]}"'
-        for other in ROLES
-        if role in LEADS and other != role and other in names.names
+    told = [
+        f'{"you" if other == role else _ANOTHER[other]} "{names.names[other]}"'
+        for other in sorted(ROLES, key=lambda other: other != role)
+        if other in names.names and (other == role or role in LEADS)
     ]
-    told += others
     if not told:
         return ""
-    if mine:
-        use = "answer to yours and use the others" if others else "answer to it"
-    else:
-        use = "use these names"
+    use = f"Use the name{'s' if len(told) > 1 else ''} {_ONLY_WITH_THEM}"
     return (
-        f"The person you work for may call {listed(told)}. You may {use}, but only when "
-        f"you speak with them. "
-        f"{_ONLY_A_NAME}"
+        f"The person you work for may call {listed(told)}. {use if role in LEADS else _ONLY_A_NAME}"
     )
+
+
+# --- a person's words, read for the role they name ----------------------------------------
+
+
+def _plural(name: str) -> str:
+    """``name`` of several: ``Kids``, ``Babies``, ``Bosses``. None of a single letter."""
+    last = name[-1:].casefold()
+    if len(name) < 2:
+        return ""
+    if last == "y" and name[-2].casefold() not in "aeiou":
+        return f"{name[:-1]}ies"
+    ends = last in "sxz" or name[-2:].casefold() in ("ch", "sh")
+    return f"{name}{'es' if ends else 's'}"
+
+
+def _places(said: Sequence[_Word], name: str) -> list[tuple[int, int]]:
+    """Where the words of ``name`` stand in ``said``, as ``(first, past the last)``."""
+    parts = _sound(name)
+    spoken = [word for word, _, _ in said]
+    ends = range(len(parts), len(said) + 1) if parts else ()
+    return [
+        (end - len(parts), end) for end in ends if tuple(spoken[end - len(parts) : end]) == parts
+    ]
+
+
+def in_role_words(text: str, names: RoleNames, others: Iterable[str] = ()) -> str:
+    """``text``, a person's own words, with each name they gave a role as the role's own word: in
+    Family *Stop Big Sis* is *Stop manager*. So whatever reads them for a role reads what it would
+    in the plain names.
+
+    The longest name wins: in Corporate the *Senior Manager* is Bossman, never the manager. One of
+    ``others``, an agent's label or a project's name, is that agent or project and no role where it
+    is as long. A name tied to more, as in *kid-cart*, or the *s* of *it's*, is none."""
+    line = unicodedata.normalize("NFC", text)
+    said = _words(line)
+
+    def between(first: int) -> str:
+        """What stands before the word at ``first``, after the one before it."""
+        return line[said[first - 1][2] : said[first][1]] if 0 < first < len(said) else " "
+
+    def whole(first: int, past: int) -> bool:
+        return (
+            between(first) not in ("-", "_", "'", "\u2019")
+            and between(past) not in ("-", "_")
+            and all(set(between(at)) <= {*MARKS, " ", "\u2019"} for at in range(first + 1, past))
+        )
+
+    found = [
+        (first - past, 0, first, past, "")
+        for other in others
+        for first, past in _places(said, other)
+    ]
+    for role, name in names.names.items():
+        for order, (form, word) in enumerate(((name, role), (_plural(name), f"{role}s")), 1):
+            found += [
+                (first - past, order, first, past, word)
+                for first, past in _places(said, form)
+                if whole(first, past)
+            ]
+    held: list[tuple[int, int, str]] = []
+    for _, _, first, past, word in sorted(found):
+        if all(past <= begun or ended <= first for begun, ended, _ in held):
+            held.append((first, past, word))
+    for first, past, word in sorted(held, reverse=True):
+        if word:
+            line = f"{line[: said[first][1]]}{word}{line[said[past - 1][2] :]}"
+    return line if any(word for _, _, word in held) else text

@@ -582,7 +582,7 @@ def row_name(agent: FleetAgent) -> str:
     """What an agent's row calls it: its own label, or the name its person gave the role where the
     label is only that (``names``, NT1). Bossman, of whom a project has one, is always the name."""
     if agent.is_bossman:
-        return names.called(agent.role)
+        return names.alone(agent.role)
     return names.labelled(agent.label, agent.role)
 
 

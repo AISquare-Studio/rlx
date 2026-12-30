@@ -6,8 +6,9 @@ What agents, commands and files read of it (one line, and nothing) is in ``test_
 
 from __future__ import annotations
 
+import ast
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from textual.widgets._select import SelectOverlay
 
 from aisquare.cli.ui import icons
 from aisquare.cli.ui import names as shown_names
+from aisquare.cli.ui.agent_menu import AgentMenu
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel, empty_tasks, nothing_needs_you
 from aisquare.cli.ui.manager_dialogs import AddManagerScreen, StopManagerScreen
@@ -27,6 +29,7 @@ from aisquare.cli.ui.sidebar import (
     AgentRow,
     AgentSelected,
     AppSettingsSelected,
+    OpenAgentMenu,
     ProjectSelected,
     SettingsSelected,
     SpawnAgent,
@@ -40,13 +43,16 @@ from aisquare.cli.ui.views.app_settings import (
     THEME_TITLES,
     UiSettingsChanged,
 )
+from aisquare.cli.ui.views.doctor import DoctorView
+from aisquare.cli.ui.views.fleet_bulk import ConfirmBulk, row_text
 from aisquare.cli.ui.views.project import ProjectView, no_manager_text
 from aisquare.cli.ui.views.settings_captain import CaptainToggle
 from aisquare.core import experimental, paths
 from aisquare.core.config import load_config
 from aisquare.core.role_names import CHOICES, OWN, PLAIN, ROLES, THEMES, RoleNames, names_of
-from aisquare.models import BOSSMAN, FleetAgentStatus, ProjectInfo
+from aisquare.models import BOSSMAN, DoctorCheck, FleetAgentStatus, ProjectInfo
 from aisquare.services import bossman as bossman_service
+from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 from aisquare.services.captain import state as captain_state
 from aisquare.services.fleet import Leaves
@@ -64,6 +70,7 @@ OWN_ONES = {"captain": "Juniper", "manager": "Pip", "coder": "Bix", "tester": "M
 def plain_after(monkeypatch: pytest.MonkeyPatch) -> None:
     """The names drawn are the process's: put back after each test, for the next file's."""
     monkeypatch.setattr(shown_names, "_drawn", RoleNames())
+    monkeypatch.setattr(shown_names, "_labels", frozenset())
 
 
 def rows() -> list[FleetAgentStatus]:
@@ -420,6 +427,157 @@ def test_a_question_before_a_stop_says_the_plain_role() -> None:
     assert "manager" in dialog.lower() and "docs" in dialog
 
 
+BULK: tuple[fleet_service.BulkAction, ...] = ("stop", "pause", "restart", "resume")
+
+
+def plan_of(
+    action: fleet_service.BulkAction, agents: Sequence[FleetAgentStatus]
+) -> fleet_service.BulkPlan:
+    where = ProjectInfo(id=PID, root=Path("/w/shop"))
+    return fleet_service.BulkPlan(
+        action,
+        managers_only=False,
+        rows=tuple(fleet_service.BulkRow(where, row) for row in agents),
+        projects=(where,),
+    )
+
+
+@pytest.mark.parametrize("action", BULK)
+def test_a_question_that_ends_or_changes_agents_lists_each_by_its_label_and_role(
+    action: fleet_service.BulkAction,
+) -> None:
+    """*Stop every running agent?* and its pause, restart and resume twins: each row is what the
+    fleet has, in every theme, and no two agents read the same where a manager is called what
+    another is labelled."""
+    agents = [*rows(), status(PID, "bossman", BOSSMAN, "waiting")]
+    plan = plan_of(action, agents)
+    plain = [row_text(action, row).plain for row in plan.rows]
+    assert len(set(plain)) == len(plain)
+    for agent, line in zip(agents, plain, strict=True):
+        assert line.startswith(f"{agent.agent.label} · {agent.agent.role} · ")
+    for theme in CHOICES:
+        shown_names.draw(names_of(theme, {"manager": "api", "coder": "Bix"}))
+        assert [row_text(action, row).plain for row in plan.rows] == plain, theme
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("action", BULK)
+def test_the_open_question_shows_no_name_a_person_picked(
+    monkeypatch: pytest.MonkeyPatch, action: fleet_service.BulkAction
+) -> None:
+    seen: list[str] = []
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        monkeypatch.setattr(fleet_service, "bulk_plan", lambda *_, **__: plan_of(action, rows()))
+        app.push_screen(ConfirmBulk(action))
+        await settle(app)
+        dialog = app.screen.query_one("#bulk-box")
+        lines = await still(pilot)
+        box = dialog.region
+        seen.extend(line[box.x : box.right] for line in lines[box.y : box.bottom])
+
+    settings_service.set_names("family")
+    run(go, size=(140, 48))
+    dialog = "\n".join(seen)
+    assert "manager · manager · " in dialog and "coder · coder · " in dialog
+    assert not [name for name in THEMES["family"].names if name in dialog]
+
+
+def _draws_names(node: ast.ClassDef) -> bool:
+    return any(
+        (isinstance(each, ast.Name) and each.id in ("names", "row_name")) for each in ast.walk(node)
+    )
+
+
+def test_no_other_dialog_says_a_name_but_the_ones_that_start_an_agent() -> None:
+    """Each dialog of the app that draws a role's name, listed: two that start an agent, the help,
+    and the menu under a row, whose title is that row's. A question that ends or changes one is
+    none of them, and its module does not know the names."""
+    ui = Path(shown_names.__file__).parent
+    found = set()
+    for path in ui.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ClassDef) and _draws_names(node):
+                bases = [ast.unparse(base) for base in node.bases]
+                if any("Screen" in base or "_Dialog" in base for base in bases):
+                    found.add(node.name)
+    assert found == {"SpawnDialog", "AddManagerScreen", "HelpScreen", "AgentMenu"}
+    for asks in ("stop.py", "fresh.py", "confirm_action.py", "quit_menu.py", "views/fleet_bulk.py"):
+        assert "aisquare.cli.ui import names" not in (ui / asks).read_text(encoding="utf-8")
+        assert "icons, names" not in (ui / asks).read_text(encoding="utf-8")
+
+
+@pytest.mark.usefixtures("shop")
+def test_the_menu_under_a_row_is_titled_as_the_row_is() -> None:
+    seen: dict[str, str] = {}
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        for label in ("manager", "coder-cart", "tester"):
+            row = row_of(app, label)
+            app.post_message(OpenAgentMenu(PID, row.status.agent.id, row.region))
+            await settle(app)
+            assert isinstance(app.screen, AgentMenu)
+            seen[label] = str(app.screen.query_one("#agent-menu-title", Static).render())
+            await pilot.press("escape")
+            await settle(app)
+
+    settings_service.set_names("family")
+    run(go)
+    assert seen == {"manager": "Big Sis", "coder-cart": "coder-cart", "tester": "Baby"}
+
+
+def test_with_no_manager_to_ask_the_tab_is_called_what_it_is_called(
+    script: dict[str, list[FleetAgentStatus]], tmp_path: Path
+) -> None:
+    seed(tmp_path, (PID, "shop", None))
+    script[PID] = []
+    told: list[str] = []
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        said = toast_log.record(app)
+        app.post_message(
+            DoctorView.AskManager(DoctorCheck(name="disk", status="fail", detail="full"), None)
+        )
+        await settle(app)
+        told.extend(said)
+
+    settings_service.set_names("family")
+    run(go, seats=SEATS[:1])
+    assert told == ["no manager runs to ask — start one from a project's Big Sis tab"]
+
+
+def test_a_row_keeps_its_label_while_another_agent_is_called_what_its_role_is(
+    shop: dict[str, list[FleetAgentStatus]],
+) -> None:
+    """A person calls managers *api*, and one manager is labelled so: its row alone says api. The
+    other says manager until that one is gone, then its role's name; the tab says it all along."""
+    seen: dict[str, Any] = {}
+    shop[PID].append(status(PID, "bossman", BOSSMAN, "waiting"))
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        view = await open_project(pilot)
+        seen["both"] = [text_of(row_of(app, label)) for label in ("manager", "api", "bossman")]
+        seen["tab"] = str(view.get_tab("tab-manager").label)
+        shop[PID] = [row for row in shop[PID] if row.agent.label not in ("api", "coder-cart")]
+        app.refresh_data()
+        await settle(app)
+        seen["alone"] = [text_of(row_of(app, label)) for label in ("manager", "bossman")]
+
+    settings_service.set_names(OWN, {"manager": "Api", "bossman": "coder cart"})
+    run(go)
+    manager, api, bossman = seen["both"]
+    assert " manager " in manager and "Api" not in manager
+    assert " api " in api and "manager" not in api
+    assert "Bossman" in bossman and "coder cart" not in bossman
+    assert seen["tab"] == "Api"
+    manager, bossman = seen["alone"]
+    assert " Api " in manager and "coder cart" in bossman
+
+
 # --- the setting ------------------------------------------------------------------------------
 
 
@@ -520,7 +678,7 @@ def test_your_own_asks_for_the_names_and_nothing_changes_until_they_are_saved() 
         await pilot.press("enter")
         await settle(app)
         ui = load_config().ui
-        seen["saved"] = (ui.names, ui.called.names, select.value)
+        seen["saved"] = (ui.names, load_config().called.names, select.value)
         seen["row"] = text_of(row_of(app, "tester")), text_of(row_of(app, "reviewer"))
         button = app.query_one(f"#{OWN_NAMES_BUTTON}", Button)
         seen["again"] = button.region.height

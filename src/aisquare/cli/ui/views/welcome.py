@@ -403,15 +403,13 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
     where = f" in {claude.home}" if claude.home is not None else ""
     if claude.connected:
         text.append("\n✓ ", style="green")
-        text.append("connected — the manager gets its instructions through ")
-        text.append("rlx's hooks")
+        text.append("connected — the manager gets its instructions through rlx's hooks")
         text.append(where, style="dim")
         if claude.trust_pending:
             text.append("\n· ", style="yellow")
             text.append(f"{name} runs rlx's hooks once you trust them — ")
             text.append(
-                "type /hooks in the manager's pane (step 3) and trust them; it "
-                "asks once, and "
+                "type /hooks in the manager's pane (step 3) and trust them; it asks once, and "
                 "again after an upgrade rewrites them",
                 style="dim",
             )
@@ -498,8 +496,7 @@ def claude_text(claude: ClaudeState | None, *, platform: str) -> Text:
         )
     if claude.connected:
         text.append("\n✓ ", style="green")
-        text.append("connected — the manager gets its instructions through ")
-        text.append("rlx's hooks")
+        text.append("connected — the manager gets its instructions through rlx's hooks")
     elif claude.hooks_off is not None:
         text.append("\n✗ ", style="red")
         text.append(f'hooks are switched off ("disableAllHooks": true in {claude.hooks_off}) — ')
@@ -1822,7 +1819,7 @@ class WelcomeView(VerticalScroll):
             text.append("\n" if text.plain else "")
             text.append(
                 f"You're connected to this Mac over SSH, and {self._agent_name()} keeps its "
-                f"login in the Keychain, which an SSH login can't read: your manager starts "
+                "login in the Keychain, which an SSH login can't read: your manager starts "
                 "from here once an agent has started in rlx at the Mac. Start one there, "
                 "then press Try again here.",
                 style="dim",
@@ -1970,8 +1967,7 @@ class WelcomeView(VerticalScroll):
             missing.append(f"connect {name} (step 2)")
         if missing and self.project is None:
             missing.insert(0, "pick a repo (step 1)")
-        starts = f"Your manager starts once you {' and '.join(missing)}."
-        line = starts if missing else ""
+        line = ("Your manager starts once you " + " and ".join(missing) + ".") if missing else ""
         tmux = self.tmux
         if tmux is not None and not tmux.ok:
             fix = f" — install it as {TMUX_INSTALL_PAGE} says, and your manager starts then"

@@ -4570,7 +4570,7 @@ def _names_line(session: TeamSession) -> str | None:
     """What ``session`` is told of the names its person picked, ``""`` in the plain ones, and
     ``None`` where the settings could not be read. NEVER raises: it is part of every start."""
     try:
-        return role_names.agent_line(base_role(session.role), load_config().ui.called)
+        return role_names.agent_line(base_role(session.role), load_config().called)
     except Exception:
         _log.debug("could not read what session %s is called", session.id, exc_info=True)
         return None

@@ -2189,7 +2189,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.bind(self.escape_key, "switch_pane", description="switch side", show=False)
         ui = settings_service.ui_settings()
         icons.draw_style(ui.icons)  # the person's set of marks (IC1), before anything is drawn
-        names.draw(ui)  # and what they call each role (NT1)
+        names.draw(settings_service.called_now())  # and what they call each role (NT1)
         self._power_saver_saves = 0
         """How many times this asq has saved power saver's switch (QT1: the bottom bar's toggle,
         App settings' switch): a fleet read begun before is older than the save
@@ -3269,6 +3269,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             home=home,
             fleet_paused=read.fleet_paused,
         )
+        if names.agents_are(row.agent.label for rows in agents.values() for row in rows):
+            self.icons_switched()
         sidebar.show_notice(None)
         sidebar.show_captain(captain, notice=captain_notice)
         sidebar.show_projects(
@@ -6381,7 +6383,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         Counted (:attr:`_ui_saves`): a fleet read begun before it is older than it."""
         self._ui_saves += 1
         self.confirm_stop = event.ui.confirm_stop
-        if icons.draw_style(event.ui.icons) | names.draw(event.ui):
+        if icons.draw_style(event.ui.icons) | names.draw(settings_service.called_now()):
             self.icons_switched()
         for settings in self.query(AppSettingsView):
             settings.follow_ui(event.ui)  # a box's save: the reset's line reads it now
@@ -6756,7 +6758,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         found = self._doctor_manager(event.cwd)
         if found is None:
             self.notify(
-                "no manager runs to ask — start one from a project's Manager tab",
+                "no manager runs to ask — start one from a project's "
+                f"{names.called('manager')} tab",
                 severity="warning",
                 markup=False,
             )

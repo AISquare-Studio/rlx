@@ -11,7 +11,7 @@ is a command: it never calls :func:`draw`, so its board reads the plain names.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 from aisquare.core.role_names import RoleNames
@@ -20,19 +20,27 @@ if TYPE_CHECKING:
     from textual.widget import Widget
     from textual.widgets import Button
 
-    from aisquare.core.config import UiSettings
-
 _drawn = RoleNames()
+_labels: frozenset[str] = frozenset()
+"""The labels of the agents there are, as the app last read them."""
 
 
-def draw(ui: UiSettings) -> bool:
-    """Call the roles as ``ui`` says from now on; whether that changed a name."""
+def draw(names: RoleNames) -> bool:
+    """Call the roles by ``names`` from now on; whether that changed a name."""
     global _drawn
-    names = ui.called
     if names.names == _drawn.names:
         return False
-    _drawn = names
+    _drawn = names.among(_labels)
     return True
+
+
+def agents_are(labels: Iterable[str]) -> bool:
+    """The agents there are now, by their labels; whether a row says another name for it: one that
+    is called by its role keeps its label while another agent is called what the role is."""
+    global _drawn, _labels
+    _labels = frozenset(labels)
+    before, _drawn = _drawn, _drawn.among(_labels)
+    return before is not _drawn
 
 
 def drawn() -> RoleNames:
@@ -43,6 +51,11 @@ def drawn() -> RoleNames:
 def called(role: str) -> str:
     """``role`` as a title, a tab or a button: ``Manager``."""
     return _drawn.called(role)
+
+
+def alone(role: str) -> str:
+    """``role`` on the row of the one agent a project has of it: ``Bossman``."""
+    return _drawn.alone(role)
 
 
 def said(role: str) -> str:
@@ -69,7 +82,7 @@ def beside(role: str, plain: str | None = None) -> str:
 
 def labelled(label: str, role: str) -> str:
     """An agent's ``label`` as a row shows it: its own, or the role's name where the label is only
-    the role's id, as the first manager's and the captain's are."""
+    the role's id, as the first manager's and the captain's are, and no agent is called that."""
     return _drawn.labelled(label, role)
 
 

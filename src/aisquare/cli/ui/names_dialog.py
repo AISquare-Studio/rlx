@@ -18,6 +18,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Static
 
 from aisquare.core import role_names
+from aisquare.services import settings as settings_service
 
 
 class OwnNamesScreen(ModalScreen[dict[str, str] | None]):
@@ -80,7 +81,7 @@ class OwnNamesScreen(ModalScreen[dict[str, str] | None]):
             role: " ".join(self.query_one(f"#own-name-{role}", Input).value.split())
             for role in role_names.ROLES
         }
-        wrong = role_names.refused(typed)
+        wrong = settings_service.wrong_name(typed)
         if wrong is None:
             self.dismiss(typed)
             return

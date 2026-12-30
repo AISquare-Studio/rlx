@@ -63,6 +63,10 @@ KEEP_REACH = 2
 keep its worktree" is an order."""
 
 
+def _each_word(*phrases: str) -> frozenset[str]:
+    return frozenset(word for phrase in phrases for word in WORDS.findall(phrase))
+
+
 Ending = Literal["wrap-up", "now"]
 """The two ways one of several managers ends while its agents run (MM0, C)."""
 
@@ -73,6 +77,15 @@ words that choose (:func:`ending`)."""
 WRAP_UP = ("wrap", "wraps", "wrapping", "finish")
 AT_ONCE = ("now", "right now", "immediately", "at once")
 """How the owner chooses: "wrap it up", "let it finish first"; "stop them now"."""
+
+
+NO_ONES_NAME = _each_word(
+    *AFFIRMATIVES, *WHOLE_AFFIRMATIVES, *NEGATIVES, *NEGATIONS, *KEEPS, *WRAP_UP, *AT_ONCE,
+    *(verb for verbs in ACTION_VERBS.values() for verb in verbs),
+    "it one them this that these those all everything",
+)  # fmt: skip
+"""Words the gate reads for what they say. A person may have called a role by one of them (``[ui]
+own_names``, NT1): "Stop it" still names nothing."""
 
 
 def ending(utterance: str) -> Ending | None:

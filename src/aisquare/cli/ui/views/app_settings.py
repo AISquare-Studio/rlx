@@ -790,7 +790,7 @@ class NamesSelect(LookSelect):
         return f"{title} (default)" if look == role_names.PLAIN else title
 
     def _names(self, look: str) -> str:
-        names = role_names.names_of(look, self.own)
+        names = role_names.names_of(look, self.own, settings_service.fleet_roles())
         if look == role_names.OWN and not names.names:
             return "a name of your own for each"
         return names_listed({role: names.called(role) for role in role_names.ROLES})
