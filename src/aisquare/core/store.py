@@ -2452,6 +2452,7 @@ class ContextStore(Protocol):
     def mark_fleet_agent_paused(
         self, agent_id: str, *, over_a_stop: bool = False
     ) -> FleetAgent | None: ...
+    def end_fleet_agent_again(self, agent_id: str) -> FleetAgent | None: ...
     def forget_fleet_agent_server_start(self, agent_id: str, started: datetime) -> bool: ...
     def record_fleet_agent_branch(self, agent_id: str, branch: str | None) -> None: ...
     # The Claude account registry (v15, #145): the arrangement of the slots.
@@ -7968,6 +7969,17 @@ class SqliteStore:
         self._conn.commit()
         return self.get_fleet_agent(agent_id) if cursor.rowcount == 1 else None
 
+    def end_fleet_agent_again(self, agent_id: str) -> FleetAgent | None:
+        """Move an ENDED row's end to now: one that a restart stopped and was cut off, found so
+        late that no list of what just ended shows it (``services.fleet.never_came_back``).
+        ``None`` for a live row, or none."""
+        cursor = self._conn.execute(
+            "UPDATE fleet_agent SET ended_at = ? WHERE id = ? AND ended_at IS NOT NULL",
+            (_now_iso(), agent_id),
+        )
+        self._conn.commit()
+        return self.get_fleet_agent(agent_id) if cursor.rowcount == 1 else None
+
     def forget_fleet_agent_server_start(self, agent_id: str, started: datetime) -> bool:
         """Clear a LIVE row's recorded server start while it is still ``started``; whether it did.
 
@@ -8526,12 +8538,17 @@ def _just_past(prefix: str) -> str:
     return prefix[:-1] + chr(ord(prefix[-1]) + 1)
 
 
-_FLEET_LABEL_MOVES: tuple[str, ...] = ("before-limit:", "before-limit-warned:", "fleet-launched:")
+_FLEET_LABEL_MOVES: tuple[str, ...] = (
+    "before-limit:",
+    "before-limit-warned:",
+    "fleet-launched:",
+    "one-model-agent:",
+)
 """The ``ui_state`` keys kept per fleet label as ``<prefix><project id>:<label>``: the turn
 end that last started a before-limit move, the crossing a ``warn`` has named
-(``services.hooks``), and the row's model record (``services.model_memory``, #16). They are
-the agent's, so a relabel moves them to its new label
-(:meth:`SqliteStore.relabel_fleet_agent`)."""
+(``services.hooks``), the row's model record (``services.model_memory``, #16), and what the one
+model for every agent keeps of it (``services.one_model``, UM1). They are the agent's, so a
+relabel moves them to its new label (:meth:`SqliteStore.relabel_fleet_agent`)."""
 
 RETIRED_LABEL = "~"
 """Before a label, an ENDED row whose label a relabel gave another agent

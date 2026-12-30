@@ -309,6 +309,21 @@ def wrap_up(
         return
 
 
+@app.command("one-model", hidden=True)
+def one_model() -> None:
+    """The detached half of the one model for every agent (no output; started by ``stop`` and
+    ``notification``, and by whatever looks for agents that wait already).
+
+    Not a Claude Code hook: it restarts agents, one after the other, and the hook that started
+    it is a child of a window it may end. Silent like every hook; the board carries a switch
+    that could not be made.
+    """
+    try:
+        hooks_service.one_model_worker()
+    except Exception as exc:  # the board carries a refusal; nothing else to disrupt
+        _cost_of_failing_open("one-model", exc, cost="agents were not switched to the one model")
+
+
 @app.command("compact-check", hidden=True)
 def compact_check(
     session_id: Annotated[str, typer.Argument(help="The manager's session id.")],

@@ -46,6 +46,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   speak with it. Only the names change: how agents work, what they write and what commands print
   stay as they are. `rlx config set ui.names family` does the same. See [What you call your
   agents](docs/names.md).
+- **Run every agent on one model and effort, with one tick.** On the Accounts page, tick
+  *One model for every agent* and pick a model and an effort; with accounts of several
+  coding agents, Claude Code, Codex and Kimi Code each have their own tick and list. It is
+  off until you tick it. New agents then start on your choice in every project, and agents
+  already running, managers and Bossman included, are restarted onto it with their
+  conversation, one at a time, each once its turn has ended and it waits at an empty prompt,
+  asked you nothing and has no work running. Nothing switches for the first 10 seconds, so a
+  wrong click is undone with `Ctrl+Z`. Each comes back with the permission it had. When a newer
+  Opus comes out, your running agents move to it at the end of a turn, once. A model you name
+  for one agent, in the Spawn dialog, with `--model` or with Claude Code's `/model` in its
+  window, stays until you change the choice; one an agent names for another is passed over, and
+  that agent is told, unless you asked for it. The line under the tick says how many agents run
+  it, how many are still to switch, and which wait or will not and why: where an account's plan
+  lacks the model, its first agent goes back to exactly what it was started with, its others
+  stay as they are, and *Try again* has that account asked once more. No choice restarts an
+  agent more than once each way. Only you change the choice: an agent that tries is refused. A
+  Claude Code account on Kimi or Amazon Ergo keeps its own model. Untick it and no running
+  agent changes, but for one still on its way back from a model its account lacks: new agents
+  use their role's own model again, which rlx kept. An older rlx ignores the setting and keeps
+  it in your file.
 - **What's new, shown once after an update.** The first time rlx opens after an update, a small
   dialog shows the few things worth knowing about the release, with a link to each one's place in
   the app. Beside them a tiny rlx acts each one out: it plays once and rests, and does not move
