@@ -31,6 +31,7 @@ from aisquare.cli.ui.sidebar import (
     SpawnAgent,
 )
 from aisquare.cli.ui.spawn import SpawnDialog
+from aisquare.cli.ui.views import bossman as bossman_view
 from aisquare.cli.ui.views.app_settings import (
     DISPLAY_TAB,
     NAMES_CHOICE,
@@ -43,7 +44,8 @@ from aisquare.cli.ui.views.settings_captain import CaptainToggle
 from aisquare.core import experimental, paths
 from aisquare.core.config import load_config
 from aisquare.core.role_names import CHOICES, OWN, PLAIN, ROLES, THEMES, RoleNames, names_of
-from aisquare.models import FleetAgentStatus, ProjectInfo
+from aisquare.models import BOSSMAN, FleetAgentStatus, ProjectInfo
+from aisquare.services import bossman as bossman_service
 from aisquare.services import settings as settings_service
 from aisquare.services.captain import state as captain_state
 from aisquare.services.fleet import Leaves
@@ -83,6 +85,9 @@ def shop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> dict[str, list[FleetAgentStatus]]:
     monkeypatch.setenv(experimental.CAPTAIN_ENV, "1")
+    # Opening Bossman's tab starts it: here it answers that its person stopped it.
+    monkeypatch.setattr(bossman_service, "start_bossman", lambda *_, **__: None)
+    monkeypatch.setattr(bossman_view, "OPEN_WAIT", 0.01)
     seed(tmp_path, (PID, "shop", None))
     script[PID] = rows()
     home = captain_state.home_project().id
@@ -209,6 +214,16 @@ async def project_page(pilot: Pilot[None]) -> None:
     await open_project(pilot)
 
 
+async def bossman_page(pilot: Pilot[None]) -> None:
+    """Bossman's tab, where nobody runs yet: its page and its button."""
+    view = await open_project(pilot)
+    view.active = "tab-bossman"
+    await pilot.pause(0.1)
+    await settle(fleet_app(pilot))
+    assert view.bossman_tab is not None
+    assert view.bossman_tab.query_one("#start-manager", Button).display
+
+
 async def manager_page(pilot: Pilot[None]) -> None:
     app = fleet_app(pilot)
     app.post_message(AgentSelected(PID, row_of(app, "manager").status.agent.id))
@@ -254,6 +269,7 @@ PAGES: list[tuple[Go, int]] = [
     (project_page, 2),
     (project_page, 1),
     (project_page, 0),
+    (bossman_page, 2),
     (manager_page, 2),
     (manager_board, 2),
     (agent_page, 2),
@@ -324,6 +340,31 @@ def test_another_theme_of_colours_labels_nothing_again(monkeypatch: pytest.Monke
 
     run(go)
     assert ran == ["names", "ran"]
+
+
+def test_bossmans_row_tab_and_button_say_its_name_and_its_page_the_role(
+    shop: dict[str, list[FleetAgentStatus]],
+) -> None:
+    seen: dict[str, str] = {}
+
+    async def go(pilot: Pilot[None]) -> None:
+        await bossman_page(pilot)
+        seen["page"] = "\n".join(await still(pilot))
+
+    async def runs(pilot: Pilot[None]) -> None:
+        row = row_of(fleet_app(pilot), BOSSMAN)
+        seen["row"], seen["label"] = text_of(row), row.status.agent.label
+
+    settings_service.set_names("family")
+    run(go)
+    assert "Start Mom" in seen["page"]
+    assert any(line.split("│")[-1].split()[:1] == ["Mom"] for line in seen["page"].split("\n")), (
+        "its tab"
+    )
+    assert "Bossman talks to all of shop's managers for you." in seen["page"]
+    shop[PID] = [*rows(), owned(BOSSMAN, BOSSMAN, None, "waiting", minute=9)]
+    run(runs)
+    assert " Mom " in seen["row"] and seen["label"] == BOSSMAN
 
 
 # --- where the plain name stays ---------------------------------------------------------------

@@ -283,7 +283,9 @@ def _same_but_one_line(plain: str, themed: str, line: str) -> None:
     before, after = plain.split("\n"), themed.split("\n")
     assert after.count(line) == 1
     at = after.index(line)
-    assert after[at - 1].startswith(("You are team session", "You are the captain"))
+    assert after[at - 1].startswith(
+        ("You are team session", "You are the captain", "You are bossman")
+    )
     assert [*after[:at], *after[at + 1 :]] == before
 
 

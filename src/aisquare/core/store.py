@@ -42,6 +42,7 @@ from aisquare.core import program as prog
 from aisquare.core.ids import new_prompt_id
 from aisquare.core.session_runs import SessionRun, SessionRuns
 from aisquare.models import (
+    BOSSMAN,
     CLAIM_KEEPING_STATUSES,
     CLOSED_STATUSES,
     UNKNOWN_KEY_UID,
@@ -7526,9 +7527,9 @@ class SqliteStore:
 
     def projects_to_tend(self) -> list[str]:
         """The projects the net under several managers visits (``fleet.tend_managers``), by id:
-        those with more than one open manager board, one whose last manager wraps up, and one
-        where a manager's end was cut off (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may
-        have left it the only one."""
+        those with more than one open manager board, one whose last manager wraps up, one where
+        a manager's end was cut off (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may have left
+        it the only one, and one whose Bossman runs (``services.bossman``)."""
         ends = (
             "SELECT fleet_agent.project_id FROM team_meta JOIN fleet_agent "
             "ON fleet_agent.session_id = substr(team_meta.key, ?) "
@@ -7537,11 +7538,18 @@ class SqliteStore:
         rows = self._conn.execute(
             "SELECT project_id FROM manager_board WHERE closed_at IS NULL "
             "GROUP BY project_id HAVING COUNT(*) > 1 OR COUNT(wrapping_since) > 0 "
-            f"UNION {ends} UNION {ends} AND fleet_agent.ended_at IS NULL ORDER BY project_id",
+            f"UNION {ends} UNION {ends} AND fleet_agent.ended_at IS NULL "
+            "UNION SELECT manager_board.project_id FROM manager_board JOIN fleet_agent "
+            "ON fleet_agent.project_id = manager_board.project_id AND fleet_agent.label = ? "
+            "AND fleet_agent.role = fleet_agent.label AND fleet_agent.ended_at IS NULL "
+            "ORDER BY project_id",
             [
-                param
-                for prefix in (WRAP_UP_QUITS, STOP_NOW)
-                for param in (len(prefix) + 1, prefix, _just_past(prefix))
+                *(
+                    param
+                    for prefix in (WRAP_UP_QUITS, STOP_NOW)
+                    for param in (len(prefix) + 1, prefix, _just_past(prefix))
+                ),
+                BOSSMAN,
             ],
         ).fetchall()
         return [str(row["project_id"]) for row in rows]

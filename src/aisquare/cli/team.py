@@ -563,7 +563,7 @@ def spawn(
         banner = f"{role_name}: untiered role — launching on the session default model"
     else:
         skipped = f" (skipped: {', '.join(resolution.skipped)})" if resolution.skipped else ""
-        profile = harness.ROLE_PROFILES.get(role_name)
+        profile = harness.profile_of(role_name)
         mission = profile.mission if profile else "pinned by AISQUARE_MODEL override"
         banner = (
             f"{role_name}: {resolution.model or 'native default'} @ "

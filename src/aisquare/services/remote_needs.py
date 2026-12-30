@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters.types import screen_of
 from aisquare.models import (
+    BOSSMAN,
     CLOSED_STATUSES,
     FleetAgent,
     FleetAgentStatus,
@@ -2336,9 +2337,11 @@ class _Seats:
             for name, seats in by_name.items()
             if several and (found := _needs_manager(seats)) is not None
         }
+        self.bossman = next((r for r in rows if r.is_bossman and r.ended_at is None), None)
+        """Who talks to several managers for their person: what it is asked is not theirs too."""
         self._live = {
             row.id
-            for row in (self.first, *self.named.values())
+            for row in (self.first, self.bossman, *self.named.values())
             if row is not None and _needs_nudged(row, statuses, now) is not None
         }
 
@@ -2388,6 +2391,8 @@ class _Seats:
                 asked, named = [by_word[to]], True
             if to == managers.MANAGER and author is not None and not author.is_manager:
                 asked, named = [own], True  # an agent's `manager` is its own
+            if to == BOSSMAN:
+                asked, named = [self.bossman], True
         there = [row for row in asked if row is not None and _board_of_row(row) == board]
         live = any(row.id in self._live for row in there)
         ended = [row.ended_at for row in there if row.ended_at is not None]

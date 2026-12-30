@@ -578,6 +578,14 @@ def ordered_agents(statuses: Iterable[FleetAgentStatus]) -> list[FleetAgentStatu
     )
 
 
+def row_name(agent: FleetAgent) -> str:
+    """What an agent's row calls it: its own label, or the name its person gave the role where the
+    label is only that (``names``, NT1). Bossman, of whom a project has one, is always the name."""
+    if agent.is_bossman:
+        return names.called(agent.role)
+    return names.labelled(agent.label, agent.role)
+
+
 LABEL_WIDTH = 13
 """The cells an agent row gives its label when there is room, so the chips line up on rows
 that fit: every icon and every chip is one cell (``ui.icons``, IC1). A row that would not fit
@@ -702,8 +710,7 @@ def agent_row_text(
     whole = width
     if after is not None and width is not None:
         width -= after.cell_len  # what a folded manager's row says of its agents, held whole
-    named = names.labelled(agent.label, agent.role)
-    label = Text(named, style=words if status.done and not on_bar else "")
+    label = Text(row_name(agent), style=words if status.done and not on_bar else "")
     if wakes.cell_len and (
         width is None
         or width

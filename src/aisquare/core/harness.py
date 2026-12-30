@@ -298,6 +298,30 @@ ROLE_PROFILES: dict[str, RoleProfile] = {
     ),
 }
 
+BOSSMAN = "bossman"
+"""The role of the one agent that talks to all of a project's managers (``models.BOSSMAN``)."""
+
+_NOT_OFFERED: dict[str, RoleProfile] = {
+    BOSSMAN: RoleProfile(
+        role=BOSSMAN,
+        ladder=["fable", "opus", "sonnet"],
+        mission="talks to a project's managers for the person: passes on, asks, reports",
+        denied_tools=["Edit", "Write", "NotebookEdit"],
+    ),
+}
+"""The roles rlx starts by itself and offers nobody to start: in no list of roles to pick from,
+so a project with one manager shows none of them. One of each to a project: no numbered seat."""
+
+
+def profile_of(role: str) -> RoleProfile | None:
+    """The profile of ``role``, or of the role it is a seat of; ``None`` for one without."""
+    return ROLE_PROFILES.get(base_role(role)) or _NOT_OFFERED.get(role)
+
+
+def only_reads(role: str) -> bool:
+    """Whether an agent of ``role`` changes no file: a reviewer, and Bossman."""
+    return base_role(role) in ("reviewer", BOSSMAN)
+
 
 class RoleDefaults(BaseModel):
     """The role's own flags this launch gets, and what it did not get, and why.
@@ -347,7 +371,7 @@ def profile_defaults(role: str, args: Sequence[str]) -> RoleDefaults:
     ``ais-cli-ais ui-tester --chrome`` both end with exactly one ``--chrome``, and
     ``--no-chrome`` anywhere wins.
     """
-    profile = ROLE_PROFILES.get(base_role(role))
+    profile = profile_of(role)
     if profile is None or not profile.default_args:
         return RoleDefaults()
     return RoleDefaults(
@@ -368,7 +392,7 @@ def withheld_defaults(role: str, binary: str, runs: str) -> RoleDefaults:
     while this one happens inside a tmux window nobody watched, for a binding made in
     another shell.
     """
-    profile = ROLE_PROFILES.get(base_role(role))
+    profile = profile_of(role)
     if profile is None or not profile.default_args:
         return RoleDefaults()
     return RoleDefaults(
@@ -450,7 +474,7 @@ def denied_for(role: str, fleet: FleetSettings) -> tuple[set[str], str]:
     from aisquare.core.kill_guard import DENY_RULES
 
     seat = base_role(role)
-    profile = ROLE_PROFILES.get(seat)
+    profile = profile_of(seat)
     settings = fleet.roles.get(seat) or FleetRoleSettings()
     denied = {
         *(profile.denied_tools if profile else ()),
@@ -585,7 +609,7 @@ def resolve_effort(role: str, *, explicit: str | None = None) -> tuple[str, str]
         if rung is not None:
             return rung, source
     base, base_source = base_effort()
-    profile = ROLE_PROFILES.get(base_role(role))
+    profile = profile_of(role)
     offset = profile.effort_offset if profile else 0
     wants_ultracode = effective_env().get("AISQUARE_EFFORT", "").strip().lower() == ULTRACODE
     return _apply_offset(base, offset, ultracode=wants_ultracode), base_source
@@ -1094,7 +1118,7 @@ def resolve_model(
             return resolve_model(role, probe=probe, refresh=refresh, effort=effort)
     if refresh:
         clear_probe_cache()
-    profile = ROLE_PROFILES.get(base_role(role))
+    profile = profile_of(role)
     level, effort_source = resolve_effort(role, explicit=effort)
     pinned = role_model_override(role)
     if pinned is not None:
@@ -1202,7 +1226,7 @@ def model_mismatch(
     """
     if model is None or not _has_ladders(agent):
         return None
-    profile = ROLE_PROFILES.get(base_role(role))
+    profile = profile_of(role)
     if profile is None:
         return None
     from aisquare.core.agent_adapters.claude_provided import is_provider_model  # imports this
@@ -1340,6 +1364,10 @@ _LANE: dict[str, tuple[str, str]] = {
         "ask the project's manager (ask_manager), or spawn a coder for it (spawn, with "
         "confirm=true once the owner said so)",
     ),
+    BOSSMAN: (
+        "asked to write code, or to do or check a manager's work yourself",
+        'pass it to the manager whose part it is (`{tell} <manager> "…" --as {sid}`)',
+    ),
     "ui-tester": (
         "asked to edit or fix the code",
         '`{rlx} task reopen <id> --reason "<what failed + screenshot path>" --as {sid}` — '
@@ -1381,7 +1409,9 @@ def _lane_rule(
     )
     if not merge_said:
         closing += " Never merge."
-    said = instead.format(sid=sid, spawn=fleet("spawn"), rlx=prog.word(), lead=lead)
+    said = instead.format(
+        sid=sid, spawn=fleet("spawn"), tell=fleet("tell"), rlx=prog.word(), lead=lead
+    )
     return [
         f"Stay in your lane ({role}). When you are {trigger}, do not do it here.",
         f"Instead: {said}.",
@@ -1617,6 +1647,39 @@ def _noun(agent: str | None) -> str:
     return agent_noun(agent)
 
 
+def _bossman_cycle(sid: str, fleet: FleetCommand) -> list[str]:
+    """What the one agent that talks to all of a project's managers does, and what it leaves."""
+    rlx = prog.word()
+    tell = fleet("tell")
+    return [
+        "Your standing cycle (bossman): you talk to this project's managers for one person, who "
+        "writes to you here. Take what they want, pass it to the right manager or managers, ask "
+        "them, and bring the answers back.",
+        f"Whose part something is: the list above, and `{rlx} task list`. What these already "
+        "say, answer from them and wake nobody. Pass on only what that manager needs, in one "
+        "message to each:",
+        f'- your person\'s own words: `{tell} <manager> --quote "<their exact words>" --as '
+        f'{sid}`, with `"<what you add>"` after the name where it needs more. rlx looks the words '
+        "up here and tells the manager that your person said them.",
+        f'- your own question or wish: `{tell} <manager> "…" --as {sid}`. The manager is told '
+        "that it is yours. Never pass off your own idea as your person's word, nor say that they "
+        "approved what they did not: an approval counts only in their own words.",
+        "Say in one line whom you asked, and end your turn: an answer wakes you. Never poll, "
+        "wait in a loop, or ask again for what is on its way.",
+        "Then tell your person in ONE short, calm message what came back, each manager's answer "
+        "as what that manager said. Say it when there is something to decide, and nothing of the "
+        "managers' other news. What waits for an answer from your person is on their screen "
+        "already: do not repeat it unasked.",
+        "You write no code, start no agents, add no tasks, and do not do or check the managers' "
+        "work again. You are no gate: your person writes to any manager directly, the managers "
+        "talk to each other, and none of them waits for you.",
+        "A manager is stopped, told to wrap up, restarted or added only when your person asks "
+        f"for it here: `{fleet('stop')} <manager>`, `{fleet('wrap-up')} <manager>`, "
+        f"`{fleet('restart')} <manager>`, `{fleet('spawn')} manager --label <name> --work "
+        f'"<its part>"`, each with `--as {sid}`.',
+    ]
+
+
 def _role_cycle_core(
     role: str,
     session_short_id: str,
@@ -1771,6 +1834,8 @@ def _role_cycle_core(
             f"`{rlx} fleet adopt --list`, let them pick, `{rlx} fleet adopt <id>`, and check the "
             "new pane is working.",
         ]
+    if role == BOSSMAN:
+        return _bossman_cycle(sid, fleet)
     if role == "ui-tester":
         return [
             *_ui_start(sid, task),

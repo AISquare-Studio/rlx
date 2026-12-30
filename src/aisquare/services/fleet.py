@@ -150,6 +150,7 @@ from aisquare.core.workspace import (
     repository_hooks,
 )
 from aisquare.models import (
+    BOSSMAN,
     CLOSED_STATUSES,
     ClaudeAccount,
     EndedBy,
@@ -223,6 +224,9 @@ CAPTAIN_ROLE = "captain"
 CAPTAIN_LABEL = "captain"
 """The home-level captain (services.captain): one per HOME, on the home board — its role
 and its label are one word, as the manager's are, and the label is reserved (T2, 13121)."""
+
+_NEVER_HELD = frozenset({MANAGER_ROLE, BOSSMAN})
+"""The roles whose start waits for no room: what the person talks to, and what runs the rest."""
 
 LABEL = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
 """An agent label: ≤ 24 chars, no ``.``, ``:`` or spaces (tmux target separators)."""
@@ -2491,6 +2495,8 @@ def whose_new_agent(
                 f"{_name(project)} has no manager called {manager!r}: it has {', '.join(opened)}"
             )
         row = managers.acting(store, actor)
+        if role != MANAGER_ROLE:
+            managers.refuse_bossman(store, "starting an agent", actor)
         if row is not None and row.project_id == project.id and row.manager is not None:
             if manager not in (None, row.manager):
                 raise managers.NotYours(
@@ -2536,6 +2542,30 @@ def _refuse_anothers_task(
     )
 
 
+def _refuse_bossman(project: ProjectInfo, spawned_by: str, *, fork: object) -> None:
+    """Refuse a Bossman where there is nothing for one to do, a second one, and one an agent
+    starts: it is there for a person who has several managers to talk to."""
+    if fork:
+        raise FleetError(f"a project has one {BOSSMAN}: it is not forked")
+    with store_session() as store:
+        several = len(store.manager_boards(project.id)) > 1
+        by_an_agent = spawned_by != "user" and managers.acting(store, _session_of(spawned_by))
+    if not several:
+        raise FleetError(
+            f"{_name(project)} has one manager, whom you talk to directly: {BOSSMAN} is for "
+            "a project with several"
+        )
+    if by_an_agent and not by_an_agent.is_bossman:
+        raise FleetError(f"{BOSSMAN} is started by the person who talks to it, not by an agent")
+
+
+def _what_holds(row: FleetAgent) -> str:
+    """Bossman where it runs, or the older agent that was given its label."""
+    if row.is_bossman:
+        return f"a {BOSSMAN} ({row.id})"
+    return f"an agent labelled {BOSSMAN!r} ({row.role}, {row.id}): rename or stop it first"
+
+
 def _keep_its_board_open(project: ProjectInfo, name: str) -> None:
     """Open the board of the manager ``name`` again, where it was closed (``managers.settle``)
     and the project still has another: it is started again, so it is one of several once more."""
@@ -2568,6 +2598,8 @@ def relabel_refusal(agent: FleetAgent) -> str | None:
             f"{agent.label} is a manager — its tasks and agents are found by that name, so it is "
             "not renamed"
         )
+    if agent.is_bossman:
+        return f"{BOSSMAN} is always labelled so — its managers write to it by that name"
     if agent.role == CAPTAIN_ROLE or is_the_captains_row(agent):
         return (
             f"the captain is always labelled {CAPTAIN_LABEL!r} — the fleet and the board find "
@@ -2819,7 +2851,8 @@ def _the_captains_environment(project: ProjectInfo) -> list[str]:
 
 
 def _fixed_label(role: str, wanted: str | None, *, manager: str | None = None) -> str | None:
-    """The one label ``role`` may run under, the manager's or the captain's, else ``None``.
+    """The one label ``role`` may run under, the manager's, Bossman's or the captain's, else
+    ``None``.
     ``manager``: the name a manager of its own name goes by (:func:`_its_manager`), which is
     then its label.
 
@@ -2834,7 +2867,7 @@ def _fixed_label(role: str, wanted: str | None, *, manager: str | None = None) -
         # the same turn names a label that fits, where there is one (#291).
         # Never a reserved label, which the retry would be refused for next (`Manager`).
         fits = slugify(wanted, limit=24)
-        reserved = {MANAGER_LABEL, CAPTAIN_LABEL} - {role}
+        reserved = {MANAGER_LABEL, CAPTAIN_LABEL, BOSSMAN} - {role}
         try_it = f"; try {fits!r}" if is_label(fits) and fits not in reserved else ""
         if len(wanted) > 24 and re.fullmatch(r"[a-z][a-z0-9-]*", wanted):
             raise FleetError(f"label {wanted!r} is {len(wanted)} characters — at most 24{try_it}")
@@ -2846,6 +2879,10 @@ def _fixed_label(role: str, wanted: str | None, *, manager: str | None = None) -
         raise FleetError(f"the label {MANAGER_LABEL!r} is reserved for the manager role")
     if role == "manager":
         return manager or MANAGER_LABEL
+    if wanted == BOSSMAN and role != BOSSMAN:
+        raise FleetError(f"the label {BOSSMAN!r} is reserved for the agent that has that role")
+    if role == BOSSMAN:
+        return BOSSMAN
     if not experimental.captain_enabled():
         return None  # off, `captain` is a label like any other, as on main (#240, R1-F1)
     if wanted == CAPTAIN_LABEL and role != CAPTAIN_ROLE:
@@ -6951,6 +6988,8 @@ def spawn(
             board_and_hub = board_and_hub or joining.board_and_hub
     elif part is not None:
         raise FleetError(f"only a manager is added for its work: a {role} is given a task")
+    if role == BOSSMAN:
+        _refuse_bossman(project, spawned_by, fork=fork)
     # Before anything starts: an agent's spawn may not hand its agent a /model or /effort
     # as its first message (#16, seq 3581). A replay's and a hand-off's open with our own words.
     _refuse_an_agents_opening_command(
@@ -7367,6 +7406,21 @@ def spawn(
                     f"`{project_service.fleet_command('stop', project, paused.label)}` ends it "
                     "for good",
                     app="resume it, or stop it for good",
+                )
+            )
+    if role == BOSSMAN:
+        there = next((one.row for one in standing if one.agent.label == BOSSMAN), None)
+        if there is not None and brings_back is not None:
+            raise _already_back(project, BOSSMAN, there)
+        if there is not None:
+            raise FleetError(f"{_name(project)} already has {_what_holds(there)}")
+        paused = _paused_heads(rows).get(BOSSMAN)
+        if paused is not None and paused.id != replaces:
+            raise FleetError(
+                f"{_name(project)}'s {BOSSMAN} is paused ({paused.id}) — "
+                + prog.shell_advice(
+                    f"`{project_service.fleet_command('resume', project)}` brings it back",
+                    app="resume it",
                 )
             )
     if experimental.captain_role(role):
@@ -8320,7 +8374,7 @@ def spawn(
                 )
     if joining is not None and joining.board.split_from is not None:
         notes.append(_tell_the_split(project, joining, spawned_by))
-    if several and stored.manager is None:
+    if several and stored.manager is None and not stored.is_bossman:
         notes.append(
             "no manager's: its news wakes every manager of the project that has work"
             + prog.shell_advice("; `--manager <name>` says whose it is")
@@ -9961,6 +10015,8 @@ def _relabel(
         if agent.manager is not None:
             raise FleetError(f"{_name(project)} already has a manager called {agent.label}")
         raise FleetError(f"{_name(project)} already has a manager — one per project")
+    if agent.is_bossman:
+        raise FleetError(f"{_name(project)} already has a {BOSSMAN} — one per project")
     if experimental.captain_role(agent.role):
         raise FleetError("the home already has a captain — one per home")
     if agent.worktree:
@@ -10027,10 +10083,10 @@ def _admission(
         # paused agent's resume (`auto_admit`): it brings back what the pause stopped, no new
         # agent (review of RC092-MI, round 2, M1). Power saver's holds an agent's spawn at
         # any count, in either mode (PS1).
-        if auto_admit and role != "manager":
+        if auto_admit and role not in _NEVER_HELD:
             _admit_by_power_saver(project, counted, spawned_by, config, notes)
         # By the fixed cap's count above, the one count (`_counted_agents`).
-        if not isinstance(cap, int) and auto_admit and role != "manager":
+        if not isinstance(cap, int) and auto_admit and role not in _NEVER_HELD:
             seats = _admit_by_load(project, counted, config, notes, press=press)
     return seats
 
@@ -14853,7 +14909,12 @@ def _file_note(
             board = _note_board(store, project, label)
     try:
         event = team.add_note(
-            text, session_ref=sender, to_role=label, cwd=project.root, board_id=board
+            text,
+            session_ref=sender,
+            to_role=label,
+            cwd=project.root,
+            board_id=board,
+            passed_on=True,
         )
     except (team.TeamDisabledError, project_service.NotAdded) as exc:
         # NotAdded: with no row to name it, the board the note resolves to
@@ -15692,6 +15753,10 @@ def _board_context(
         raise FleetError(
             f"--board-context must be one of {', '.join(orchestrator.BOARD_CONTEXTS)}, "
             f"not {chosen!r}"
+        )
+    if role == BOSSMAN:
+        return (
+            "relevant"  # what is addressed to it alone, whatever is asked (`team._board_reading`)
         )
     if role == MANAGER_ROLE and chosen != "all":
         if flag is not None:
@@ -19550,11 +19615,11 @@ def _respawn(
             board=board_and_hub[0],
         )
     else:
-        prompt = (
-            resume_prompt if resume is not None else _handoff_prompt(agent, task, recent, reason)
-        )
+        prompt = resume_prompt or None
+        if resume is None:  # Bossman's own start tells it all there is to tell
+            prompt = None if agent.is_bossman else _handoff_prompt(agent, task, recent, reason)
         if resume is None and told is not None:
-            prompt = f"{prompt}\n{told}"
+            prompt = f"{prompt}\n{told}" if prompt else told
     if team_line is not None:
         # Resumed, one line as its prompt is (`_resume_prompt`); fresh, a line of its own.
         prompt = (
@@ -21062,7 +21127,7 @@ def restart(
             ),
             spawned_by=spawned_by,
             size=size,
-            resume_prompt=first_line or _restart_prompt(agent, woken=parked or for_none),
+            resume_prompt=first_line or _restart_prompt(agent, session, woken=parked or for_none),
             told=first_line,
             takes_over=handed_over is not None or paused,
             # Paused, it has no process whose seat and memory its replacement takes over;
@@ -22111,7 +22176,18 @@ def _how_started(resumed: bool, *, typed: Typed, brief: bool = False) -> str:
     return f"{began}, but {line} was NOT typed"
 
 
-def _restart_prompt(agent: FleetAgent, *, woken: bool = False) -> str:
+def _bossmans_line(agent: FleetAgent, how: str) -> str:
+    """The first message of a Bossman that is started again in the middle of a turn. Its work is a
+    talk, with no task and no tree to look at again."""
+    return (
+        f"You are {agent.label}, {how} with your conversation: go on with what your person asked "
+        "last. Do not ask a manager again what you have asked already."
+    )
+
+
+def _restart_prompt(
+    agent: FleetAgent, session: TeamSession | None = None, *, woken: bool = False
+) -> str:
     """The first message of a RESUMED restart — one line, for :func:`_resume_prompt`'s reasons.
     ``woken``: an agent auto-stop parked once it finished, woken (AS1, :func:`wake_prompt`). Its
     resumed session's prompt hands it the board's lines addressed to it, the note or the
@@ -22121,7 +22197,13 @@ def _restart_prompt(agent: FleetAgent, *, woken: bool = False) -> str:
     at: a running agent's holding its task's claim the while, and a manager —
     ``working`` from its start hook, with no turn to end — refused the board's
     nudges for as long as that row stayed fresh (review of #163, round 2).
+
+    Bossman gets one only where its ``session`` was in a turn as it stopped: with nothing left
+    to say, its person says what comes next.
     """
+    if agent.is_bossman:
+        was_at_it = session is not None and session.state not in ("waiting", "attention")
+        return _bossmans_line(agent, "started again") if was_at_it else ""
     if experimental.captain_role(agent.role):
         # The captain has no shell (T2): it picks up through its own tools.
         return (
@@ -22166,6 +22248,8 @@ def _resume_prompt(agent: FleetAgent, reason: str | None, *, automatic: bool = T
     else:  # a manual switch with no reason given was the operator's move, not a limit's
         why = "by its operator's `fleet switch`"
     noun = claude_accounts_core.agent_noun(agent.agent)
+    if agent.is_bossman:
+        return _bossmans_line(agent, f"moved to another {noun} account {why}")
     return (
         f"You are {agent.label}, moved to another {noun} account {why} and resumed "
         f"mid-task: re-read `{prog.word()} board` and `git status`, then continue exactly where "
@@ -23911,7 +23995,7 @@ def _hold_on_another_server(
 
 #: The actors that are no session (``TeamEvent.actor``): the human, a usage-limit hand-over,
 #: and P2's auto-stop.
-_NAMED_ACTORS = frozenset({"user", "usage-limit", "auto-stop"})
+_NAMED_ACTORS = frozenset({"user", "usage-limit", "auto-stop", "rlx"})
 
 
 def _stopper(store: ContextStore, agent: FleetAgent, actor: str) -> str:
@@ -24458,7 +24542,7 @@ def relabel(
         if refusal is not None:
             raise FleetError(f"cannot rename {label!r}: {refusal}")
         wanted = label_from_text(text, agent.role)
-        if wanted in (MANAGER_LABEL, CAPTAIN_LABEL):
+        if wanted in (MANAGER_LABEL, CAPTAIN_LABEL, BOSSMAN):
             raise FleetError(
                 f"cannot rename {label!r} to {wanted!r}: that label is reserved for the "
                 f"{wanted}, whom the fleet and the board find by it — pick another name"
@@ -24977,19 +25061,23 @@ def tend_managers() -> int:
     write can end between its line and its nudge. Closes the boards that are done with too
     (``managers.settle``), and has a manager that has wrapped up ended (``services.wrap_up``),
     also the last of several, what a cut-off end left to do done, and an agent of one that waits
-    for an answer woken for the note that gave it. No other project with one
-    manager is read, and none is sent anything. Never raises."""
-    from aisquare.services import hooks
-    from aisquare.services import wrap_up as wrap_up_service  # lazy: both import this module
+    for an answer woken for the note that gave it. Bossman is woken for a post to it, and stopped
+    where one manager is left (``services.bossman``). No other project with one manager is read,
+    and none is sent anything. Never raises."""
+    from aisquare.services import bossman, hooks
+    from aisquare.services import wrap_up as wrap_up_service  # lazy: they import this module
 
     sent = 0
+    rests: list[FleetAgent | None] = []
     finished: list[str] = []
     answered: list[tuple[FleetAgent, datetime]] = []
     try:
         with store_session() as store:
             several = store.projects_with_several_managers()
-            for project_id in store.projects_to_tend():
+            tended = store.projects_to_tend()
+            for project_id in tended:
                 managers.settle(store, project_id, _now())
+                rests.append(bossman.settle_bossman(store, project_id, _now()))
                 finished += wrap_up_service.due(store, project_id)
                 answered += wrap_up_service.unread_answers(store, project_id)
                 if project_id not in several:
@@ -25000,6 +25088,10 @@ def tend_managers() -> int:
             hooks.start_wrap_up_check(session_id)
         for agent, at in answered:
             wake_for_answer(agent, at)
+        sent += bossman.wake_bossmen(tended)
+        for row in filter(None, rests):
+            with contextlib.suppress(FleetError):  # another process's tick was first
+                bossman.stop_bossman(row)
     except Exception:
         return sent
     return sent

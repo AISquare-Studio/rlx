@@ -63,6 +63,7 @@ from aisquare.core.store import (
 from aisquare.core.tmux import TmuxError
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.models import (
+    BOSSMAN,
     CLOSED_STATUSES,
     FleetAgent,
     FleetAgentStatus,
@@ -2025,6 +2026,17 @@ def _wake_the_answered(board_id: str) -> None:
         _log.debug("an agent was not woken for its answer", exc_info=True)
 
 
+def _wake_bossman(board_id: str) -> None:
+    """Wake the Bossman that a post just written on ``board_id`` is addressed to
+    (``services.bossman``). An observer of the write, as :func:`_nudge_manager`."""
+    with suppress(Exception):
+        from aisquare.services import bossman  # lazy: it imports this module
+
+        with store_session() as store:
+            projects = store.manager_projects(board_id)
+        bossman.wake_bossmen(projects)
+
+
 def _nudge_manager(project_id: str, *, reason: str, board: str) -> None:
     """Wake the project's WAITING manager after a board write it must act on (§7.3, path 2);
     ``project_id`` is :func:`_nudge_target`'s, ``board`` the board the write went on.
@@ -2765,6 +2777,7 @@ def _refuse_the_fleets_signal(store: ContextStore, name: str, session: TeamSessi
     several managers' to set, nor its agent's (``managers.refuse_a_persons``)."""
     writer = session.id if session is not None else None
     row = managers_service.one_of_several(store, writer)
+    row = row or managers_service.bossman_acting(store, writer)
     if row is not None:
         managers_service.refuse_a_persons(
             store, row.project_id, f"setting the signal {name}", writer
@@ -3040,8 +3053,12 @@ def add_note(
     board_id: str | None = None,
     project_id: str | None = None,
     manager: str | None = None,
+    passed_on: bool = False,
 ) -> TeamEvent:
     """Put a note/decision/question/result on the team pipe.
+
+    ``passed_on``: it is what Bossman tells a manager, whose word it is said in it
+    (``services.bossman``); it posts nothing else.
 
     ``manager``: the one of several whose board it goes on, for a caller that knows (its row);
     left out, ``services.managers.addressed`` says.
@@ -3076,7 +3093,7 @@ def add_note(
                 _out_of_board(f"--task {task_ref}: that task belongs to another project's board")
             task_id = task.id
         writer = session.id if session else None
-        managers_service.refuse_note(store, board.id, to_role, writer)
+        managers_service.refuse_note(store, board.id, to_role, writer, passed_on=passed_on)
         by_name = managers_service.by_name(store, board.id, to_role, writer)
         if by_name is not None:
             to_role, manager = by_name[0], manager or by_name[1]
@@ -3123,6 +3140,8 @@ def add_note(
         _nudge_manager(fleet, reason=f"{kind}_to_manager", board=board.id)
     if answers:
         _wake_the_answered(board.id)
+    if (to_role or "").strip().lower() == BOSSMAN:
+        _wake_bossman(board.id)
     _flush_routed()
     return stored
 
@@ -3230,6 +3249,7 @@ def add_task(
     _SUPERSEDES.set(None)
     with store_session() as store:
         session = _resolve_session(store, session_ref)
+        managers_service.refuse_bossman(store, "adding a task", session.id if session else None)
         if project is not None and session is None and brokered():
             session = _delegating_session(store, project)
         board = _board(store, session, cwd, write=True)
@@ -3948,6 +3968,9 @@ def next_task(
         raise ValueError("--claim only applies to todo tasks")
     with store_session() as store:
         session = _resolve_session(store, session_ref)
+        if claim:
+            writer = session.id if session is not None else None
+            managers_service.refuse_bossman(store, "taking a task", writer)
         board = _board(store, session, cwd, write=claim)
         claimant = session.id if session else "cli"
         lease = _now() + timedelta(minutes=orchestrator.lease_minutes())
@@ -4184,9 +4207,14 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
     those whose text names its label or one of those tasks while it is open; decisions; and
     what a manager or a person says to everyone. A task added for its role only while that
     task is open. Chosen in the query, so forty others cannot hide one. A manager reads
-    everything, whatever the variable says: the board is its job.
+    everything, whatever the variable says: the board is its job. Bossman reads what is
+    addressed to it, whatever the variable says.
     """
     context = orchestrator.board_context()
+    if session.role == BOSSMAN:
+        # Not each manager's news: it asks for that when its person does.
+        names = (BOSSMAN, *sorted(session_ids(session.id)))
+        return True, Relevance(names=names, decisions=False)
     if context == "all" or session.role == MANAGER_ROLE:
         return True, None
     if context == "none":
@@ -4453,6 +4481,12 @@ def hook_session_start(
             session = _behind_notes_to_its_row(store, session)
         _settle_owed_persona(store, session)  # this start briefs the persona itself
         fleet = _cycle_project(store, project, cwd, session.id, named=named)
+        if session.role == BOSSMAN:
+            room = START_CAP - reserve - hook_size(collision)
+            pack = _bossmans_pack(
+                store, project, session, persona_note=persona_note, fleet=fleet, cwd=cwd, room=room
+            )
+            return collision + _with_names(store, session, named_as, pack)
         if base_role(session.role) == MANAGER_ROLE:
             # Every source: a compaction, a restart and a resume all start from this, not
             # from the board a new manager then re-read in full (P1 WS-4, #281).
@@ -7153,6 +7187,65 @@ def _start_pack(
     shown = _fit(lists, room - _STATE_LEAST)
     state = _state_lines(home.id, now, room - _lines_size(shown), name)
     return "\n".join([*pack, *persona, *shown, *state, "</aisquare-team>"])
+
+
+def _bossmans_pack(
+    store: ContextStore,
+    project: ProjectInfo,
+    me: TeamSession,
+    *,
+    persona_note: str | None,
+    fleet: ProjectInfo | None,
+    cwd: Path | None,
+    room: int = START_CAP,
+) -> str:
+    """Bossman's context at every SessionStart (``services.bossman``), in at most ``room``: the
+    managers it talks to, with what each works on and has running, its cycle, and the open tasks
+    by whose they are. Of the board's news it is given none: it asks when its person does."""
+    home = fleet or project
+    boards = store.manager_boards(home.id)
+    agents = store.fleet_agents(home.id, live_only=True)
+    live = {s.id: s for s in store.team_sessions(project.id) if s.ended_at is None}
+    tasks = [task for task in store.team_tasks(project.id) if task.status not in CLOSED_STATUSES]
+    managers = []
+    for board in boards:
+        seat = next((a for a in agents if managers_service.name_of(a) == board.name), None)
+        session = live.get(seat.session_id or "") if seat is not None else None
+        up = "not running" if seat is None else session.state if session is not None else "starting"
+        its = ", ".join(a.label for a in agents if a.manager == board.name and not a.is_manager)
+        count = sum(task.manager == board.name for task in tasks)
+        managers.append(
+            f"  - {board.name}: {board.work or 'what no other manager has'} · {up} · "
+            f"{count} open task{'' if count == 1 else 's'} · agents: {its or 'none'}"
+            + (" · wraps up" if board.wrapping_since is not None else "")
+        )
+    pack = [
+        "<aisquare-team>",
+        f"You are {BOSSMAN} (team session {short_id(me.id)}) in project "
+        f"{project.root.name or project.id}: you talk to its managers for the person who writes "
+        "to you.",
+        "The managers, all equal, and what each works on:",
+        *managers,
+        *_role_cycle(me, fleet),
+    ]
+    labels = {a.session_id: a.label for a in agents if a.session_id}
+    lines = []
+    for task in tasks:
+        holder = (
+            f" @{labels.get(task.claimed_by) or short_id(task.claimed_by)}"
+            if (task.claimed_by)
+            else ""
+        )
+        whose = managers_service.whose(task.manager)
+        ref = f"#{task.number}" if task.number is not None else task.id
+        lines.append(
+            f"  - {ref} [{task.status}{holder}] {task.title}" + (f" ({whose})" * bool(whose))
+        )
+    listed = _Cuttable("open tasks:", lines, f" — `{prog.word()} task list`", rank=0)
+    room -= _lines_size([*pack, "</aisquare-team>"])
+    persona = _persona_lines(me, persona_note, fleet, cwd, room=room - listed.least())
+    shown = _fit([listed], room - _lines_size(persona)) if lines else ["open tasks: none"]
+    return "\n".join([*pack, *persona, *shown, "</aisquare-team>"])
 
 
 def _wrapping_lines(

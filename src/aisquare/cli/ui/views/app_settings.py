@@ -199,7 +199,7 @@ from aisquare.core.config import (
     load_config,
     save_config,
 )
-from aisquare.models import ClaudeAccount
+from aisquare.models import BOSSMAN, ClaudeAccount
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
@@ -955,8 +955,14 @@ def _put_leaf(data: dict[str, Any], path: tuple[str, ...], value: object) -> Non
         node[last] = value
 
 
-def role_order(fleet: FleetSettings) -> list[str]:
-    """The fleet's roles first, in their order; any bound extra roles after, sorted."""
+def role_order(fleet: FleetSettings, *, several_managers: bool = False) -> list[str]:
+    """The fleet's roles first, in their order; any bound extra roles after, sorted. Bossman's
+    after the manager's, while a project has ``several_managers`` for it to talk to."""
+    if BOSSMAN in fleet.roles or several_managers:
+        others = {role: each for role, each in fleet.roles.items() if role != BOSSMAN}
+        order = role_order(fleet.model_copy(update={"roles": others}))
+        at = order.index(fleet_service.MANAGER_ROLE) + 1
+        return [*order[:at], BOSSMAN, *order[at:]] if several_managers else order
     known = [role for role in fleet_service.FLEET_ROLES if role in fleet.roles]
     extra = sorted(role for role in fleet.roles if role not in fleet_service.FLEET_ROLES)
     missing = [role for role in fleet_service.FLEET_ROLES if role not in fleet.roles]
@@ -1297,8 +1303,10 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     elsewhere while it runs waits for one or the other (the page re-reads the file each time
     it is opened, :meth:`AppSettingsView.on_show`). It names no command (R13)."""
 
-    def __init__(self, *, id: str | None = None) -> None:
+    def __init__(self, *, id: str | None = None, several_managers: bool = False) -> None:
         super().__init__(id=id)
+        self.several_managers = several_managers
+        """Whether a project has more than one, as the page opens: Bossman has a row then."""
         self._config_error = ""
         self._config_reason = ""
         """Why the file could not be read, for the Reload's warning; ``""`` when it was."""
@@ -1311,7 +1319,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         self._automatic_limit: int | None = None
         """What Automatic comes to now, in bytes, once :meth:`_load_size`'s worker has read it."""
         self.ui = config.ui
-        self._roles: list[str] = role_order(self.fleet)
+        self._roles: list[str] = role_order(self.fleet, several_managers=self.several_managers)
         self._account_bindings: dict[str, str] = settings_service.role_account_bindings(config)
         self._role_bindings: dict[str, RoleLaunchProfile] = dict(config.team.profiles)
         """Every role's binding as the section shows it (``team.profiles``)."""
@@ -2202,7 +2210,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         default_agent = self.query_one("#default-agent", Select)
         default_agent.set_options(agent_options(config.agents.default or ""))
         default_agent.value = config.agents.default or ""
-        self._roles = role_order(self.fleet)
+        self._roles = role_order(self.fleet, several_managers=self.several_managers)
         self._account_bindings = settings_service.role_account_bindings(config)
         self._persona_names, self._personas_unavailable = self._read_persona_names()
         unavailable = self.query_one("#settings-personas-unavailable", Static)
