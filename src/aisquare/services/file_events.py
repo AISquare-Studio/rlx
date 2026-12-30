@@ -253,7 +253,9 @@ def after_tick(now: datetime) -> str | None:
 
 def _its_manager(project_id: str) -> tuple[str, managers.Address]:
     """The board the line goes on, the one that ``project_id``'s manager reads, and how it is
-    addressed. Of several, to the first that is running: one is enough to tell the person."""
+    addressed. Of several, to the first that runs and has work (``managers.at_work``), else the
+    first that runs: one is enough to tell the person. One that wraps up may be gone before it
+    does, so it is told only where no other runs."""
     from aisquare.core.store import store_session
     from aisquare.services import fleet as fleet_service
     from aisquare.services import managers
@@ -261,10 +263,13 @@ def _its_manager(project_id: str) -> tuple[str, managers.Address]:
     with store_session() as store:
         seated = store.fleet_managers(project_id)
         opened = store.manager_boards(project_id)
+        at_work = managers.at_work(store, project_id) if len(opened) > 1 else []
     if len(opened) > 1:
         running = {managers.name_of(row) for row in seated}
-        first = next((each for each in opened if each.name in running), opened[0])
-        return first.board_id, managers.for_one(first.name)
+        stay = [each.name for each in opened if each.wrapping_since is None]
+        names = [*at_work, *stay, *(each.name for each in opened)]
+        first = next((name for name in names if name in running), names[0])
+        return next(e.board_id for e in opened if e.name == first), managers.for_one(first)
     board = fleet_service.board_of_row(seated[-1]) if seated else project_id
     return board, managers.Address(managers.MANAGER)
 

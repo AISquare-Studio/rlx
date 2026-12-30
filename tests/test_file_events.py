@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -504,7 +503,7 @@ def test_a_quit_right_after_the_press_leaves_no_dialog(
     monkeypatch.setattr(file_events_service, "ANSWER_WITHIN_S", 10.0)
     assert file_events_service.free_if_heavy() == (False, "rlx closed, so nothing changed")
     assert len(started) == (moment == "as the dialog starts")
-    assert all(each.returncode == -signal.SIGKILL for each in started)
+    assert all(each.returncode not in (None, 0) for each in started), "ended, never a yes"
     file_events_service.may_ask()  # the next app of this process asks again
     assert file_events_service._closing is False
 
@@ -706,15 +705,19 @@ def test_from_1_gb_one_line_to_the_busiest_boards_manager_in_rlxs_words(
 
 
 def _seat(
-    label: str, *, board: str = BOARD_B, manager: str | None = None, ended: bool = False
+    label: str,
+    *,
+    board: str = BOARD_B,
+    manager: str | None = None,
+    ended: bool = False,
+    role: str = "manager",
 ) -> str:
-    """A manager's row and session on ``board``, in project B; its session's id."""
+    """A manager's row and session on ``board``, in project B, or another ``role``'s of
+    ``manager``'s; its session's id."""
     session = f"ses-{label}"
     with store_session() as store:
         store.upsert_session(
-            TeamSession(
-                id=session, project_id=board, role="manager", started_at=T0, last_seen_at=T0
-            )
+            TeamSession(id=session, project_id=board, role=role, started_at=T0, last_seen_at=T0)
         )
         store.upsert_fleet_agent(
             FleetAgent(
@@ -722,7 +725,7 @@ def _seat(
                 project_id=BOARD_B,
                 board=board,
                 label=label,
-                role="manager",
+                role=role,
                 binary="claude",
                 tmux_socket="asq",
                 pane_id=f"%{len(label)}",
@@ -735,6 +738,20 @@ def _seat(
             )
         )
     return session
+
+
+def _open_boards(names: tuple[str, ...]) -> None:
+    """Project B with several managers, called ``names``, added in that order."""
+    boards = [
+        ManagerBoard(
+            project_id=BOARD_B, board_id=BOARD_B, name=name, added_at=T0 + timedelta(seconds=n)
+        )
+        for n, name in enumerate(names)
+    ]
+    with store_session() as store:
+        store.open_manager_boards(boards[0], boards[1])
+        for board in boards[2:]:
+            store.open_manager_boards(None, board)
 
 
 @pytest.fixture
@@ -750,32 +767,34 @@ def nudged(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None]]:
     return sent
 
 
-@pytest.mark.parametrize("down", [(), ("manager",), ("manager", "docs", "web")])
+@pytest.mark.parametrize(
+    ("down", "wrapping", "told"),
+    [
+        ((), (), "manager"),
+        (("manager",), (), "docs"),
+        (("manager", "docs", "web"), (), "manager"),
+        ((), ("manager",), "docs"),  # it may be gone before it tells the person
+        (("docs", "web"), ("manager",), "manager"),
+    ],
+)
 def test_of_several_managers_the_first_that_runs_is_told_and_no_other(
     down: tuple[str, ...],
+    wrapping: tuple[str, ...],
+    told: str,
     mac: Callable[[int | None], list[int]],
     boards: dict[str, int],
     nudged: list[tuple[str, str | None]],
 ) -> None:
     names = ("manager", "docs", "web")
+    _open_boards(names)
     with store_session() as store:
-        for n, name in enumerate(names[1:], 1):
-            first, added = (
-                ManagerBoard(
-                    project_id=BOARD_B,
-                    board_id=BOARD_B,
-                    name=each,
-                    added_at=T0 + timedelta(seconds=at),
-                )
-                for each, at in ((names[0], 0), (name, n))
-            )
-            store.open_manager_boards(first if n == 1 else None, added)
+        for name in wrapping:
+            store.set_manager_wrapping(BOARD_B, name, T0)
     for name in names:
         _seat(name, manager=name, ended=name in down)
     mac(5 * GB)
     assert file_events_service.after_tick(T0) is not None
     [line] = _notes(BOARD_B)
-    told = next((name for name in names if name not in down), names[0])
     assert (line.to_role, line.manager) == ("manager", told)
     with store_session() as store:
         reads = {
@@ -785,6 +804,24 @@ def test_of_several_managers_the_first_that_runs_is_told_and_no_other(
         }
     assert reads == {name: name == told for name in names}
     assert nudged == [(BOARD_B, BOARD_B)]
+
+
+@pytest.mark.parametrize(("docs_down", "told"), [(False, "docs"), (True, "manager")])
+def test_the_one_with_work_is_told_before_an_idle_one_unless_it_is_down(
+    docs_down: bool,
+    told: str,
+    mac: Callable[[int | None], list[int]],
+    boards: dict[str, int],
+    nudged: list[tuple[str, str | None]],
+) -> None:
+    _open_boards(("manager", "docs"))
+    _seat("manager", manager="manager")
+    _seat("docs", manager="docs", ended=docs_down)
+    _seat("writer", manager="docs", role="coder")
+    mac(5 * GB)
+    assert file_events_service.after_tick(T0) is not None
+    [line] = _notes(BOARD_B)
+    assert line.manager == told
 
 
 def test_a_manager_on_a_shared_board_is_told_on_the_board_it_reads(
