@@ -45,6 +45,7 @@ from aisquare.core.store import ANSWERED, PROMPTS, AmbiguousIdError, ContextStor
 from aisquare.models import (
     PROJECT_BOARD,
     FleetAgent,
+    FleetAgentStatus,
     ManagerBoard,
     ProjectInfo,
     TaskStatus,
@@ -76,6 +77,7 @@ __all__ = [
     "for_some",
     "for_these",
     "given",
+    "has_gone",
     "has_open_task",
     "in_the_open",
     "name_of",
@@ -1065,16 +1067,64 @@ def _is_gone(store: ContextStore, row: FleetAgent, now: datetime) -> bool:
         return False
     if row.session_id is None:
         return True
+    said = _exit_said(store, row)
+    if said is None:
+        return now - row.ended_at > fleet.HANDOVER_GRACE
+    return not (said.meta or {}).get("why")
+
+
+def _exit_said(store: ContextStore, row: FleetAgent) -> TeamEvent | None:
+    """The line on the board that says that ``row`` has ended (``agent_exited``)."""
+    if row.session_id is None or row.ended_at is None:
+        return None
     session = store.get_session(row.session_id)
-    said = store.newest_session_event(
+    return store.newest_session_event(
         session.project_id if session is not None else row.project_id,
         row.session_id,
         "agent_exited",
         since=row.ended_at,
     )
-    if said is None:
-        return now - row.ended_at > fleet.HANDOVER_GRACE
-    return not (said.meta or {}).get("why")
+
+
+def has_gone(project_id: str, name: str) -> bool:
+    """Whether the manager ``name`` has ended, for a screen that says so: not one that is paused,
+    nor one that a restart or a move to another account stopped and starts again."""
+    return gone_row(project_id, name) is not None
+
+
+def gone_row(project_id: str, name: str) -> FleetAgent | None:
+    """The last row of the manager ``name`` where it :func:`has_gone`: what a restart starts
+    again, its conversation with it. One whose restart, or move, stopped it and could not start
+    it has gone from the moment that is said, though no stop closes its board (:func:`_is_gone`)."""
+    from aisquare.services import fleet  # lazy: fleet imports this module
+
+    with store_session() as store:
+        row = store.fleet_agent_by_label(project_id, name, live_only=False)
+        if row is None or row.ended_at is None or row.paused_at is not None:
+            return None
+        ended = (
+            not fleet.stopped_for_good(row)
+            or _is_gone(store, row, datetime.now(tz=UTC))
+            or _exit_said(store, row) is not None
+        )
+        return row if ended else None
+
+
+def lost_managers(rows: Iterable[FleetAgentStatus], now: datetime | None = None) -> list[str]:
+    """The managers among ``rows`` whose window is gone while nothing says that they ended, by
+    name: a restart starts each again. Not one whose window a stop or a hand-over in flight has
+    just closed, nor one out of reach on another tmux server."""
+    from aisquare.services import fleet  # lazy: fleet imports this module
+
+    at = now or datetime.now(tz=UTC)
+    return [
+        row.agent.label
+        for row in rows
+        if row.agent.is_manager
+        and row.state == "lost"
+        and not row.held
+        and not fleet._handed_over(row.agent, row.session, at)
+    ]
 
 
 def has_open_task(store: ContextStore, board: ManagerBoard) -> bool:
@@ -1187,6 +1237,11 @@ class Seat:
     def sees(self, manager: str | None) -> bool:
         """Whether a row of ``manager`` is on a board it reads."""
         return self.reads is None or manager is None or manager in self.reads
+
+
+YOUR_ANSWER: Final = "your answer"
+"""What a manager that wraps up waits for once it has asked its person something, in the words of
+``FleetAgentStatus.wrapping``: a need of that person's (``needs.ANSWER``)."""
 
 
 def name_of(row: FleetAgent | None) -> str | None:

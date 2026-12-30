@@ -8,7 +8,8 @@ person had granted still said "waits for you in its pane" on the lane until the 
 asks :func:`project_needs`, or for one fleet row :func:`agent_need`, so they cannot disagree.
 
 The owner's relax principle (#6683, #7005; the needs-you audit): the bell and the lane flag
-only when rlx itself failed and a person has to act; waiting is never a need. The kinds today:
+only when rlx itself failed and a person has to act; waiting is never a need, but for one that
+the person asked to finish and that cannot without them (``answer``). The kinds today:
 
 - ``waiting``: an agent waits in its pane on a human gate (a permission prompt, an MCP form, a
   Codex approval) or stopped on auto-mode refusals: its fleet row's DERIVED state is
@@ -18,6 +19,9 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
   RA9): Claude Code's folder-trust question or its first-run Security notes, a Codex dialog
   before its first hook, a first message no turn took (``unsent``), and a Claude Code dialog
   its screen reader does not know (Teach auto mode). Its row says which (:func:`waiting_said`).
+- ``answer`` (MM2): a manager its person told to wrap up has asked them something, and cannot
+  quit until it is answered or the wrap-up is taken back (``FleetAgentStatus.wrapping``). Nothing
+  broke: it rings no bell, and silence hides it. What a manager asks at any other time is none.
 - ``failed``: an agent whose turn ended on an API error (a login that expired, credit run out,
   the API overloaded past Claude Code's retries) and that has waited at its prompt since
   (RA3, ``FleetAgentStatus.turn_failed``). Nothing retries it, but a turn that failed on the
@@ -30,7 +34,9 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
 - ``not_restarted``: an agent a hand-over stopped and whose replacement did not start, with
   no live manager to take it (RA6, ``FleetAgentStatus.not_restarted``): its ended row stays in
   the listing while it needs the person, so Restart has a row. It clears when a row of its
-  label starts again, its task closes, or an hour after its end.
+  label starts again, its task closes, or an hour after its end. Of several managers it is the
+  agent's own that takes it, and one of them that did not start again is one too, for a day,
+  or until a person stops it.
 - ``killed_again`` (PK1): an agent a signal from outside rlx ended again within 10 minutes of
   rlx bringing it back (``FleetAgentStatus.killed_again``, ``services.revive``): left for the
   person, its row where *Restart (resume)* is. The first such death raises nothing while rlx
@@ -58,8 +64,8 @@ server gone with it.
 
 Silence mode (OA2) hears none of them: no bell, and no needs-you dot. With *Critical needs still
 show while silenced* ticked (SM1, ``[ui] critical_while_silenced``) it still hears the
-:data:`CRITICAL` ones, every kind but ``waiting``: rlx failed there, where an agent waiting on the
-person is only waiting (:func:`heard_kinds`).
+:data:`CRITICAL` ones, every kind but ``waiting`` and ``answer``: rlx failed there, where an agent
+waiting on the person is only waiting (:func:`heard_kinds`).
 
 Nothing here reads a pane, the store, the board or the network: an agent's need is read off
 the row the fleet already derived for the sidebar (``fleet._with_session_failures`` flags
@@ -79,12 +85,14 @@ from aisquare.core import netcheck
 from aisquare.core.agent_adapters import claude_provider, claude_screen
 from aisquare.core.claude_accounts import format_reset
 from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, Silence
+from aisquare.services import managers
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
     from aisquare.models import FleetAgent, FleetAgentStatus
 
 WAITING = "waiting"
+ANSWER = "answer"
 FAILED = "failed"
 HANDOVER = "handover"
 NOT_RESTARTED = "not_restarted"
@@ -98,6 +106,7 @@ KINDS: tuple[str, ...] = (
     FLEET_DOWN,
     MANAGER_DOWN,
     WAITING,
+    ANSWER,
     FAILED,
     LOST,
     CRASHED,
@@ -109,7 +118,7 @@ KINDS: tuple[str, ...] = (
 being the larger failure."""
 
 AGENT_KINDS: frozenset[str] = frozenset(
-    {WAITING, FAILED, HANDOVER, NOT_RESTARTED, KILLED_AGAIN, LOST, CRASHED}
+    {WAITING, ANSWER, FAILED, HANDOVER, NOT_RESTARTED, KILLED_AGAIN, LOST, CRASHED}
 )
 """The kinds one fleet row raises (:func:`agent_need`): what the sidebar's :data:`MARK` shows."""
 
@@ -121,14 +130,17 @@ RINGS: frozenset[str] = frozenset(
 )
 """The kinds whose arrival sounds the terminal bell (:func:`rings`), once per flip: rlx failed
 and a person must act. A failed hand-over at a usage limit counts in the card's :data:`MARK` and
-has its lane row, but has never sounded the bell."""
+has its lane row, but has never sounded the bell, and nor does :data:`ANSWER`: nothing broke."""
 
-CRITICAL: frozenset[str] = frozenset(KINDS) - {WAITING}
+ONLY_WAITING: frozenset[str] = frozenset({WAITING, ANSWER})
+"""The kinds where an agent waits on the person's answer and nothing broke (a permission, a
+dialog, a first message no turn took; what a manager that wraps up asks): those a person
+heads-down silences."""
+
+CRITICAL: frozenset[str] = frozenset(KINDS) - ONLY_WAITING
 """The kinds silence's critical-only choice still hears (SM1, :func:`heard_kinds`): rlx itself
-failed and a person must act, the relax principle's needs. Every kind but :data:`WAITING`, where
-an agent waits on the person's answer and nothing broke (a permission, a dialog, a first message
-no turn took): the one a person heads-down silences. A kind added later is critical unless it is
-taken out here by name."""
+failed and a person must act, the relax principle's needs. A kind added later is critical unless
+it is taken out here by name (:data:`ONLY_WAITING`)."""
 
 
 def heard_kinds(silence: Silence) -> frozenset[str]:
@@ -151,8 +163,9 @@ FLEET_SUBJECT = "tmux"
 start with it."""
 
 MANAGER_SUBJECT = "the manager"
-"""What a ``manager_down`` need's words start with, whichever agent held the seat: the lane cuts
-it in its middle when the row is too narrow, as it cuts an agent's name (:func:`named`)."""
+"""What a ``manager_down`` need's words start with, whichever agent held the seat; one of
+several goes by its own name (:func:`agent_said`). The lane cuts it in its middle when the row
+is too narrow, as it cuts an agent's name (:func:`named`)."""
 
 MARK = "●"
 """How a need is drawn wherever rlx shows one (OA3): the project card, the group header, an
@@ -192,12 +205,15 @@ MANAGER_AWAY_SAID = f"{MANAGER_SUBJECT} is out of reach: open it to see why"
 FLEET_DOWN_SAID = f"{FLEET_SUBJECT} isn't answering: open it to see what to do"
 
 
-def named(kind: str, subject: str) -> str:
+def named(kind: str, subject: str, said: str = "") -> str:
     """The name a need's words (:attr:`Need.said`) start with, for the lane to cut in its middle
     when its row is too narrow, never what to do: the agent's label for an agent's need,
     :data:`MANAGER_SUBJECT` for ``manager_down`` (whose subject is the manager's label, the row
-    it selects), :data:`FLEET_SUBJECT` for ``fleet_down``."""
-    return MANAGER_SUBJECT if kind == MANAGER_DOWN else subject
+    it selects), unless its words (``said``) name it as one of several, and
+    :data:`FLEET_SUBJECT` for ``fleet_down``."""
+    if kind == MANAGER_DOWN and not said.startswith(f"{subject} "):
+        return MANAGER_SUBJECT
+    return subject
 
 
 def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str | None:
@@ -206,7 +222,8 @@ def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str 
     its turn ended on an API error (RA3); ``handover`` while its failed hand-over stands
     (#104); ``not_restarted`` for the ended row of a hand-over that could not start the
     replacement (RA6); ``lost`` while its pane is gone or out of reach, ``crashed`` once it
-    exited with a failing status (RA4); else none. A row a stop or a hand-over is ending raises
+    exited with a failing status (RA4); ``answer`` while a manager that wraps up and runs waits
+    for its person's (MM2); else none. A row a stop or a hand-over is ending raises
     no ``lost`` or ``crashed``: that is rlx at work, not rlx failing. ``now`` decides the mark's
     grace (``fleet.HANDOVER_GRACE``)."""
     if status.state == "attention":
@@ -222,6 +239,8 @@ def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str 
     if status.reviving:
         return None  # rlx brings it back within seconds: nothing for the person to do
     failed = _failure(status)
+    if failed is None and status.wrapping == managers.YOUR_ANSWER:
+        return ANSWER if status.state in ("working", "waiting") else None
     if failed is None or _moving(status, now):
         return None
     return failed
@@ -338,6 +357,15 @@ def not_restarted_said(label: str) -> str:
     return f"{label} didn't restart: open it to restart it"
 
 
+BEFORE_IT_QUITS = " before it quits"
+
+
+def answer_said(label: str) -> str:
+    """The lane's words for a manager that wraps up and waits for its person's answer. Opening
+    it is where it is answered, or its wrap-up is taken back."""
+    return f"{label} waits for {managers.YOUR_ANSWER}{BEFORE_IT_QUITS}"
+
+
 def killed_again_said(label: str) -> str:
     """What the lane says of an agent killed again soon after rlx brought it back (PK1): its row
     is where *Restart (resume)* is. As short as :func:`not_restarted_said`'s."""
@@ -389,7 +417,10 @@ def agent_said(status: FleetAgentStatus, kind: str, *, now: datetime | None = No
     measured from ``now``."""
     label = status.agent.label
     if kind == MANAGER_DOWN:
-        return MANAGER_AWAY_SAID if status.held else MANAGER_DOWN_SAID
+        said = MANAGER_AWAY_SAID if status.held else MANAGER_DOWN_SAID
+        if status.agent.manager is None:
+            return said
+        return f"{label}{said.removeprefix(MANAGER_SUBJECT)}"  # one of several: which one
     if kind == LOST:
         return lost_said(label, held=status.held)
     if kind == CRASHED:
@@ -409,6 +440,8 @@ def agent_said(status: FleetAgentStatus, kind: str, *, now: datetime | None = No
         return not_restarted_said(label)
     if kind == KILLED_AGAIN:
         return killed_again_said(label)
+    if kind == ANSWER:
+        return answer_said(label)
     return waiting_said(status)
 
 
@@ -435,10 +468,10 @@ def short_said(said: str) -> str:
     (#7544: asq at 70-80 columns, its sidebar shown, gives the lane 38-47 cells); the action
     itself always stays. What happened is said shorter where :data:`SHORTER` has it
     (``coder-1 asks for trust: open it``), so each fits 38 cells. Words with no
-    :data:`ACTION` are their own short form."""
+    :data:`ACTION` are their own short form, but for :data:`BEFORE_IT_QUITS`."""
     head, action, _ = said.partition(ACTION)
     if not action:
-        return said
+        return said.removesuffix(BEFORE_IT_QUITS)
     for whole, shorter in SHORTER.items():
         if head.endswith(whole):
             head = head.removesuffix(whole) + shorter

@@ -290,6 +290,13 @@ _WRITTEN_AT = re.compile(rb'"timestamp"\s*:\s*"([^"\\]*)"')
 """Keys of a line too long to parse, a prompt with a picture in it: the quotes in a prompt's own
 words are escaped, so no words of its match them."""
 
+_KEYS = re.compile(
+    rb'"type"\s*+:\s*+"([^"\\]*+)"|"[^"\\]*+(?:\\.[^"\\]*+)*+(?:"|\\?+\Z)|([{\[])|([}\]])',
+    re.DOTALL,
+)
+"""A ``type`` and its value, any other string, whole, and what opens and closes. A string that a
+half-written line cuts goes to its end: tried again from each quote in it, one took a minute."""
+
 _WAITED = "queued"
 """The ``promptSource`` of one that was sent into the turn before and began the next."""
 _IN_THE_QUEUE: Final[Mapping[object, Literal["waits", "leaves", "goes"]]] = {
@@ -297,6 +304,19 @@ _IN_THE_QUEUE: Final[Mapping[object, Literal["waits", "leaves", "goes"]]] = {
 }  # fmt: skip
 """What a ``queue-operation`` says of a prompt that was sent into a running turn. Its ``dequeue``
 names none: the turn that the prompt begins follows it."""
+
+
+def _type_of_a_long_line(raw: bytes) -> bytes | None:
+    """The record's own ``type``, of a line too long to parse: not that of anything in it."""
+    depth = 0
+    for found in _KEYS.finditer(raw):
+        if found.group(2):
+            depth += 1
+        elif found.group(3):
+            depth -= 1
+        elif depth == 1 and found.group(1) is not None:
+            return found.group(1)
+    return None
 
 
 def _prompt_line(raw: bytes) -> PromptLine | None:
@@ -317,6 +337,8 @@ def _prompt_line(raw: bytes) -> PromptLine | None:
         if b'"queued_command"' in raw:
             kind = _KIND.search(raw)
             return PromptLine(at, "joins", by_a_person=kind is None or kind.group(1) == b"human")
+        if _type_of_a_long_line(raw) != b"user":  # the instructions it loaded, a request it sent
+            return PromptLine(at, says=says is not None)
         by = says.group(1) == b"human" if says else None
         source = _SOURCE.search(raw)
         waited = source is not None and source.group(1) == _WAITED.encode()

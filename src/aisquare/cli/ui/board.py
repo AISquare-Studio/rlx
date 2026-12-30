@@ -53,9 +53,11 @@ from pathlib import Path
 from typing import Any, ClassVar, overload
 
 from rich.cells import cell_len
+from rich.style import Style as RichStyle
 from rich.terminal_theme import TerminalTheme
 from rich.text import Text
 from textual import events, on
+from textual.actions import SkipAction
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.color import Color
@@ -79,9 +81,26 @@ from textual.worker import Worker, WorkerState
 from aisquare.cli import board_names, watch
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.autosave import Autosave
-from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
+from aisquare.cli.ui.board_parts import (
+    LABEL_MIN,
+    STREAM,
+    WORK,
+    BoardSwitch,
+    NeedRow,
+    NeedsYouLane,
+    fit_label,
+)
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
+from aisquare.cli.ui.manager_dialogs import ManagerBoardWanted, StartAgain, StopGone
+from aisquare.cli.ui.managers import (
+    MANAGER_ROLE,
+    PROJECT_BOARD,
+    ManagerSeat,
+    agents_of,
+    grouped,
+    running_of,
+)
 from aisquare.cli.ui.theme import (
     CHIP_INK_PREFIX,
     CHIP_VARIABLE,
@@ -105,6 +124,7 @@ from aisquare.cli.ui.theme import (
     theme_tones,
 )
 from aisquare.cli.ui.ticks import while_running
+from aisquare.cli.ui.wrapped import ConversationScreen, WrappedLine
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
 from aisquare.core.terminal import mac_keyboard
@@ -117,11 +137,21 @@ from aisquare.models import (
     TeamTask,
 )
 from aisquare.services import claude_accounts as accounts_service
+from aisquare.services import managers as managers_service
 from aisquare.services import needs as needs_model
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
+from aisquare.services import wrap_up as wrap_up_service
+from aisquare.services.wrap_up import Ended
 
 OPEN_STATUSES = ("todo", "doing", "review", "blocked")
+MANAGERS_SHOWN = 5
+"""How many managers the shared board makes room for on a short screen; more scroll."""
+
+SHARED_TASKS = 6
+"""The rows the shared board's tasks keep there: the border, the titles, and three to read."""
+WORK_SHOWN = 10
+"""The fewest cells worth giving to what a manager works on, in the shared board's block."""
 
 
 def _now() -> datetime:
@@ -156,6 +186,8 @@ DIVIDER_KEYS: dict[str, tuple[str, str]] = {
 """Each line's keys, (shrink, grow) its target by :data:`DIVIDER_STEP`: the keys a drag has
 (B2: every click has a key). ``=`` puts every line back, as a double-click puts one back."""
 DIVIDER_STEP = 4
+OF_THE_ENDED = frozenset({"stop_gone", "start_stopped", "open_stopped"})
+"""The actions on the lines of managers that are not running, on the board they share."""
 VIEW_KEY = "board_view:"
 """The ``state.json`` key of a project's board view, before the project's id (B2): its folds,
 its Stream filter and, below :data:`WIDE_FROM`, the half it shows. One key per project, so two
@@ -288,6 +320,10 @@ EMPTY_TASKS_ALONE = (
     "project's Manager tab."
 )
 """:data:`EMPTY_TASKS` in ``board -w``, which has no Manager tab of its own (B1 #8)."""
+EMPTY_TASKS_SHARED = "No open tasks here. Each manager's own are on its board."
+""":data:`EMPTY_TASKS` on the board several managers share."""
+EMPTY_TASKS_STOPPED = "No open tasks."
+""":data:`EMPTY_TASKS` on the board of a manager that is not running."""
 EMPTY_ROW = "__no-open-tasks__"
 """The row key of :data:`EMPTY_TASKS`: no task's id, so a pick on it shows nothing."""
 
@@ -300,6 +336,7 @@ class NeedKinds(Sequence[tuple[str, str, str, str]]):
         (needs_model.FLEET_DOWN, "✗", "tmux silent", "tmux silent"),
         (needs_model.MANAGER_DOWN, "✗", "manager down", "manager down"),
         (needs_model.WAITING, needs_model.MARK, "waiting", "waiting"),
+        (needs_model.ANSWER, needs_model.MARK, "waiting for your answer", "waiting for answers"),
         (needs_model.FAILED, "❗", "turn failed", "turns failed"),
         (needs_model.LOST, "✗", "lost", "lost"),
         (needs_model.CRASHED, "EXITED_ICON", "crashed", "crashed"),
@@ -331,7 +368,8 @@ class NeedKinds(Sequence[tuple[str, str, str, str]]):
 
 NEEDS_YOU: Sequence[tuple[str, str, str, str]] = NeedKinds()
 """How each kind of need (``services.needs.KINDS``, in its order) is drawn: (kind, glyph, one,
-many). ``waiting``: the needs-you mark, one calm dot in its theme's ink (OA3).
+many). ``waiting``, and ``answer``, a manager that wraps up and waits for its person's (MM2):
+the needs-you mark, one calm dot in its theme's ink (OA3).
 ``handover``: a limited agent whose hand-over failed with no reset (#104), marked as its own
 row in the sidebar is (``icons.NOT_MOVED_ICON``, RA11). ``failed``: a turn that ended on an
 API error (RA3). ``not_restarted``: an agent a hand-over stopped and could not start again
@@ -347,6 +385,7 @@ it."""
 SELECTS: frozenset[str] = frozenset(
     {
         needs_model.WAITING,
+        needs_model.ANSWER,
         needs_model.FAILED,
         needs_model.LOST,
         needs_model.CRASHED,
@@ -447,14 +486,16 @@ class NeedsYou:
 
 
 def needs_you(
-    agents: Sequence[FleetAgentStatus] | None, *, now: datetime | None = None
+    agents: Sequence[FleetAgentStatus] | None, *, now: datetime | None = None, quiet: bool = False
 ) -> NeedsYou:
     """What needs the owner on one board (#286): ``services.needs.project_needs`` over the
     project's fleet rows (``agents``, as the fleet derived them: ``None`` before a frame came),
     by kind. The board's own lines raise none: a question to the owner is its ❓ line on the
-    Stream (RA7)."""
+    Stream (RA7). ``quiet``: silence mode (OA2), which hides one that only waits."""
     found = NeedsYou()
     for need in needs_model.project_needs(agents, now=now or _now()):
+        if quiet and need.kind in needs_model.ONLY_WAITING:
+            continue
         named = found.agents.setdefault(need.kind, [])
         if need.subject not in named:
             named.append(need.subject)
@@ -913,9 +954,99 @@ class TeamBlock(Static):
 
     AUTO_ROWS: ClassVar[int] = 8
     """Content rows an undragged block shows: ten rows less its border."""
+    STOPS: ClassVar[str] = "stops"
+    """What *Stop now* in a line carries in its style: whose it is."""
+    STARTS: ClassVar[str] = "starts"
+    """The same, of *Start again* (its key is ``s``)."""
+    BOARDS: ClassVar[str] = "boards"
+    """The same, of *Board* (its key is ``m``)."""
+    board_key: ClassVar[str] = "x"
+
+    class StopNow(Message):
+        """*Stop now* was clicked on ``manager``'s line."""
+
+        def __init__(self, manager: str) -> None:
+            super().__init__()
+            self.manager = manager
+
+    class StartIt(Message):
+        """*Start again* was clicked on ``manager``'s line."""
+
+        def __init__(self, manager: str) -> None:
+            super().__init__()
+            self.manager = manager
+
+    class OpenBoard(Message):
+        """*Board* was clicked on ``manager``'s line."""
+
+        def __init__(self, manager: str) -> None:
+            super().__init__()
+            self.manager = manager
+
+    def on_click(self, event: events.Click) -> None:
+        meta = event.style.meta
+        asks = {self.STOPS: self.StopNow, self.STARTS: self.StartIt, self.BOARDS: self.OpenBoard}
+        for key, asked in asks.items():
+            if isinstance(manager := meta.get(key), str):
+                self.post_message(asked(manager))
 
     def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
         return min(super().get_content_height(container, viewport, width), self.AUTO_ROWS)
+
+
+def gone_words(running: int, room: int) -> str:
+    """``◌ gone, 2 agents run on``, of a manager that has ended, in as many words as fit."""
+    agent, run = ("agent", "runs") if running == 1 else ("agents", "run")
+    left = f"{running} {run} on"  # that they do outlasts the word: it is what there is to stop
+    said = (f"gone, {running} {agent} {run} on", f"gone, {left}", left)
+    whole = (f"{icons.EXITED_ICON} {words}" for words in said)
+    return next((words for words in whole if cell_len(words) <= room), f"{icons.EXITED_ICON} gone")
+
+
+LOST_MARK = "✗"
+"""The sidebar's mark of a lost agent (``sidebar.STATE_CHIP``)."""
+
+
+def lost_words(running: int, room: int) -> str:
+    """``✗ lost, 2 agents run on``, of a manager whose window is gone, in as many words as fit."""
+    whole = f"{LOST_MARK} lost"
+    if not running:
+        return whole
+    agent, run = ("agent", "runs") if running == 1 else ("agents", "run")
+    forms = (f"{whole}, {running} {agent} {run} on", f"{whole}, {running} {run} on")
+    return next((words for words in forms if cell_len(words) <= room), whole)
+
+
+def ended_words(
+    seat: ManagerSeat, running: int, room: int
+) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """What the line of a manager that is not running says and offers, in as many words as fit:
+    its state, and what can be done, each by what its words carry (:class:`TeamBlock`). *Start
+    again* and its board, and between them *Stop now* where its agents run on, or *Remove* where
+    none does and its row is still in the sidebar (``ManagerSeat.stops``). None of these
+    gives way: how it is says less instead, down to its mark."""
+    acts = [(TeamBlock.STARTS, "Start again"), (TeamBlock.BOARDS, "Board")]
+    if seat.stops is not None:
+        acts.insert(1, (TeamBlock.STOPS, seat.stops))
+    short = [(asks, words.split()[0]) for asks, words in acts]
+    mark = LOST_MARK if seat.lost else icons.EXITED_ICON
+
+    def said_beside(form: list[tuple[str, str]]) -> str | None:
+        """How it is, in what ``form`` leaves of the line; ``None`` where not even its mark fits."""
+        fits = room - sum(len("  x ") + len(words) for _, words in form)
+        if seat.gone:
+            said = [gone_words(running, fits)]
+        else:
+            ended = [f"{mark} not running", f"{mark} ended"]
+            said = [lost_words(running, fits)] if seat.lost else ended
+        return next((words for words in (*said, mark) if cell_len(words) <= fits), None)
+
+    whole = said_beside(acts)
+    # How it is, and that agents of it run on, are worth more than the second words of what can
+    # be done.
+    if whole is not None and whole not in (mark, f"{mark} gone", f"{mark} ended"):
+        return whole, tuple(acts)
+    return said_beside(short) or mark, tuple(short)
 
 
 def _number_cell(task: TeamTask) -> Text:
@@ -1069,6 +1200,11 @@ class BoardPanel(Vertical):
         Binding("equals_sign", "reset_sizes", "sizes back", show=False),
         Binding("r", "refresh_now", "refresh", show=False),
         Binding("c", "copy_selection", "copy", show=False),
+        Binding("e", "wrapped(True)", "read what wrapped up", show=False),
+        Binding("h", "wrapped(False)", "hide what wrapped up", show=False),
+        Binding("x", "stop_gone", "stop what a gone manager left", show=False),
+        Binding("s", "start_stopped", "start a stopped manager again", show=False),
+        Binding("m", "open_stopped", "a stopped manager's board", show=False),
     ]
 
     FEED_LIMIT: ClassVar[int] = 2000
@@ -1104,11 +1240,27 @@ class BoardPanel(Vertical):
         interval: float = 2.0,
         id: str | None = None,
         standalone: bool = False,
+        manager: ManagerSeat | None = None,
     ) -> None:
         super().__init__(id=id)
         self.project = project
         self.interval = interval
+        self.manager = manager
+        """Whose board it is, in a project of several managers: that one's tasks, agents and
+        news alone."""
+        self.session_beside = True
+        """Whether that manager's session is on a Manager tab beside this board, to be talked to
+        (:meth:`show_manager`)."""
+        self.managers: tuple[ManagerSeat, ...] = ()
+        """The project's managers while this is the board they share (:meth:`share`)."""
+        self._wrapped: Sequence[Ended] = ()
+        """The project's managers that have wrapped up, the newest first (:meth:`_read_wrapped`)."""
+        self._put_away: set[int] = set()
+        """Those whose line a person hid, by the number of its board line."""
+        self._wrapped_due = True
+        """Whether the next refresh reads :attr:`_wrapped`, whatever its events say."""
         self.standalone = standalone
+        self._says_whose = False
         """Hosted by ``board -w``, not asq: no Manager tab to point at and no left pane to select
         an agent in, so a lane row or a count shows what it counts here (B1 #8, #10)."""
         self._events_by_id: dict[str, TeamEvent] = {}
@@ -1222,6 +1374,7 @@ class BoardPanel(Vertical):
 
     def compose(self) -> ComposeResult:
         yield NeedsYouLane(id="needs-you-lane")
+        yield WrappedLine(id="wrapped-line")
         yield BoardSwitch(id="board-switch")
         with Horizontal(id="board-main"):
             with BoardColumn(id="board-side"):
@@ -1265,7 +1418,7 @@ class BoardPanel(Vertical):
         table = self.query_one("#tasks", DataTable)
         table.add_columns(*TASK_COLUMNS)
         table.border_title = "tasks"
-        self.query_one("#sessions", Static).border_title = "team"
+        self.query_one("#sessions", Static).border_title = "managers" if self.managers else "team"
         feed = self.query_one("#feed", OptionList)
         feed.border_title = self._feed_title()
         self.watch(feed, "scroll_y", self._feed_scrolled, init=False)
@@ -1316,7 +1469,12 @@ class BoardPanel(Vertical):
                 )
 
     def _view(self) -> dict[str, object]:
-        return {"folds": sorted(self.folds), "filter": self.stream_filter, "pane": self.pane}
+        view: dict[str, object] = {
+            "folds": sorted(self.folds),
+            "filter": self.stream_filter,
+            "pane": self.pane,
+        }
+        return view | ({"put_away": sorted(self._put_away)} if self._put_away else {})
 
     def _restore_view(self) -> None:
         """This project's folds, filter and narrow half, as it last left them (B2). A value
@@ -1334,6 +1492,8 @@ class BoardPanel(Vertical):
                 self.stream_filter = saved["filter"]
             if saved.get("pane") in (WORK, STREAM):
                 self.pane = saved["pane"]
+            if isinstance(saved.get("put_away"), list):
+                self._put_away = {seq for seq in saved["put_away"] if isinstance(seq, int)}
         self._view_saver = Autosave(
             self, key, what="the board's folds and filter", initial=self._view()
         )
@@ -1378,9 +1538,9 @@ class BoardPanel(Vertical):
             tabs = next((node for node in self.ancestors if isinstance(node, TabbedContent)), None)
             if tabs is None or tabs not in focused.ancestors:
                 return
-        self._keys_target().focus()
+        self.takes_keys().focus()
 
-    def _keys_target(self) -> Widget:
+    def takes_keys(self) -> Widget:
         """What takes the focus in the panel: the tasks, else the feed as it shows."""
         if not self.query_one("#board-side").has_class("collapsed"):
             return self.query_one("#tasks")
@@ -1414,6 +1574,7 @@ class BoardPanel(Vertical):
                 sessions=self._shown_sessions(),
                 task_ids={e.task_id for e in self._events_by_id.values() if e.task_id},
                 known_heads=self._heads.keys(),
+                **self._whose(),
             )
             project, sessions, tasks, events, switches = read[:5]
         except team_service.TeamDisabledError:
@@ -1442,12 +1603,15 @@ class BoardPanel(Vertical):
         # Before the lines are drawn: a run's later lines say their task's number (BF4).
         self._heads.update(read.heads)
         self._heads.update((task.id, (task.number, task.title)) for task in tasks)
+        self._says_whose = self._several(project, tasks)
         self._archive_counts = dict(read.closed)
         self._closed_read = closed
         self._refresh_labels(sessions)
         self._switches = switches
         self._standing = read.standing
         self._paint_team()
+        if self._wrapped_due or any(event.kind == wrap_up_service.KIND for event in events):
+            self._read_wrapped()
         # Events first: a task_done/dropped this tick flushes the attribution
         # cache BEFORE the archive rebuilds, so the closer is never one frame stale.
         self._append_events(events)
@@ -1455,6 +1619,127 @@ class BoardPanel(Vertical):
         self._read_project = project
         self._update_needs()
         self.post_message(self.Refreshed(project))
+
+    def _several(self, project: ProjectInfo, tasks: Sequence[TeamTask]) -> bool:
+        """Whether ``board -w`` says whose each task is: with several managers, all of whose
+        tasks it lists. In the app each manager has a board of its own. Nothing is asked where
+        no task names a manager."""
+        if not self.standalone or not any(task.manager for task in tasks):
+            return False
+        try:
+            return managers_service.several_on(project.id)
+        except Exception:  # briefly unavailable: as the last frame said it
+            return self._says_whose
+
+    def _whose(self) -> dict[str, Any]:
+        """Which board a read asks for: nothing said is the one board of a one-manager project."""
+        if self.manager is not None:
+            return {"manager": self.manager.id}
+        return {"manager": PROJECT_BOARD} if self.managers else {}
+
+    def share(self, seats: Sequence[ManagerSeat]) -> None:
+        """This is the board ``seats`` share (two or more), or a one-manager project's again."""
+        seats = tuple(seats) if grouped(seats) else ()
+        if seats == self.managers:
+            return
+        self.managers = seats
+        if self.is_mounted:
+            self.query_one("#sessions", Static).border_title = "managers" if seats else "team"
+            if self.size.width > 0 and self.size.height > 0:
+                self._fit(self.size.width, self.size.height)
+            self.start_over()
+
+    def show_manager(self, manager: ManagerSeat, *, session_beside: bool) -> None:
+        """The manager whose board this is, as the shell's frame has it now: it may have ended
+        since the board was built, or run again."""
+        talked = not self._no_one_to_talk_to()
+        self.manager, self.session_beside = manager, session_beside
+        if self._no_one_to_talk_to() is not talked or not self.is_mounted:
+            return  # the words stand, or are drawn as it is built
+        self._refresh_tasks(self._all_tasks)
+        self._show_lane()
+
+    def _read_wrapped(self) -> None:
+        """The managers that have wrapped up, for the line that stays: read when the board is
+        first read, or read again for other managers, and when one more has. A manager's own
+        board, and ``board -w``, have no such line."""
+        if self.project is None or self.manager is not None or self.standalone:
+            return
+        with contextlib.suppress(Exception):  # briefly unavailable: the line stays as it was
+            self._wrapped = wrap_up_service.ended(self.project)
+            self._wrapped_due = False
+        self._show_wrapped()
+
+    def _show_wrapped(self) -> None:
+        if self.query_one(WrappedLine).show(self._wrapped, self._put_away) and self.size.height:
+            self._fit(self.size.width, self.size.height)
+
+    def action_wrapped(self, reads: bool) -> None:
+        """``e`` and ``h``, as they stand on the line; nothing while there is none."""
+        self.query_one(WrappedLine).act(reads=reads)
+
+    def action_stop_gone(self) -> None:
+        """``x``, as it stands on the first line that has *Stop now* or *Remove*; nothing where
+        none has."""
+        name = next((seat.name for seat in self.managers if seat.stops is not None), None)
+        if name is not None:
+            self._stop_gone(name)
+
+    @on(TeamBlock.StopNow)
+    def _stop_now_clicked(self, event: TeamBlock.StopNow) -> None:
+        event.stop()
+        self._stop_gone(event.manager)
+
+    def action_start_stopped(self) -> None:
+        """``s``, as it stands on the first line that has *Start again*; nothing where none has."""
+        name = next((seat.name for seat in self.managers if seat.ended), None)
+        if name is not None:
+            self._start_again(name)
+
+    def action_open_stopped(self) -> None:
+        """``m``, as it stands on the first line that has *Board*; nothing where none has."""
+        name = next((seat.name for seat in self.managers if seat.ended), None)
+        if name is not None:
+            self._open_stopped(name)
+
+    @on(TeamBlock.OpenBoard)
+    def _board_clicked(self, event: TeamBlock.OpenBoard) -> None:
+        event.stop()
+        self._open_stopped(event.manager)
+
+    def _open_stopped(self, name: str) -> None:
+        if self.project is not None:
+            self.post_message(ManagerBoardWanted(self.project.id, name))
+
+    @on(TeamBlock.StartIt)
+    def _start_clicked(self, event: TeamBlock.StartIt) -> None:
+        event.stop()
+        self._start_again(event.manager)
+
+    def _start_again(self, name: str) -> None:
+        if self.project is not None:
+            self.post_message(StartAgain(self.project.id, name))
+
+    def _stop_gone(self, name: str) -> None:
+        if self.project is not None:
+            self.post_message(StopGone(self.project.id, name))
+
+    @on(WrappedLine.Hidden)
+    def _wrapped_hidden(self, event: WrappedLine.Hidden) -> None:
+        event.stop()
+        # Only those still listed are worth remembering.
+        listed = {one.seq for one in self._wrapped}
+        self._put_away = (self._put_away & listed) | {event.ended.seq}
+        self._remember_view()
+        self._show_wrapped()
+
+    @on(WrappedLine.Read)
+    def _wrapped_read(self, event: WrappedLine.Read) -> None:
+        event.stop()
+        if self.project is not None and event.ended.session_id is not None:
+            self.app.push_screen(
+                ConversationScreen(self.project, event.ended.name, event.ended.session_id)
+            )
 
     def _unread(self, ids: set[str]) -> set[str]:
         """Of ``ids``, those the board has not read and has not found missing before."""
@@ -1531,6 +1816,9 @@ class BoardPanel(Vertical):
         shows what the fleet derived, and one with no fleet row (a session started by hand, no
         fleet read yet, or one that failed) shows no mark. The mark is in the theme's ink, as the
         sidebar's (OA3)."""
+        if self.managers:
+            self.query_one("#sessions", Static).update(self._manager_lines())
+            return
         self.query_one("#sessions", Static).update(
             watch._session_lines(
                 list(self._sessions.values()),
@@ -1543,6 +1831,90 @@ class BoardPanel(Vertical):
                 styles={"attention": needs_you_style(self.app)},
             )
         )
+
+    def _manager_lines(self) -> Text:
+        """The shared board's managers: each one's state, how many agents it has, and what it
+        works on. One that wraps up says so, as its own view does, and what it waits for in as
+        many words as fit; how many agents it has comes after that. One that is not running says
+        so, with *Start again* and its *Board*, and *Stop now* for the agents of it that run on."""
+        ink = rich_ink(role_ink(self.app.current_theme, "manager"))
+        rows = self._drawn_agents() or []
+        marks = {"attention": needs_you_style(self.app)}
+        width = self.query_one("#sessions", Static).content_size.width
+        # Each one's row, its state's chip and style, and how many agents it has.
+        plain: dict[str, tuple[FleetAgentStatus | None, str, str, str]] = {}
+        for seat in self.managers:
+            own = agents_of(rows, seat, own_row=True)
+            row = next((each for each in own if each.agent.role == MANAGER_ROLE), None)
+            count = len(own) - (row is not None)
+            agents = f"  {count} agent{'' if count == 1 else 's'}"
+            chip, style = watch.state_chip(row.state if row else "exited", marks)
+            plain[seat.id] = (row, chip, style, agents)
+        # A long name gives way before what every line says of its manager does.
+        wide = max((cell_len(seat.name) for seat in self.managers), default=0)
+        if width > 0:
+            running = [plain[seat.id] for seat in self.managers if not seat.ended]
+            says = max((cell_len(chip + agents) for _, chip, _, agents in running), default=0)
+            for state, offers_it in (
+                ended_words(seat, 0, 0) for seat in self.managers if seat.ended
+            ):
+                least = cell_len(state) + sum(len("  x ") + len(words) for _, words in offers_it)
+                says = max(says, least)
+            wide = min(wide, max(LABEL_MIN, width - len("*   ") - says))
+        lines: list[tuple[str, str, str, str]] = []  # the chip, its style, the count, the work
+        offers: dict[str, tuple[tuple[str, str], ...]] = {}  # what one that has ended has instead
+        for seat in self.managers:
+            row, chip, style, agents = plain[seat.id]
+            work = f"  {seat.work}" if seat.work else ""
+            if seat.ended:
+                left = width - wide - len("*   ")
+                chip, offers[seat.id] = ended_words(seat, running_of(rows, seat.id), left)
+                agents = work = ""
+                style = style if seat.lost else "dim"
+            elif seat.wraps and row is not None and row.state in ("working", "waiting"):
+                glyph = chip.split()[0]
+                chip = f"{glyph} {seat.wraps}"
+                if seat.waits:
+                    forms = [
+                        (f"{glyph} {said}", n)
+                        for said in (seat.wraps, seat.waits)
+                        for n in (agents, "")
+                    ]
+                    left = width - wide - len("*   ")
+                    chip, agents = next(
+                        (form for form in forms if cell_len("".join(form)) <= left), forms[-1]
+                    )
+                    work = ""
+            lines.append((chip, style, agents, work))
+        # The counts and the work stand in line, but for one whose wait took their place.
+        lined = [
+            cell_len(line[0])
+            for seat, line in zip(self.managers, lines, strict=True)
+            if not seat.ended and (line[3] or not seat.waits)
+        ]
+        column = max(lined, default=0)
+        # What is left for the work: the icon, the name, the chip and the count come first.
+        room = width - wide - column - len("*   99 agents  ")
+        text = Text(no_wrap=True, overflow="ellipsis")
+        # Each key is on the first line that has what it does.
+        keys = {TeamBlock.STOPS: "x ", TeamBlock.STARTS: "s ", TeamBlock.BOARDS: "m "}
+        for seat, (chip, style, agents, work) in zip(self.managers, lines, strict=True):
+            text.append("\n" if text else "")
+            text.append(f"{icons.role_icon(MANAGER_ROLE)} ", style=ink)
+            name = fit_label(seat.name, wide)
+            text.append(name + " " * (wide - cell_len(name)), style=ink)
+            pad = 0 if seat.ended else column - cell_len(chip)
+            text.append(f"  {chip}{' ' * pad}", style=style)
+            if seat.ended:
+                for asks, said in offers[seat.id]:
+                    acts = RichStyle(meta={asks: seat.name})
+                    text.append("  ")
+                    text.append(keys.pop(asks, ""), style=RichStyle.parse("bold cyan") + acts)
+                    text.append(said, style=RichStyle(bold=True) + acts)
+                continue
+            text.append(agents, style="dim")
+            text.append(work if room >= WORK_SHOWN else "")
+        return text
 
     # --- what needs you -----------------------------------------------------------
 
@@ -1618,7 +1990,7 @@ class BoardPanel(Vertical):
         fleet rows, once the board has been read. No read of its own."""
         if self._read_project is None:
             return
-        self.needs = needs_you(self._drawn_agents())
+        self.needs = needs_you(self._drawn_agents(), quiet=silenced(self))
         self._show_lane()
 
     def _done_event_for(self, task_id: str) -> TeamEvent | None:
@@ -1682,10 +2054,12 @@ class BoardPanel(Vertical):
                 waiting = task.status == "todo" and bool(unmet_needs(task, self._statuses))
                 holder = task.claimed_by
                 owner = (self._names.get(holder) or team_service.short_id(holder)) if holder else ""
+                whose = managers_service.whose(task.manager) if self._says_whose else ""
+                title = Text(f"{whose} · " if whose else "", "dim", no_wrap=True)
                 cells = [
                     _number_cell(task),
                     status_icon(task.status, waiting=waiting, styles=icon_styles),
-                    Text(task.title, no_wrap=True, overflow="ellipsis"),
+                    title.append(task.title, "not dim"),
                     Text(owner, style="dim", no_wrap=True, overflow="ellipsis"),
                     Text(team_service.age_text(task.updated_at, now), style="dim"),
                 ]
@@ -1694,6 +2068,10 @@ class BoardPanel(Vertical):
         if not open_count:
             # The empty state: where tasks come from, wrapped to the room the table has.
             empty = EMPTY_TASKS_ALONE if self.standalone else EMPTY_TASKS
+            if self.managers:
+                empty = EMPTY_TASKS_SHARED
+            elif self._no_one_to_talk_to():
+                empty = EMPTY_TASKS_STOPPED
             width = self._title_room(table, rows) or len(empty)
             lines = textwrap.wrap(empty, max(width, 16))
             body = Text("\n".join(lines), style="dim")
@@ -1764,6 +2142,13 @@ class BoardPanel(Vertical):
     def on_pickable_table_resized(self, event: PickableTable.Resized) -> None:
         self._refresh_tasks(self._all_tasks)
 
+    def _no_one_to_talk_to(self) -> bool:
+        """Whether no manager is on a Manager tab beside this board: several share it, or its
+        own is not running, or not there."""
+        if self.managers or not self.session_beside:
+            return True
+        return self.manager is not None and self.manager.ended
+
     def _show_lane(self) -> None:
         """The needs-you lane (B2): one row per thing that needs the person, from what this
         tick read (:func:`needs_you` and the panel's caches; no read of its own), each with its
@@ -1785,6 +2170,8 @@ class BoardPanel(Vertical):
             lead = Text(silenced_lane_alone(), style="dim") if self.standalone else silenced_lane()
         else:
             nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else NOTHING_NEEDS_YOU
+            if self._no_one_to_talk_to():
+                nothing = NOTHING_SHORT
             lead = Text(nothing, style="dim")
         lane.show(lead, rows)
 
@@ -1799,7 +2186,7 @@ class BoardPanel(Vertical):
         needs-you dot is in its theme's ink (OA3); ✗, ❗, ⊘ and ◌ are in the row's own."""
         ink = needs_you_style(self.app) if glyph == needs_model.MARK else ""
         said = self._agent_said(kind, target)
-        name = needs_model.named(kind, target)
+        name = needs_model.named(kind, target, said)
         if said.startswith(name):
             short = needs_model.short_said(said).removeprefix(name)
             return NeedRow(glyph, name, said.removeprefix(name), short, ink=ink)
@@ -2165,6 +2552,7 @@ class BoardPanel(Vertical):
             self._select_mode = False
             self.query_one("#feed", OptionList).remove_class("hidden")
             self.query_one("#feedtext", VerticalScroll).remove_class("active")
+        self._wrapped_due = True
         self.query_one("#feed", OptionList).clear_options()
         self._events_by_id.clear()
         self._feed_order.clear()
@@ -2343,6 +2731,8 @@ class BoardPanel(Vertical):
     open. ``o`` (the transcript at that moment) and Esc stay."""
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in OF_THE_ENDED and not any(seat.ended for seat in self.managers):
+            return False  # the keys are the screen's then: a stopped manager's board has them
         return self._reading is None or action not in self.READER_HIDES
 
     def open_reader(self, task_id: str) -> None:
@@ -2423,6 +2813,8 @@ class BoardPanel(Vertical):
             self.action_close_reader()
         elif self.stream_filter or self.query_one("#feedpane").has_class("searching"):
             self._end_search(keep=False)
+        elif isinstance(self.screen, ModalScreen):
+            raise SkipAction  # nothing to go back from: the dialog it is in closes
 
     def action_search(self) -> None:
         """``/``: filter the Stream — the Stream shown first if Work had the column."""
@@ -2690,6 +3082,8 @@ class BoardPanel(Vertical):
         if event.size.width > 0 and event.size.height > 0:
             self._fit(event.size.width, event.size.height)
             self.call_after_refresh(self._recount_unseen)  # a taller feed may show them now
+            if self.managers:
+                self.call_after_refresh(self._paint_team)  # fitted to the block's own width
 
     def _fit(self, width: int, height: int) -> None:
         """Write the column's and the detail pane's ceilings from the panel's size.
@@ -2708,11 +3102,20 @@ class BoardPanel(Vertical):
         )
         detail = self.query_one("#detailwrap")
         strip = self.query_one(NeedsYouLane)
-        detail.styles.max_height = max(
-            floor_of(detail, "height"),
+        ceiling = (
             height
             - 1
+            - (1 if self.query_one(WrappedLine).display else 0)
             - floor_of(strip, "height")
             - (0 if self._wide() else 1)  # the switch's line
-            - floor_of(self.query_one("#board-main"), "height"),
+            - floor_of(self.query_one("#board-main"), "height")
         )
+        if self.managers:
+            # The shared board lists every manager, and as many tasks as a board always did,
+            # before the detail pane takes its share: on 80x24 it showed two managers of three,
+            # or one row of tasks. Tall enough for all, nothing is taken.
+            block = min(len(self.managers), MANAGERS_SHOWN) + 2
+            line = 1 if self.query_one(WrappedLine).display else 0
+            above = strip.outer_size.height + line + (0 if self._wide() else 1) + block
+            ceiling = min(ceiling, height - above - 2 - SHARED_TASKS)
+        detail.styles.max_height = max(floor_of(detail, "height"), ceiling)

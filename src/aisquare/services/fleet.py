@@ -13246,6 +13246,9 @@ class _Listing:
     wrapping: Mapping[str, str] = field(default_factory=dict)
     """The managers that wrap up (MM1), by row id, each with what it waits for
     (``wrap_up.waits_for``)."""
+    past_a_dialog: Mapping[str, str] = field(default_factory=dict)
+    """Of those that stand at a dialog, what each waits for once that is answered: its pane goes
+    on then, and its board says so only with its next hook."""
     net: NetRead | None = None
     """The network outage's record and the sessions' network-failure marks (NR1,
     ``net_back.NetRead``), read only when a turn failed: a row whose failure was the network's
@@ -13299,33 +13302,34 @@ def _not_restarted(
     and then could not start the replacement of (:func:`_abandon_handover`), by row id.
 
     The phone's ``crashed`` rule for them (``remote_needs._needs_crashed``): ended within
-    :data:`NOT_RESTARTED_WINDOW`, not paused, not the ``manager`` (whose own fall is
-    ``manager_down``), a clean exit whose announcement ends in :data:`HANDOVER_FAILED`, still
+    :data:`NOT_RESTARTED_WINDOW`, not paused, not a project's only ``manager`` (whose page has
+    *Start manager* then), a clean exit whose announcement ends in :data:`HANDOVER_FAILED`, still
     its label's newest row (a newer one is the replacement that started after all, or a
     restart since), and its task not closed. Whether a live manager takes it is
     :func:`_statuses`'s to say, from the rows it derived. The exit is announced on the row's
     board after the stop ended it, so only the lines since its end are read, and only for a
-    row the store's columns leave in."""
+    row the store's columns leave in.
+
+    One of several managers (MM1), which its row names, is among them: by the phone's
+    ``manager_down`` rule, for a day (:data:`RECENTLY_ENDED`) and whatever its exit status."""
     newest: dict[str, FleetAgent] = {}
     for row in agents:
         if row.label not in newest or row.created_at > newest[row.label].created_at:
             newest[row.label] = row
     found: set[str] = set()
     for row in agents:
+        of_several = row.is_manager and row.manager is not None
         if (
             row.ended_at is None
-            or now - row.ended_at > NOT_RESTARTED_WINDOW
+            or now - row.ended_at > (RECENTLY_ENDED if of_several else NOT_RESTARTED_WINDOW)
             or row.paused_at is not None
-            or row.is_manager
-            or row.exit_status not in (0, None)
+            or (row.is_manager and not of_several)
+            or (row.exit_status not in (0, None) and not of_several)
             or row.session_id is None
             or newest[row.label] is not row
         ):
             continue
-        exit_line = store.newest_session_event(
-            _board_of_row(row), row.session_id, "agent_exited", since=row.ended_at
-        )
-        if exit_line is None or not exit_line.text.endswith(HANDOVER_FAILED):
+        if not _replacement_failed(store, row):
             continue
         if row.task_id is not None:
             try:
@@ -13336,6 +13340,17 @@ def _not_restarted(
                 continue
         found.add(row.id)
     return frozenset(found)
+
+
+def _replacement_failed(store: ContextStore, row: FleetAgent) -> bool:
+    """Whether the newest that the board says of the end of ``row`` is that a hand-over stopped
+    it and could not start its replacement (:func:`_abandon_handover`)."""
+    if row.session_id is None or row.ended_at is None:
+        return False
+    exit_line = store.newest_session_event(
+        _board_of_row(row), row.session_id, "agent_exited", since=row.ended_at
+    )
+    return exit_line is not None and exit_line.text.endswith(HANDOVER_FAILED)
 
 
 def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
@@ -13373,24 +13388,43 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         _not_restarted(store, agents, _now()),
         _parked_rows(store, agents),
         *_revive_reads(store, current, agents),
-        wrapping=_wrapping_up(store, agents),
+        *_wrapping_up(store, agents, {**by_id, **sessions}),
         net=_net_now(store) if failed_turns else None,
     )
 
 
-def _wrapping_up(store: ContextStore, agents: Iterable[FleetAgent]) -> dict[str, str]:
-    """What each manager that wraps up waits for (:attr:`_Listing.wrapping`). Nothing is
-    read in a project that has only had one manager: its row says no manager."""
+def _wrapping_up(
+    store: ContextStore,
+    agents: Iterable[FleetAgent],
+    sessions: Mapping[str, TeamSession | None],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """What each manager that wraps up waits for (:attr:`_Listing.wrapping`), and past the dialog
+    it stands at (:attr:`_Listing.past_a_dialog`). Nothing is read in a project that has only
+    had one manager: its row says no manager."""
     from aisquare.services import wrap_up as wrapping  # lazy: it imports this module
 
     found: dict[str, str] = {}
+    past: dict[str, str] = {}
     for row in agents:
         up = row.ended_at is None or row.paused_at is not None
         if up and row.is_manager and row.manager is not None:
             waits = wrapping.waits_for(store, row)
-            if waits is not None:
-                found[row.id] = waits
-    return found
+            if waits is None:
+                continue
+            found[row.id] = waits
+            session = sessions.get(row.session_id or "")
+            if session is not None and session.state == "attention":
+                past[row.id] = wrapping.waits_for(store, row, answered=True) or ""
+    return found, past
+
+
+def _waits_for(listing: _Listing, status: FleetAgentStatus) -> str | None:
+    """What the manager of ``status`` waits for as it wraps up; ``None`` where it does not. One
+    whose board has it at a dialog, and which works, has its answer to that."""
+    row = status.agent.id
+    if status.state == "working" and row in listing.past_a_dialog:
+        return listing.past_a_dialog[row]
+    return listing.wrapping.get(row)
 
 
 def _net_now(store: ContextStore) -> NetRead:
@@ -13567,7 +13601,7 @@ def _statuses(
         for status in statuses
     ]
     statuses = [
-        status.model_copy(update={"wrapping": listing.wrapping[status.agent.id]})
+        status.model_copy(update={"wrapping": _waits_for(listing, status)})
         if status.agent.id in listing.wrapping
         else status
         for status in statuses
@@ -13681,12 +13715,20 @@ _MANAGER_STARTING = timedelta(seconds=60)
 takes what it is told (the phone's ``remote_needs._NEEDS_STARTING``)."""
 
 
-def _taking_manager(statuses: Sequence[FleetAgentStatus], now: datetime) -> FleetAgent | None:
+def _taking_manager(
+    statuses: Sequence[FleetAgentStatus], now: datetime, of: str | None = None
+) -> FleetAgent | None:
     """The ``manager`` that takes what the fleet wakes it for (an agent's exit above all):
     the label's newest live row, in none of :data:`_NOT_TAKING`, on a board session not
-    ended or younger than :data:`_MANAGER_STARTING` (``remote_needs._needs_nudged``)."""
+    ended or younger than :data:`_MANAGER_STARTING` (``remote_needs._needs_nudged``). Of
+    several (MM1), the one called ``of``, whose agent it is: what that one is not there to
+    read wakes no other."""
     seats = [
-        status for status in statuses if status.agent.is_manager and status.agent.ended_at is None
+        status
+        for status in statuses
+        if status.agent.is_manager
+        and status.agent.ended_at is None
+        and (of is None or managers.name_of(status.agent) == of)
     ]
     if not seats:
         return None
@@ -13710,18 +13752,18 @@ def _with_session_failures(
     - ``turn_failed`` (RA3): a row that derives ``waiting`` on a session that reads it, whose
       turn ended on an API error with no hook since (``_Listing.failed_turns``).
     - ``not_restarted`` (RA6): an ended row a hand-over could not replace
-      (``_Listing.not_restarted``), unless a live manager on its board takes it: the fleet
-      woke that manager for it (:func:`_abandon_handover`). Then a row the live listing kept
+      (``_Listing.not_restarted``), unless a live manager on its board takes it, its own of
+      several: the fleet woke that manager for it (:func:`_abandon_handover`). No manager
+      takes another on: that one's own row is flagged either way. Then a row the live listing kept
       for this alone (``only_needed``) leaves it, as before RA6; any other stays, unflagged.
       The phone flags the same rows (``crashed``), on the same rule.
     """
-    taking = _taking_manager(statuses, now)
-    hears = _board_of_row(taking) if taking is not None else None
     flagged: list[FleetAgentStatus] = []
     for status in statuses:
         agent, session = status.agent, status.session
         if agent.id in listing.not_restarted and agent.ended_at is not None:
-            if _board_of_row(agent) != hears:
+            taking = None if agent.is_manager else _taking_manager(statuses, now, agent.manager)
+            if taking is None or _board_of_row(agent) != _board_of_row(taking):
                 status = status.model_copy(update={"not_restarted": True})
             elif agent.id in only_needed:
                 continue
@@ -15720,7 +15762,10 @@ def stop(
     ``ended_by`` is how the row is recorded as ended (#38): ``stopped``, on aisquare's word,
     so Restart all leaves it. A 💤 row whose window this removes is marked so too: stopped
     after it died is stopped. So is a row recorded as died with no window left, its label's
-    newest, which is all the stop does to it (``StopReceipt.marked_only``). :func:`restart`
+    newest, which is all the stop does to it (``StopReceipt.marked_only``). One of several
+    managers (MM1) that a hand-over stopped and could not start again is stopped by saying so on
+    the board: nothing asks for it any more, and its board may close. That is its person's to
+    say (:func:`_the_owners`): an agent's stop finds nothing to stop there. :func:`restart`
     ends a vanished pane's row here as ``died``, and a row already ended is handed back to
     it as it is, window and all. ``paused`` is :func:`pause_agent`'s, under ``handover``: the
     row ends ``stopped`` with ``paused_at`` (v42) in the one statement that ends it.
@@ -15785,6 +15830,16 @@ def stop(
                     return StopReceipt(store.mark_fleet_agent_stopped(ended.id), [])
                 newest = _by_label(store, project.id, ended.label, live_only=False)
                 head = newest[0] if newest is not None else None
+                if (
+                    head is not None
+                    and head.id == ended.id
+                    and ended.is_manager
+                    and ended.manager is not None
+                    and _replacement_failed(store, ended)
+                    and _the_owners(actor, store)
+                ):
+                    _emit_exit(store, ended, actor=actor, reason=reason)
+                    return StopReceipt(ended, [], marked_only=True)
                 if ended.ended_by != "died" or head is None or head.id != ended.id:
                     # Stopped already (a hand-over's stop writes that too, so its gap before
                     # the replacement is recorded is refused as it was), ended before

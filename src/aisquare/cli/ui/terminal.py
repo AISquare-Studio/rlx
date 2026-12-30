@@ -2990,6 +2990,20 @@ class TerminalPane(Widget, can_focus=True):
 
     # --- input ---------------------------------------------------------------------------
 
+    @property
+    def hidden_away(self) -> bool:
+        """Whether something hides the pane: itself, or anything it is in (a tab behind
+        another, a view behind another, the side not shown). Known at once, where
+        ``is_on_screen`` is the last frame's word."""
+        return not all(
+            node.display for node in self.ancestors_with_self if isinstance(node, Widget)
+        )
+
+    def allow_focus(self) -> bool:
+        """Not while it is hidden: Textual gives a hidden widget the keyboard when asked, and
+        what was typed at what showed in its place went to the agent."""
+        return super().allow_focus() and not self.hidden_away
+
     def _is_escape(self, event: events.Key) -> bool:
         hatch = self.escape_key.lower()
         return event.key.lower() == hatch or hatch in (alias.lower() for alias in event.aliases)
@@ -3024,6 +3038,8 @@ class TerminalPane(Widget, can_focus=True):
             return  # nothing to type into; the app's own bindings stay live
         event.stop()
         event.prevent_default()
+        if self.hidden_away:
+            return  # it was hidden with the keyboard in it: the key was meant for what shows
         if event.key == "enter" and self.agent_suspended:
             # The agent reads nothing until it is continued: Enter is the bar's Resume, and
             # no Enter waits in its input to send whatever was typed when it comes back.
@@ -3409,7 +3425,7 @@ class TerminalPane(Widget, can_focus=True):
         self.notify(message, severity=severity, markup=False)
 
     def on_paste(self, event: events.Paste) -> None:
-        if self.pane_id is None or self.server is None:
+        if self.pane_id is None or self.server is None or self.hidden_away:
             return
         event.stop()
         log_paste(event.text, self)

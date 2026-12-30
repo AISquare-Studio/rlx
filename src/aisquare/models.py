@@ -2604,7 +2604,8 @@ class FleetAgentStatus(BaseModel):
     """An ended row a hand-over stopped and whose replacement did not start
     (``fleet.HANDOVER_FAILED``), with nothing since: no newer row holds its label, its task is
     open and no live manager takes it. The live listing keeps it while that holds (an hour at
-    most), so Restart has a row (RA6). Left out of every dump, as above."""
+    most; a day for one of several managers, which no other takes on, or until a person stops it),
+    so Restart has a row (RA6). Left out of every dump, as above."""
     suspended: bool = Field(default=False, exclude=True)
     """A live row whose agent itself is stopped: its pane's first process (``aisquare launch``
     execs it) in ``ps`` state ``T``, and nothing in a pane with no shell continues it

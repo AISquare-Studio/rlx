@@ -107,7 +107,7 @@ from __future__ import annotations
 import re
 import shlex
 import sys
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any, ClassVar, Literal, NamedTuple, get_args
 
 from rich.text import Text
@@ -140,6 +140,7 @@ from aisquare.cli.ui.attach import NewBindScreen
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.dont_ask import ASK_AGAIN, EVERY_ACTION_ASKS, said_not_asking
+from aisquare.cli.ui.managers import RAIL_NAMES, RailPart
 from aisquare.cli.ui.save_model import UNDO_BINDING, UNDO_SAID, CommitInput, SavesAsYouGo
 from aisquare.cli.ui.settings_kit import (
     ButtonRow,
@@ -154,7 +155,7 @@ from aisquare.cli.ui.settings_kit import (
     duration_text,
     whole_number,
 )
-from aisquare.cli.ui.sidebar import short_path
+from aisquare.cli.ui.sidebar import rail_text, short_path
 from aisquare.cli.ui.theme import rich_ink, role_ink
 from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
@@ -180,7 +181,9 @@ from aisquare.core.agent_adapters.types import (
 from aisquare.core.config import (
     CLAUDE_PERMISSION_MODES,
     DEFAULT_ICON_STYLE,
+    DEFAULT_MANAGER_LINE,
     ICON_STYLES,
+    MANAGER_LINES,
     AccountsSettings,
     AppConfig,
     FleetRoleSettings,
@@ -602,20 +605,32 @@ def icon_style_prompt(style: str, theme: Theme | None = None) -> Text:
     return text
 
 
-class IconStyleSelect(Select[str]):
-    """*Icons*' select: each choice its name and a few of its own marks (:func:`icon_style_prompt`),
-    the marks in their role inks, as the sidebar draws them; on the open list's highlight bar
-    in the bar's own text colour, as every mark on a bar is (the role inks read 1.0 to 3.9:1 on
-    it: tester of IC1, #9022/#9023; the group picker's rule, review of IC1). Painted again as
-    the highlight moves and on a theme change; the closed select's value in the theme's inks."""
+class LookSelect(Select[str]):
+    """A select whose choices are looks, each shown as it looks. On the open list's highlight bar a
+    choice is in the bar's own text colour, as every mark on a bar is (the role inks read 1.0 to
+    3.9:1 on it: tester of IC1, #9022/#9023; the group picker's rule, review of IC1). Painted
+    again as the highlight moves and on a theme change; the closed select's value in the theme's
+    inks."""
 
     def __init__(self, value: str, *, id: str | None = None) -> None:
         super().__init__(
-            [(icon_style_prompt(style), style) for style in ICON_STYLES],
+            [(self.said(look), look) for look in self.looks()],
             value=value,
             allow_blank=False,
             id=id,
         )
+
+    def looks(self) -> tuple[str, ...]:
+        """The values it offers, in order."""
+        raise NotImplementedError
+
+    def said(self, look: str, theme: Theme | None = None) -> Text:
+        """``look`` on the closed select, in one line; with no ``theme`` in the text's colour."""
+        raise NotImplementedError
+
+    def offered(self, look: str, theme: Theme | None) -> Text:
+        """``look`` in the open list."""
+        return self.said(look, theme)
 
     def on_mount(self) -> None:
         self.watch(self.query_one(SelectOverlay), "highlighted", self._paint_choices)
@@ -623,17 +638,86 @@ class IconStyleSelect(Select[str]):
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self._paint_choices())
 
     def _paint_choices(self, _changed: object = None) -> None:
-        overlay = self.query_one(SelectOverlay)
-        if overlay.option_count != len(ICON_STYLES):  # before Select lists its options
+        overlay, looks = self.query_one(SelectOverlay), self.looks()
+        if overlay.option_count != len(looks):  # before Select lists its options
             return
         theme = self.app.current_theme
-        for index, style in enumerate(ICON_STYLES):
+        for index, look in enumerate(looks):
             on_bar = index == overlay.highlighted
             overlay.replace_option_prompt_at_index(
-                index, icon_style_prompt(style, None if on_bar else theme)
+                index, self.offered(look, None if on_bar else theme)
             )
         if isinstance(self.value, str):
-            self.query_one(SelectCurrent).update(icon_style_prompt(self.value, theme))
+            self.query_one(SelectCurrent).update(self.said(self.value, theme))
+
+
+class IconStyleSelect(LookSelect):
+    """*Icons*' select: each choice its name and a few of its own marks (:func:`icon_style_prompt`),
+    the marks in their role inks, as the sidebar draws them."""
+
+    def looks(self) -> tuple[str, ...]:
+        return ICON_STYLES
+
+    def said(self, look: str, theme: Theme | None = None) -> Text:
+        return icon_style_prompt(look, theme)
+
+
+LINE_CHOICE = "ui-manager-line"
+"""*Display*'s *Managers' line* (``[ui] manager_line``, MM2), applied at once."""
+LINE_LABEL = "Managers' line"
+LINE_TIP = "The line from each manager to its agents, where there are several; applies at once."
+LINE_SAMPLE: tuple[tuple[RailPart, str, str], ...] = (
+    ("top", "manager", "docs"),
+    ("middle", "coder", "coder"),
+    ("end", "tester", "tester"),
+)
+"""The small group each *Managers' line* choice is shown on: each row's place on the line, its role
+and its name."""
+
+
+class Look(NamedTuple):
+    """A *Display* pick among looks."""
+
+    key: str
+    """Its key under ``[ui]``."""
+    label: str
+    names: Mapping[str, str]
+    """What each of its values is called."""
+
+
+LOOKS: Mapping[str, Look] = {
+    ICONS_CHOICE: Look("icons", ICONS_LABEL, icons.STYLE_NAMES),
+    LINE_CHOICE: Look("manager_line", LINE_LABEL, RAIL_NAMES),
+}
+"""*Display*'s picks among looks, by their selects' ids: each saved alone as it is chosen."""
+
+
+def _line_named(line: str) -> str:
+    return f"{RAIL_NAMES[line]} (default)" if line == DEFAULT_MANAGER_LINE else RAIL_NAMES[line]
+
+
+class ManagerLineSelect(LookSelect):
+    """*Managers' line*'s select: each choice on a small group of its own (:data:`LINE_SAMPLE`),
+    drawn as the sidebar draws one. Closed, its name and the group's first row."""
+
+    def looks(self) -> tuple[str, ...]:
+        return MANAGER_LINES
+
+    def said(self, look: str, theme: Theme | None = None) -> Text:
+        return Text.assemble(f"{_line_named(look)}  ", self._row(look, theme, *LINE_SAMPLE[0]))
+
+    def offered(self, look: str, theme: Theme | None) -> Text:
+        room = max(len(_line_named(line)) for line in self.looks()) + 2
+        rows = [self._row(look, theme, *row) for row in LINE_SAMPLE]
+        return Text(f"\n{'':{room}}").join(
+            [Text.assemble(_line_named(look).ljust(room), rows[0]), *rows[1:]]
+        )
+
+    @staticmethod
+    def _row(look: str, theme: Theme | None, part: RailPart, role: str, name: str) -> Text:
+        ink = rich_ink(role_ink(theme, role)) if theme is not None else ""
+        icon = (icons.role_icon(role), ink)
+        return Text.assemble(rail_text(look, part, theme), icon, f" {name}")
 
 
 ASK_AGAIN_BUTTON = "ui-ask-again"
@@ -1764,6 +1848,14 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         yield SettingRow(
             label, IconStyleSelect(self.ui.icons, id=ICONS_CHOICE), wide=True, id="ui-icons-row"
         )
+        label = Label(LINE_LABEL)
+        label.tooltip = LINE_TIP
+        yield SettingRow(
+            label,
+            ManagerLineSelect(self.ui.manager_line, id=LINE_CHOICE),
+            wide=True,
+            id="ui-manager-line-row",
+        )
         # One line each, the box carrying its words, packed as one list: all of them fit an
         # 80x24 tab.
         yield RowGroup(*self._display_choices(), id="display-choices")
@@ -1863,7 +1955,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     def _form_changed(self, event: Select.Changed) -> None:
         """A pick is kept at once (M5); it changes what a spawn passes, and an agent pick
         changes whose accounts fit."""
-        if not self.is_mounted or event.select.id == ICONS_CHOICE:  # Display's: saved alone
+        if not self.is_mounted or event.select.id in LOOKS:  # Display's: saved alone
             return
         self._keep_control(event.select)
         self._paint_launch_lines()
@@ -2113,9 +2205,10 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             box = self.query_one(f"#{wid}", Checkbox)
             if box.value != getattr(ui, key):
                 box.value = getattr(ui, key)
-        icons_select = self.query_one(f"#{ICONS_CHOICE}", Select)
-        if icons_select.value != ui.icons:
-            icons_select.value = ui.icons
+        for wid, look in LOOKS.items():
+            select = self.query_one(f"#{wid}", Select)
+            if select.value != getattr(ui, look.key):
+                select.value = getattr(ui, look.key)
         self.query_one(f"#{NOT_ASKING_LINE}", Static).update(Text(said_not_asking(ui.dont_ask)))
         self.query_one(f"#{ASK_AGAIN_BUTTON}", Button).disabled = not ui.dont_ask
 
@@ -2137,39 +2230,43 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
 
         self.kept(said, lambda: self._tick(box, key, back, unset=added))
 
-    @on(Select.Changed, f"#{ICONS_CHOICE}")
-    def _icons_chosen(self, event: Select.Changed) -> None:
-        """*Icons*, saved alone at once and drawn at once (``UiSettingsChanged``: the shell
-        repaints as for a theme change); one set to what the file already holds (a re-read's)
-        writes nothing. An unreadable file is not written over: the choice goes back, and a
-        toast says why."""
+    @on(Select.Changed, f"#{ICONS_CHOICE}, #{LINE_CHOICE}")
+    def _look_chosen(self, event: Select.Changed) -> None:
+        """*Icons* or *Managers' line*, saved alone at once and drawn at once
+        (``UiSettingsChanged``: the shell repaints what draws it); one set to what the file
+        already holds (a re-read's) writes nothing. An unreadable file is not written over: the
+        choice goes back, and a toast says why."""
         event.stop()
-        style = event.value
-        if not isinstance(style, str) or style == self.ui.icons:
+        wid, look = event.select.id or "", event.value
+        key, label, names = LOOKS[wid]
+        before = getattr(self.ui, key)
+        if not isinstance(look, str) or look == before:
             return
-        before = self.ui.icons
         held = settings_service.held_keys()
-        if self._choose_icons(style):
+        if self._choose_look(wid, look):
             added = settings_service.added_since(held)
             self.kept(
-                f"Icons: {icons.STYLE_NAMES[style]}",
-                lambda: self._choose_icons(before, unset=added),
+                f"{label}: {names[look]}", lambda: self._choose_look(wid, before, unset=added)
             )
 
-    def _choose_icons(self, style: str, *, unset: frozenset[Key] = frozenset()) -> bool:
-        """Save *Icons* as ``style``, shown on its select, and apply it; said and put back when
-        the file would not take it. ``unset``: what an Undo takes back to not set (CF1)."""
-        select = self.query_one(f"#{ICONS_CHOICE}", Select)
+    def _choose_look(self, wid: str, look: str, *, unset: frozenset[Key] = frozenset()) -> bool:
+        """Save the pick of the select ``wid`` as ``look``, shown on it, and apply it; said and put
+        back when the file would not take it. ``unset``: what an Undo takes back to not set
+        (CF1)."""
+        select = self.query_one(f"#{wid}", Select)
         try:
-            self.ui = settings_service.set_icon_style(style, unset=unset)
+            if wid == ICONS_CHOICE:
+                self.ui = settings_service.set_icon_style(look, unset=unset)
+            else:
+                self.ui = settings_service.set_manager_line(look, unset=unset)
         except Exception as exc:
             with select.prevent(Select.Changed):
-                select.value = self.ui.icons
+                select.value = getattr(self.ui, LOOKS[wid].key)
             self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
             return False
-        if select.value != style:
+        if select.value != look:
             with select.prevent(Select.Changed):
-                select.value = style
+                select.value = look
         self.post_message(UiSettingsChanged(self.ui))
         return True
 

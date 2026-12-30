@@ -49,6 +49,7 @@ from textual.widgets import Button, Checkbox
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.confirm_action import STOP, ConfirmActionScreen, ask_again_where
+from aisquare.cli.ui.managers import REMOVE, keeps_running
 from aisquare.cli.ui.sidebar import ALIVE_STATES
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -146,10 +147,14 @@ class StopAgentScreen(ConfirmActionScreen[FleetAgent | None]):
     *Force*, and the stop run here: a refusal stays on its status line, the agent untouched.
     Stop has the focus on open, so ``x`` then Enter stops."""
 
-    def __init__(self, project: ProjectInfo, status: FleetAgentStatus) -> None:
+    def __init__(
+        self, project: ProjectInfo, status: FleetAgentStatus, own: int | None = None
+    ) -> None:
         super().__init__(STOP)
         self.project = project
         self.status = status
+        self.own = own
+        """How many agents of its run, for one of a project's several managers."""
         self._stopping = False
 
     @property
@@ -170,6 +175,12 @@ class StopAgentScreen(ConfirmActionScreen[FleetAgent | None]):
         *Force* — which only skips the exit command — has nothing to offer.
         """
         return self.status.state in ALIVE_STATES
+
+    def verb(self) -> str:
+        """*Stop*; for one of several managers that has ended, the word its line and its view
+        offer (``ManagerSeat.stops``)."""
+        ended = self.is_manager() and self.status.agent.manager is not None
+        return REMOVE if ended and self.status.state in ("exited", "lost") else super().verb()
 
     def exit_command(self) -> str:
         """What the stop types to end this row's session — asked of the service, never
@@ -197,11 +208,13 @@ class StopAgentScreen(ConfirmActionScreen[FleetAgent | None]):
             text.append("Remove ")
             text.append(self.label, style="bold")
             text.append(" from the list?\n")
-            text.append(
-                "The agent has exited; its last screen was kept so you could read it. "
-                "Stop removes it from the list.",
-                style="dim",
+            how = (
+                "It was stopped and could not be started again; its conversation is kept."
+                if self.is_manager() and self.status.not_restarted
+                else "The agent has exited; its last screen was kept so you could read it."
             )
+            does = "takes it off the list" if self.verb() == REMOVE else "removes it from the list"
+            text.append(f"{how} {self.verb()} {does}.", style="dim")
             return text
         text.append("Stop ")
         text.append(self.label, style="bold")
@@ -213,10 +226,7 @@ class StopAgentScreen(ConfirmActionScreen[FleetAgent | None]):
         )
         text.append("Force closes it at once.", style="dim")
         if self.is_manager():
-            text.append(
-                "\nThis is the project's manager; the agents it started keep running.",
-                style="yellow",
-            )
+            text.append(f"\n{keeps_running(self.own)}", style="yellow")
         return text
 
     def extra_buttons(self) -> list[Button]:

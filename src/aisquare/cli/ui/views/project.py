@@ -40,8 +40,11 @@ from textual.widget import Widget
 from textual.widgets import Button, TabbedContent, TabPane, Tabs
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.click_guard import GuardedButton
+from aisquare.cli.ui.manager_dialogs import AddManager, CarryOn
+from aisquare.cli.ui.managers import ManagerSeat, grouped, seat_of
 from aisquare.cli.ui.sidebar import ALIVE_STATES, agent_name, ordered_agents
 from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
@@ -196,6 +199,9 @@ class ManagerTab(Vertical):
         height: 1; text-wrap: nowrap; text-overflow: ellipsis;
     }
     ManagerTab.-beside #manager-bar Button { dock: left; margin: 0 0 0 1; min-width: 0; }
+    ManagerTab #carry-on-manager { display: none; min-width: 0; dock: right; }
+    ManagerTab.-wraps #manager-bar { height: 1; }
+    ManagerTab.-wraps #carry-on-manager { display: block; }
     """
     )
 
@@ -253,6 +259,8 @@ class ManagerTab(Vertical):
             )
             resume.display = False
             yield resume
+            # The last of several to wrap up: its project's page is the one-manager page again.
+            yield GuardedButton("Carry on", id="carry-on-manager", variant="primary", compact=True)
         pane = TerminalPane(
             None, escape_key=self.escape_key, placeholder=PANE_GONE, agent=True, id="manager-pane"
         )
@@ -298,8 +306,20 @@ class ManagerTab(Vertical):
     def _paint_manager(self) -> None:
         """Repaint the header for the manager on show — the no-manager text is left as it is."""
         if self.status is not None and self.is_mounted:
-            header = self.query_one("#manager-header", InfoLine)
-            header.show_line(self.status, self.labels.labels, self.usage, named=self.named)
+            self._paint_line(self.status)
+
+    def _paint_line(self, status: FleetAgentStatus) -> None:
+        """The manager's info line, and *Carry on* beside it while the last of several wraps up."""
+        seat = seat_of((), status)
+        self.set_class(seat is not None, "-wraps")
+        self.query_one("#manager-header", InfoLine).show_line(
+            status,
+            self.labels.labels,
+            self.usage,
+            named=self.named,
+            word=seat.wraps if seat is not None else None,
+            short=seat.waits if seat is not None else None,
+        )
 
     def show_silence(self) -> None:
         """Silence mode (OA2) turned on or off: the header's mark again."""
@@ -359,6 +379,7 @@ class ManagerTab(Vertical):
         button = self.query_one("#start-manager", Button)
         pane = self.query_one("#manager-pane", TerminalPane)
         header.set_class(status is not None, "-info")
+        self.remove_class("-wraps")
         resume = self.query_one("#resume-manager", Button)
         paused = status is None and exited is not None and exited.state == "paused"
         resume.display = paused
@@ -380,7 +401,7 @@ class ManagerTab(Vertical):
             if pane.pane_id is not None:
                 pane.attach(None)
             return
-        header.show_line(status, self.labels.labels, self.usage, named=self.named)
+        self._paint_line(status)
         self.labels.ask(self)
         button.display = False
         pane.display = True
@@ -471,10 +492,17 @@ class ManagerTab(Vertical):
     def _window_in_front(self, front: bool) -> None:
         """This window is in front again: Textual gave the keyboard back to the widget that had
         it, unless that one went meanwhile. The agent it waits for may have come meanwhile."""
-        if front and self.is_attached and self._in_view and self._waits_for is not None:
+        if not front or not self.is_attached or self._waits_for is None:
+            return
+        if self._in_view:
             if self.screen.focused is None:
                 self._rest_keyboard(self._waits_for)
             self._keyboard_back()
+        elif self.screen.focused is None:
+            # Another tab came in front meanwhile, as the board does for a second manager.
+            tabbed = next((up for up in self.ancestors if isinstance(up, TabbedContent)), None)
+            if tabbed is not None and _displayed(tabbed):
+                self._rest_keyboard(None)
 
     def _note_who_holds(self, status: FleetAgentStatus | None) -> None:
         if status is None:
@@ -581,6 +609,12 @@ class ManagerTab(Vertical):
         event.stop()
         self.post_message(BulkAsked("resume", self.project.id))
 
+    @on(Button.Pressed, "#carry-on-manager")
+    def _carry_on(self, event: Button.Pressed) -> None:
+        event.stop()
+        if self.status is not None:
+            self.post_message(CarryOn(self.project.id, self.status.agent.label))
+
     @on(Button.Pressed, "#start-manager")
     def _start_manager(self) -> None:
         """Spawn the manager off the UI thread; the result arrives as a worker state."""
@@ -654,6 +688,14 @@ class ProjectView(TabbedContent):
     shell's :attr:`FleetApp.agents_named`, handed on the same way.
     """
 
+    DEFAULT_CSS = """
+    ProjectView { layers: default above; }
+    ProjectView > #add-manager { layer: above; position: absolute; width: auto; min-width: 0;
+                                 height: 1; background: transparent;
+                                 display: none; }
+    ProjectView.-managers > #add-manager { display: block; }
+    """
+
     TAB_IDS: ClassVar[tuple[str, ...]] = (
         "tab-manager",
         "tab-board",
@@ -668,8 +710,10 @@ class ProjectView(TabbedContent):
         refresh_seconds: float = 2.0,
         usage: Mapping[AccountKey, float] | None = None,
         named: bool = False,
+        seats: Sequence[ManagerSeat] = (),
     ) -> None:
-        super().__init__(id=id)
+        # Several managers: it opens on the board they share, as it has no Manager tab.
+        super().__init__(id=id, initial="tab-board" if grouped(seats) else "")
         self.project = project
         self.refresh_seconds = refresh_seconds
         # TabbedContent composes ITSELF from the panes handed to it — this is
@@ -692,6 +736,11 @@ class ProjectView(TabbedContent):
             self.compose_add_child(pane)
         self._pending: list[FleetAgentStatus] | None = None
         """A snapshot pushed before the tabs mounted, applied at mount."""
+        self.seats: tuple[ManagerSeat, ...] = tuple(seats)
+        """The project's managers: with two or more, its Board is the one they share, and each
+        manager's own view and board are its row's (``views/manager.py``)."""
+        self._drawn = False
+        """The tabs are there to change (``is_mounted`` says so only once ``on_mount`` is over)."""
         self._fleet_paused = False
         """Whether the project's ``fleet-paused`` signal read on in the last frame."""
 
@@ -745,9 +794,56 @@ class ProjectView(TabbedContent):
             tab.show_named(named)
 
     def on_mount(self) -> None:
+        self.mount(Button(f"{icons.SPAWN_ICON} Add manager", id="add-manager", compact=True))
         if self._pending is not None:
             pending, self._pending = self._pending, None
             self.refresh_status(pending, fleet_paused=self._fleet_paused)
+        self._drawn = True
+        seats, self.seats = self.seats, ()
+        self.show_managers(seats)
+
+    def on_resize(self) -> None:
+        self._place_add()
+
+    def _place_add(self) -> None:
+        """*Add manager* on the tabs' row, at its right."""
+        for button in self.query("#add-manager"):
+            cells = len(str(button.label)) + 2  # type: ignore[attr-defined]
+            button.styles.offset = (max(0, self.size.width - cells), 0)
+
+    @property
+    def home_tab(self) -> str:
+        """The tab this project's home is: its manager's, or the board several of them share."""
+        return "tab-board" if grouped(self.seats) else "tab-manager"
+
+    def show_managers(self, seats: Sequence[ManagerSeat]) -> None:
+        """The project's managers, from the shell's frame. With two or more the tabs are
+        *Project board* and *Settings*, and *Add manager* stands at the right of their row;
+        with one they are as they always were."""
+        seats = tuple(seats)
+        if seats == self.seats:
+            return
+        many, was = grouped(seats), grouped(self.seats)
+        self.seats = seats
+        if not self._drawn:
+            return
+        for board in self.query(BoardPanel):
+            board.share(seats)
+        if many == was:
+            return
+        self.set_class(many, "-managers")
+        self.get_tab("tab-board").label = "Project board" if many else "Board"
+        if many:
+            if self.active == "tab-manager":
+                self.active = "tab-board"
+            self.hide_tab("tab-manager")
+        else:
+            self.show_tab("tab-manager")
+
+    @on(Button.Pressed, "#add-manager")
+    def _add_manager(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.post_message(AddManager(self.project.id))
 
     def refresh(
         self,

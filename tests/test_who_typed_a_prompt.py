@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -261,6 +262,50 @@ def test_what_claude_code_writes_for_itself_is_no_prompt(tmp_path: Path) -> None
     assert _asked(tmp_path, CLAUDE, [], beside).by_a_person is None
     says = _typed("Hello.", -60)
     assert _asked(tmp_path, CLAUDE, [says], [_user(TEXT)]).by_a_person is None, "not of this one"
+
+
+_LONG = "x" * 400_000
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {
+            "attachment": {"type": "instructions", "files": [{"type": "user", "content": _LONG}]},
+            "type": "attachment",
+            "renderedRole": "user",
+        },
+        {"type": "api-request-blob", "message": {"role": "user", "content": _LONG, "type": "user"}},
+        {"message": {"type": "user", "content": f'"type":"user" {_LONG}'}, "note": "user"},
+    ],
+    ids=["its instructions", "a request", "one that names no type"],
+)
+def test_a_long_line_that_is_no_prompt_is_not_taken_for_one(
+    record: dict[str, Any], tmp_path: Path
+) -> None:
+    """Too long to parse, it is a prompt only by its own type: Claude Code writes down the
+    instructions it loaded 0.1 s after a person's message, a few hundred kilobytes on a line."""
+    beside = {**record, "timestamp": stamp(_at(-0.1))}
+    for before, after in (
+        ([], [_typed(), beside]),
+        ([], [beside, _typed()]),
+        ([beside], [_typed()]),
+    ):
+        assert _asked(tmp_path, CLAUDE, before, after) == Prompted(True, True, _at(-0.2))
+    assert _asked(tmp_path, CLAUDE, [], [beside]) == Prompted(None)
+    long = {"message": {"role": "user", "content": PICTURE}, "type": "user", "turnOrigin": "human"}
+    mine = {"parentUuid": None, **long, "timestamp": stamp(_at(-0.2))}
+    assert _asked(tmp_path, CLAUDE, [], [mine, beside]).by_a_person is True, "its type comes last"
+
+
+def test_a_long_line_that_is_half_written_is_read_at_once(tmp_path: Path) -> None:
+    """The hook reads as Claude Code writes: a text full of quotes, with no end to it yet."""
+    file = tmp_path / "talk.jsonl"
+    cut = '{"attachment": {"role": "user", "content": "' + '\\"' * 140_000
+    file.write_text(json.dumps(_typed()) + "\n" + cut, encoding="utf-8")
+    began = time.process_time()
+    assert _ask(file, CLAUDE, 0) == Prompted(True, True, _at(-0.2))
+    assert time.process_time() - began < 5
 
 
 def test_one_that_cannot_be_read_does_not_say(tmp_path: Path) -> None:
