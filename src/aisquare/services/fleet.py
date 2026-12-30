@@ -23446,7 +23446,7 @@ def bulk(
     manager: str | None = None,
 ) -> BulkReport:
     """Restart or stop every running agent in every project: ``fleet restart|stop --all``,
-    and Settings ▸ Fleet in asq. A restart brings back every agent that died too (#38).
+    and Settings ▸ Fleet in the app. A restart brings back every agent that died too (#38).
 
     ``press`` is a person's (Settings ▸ Fleet's *Restart all…*, AD1), given to each restart:
     each start reads the machine afresh, and one auto admission holds is that agent's
@@ -23461,7 +23461,7 @@ def bulk(
     :func:`stop`'s; a restart is :func:`restart`'s, so a running agent is handed over and
     resumes its session when its transcript is on disk. One agent's failure is its own
     receipt, never the end of the rest. ``on_receipt`` is called with each receipt as it is
-    made, in this thread: the CLI prints it, asq toasts it.
+    made, in this thread: the command prints it, the app toasts it.
 
     Never beside rlx's own stop, restart or return of every agent: refused, nothing done
     (:class:`BesideAQuit`), and those are refused while this runs. The one agent that rlx is
@@ -23469,7 +23469,7 @@ def bulk(
     its stop and its start, and no other is switched until this is done
     (``one_model.beside_no_switch``).
 
-    ``shown`` is the plan a person confirmed (asq's dialog). The plan is read again here
+    ``shown`` is the plan a person confirmed (the app's dialog). The plan is read again here
     all the same, and only the rows ``shown`` acts on are acted on: an agent started since
     was not shown and is left alone, and one shown that has no process by now is skipped as
     :data:`ALREADY_EXITED`. A row the new read leaves for another reason (its task closed
@@ -23498,7 +23498,7 @@ def bulk(
     the projects whose signal was written are on the report (:attr:`BulkReport.signals`).
     ``projects`` keeps it to those projects, as for :func:`bulk_plan`.
 
-    A ``shown`` plan whose person unticked some of its rows in asq's pick-list carries them
+    A ``shown`` plan whose person unticked some of its rows in the app's pick-list carries them
     as skipped, :data:`NOT_CHOSEN`, and they are reported so and never acted on. A pause
     sets the signal only of a project none of whose agents was unticked
     (:func:`_fully_picked`): a partial pick pauses just those agents, its manager left free
