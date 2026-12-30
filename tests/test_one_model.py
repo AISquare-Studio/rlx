@@ -15,11 +15,11 @@ from aisquare.cli.app import app
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.config import FleetRoleSettings, load_config, save_config
 from aisquare.core.paths import config_path
-from aisquare.core.store import store_session
+from aisquare.core.store import SqliteStore, store_session
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import hooks as hooks_service
-from aisquare.services import managers, model_memory, one_model
+from aisquare.services import managers, model_memory, one_model, revive
 from aisquare.services import team as team_service
 from tests import captain_screens
 from tests import test_fleet_service as fleet_suite
@@ -159,6 +159,10 @@ def _its_fleet_paused(fleet: Fleet, agent: FleetAgent) -> None:
     fleet.monkeypatch.setattr(team_service, "fleet_paused", lambda store, row: True)
 
 
+def _rlx_is_quitting(fleet: Fleet, agent: FleetAgent) -> None:
+    fleet.monkeypatch.setattr(revive, "held_now", lambda now=None: "rlx is quitting")
+
+
 def _it_has_finished(fleet: Fleet, agent: FleetAgent) -> None:
     fleet.monkeypatch.setattr(hooks_service, "_auto_stop_has_it", lambda *args: True)
 
@@ -174,6 +178,7 @@ def _it_has_finished(fleet: Fleet, agent: FleetAgent) -> None:
         _a_menu_on_screen,
         _its_fleet_paused,
         _it_has_finished,
+        _rlx_is_quitting,
     ],
 )
 def test_no_agent_is_switched_at_a_bad_moment(
@@ -524,6 +529,7 @@ def test_a_home_that_never_ticked_it_writes_nothing_and_starts_nothing(fleet: Fl
     fleet.turn(label, SONNET)
     assert one_model.tick_due() is False
     with store_session() as store:
+        assert isinstance(store, SqliteStore)
         kept = store._conn.execute("SELECT key FROM ui_state WHERE key LIKE 'one-model%'")
         assert kept.fetchall() == []
     assert fleet.workers == []

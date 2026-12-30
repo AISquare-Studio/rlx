@@ -41,6 +41,9 @@ ANOTHER = "\N{HORIZONTAL ELLIPSIS}"
 """The list's last entry: type a model's name."""
 DEFAULT_EFFORT_LABEL = "model's default effort"
 DEFAULT_EFFORT = ""
+ONE_WIDTH, MANY_WIDTH = 82, 69
+"""What a row takes in one line, alone and with others over and under it. On a page narrower
+than that its two lists stand in a line of their own."""
 LOOK_SECONDS = 5.0
 """How often the lines are read again while the page is on screen and a row is ticked."""
 
@@ -82,20 +85,21 @@ class OneModelRow(Vertical):
         row = self.row
         with Horizontal(classes="one-model-line"):
             yield OutlinedCheckbox(row.label if self.many else LABEL, row.on, compact=True)
-            yield Select(
-                self._models(row),
-                value=row.model,
-                allow_blank=False,
-                compact=True,
-                classes="one-model-model",
-            )
-            yield Select(
-                self._efforts(row),
-                value=row.effort or DEFAULT_EFFORT,
-                allow_blank=False,
-                compact=True,
-                classes="one-model-effort",
-            )
+            with Horizontal(classes="one-model-picks"):
+                yield Select(
+                    self._models(row),
+                    value=row.model,
+                    allow_blank=False,
+                    compact=True,
+                    classes="one-model-model",
+                )
+                yield Select(
+                    self._efforts(row),
+                    value=row.effort or DEFAULT_EFFORT,
+                    allow_blank=False,
+                    compact=True,
+                    classes="one-model-effort",
+                )
         yield Static(Text(row.line), classes="one-model-said")
 
     def on_mount(self) -> None:
@@ -164,7 +168,7 @@ class OneModelRow(Vertical):
         field = ModelField(
             placeholder="a model's name", compact=True, max_length=one_model.NAME_MAX
         )
-        self.query_one(".one-model-line").mount(field, after=select)
+        self.query_one(".one-model-picks").mount(field, after=select)
         field.focus()
 
     def name_typed(self, name: str | None) -> None:
@@ -210,6 +214,11 @@ class OneModelBlock(Vertical):
     OneModelBlock.-shown { margin-top: 1; }
     OneModelBlock OneModelRow { height: auto; }
     OneModelBlock .one-model-line { height: 1; }
+    OneModelBlock .one-model-picks { height: 1; }
+    OneModelBlock.-narrow .one-model-line { layout: vertical; height: 2; }
+    OneModelBlock.-narrow .one-model-picks { padding-left: 3; }
+    OneModelBlock.-narrow Select, OneModelBlock.-narrow ModelField { width: 1fr; }
+    OneModelBlock.-narrow Select.one-model-effort { width: 1fr; }
     OneModelBlock OutlinedCheckbox { width: 30; }
     OneModelBlock.-many OutlinedCheckbox { width: 17; }
     OneModelBlock Select, OneModelBlock ModelField { width: 25; margin-left: 1; }
@@ -238,6 +247,13 @@ class OneModelBlock(Vertical):
 
     def on_show(self, event: events.Show) -> None:
         self.read_rows_again()
+
+    def on_resize(self, event: events.Resize) -> None:
+        self._fit()
+
+    def _fit(self) -> None:
+        needs = MANY_WIDTH if len(self._rows) > 1 else ONE_WIDTH
+        self.set_class(0 < self.size.width < needs, "-narrow")
 
     @while_running
     def _again(self) -> None:
@@ -282,6 +298,7 @@ class OneModelBlock(Vertical):
         """``rows`` drawn: each in place while they are of the same agents."""
         before, self._rows = self._rows, rows
         self.set_class(bool(rows), "-shown")
+        self._fit()
         if [row.agent for row in rows] != [row.agent for row in before]:
             many = len(rows) > 1
             self.set_class(many, "-many")

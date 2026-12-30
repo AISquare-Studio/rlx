@@ -384,7 +384,7 @@ def at_launch(
                 ),
                 named=True,
             )
-        named = " and ".join(
+        passed_over = " and ".join(
             word
             for word in (
                 f"the model {asked_model}" if asked_model else "",
@@ -393,8 +393,8 @@ def at_launch(
             if word
         )
         note = (
-            f"{named} is not used: every {kind.label} agent runs {said}, the one model chosen on "
-            "the Accounts page. Only a person changes it, or names another for one agent"
+            f"{passed_over} is not used: every {kind.label} agent runs {said}, the one model "
+            "chosen on the Accounts page. Only a person changes it, or names another for one agent"
         )
         return Launch(None, None, Shared(choice.model, effort_of, said), notes=(note,))
     if replay and kept is not None and kept.named is not None and kept.named >= since:
@@ -980,8 +980,11 @@ def _refuse_unless_quiet(found: Look, end: hooks._TurnEnd, *, marked: bool = Fal
     message queued, its last words asked nothing, it left no work running, and its window shows
     it idle, its box empty and nobody typing. ``marked``: behind the hand-over's mark, which is
     its state."""
-    from aisquare.services import fleet, hooks
+    from aisquare.services import fleet, hooks, revive
 
+    leaving = revive.held_now()
+    if leaving is not None:
+        raise _NotNow(leaving)  # rlx is taking the agents down, or bringing them back
     with store_session() as store:
         row = store.get_fleet_agent(found.row.id)
         session = store.get_session(row.session_id) if row is not None and row.session_id else None
