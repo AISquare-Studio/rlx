@@ -287,6 +287,7 @@ from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import updates as updates_service
 from aisquare.services import usage_stats as usage_service
+from aisquare.services import whats_new as whats_new_service
 
 if TYPE_CHECKING:
     # Imported where each is first opened (#45, :func:`_opened`): here for annotations alone.
@@ -296,6 +297,7 @@ if TYPE_CHECKING:
     from aisquare.cli.ui.views.clone import RepoCloned
     from aisquare.cli.ui.views.onboard import OnboardFailed, ProjectOnboarded
     from aisquare.cli.ui.views.welcome import WelcomeView
+    from aisquare.cli.ui.whats_new import WhatsNew
 
 #: Views and dialogs imported where each is first opened, not at the start (#45): a TUI
 #: that never opens Settings never loads them. :func:`_opened` asks for one by these.
@@ -1911,6 +1913,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         scope: Collection[str] | None = None,
         sharing: usage_sharing.Sharing | None = None,
         star: bool = False,
+        whats_new: bool = False,
         bring_back: Callable[..., object] | None = None,
     ) -> None:
         super().__init__()
@@ -1969,6 +1972,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._share = ShareAsk(self) if star else None
         """*Your week* pointed out (SHR1, ``cli.ui.share_ask``), in the asq a person opens alone, as
         the star's: never both in one run."""
+        self._whats_new_wanted = whats_new
+        self._whats_new: WhatsNew | None = None
+        """*What's new* after an update (WN1, ``cli.ui.whats_new``), in the asq a person opens, as
+        the star's; built at the start, and only in a release that has notes."""
         self._service_start = service_start
         """Asked once, at the start: start rlx's service when it is meant to run and none does
         (:meth:`_start_the_service`). ``None`` in an app a test builds without one."""
@@ -2242,6 +2249,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._star.star_opened()  # its good moments, from here on (ST1)
         if self._share is not None:
             self._share.share_opened()
+        if self._whats_new_wanted and whats_new_service.available():
+            from aisquare.cli.ui.whats_new import WhatsNew
+
+            self._whats_new = WhatsNew(self)
+            self._whats_new.app_opened()
         if self._release_check is not None:
             self.check_release()
         if self._remote is not None:
@@ -2815,6 +2827,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 "Remote control",
                 "Remote on/off, link + QR, password, devices (R)",
                 self.action_remote_panel,
+            )
+        if whats_new_service.available():
+            yield SystemCommand(
+                "What's new",
+                "What the last update brought, shown again",
+                self.action_whats_new,
             )
         if self._net is not None and self._net.stale and netcheck.can_flush():
             yield SystemCommand(
@@ -5956,10 +5974,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.notify(said, timeout=4, markup=False)
 
     def person_pressed(self) -> None:
-        """A key or a press: the person is here, which Your week's card waits for (SHR1,
-        ``ShareAsk.person_is_here``)."""
+        """A key, a press or a paste: the person is here, which Your week's card waits for (SHR1,
+        ``ShareAsk.person_is_here``) and *What's new* gives way to (WN1)."""
         if self._share is not None:
             self._share.person_is_here()
+        if self._whats_new is not None:
+            self._whats_new.person_is_here()
 
     def on_share_offer_off(self, event: ShareOfferOff) -> None:
         """Your week's *Don't ask again* (SHR1): ``[ui] offer_your_week`` saved off and applied
@@ -6102,6 +6122,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         self.quit_line = quit_line(len(self._live_agents()))
         await super().action_quit()
+
+    def action_whats_new(self) -> None:
+        """The palette's *What's new* (WN1), as Settings' link opens it."""
+        from aisquare.cli.ui import whats_new
+
+        whats_new.open_again(self)
 
     def action_quit_menu(self) -> None:
         """``Q`` and the palette's *Quit…*: quit rlx, quit rlx and stop agents, or restart the
@@ -6712,6 +6738,7 @@ def _run_registered(
             "release_check": updates_service.check_for_release,
             "restart_check": updates_service.restart_after_update,
             "star": True,
+            "whats_new": True,
             "service_start": service_host.start_when_meant,
             # The agents a "Quit rlx and stop agents" stopped come back (QR1).
             "bring_back": quit_choices.bring_back_waiting,

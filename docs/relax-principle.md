@@ -194,6 +194,22 @@ else (*post it on LinkedIn*), within 10 minutes. When it has made something, one
 **Turning it off.** *Don't ask again* on the card, or App settings ▸ Display ▸ *Point out a week worth
 a look* (`[ui] offer_your_week`). The page stays in Settings.
 
+## What's new after an update (WN1)
+
+Never a need either: no bell, no needs-you row or mark, no push, no toast, no badge, and nothing left
+behind that says "unread". After an update into a release that has notes, a dialog with at most five
+highlights opens once, as rlx starts, and closes with Escape or *Got it*.
+
+It gives way to everything: another dialog, a card that asks something, an agent that waits for you,
+a pane or a field you have begun to type in, any key or press in the last 3 seconds, and a window it
+does not fit whole. It looks for its moment for a minute after the start; not shown, it is not counted
+as shown, and the next start tries again. In a run where it opened, the star ask does not come for the
+update too.
+
+**Turning it off.** App settings ▸ Display ▸ *Show what's new after an update*
+(`[ui] show_whats_new`). *What's new* stays in Settings and in the command palette while the release
+has notes. How to write them: [What's new](whats-new.md).
+
 ## A pull request that adds a kind
 
 1. **Is it a need?** Did rlx itself fail, and must a person act? If an agent merely waits, or

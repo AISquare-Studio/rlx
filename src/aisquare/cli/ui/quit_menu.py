@@ -132,16 +132,23 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
     """
     BINDINGS: ClassVar = [("escape", "back_or_cancel", "cancel")]
 
-    def __init__(self, plan: Callable[[], quit_choices.Plan] | None = None) -> None:
+    def __init__(
+        self, plan: Callable[[], quit_choices.Plan] | None = None, *, ask: str | None = None
+    ) -> None:
         super().__init__()
         self._read = plan or quit_choices.plan
+        self._opens_on = ask
+        """The choice made before it opened, whose question it is then all about: no way from
+        there to the three. ``None``: the menu."""
         self.plan: quit_choices.Plan | None = None
         self.asking: str | None = None
         """The choice whose question shows, else ``None`` (the three)."""
 
     def compose(self) -> ComposeResult:
         with Vertical(id="quit-box"):
-            yield Static(Text(f"Quit {PRODUCT_NAME}"), id="quit-title")
+            words = {choice: said for choice, said, _ in CHOICES}
+            title = words.get(self._opens_on or "", f"Quit {PRODUCT_NAME}")
+            yield Static(Text(title), id="quit-title")
             yield Static(Text(state_line(None)), id="quit-state")
             yield OptionList(
                 *(Option(_option(words, about), id=choice) for choice, words, about in CHOICES),
@@ -152,7 +159,7 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
                 yield Static(id="quit-detail")
                 with Horizontal(classes="quit-buttons"):
                     yield GuardedButton("", id="quit-yes", variant="error")
-                    yield Button("Back", id="quit-back")
+                    yield Button("Back" if self._opens_on is None else "Cancel", id="quit-back")
             with Horizontal(classes="quit-buttons", id="quit-cancel-row"):
                 yield Button("Cancel", id="quit-cancel")
 
@@ -161,6 +168,8 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
         options = self.query_one(OptionList)
         options.highlighted = 0
         options.focus()
+        if self._opens_on is not None:
+            self._ask(self._opens_on)
         self.run_worker(
             self._read,
             name=PLAN_WORKER,
@@ -246,6 +255,9 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
         yes.refresh(layout=True)
 
     def _back(self) -> None:
+        if self._opens_on is not None:
+            self.dismiss(None)
+            return
         self.asking = None
         self.query_one("#quit-ask").display = False
         self.query_one("#quit-options").display = True
@@ -353,8 +365,9 @@ def another_works() -> bool:
     return quit_choices.another_works()
 
 
-def open_menu(app: App[Any], quit_now: Callable[[], Any]) -> None:
-    """``Q``: the menu, then what was chosen. ``quit_now`` is the shell's own quit (``q``)."""
+def open_menu(app: App[Any], quit_now: Callable[[], Any], *, ask: str | None = None) -> None:
+    """``Q``: the menu, then what was chosen. ``quit_now`` is the shell's own quit (``q``). ``ask``:
+    the choice already made elsewhere (*What's new*'s *Restart agents…*): its question alone."""
 
     def chosen(answer: QuitChoice | None) -> None:
         if answer is None:
@@ -366,7 +379,7 @@ def open_menu(app: App[Any], quit_now: Callable[[], Any]) -> None:
         elif answer.choice == RESTART_AGENTS:
             start_restart(app, answer.plan)
 
-    app.push_screen(QuitMenu(), chosen)
+    app.push_screen(QuitMenu(ask=ask), chosen)
 
 
 def _may_not_run(app: App[Any], why: str | None) -> bool:

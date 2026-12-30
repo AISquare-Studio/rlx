@@ -1554,7 +1554,9 @@ class UiSettings(BaseModel):
     asks for a GitHub star on rlx, ``services.star``; off, it never asks and never asks ``gh``
     about it), ``offer_your_week`` (now and then, at a milestone, a calm card says what got done
     in your week and offers to show it, ``services.share.state``; off, it never does: the card's
-    own *Don't ask again* turns it off) and ``show_power_saver_toggle`` (QT1: power saver's quick
+    own *Don't ask again* turns it off), ``show_whats_new`` (WN1: after an update, the release's
+    highlights open once, ``services.whats_new``; off, they never open by themselves) and
+    ``show_power_saver_toggle`` (QT1: power saver's quick
     toggle at the end of the sidebar's *Settings* row; off hides it, and power saver itself is
     left as it is).
 
@@ -1584,6 +1586,7 @@ class UiSettings(BaseModel):
     board_autoscroll: bool = True
     ask_for_star: bool = True
     offer_your_week: bool = True
+    show_whats_new: bool = True
     show_power_saver_toggle: bool = True
     icons: Annotated[str, BeforeValidator(icon_style_of)] = DEFAULT_ICON_STYLE
 

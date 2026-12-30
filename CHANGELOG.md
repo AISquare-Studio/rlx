@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **What's new, shown once after an update.** The first time rlx opens after an update, a small
+  dialog shows the few things worth knowing about the release, with a link to each one's place in
+  the app. Escape or *Got it* closes it, and it never comes back by itself. It waits while another
+  dialog is open, an agent waits for you or you type, and a release without notes opens nothing.
+  While agents run that were started before the update, it offers *Restart agents…*, the one under
+  `Q`. See it again under Settings ▸ *What's new* or in the command palette; turn it off under App
+  settings ▸ Display ([What's new](docs/whats-new.md)).
+
+### For contributors
+
+- **A release's notes are one small file**, `src/aisquare/assets/whats_new/<version>.toml`.
+  [What's new](docs/whats-new.md) says how to write one and when to leave it out, and
+  `tests/test_whats_new.py` checks each file's version, length, keys and places.
+
 ## [0.10.6] - 2026-12-25
 
 **After upgrading, restart your agents once** (`Q` in the sidebar, then *Restart agents*): one

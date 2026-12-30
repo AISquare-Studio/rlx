@@ -453,6 +453,7 @@ DISPLAY_CHOICES = {
     "ui-always-show-path": "always_show_project_path",
     "ui-ask-for-star": "ask_for_star",
     "ui-offer-your-week": "offer_your_week",
+    "ui-show-whats-new": "show_whats_new",
 }
 """*Display*'s switches, by id → ``[ui]`` field, in the tab's order."""
 DISPLAY_LABELS = {
@@ -467,6 +468,7 @@ DISPLAY_LABELS = {
     "ui-always-show-path": "Always show project directory",
     "ui-ask-for-star": "Ask for a GitHub star now and then",
     "ui-offer-your-week": "Point out a week worth a look",
+    "ui-show-whats-new": "Show what's new after an update",
 }
 """Each *Display* switch's words: what it shows, said on. The marks' switch names the marks
 themselves, the adapters' own (:func:`display_label`), never spelled here. The bell's is silence

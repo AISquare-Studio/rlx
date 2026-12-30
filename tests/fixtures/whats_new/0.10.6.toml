@@ -1,0 +1,23 @@
+title = "Everyone comes back"
+
+[[highlight]]
+name = "Quit, and your agents come back"
+text = "Quit with your agents. Open rlx again and each is back where it was."
+key = "Q"
+
+[[highlight]]
+name = "Killed by accident? Back in seconds"
+text = "If something outside rlx ends an agent, rlx starts it again by itself."
+
+[[highlight]]
+name = "Back after a network outage"
+text = "Agents that lost the network carry on by themselves once it is back."
+
+[[highlight]]
+name = "Your unsent text is yours"
+text = "rlx never types into a message you are still writing."
+
+[[highlight]]
+name = "Your week"
+text = "What got done in a week or a month, and a picture of it to keep."
+place = "your-week"
