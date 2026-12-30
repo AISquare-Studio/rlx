@@ -1517,6 +1517,20 @@ def icon_style_of(value: object) -> str:
     return value if isinstance(value, str) and value in ICON_STYLES else DEFAULT_ICON_STYLE
 
 
+MANAGER_LINES: tuple[str, ...] = ("thin", "bracket", "colour")
+"""``[ui] manager_line``'s values: the line that joins a manager to its agents in the sidebar, in a
+project of several managers (MM2, ``cli.ui.managers.RAILS``), in App settings ▸ Display's order."""
+DEFAULT_MANAGER_LINE = "thin"
+"""The line a fresh home draws, and the one a missing or unknown ``[ui] manager_line`` reads as:
+the thin, faint one, the owner's pick (2026-12-30)."""
+
+
+def manager_line_of(value: object) -> str:
+    """``[ui] manager_line`` as one of :data:`MANAGER_LINES`: anything else is the default, with
+    no error, as :func:`icon_style_of` has it."""
+    return value if isinstance(value, str) and value in MANAGER_LINES else DEFAULT_MANAGER_LINE
+
+
 class UiSettings(BaseModel):
     """``[ui]`` — how ``asq`` shows things to the person at it: the *User preferences* tab
     of App settings.
@@ -1562,6 +1576,12 @@ class UiSettings(BaseModel):
     Symbols, the default, a colour bar), chosen under Display and drawn at once, as a theme
     is; a value it does not know reads as :data:`DEFAULT_ICON_STYLE`.
 
+    ``manager_line`` (MM2): the line beside each manager's group in the sidebar, one of
+    :data:`MANAGER_LINES`: ``thin``, the default, ``bracket``, whose ends turn to the manager and
+    to its last agent, or ``colour``, a wider bar in each manager's own colour. Chosen under
+    Display beside ``icons`` and drawn at once; a value it does not know reads as
+    :data:`DEFAULT_MANAGER_LINE`. A project with one manager has no such line, whatever it says.
+
     Read from the config file alone, like ``[fleet]``: there is no ``AISQUARE_UI_*``
     variable. ``asq`` reads it once at start and again when App settings saves, reloads
     or resets, or a box saves *Don't ask again* — not on every refresh tick. Whether an
@@ -1586,6 +1606,7 @@ class UiSettings(BaseModel):
     offer_your_week: bool = True
     show_power_saver_toggle: bool = True
     icons: Annotated[str, BeforeValidator(icon_style_of)] = DEFAULT_ICON_STYLE
+    manager_line: Annotated[str, BeforeValidator(manager_line_of)] = DEFAULT_MANAGER_LINE
 
     @property
     def silenced(self) -> bool:

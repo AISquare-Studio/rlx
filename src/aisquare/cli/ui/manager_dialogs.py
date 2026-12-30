@@ -46,7 +46,8 @@ _FIRST_VERBS = frozenset(
     {"write", "rewrite", "build", "rebuild", "create", "update", "improve", "implement", "finish"}
     | {"clean", "tidy", "speed", "keep", "take", "run", "ship", "handle", "prepare", "maintain"}
     | {"move", "remove", "replace", "refactor", "migrate", "investigate", "look", "check"}
-    | {"please", "can", "you", "let"}
+    | {"work", "help", "go", "going", "through", "after", "over", "care", "want", "need", "should"}
+    | {"please", "can", "you", "let", "are"}
 )
 """What a sentence that asks for something starts with, before what it is about. No word that
 names work as often as it asks for it: ``release``, ``design``, ``test``."""

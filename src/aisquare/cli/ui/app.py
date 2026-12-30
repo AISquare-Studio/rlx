@@ -6428,6 +6428,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             silence=ui.silenced,
             critical=ui.critical_while_silenced,
             power_toggle=ui.show_power_saver_toggle,
+            manager_line=ui.manager_line,
         )
 
     def _show_display(self, ui: UiSettings) -> None:

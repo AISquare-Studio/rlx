@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -131,6 +131,33 @@ def test_one_that_waits_for_its_persons_answer_needs_them_until_it_has_it(
 def test_what_it_asks_outside_a_wrap_up_is_no_need(pair: Pair) -> None:
     _ends(pair, pair.docs, ASKS)
     assert _needs(pair) == []
+
+
+def _answers_its_dialog(pair: Pair) -> None:
+    """Its person answers in its pane, which goes on: its board says so with its next hook."""
+    pane, now = pair.docs.pane_id, datetime.now(tz=UTC)
+    with store_session() as store:
+        store._conn.execute(  # type: ignore[attr-defined]
+            "UPDATE team_session SET last_seen_at = ? WHERE id = ?",
+            ((now - timedelta(seconds=3)).isoformat(), pair.docs.session_id),
+        )
+        store._conn.commit()  # type: ignore[attr-defined]
+    pair.tmux.output_at[pane] = now
+
+
+@pytest.mark.parametrize("asked", [False, True], ids=["a dialog alone", "a question before it"])
+def test_a_dialog_it_is_asked_at_is_no_need_once_it_is_answered(asked: bool, pair: Pair) -> None:
+    """Its turn goes on for as long as it takes, and asks its person for nothing more. What it
+    asked them at the end of a turn before is another thing: that has no answer yet."""
+    _told(pair)
+    if asked:
+        _ends(pair, pair.docs, ASKS)
+    _read_up(pair.docs, state="attention")
+    assert [kind for kind, _ in _needs(pair)] == [needs.WAITING] and _line(pair) == YOURS
+    _answers_its_dialog(pair)
+    assert _needs(pair) == (WAITS if asked else [])
+    assert _line(pair) == (YOURS if asked else "wrapping up, waits for its turn to end")
+    assert "docs" in {row.agent.label for row in fleet_service.list_agents(pair.project)}
 
 
 def test_one_that_waits_for_its_agent_needs_nobody(pair: Pair) -> None:

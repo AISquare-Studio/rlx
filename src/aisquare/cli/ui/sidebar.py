@@ -115,7 +115,7 @@ from aisquare.cli.ui.theme import (
 from aisquare.cli.ui.views.accounts import agent_mark
 from aisquare.core import experimental, role_names
 from aisquare.core.agent_adapters import adapters, default_binary, recorded_adapter
-from aisquare.core.config import PowerSaverSettings
+from aisquare.core.config import DEFAULT_MANAGER_LINE, PowerSaverSettings
 from aisquare.core.version import PRODUCT_LOGO
 from aisquare.models import (
     FleetAgent,
@@ -1906,8 +1906,19 @@ WRAPPING_UP = "wrap up"
 """What the row of a manager told to wrap up says: the button's words, short enough to leave its
 name whole. Its own view says *wrapping up*."""
 
-RAIL_STYLE = "bracket"
-"""Which of ``managers.RAILS`` joins a manager to its agents."""
+
+def rail_text(
+    line: str, part: RailPart, theme: Theme | None, *, index: int = 0, lit: bool = False
+) -> Text:
+    """The two cells of ``line`` (one of ``managers.RAILS``) before a row at ``part`` of it, in
+    their ink under ``theme``; with none, in the text's own colour, as on the highlight bar.
+    ``index``: the manager's place among its project's, whose own colour ``colour`` is drawn in,
+    its manager selected (``lit``) or not."""
+    ink = ""
+    if theme is not None:
+        own = line == "colour"
+        ink = rail_ink(theme, index if own else None, lit=lit and not own)
+    return Text(RAILS[line][part], style=ink)
 
 
 class AgentRow(Activatable):
@@ -1937,9 +1948,9 @@ class AgentRow(Activatable):
         self.seat: str | None = None
         """The manager whose agent it is, in a project of several (``ui.managers``)."""
         self.part: RailPart | None = None
+        """Its place on that manager's rail; ``None`` draws no rail and no room for one."""
         self._stands = (False, True)
         """Whether it has a line, and is shown: as :meth:`place` last set them."""
-        """Its place on that manager's rail; ``None`` draws no rail and no room for one."""
         self.seat_index = 0
         self.lit = False
         """Its manager is the selected row: the rail says so with it."""
@@ -2014,13 +2025,13 @@ class AgentRow(Activatable):
     def _rail(self, selected: bool) -> Text:
         """The rail's two cells before the row's icon."""
         assert self.part is not None
-        index = self.seat_index if RAIL_STYLE == "colour" else None
-        ink = (
-            ""
-            if selected and self._keyed()
-            else rail_ink(self.app.current_theme, index, lit=self.lit and RAIL_STYLE != "colour")
-        )
-        return Text(RAILS[RAIL_STYLE][self.part], style=ink)
+        theme = None if selected and self._keyed() else self.app.current_theme
+        return rail_text(self._line(), self.part, theme, index=self.seat_index, lit=self.lit)
+
+    def _line(self) -> str:
+        """The line the person picked (``[ui] manager_line``)."""
+        sidebar = self._sidebar()
+        return sidebar.manager_line if sidebar is not None else DEFAULT_MANAGER_LINE
 
     def _keyed(self) -> bool:
         sidebar = self._sidebar()
@@ -2229,7 +2240,7 @@ class AgentRow(Activatable):
                 self.part,
                 self.seat_index,
                 self.lit,
-                RAIL_STYLE,
+                self._line(),
                 selected and self._keyed(),
                 self.hidden,
                 self.word,
@@ -3633,6 +3644,8 @@ class Sidebar(Vertical):
         """Display ▸ *Account usage next to agents* (``[ui] show_usage``): the rows' ``#N·NN%``."""
         self.live_count_shown = True
         """Display ▸ *Live count in the sidebar's title* (``[ui] show_live_count``)."""
+        self.manager_line = DEFAULT_MANAGER_LINE
+        """Display ▸ *Managers' line* (``[ui] manager_line``): one of ``managers.RAILS``."""
         self.silence_shown = False
         """Silence mode as the bottom bar's toggle shows it (OA2, ``[ui] bell`` off)."""
         self.critical_shown = False
@@ -4514,6 +4527,7 @@ class Sidebar(Vertical):
         silence: bool = False,
         critical: bool = False,
         power_toggle: bool = True,
+        manager_line: str = DEFAULT_MANAGER_LINE,
     ) -> None:
         """Display's switches for the sidebar (``[ui]``, R17), applied now: the rows'
         ``#N·NN%``, their agent marks, the title's live count, and silence mode (OA2,
@@ -4522,11 +4536,13 @@ class Sidebar(Vertical):
         mark's gate is the app's (``theme.silenced``, ``theme.silence_level``), which says so
         before this is called. ``power_toggle``: *Show the power saver toggle* (QT1, ``[ui]
         show_power_saver_toggle``), never shown on native Windows
-        (:func:`power_saver_toggle_shown`)."""
+        (:func:`power_saver_toggle_shown`). ``manager_line``: the line beside each manager's
+        group (``[ui] manager_line``), which a project with one manager has none of."""
         with contextlib.suppress(NoMatches):  # not composed yet
             self.query_one(PowerSaverToggle).display = power_saver_toggle_shown(power_toggle)
-        changed = (usage, marks) != (self.usage_shown, self.marks_shown)
-        self.usage_shown, self.marks_shown = usage, marks
+        shown = (self.usage_shown, self.marks_shown, self.manager_line)
+        changed = (usage, marks, manager_line) != shown
+        self.usage_shown, self.marks_shown, self.manager_line = usage, marks, manager_line
         self.agents_marked = self._mixed and marks
         with contextlib.suppress(NoMatches):  # not composed yet
             self.query_one(StatusLine).show_marks(marks)
