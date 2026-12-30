@@ -475,6 +475,7 @@ NOTE_SOURCES = (
     "services/handoff.py",
     "services/personas.py",
     "services/delivery.py",
+    "services/one_model.py",
     "core/agent_adapters/codex.py",
     "core/agent_adapters/claude_code.py",
     "core/agent_adapters/kimi.py",
@@ -1119,6 +1120,10 @@ READ_ELSEWHERE: dict[str, Made] = {
     f"{_FLEET}::spawn::kept": Made(
         ((f"{_KIMI}::KimiHomeMode.resume_note", "returns"),),
         "the mode a resumed session keeps (``AgentHomeMode.resume_note``, #110 round 4): Kimi's",
+    ),
+    f"{_FLEET}::spawn::one.notes": Made(
+        (("services/one_model.py::at_launch", "gathers"),),
+        "what the one model for every agent says of a model an agent named for another (UM1)",
     ),
     f"{_FLEET}::switch::choice.notes": Made(_HANDED_OVER, "the hand-over's account notes"),
     f"{_FLEET}::switch::receipt.failures": Made(_RESPAWNED, "the replacement's spawn receipt"),
