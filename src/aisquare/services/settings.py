@@ -286,6 +286,16 @@ def set_one_model(
     return held
 
 
+def try_one_model_again(agent: str, slot: int) -> None:
+    """*Try again* on the Accounts page: have ``slot``'s account of ``agent``, which could not run
+    the one model for every agent, asked for it once more (``one_model.try_again``). A choice of
+    the person's as the tick is: :class:`NotTheOwners` from a fleet agent's environment."""
+    from aisquare.services.one_model import try_again
+
+    _owners_one_model()
+    try_again(agent, slot)
+
+
 def set_icon_style(style: str, *, unset: Collection[Key] = ()) -> UiSettings:
     """Display's *Icons* (``[ui] icons``, IC1), saved alone as it is chosen, as a Display switch
     is (:func:`set_display_choice`), even the default's own set, and ``[ui]`` as the file now

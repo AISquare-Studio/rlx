@@ -14,13 +14,13 @@ from typing import Any
 import pytest
 
 from aisquare.core.agent_adapters import adapters, get_adapter
-from aisquare.core.agent_adapters.types import ModeNow, RunningSession, screen_of
+from aisquare.core.agent_adapters.types import RunningSession, screen_of
 from tests.captain_screens import INPUT_BOX, REAL_CHOOSER
 from tests.test_nothing_rlx_types_goes_into_a_dialog import CODEX_FOOTERS
 
 STARTED = datetime(2026, 12, 30, 9, 0, tzinfo=UTC)
-PLAN = ModeNow(lost="it is in plan mode")
-CHANGED = ModeNow(lost="its permission mode was changed in its window")
+PLAN = "it is in plan mode"
+CHANGED = "its permission mode was changed in its window"
 KIMI_SCREENS = json.loads(
     (Path(__file__).parent / "fixtures" / "agent_screens" / "kimi.json").read_text("utf-8")
 )
@@ -41,13 +41,12 @@ def _ask(
     rows: Sequence[str],
     *,
     launched: Sequence[str] = (),
-    recorded: str | None = None,
     transcript: Path | None = None,
     home: Path = Path("nowhere"),
-) -> ModeNow:
+) -> str | None:
     asks = screen_of(get_adapter(agent)).mode_now
     assert asks is not None
-    session = RunningSession(launched, recorded, home, "session_1", transcript, STARTED)
+    session = RunningSession(launched, home, "session_1", transcript, STARTED)
     return asks(rows, session)
 
 
@@ -74,53 +73,52 @@ AUTO, MANUAL = "  ⏵⏵ auto mode on (shift+tab to cycle)", "  ⏸ manual mode 
 EDITS, PLANS = "  ⏵⏵ accept edits on (shift+tab to cycle)", "  ⏸ plan mode on (shift+tab to cycle)"
 BYPASS = "  ⏵⏵ bypass permissions on (shift+tab to cycle)"
 DONT_ASK = "  ⏵⏵ don't ask on (shift+tab to cycle)"
+ASKED = ("claude", "--permission-mode", "auto")
 
 
 @pytest.mark.parametrize(
     ("footer", "asked", "prompted", "now"),
     [
-        (AUTO, "auto", ("auto",), ModeNow()),
-        (AUTO, "auto", (), ModeNow()),
-        (BYPASS, "bypassPermissions", ("bypassPermissions",), ModeNow()),
-        (DONT_ASK, "dontAsk", ("dontAsk",), ModeNow()),
-        (MANUAL, "default", ("default",), ModeNow()),
-        (MANUAL, None, ("default",), ModeNow()),
+        (AUTO, "auto", ("auto",), None),
+        (AUTO, "auto", (), None),
+        (BYPASS, "bypassPermissions", ("bypassPermissions",), None),
+        (DONT_ASK, "dontAsk", ("dontAsk",), None),
+        (MANUAL, "default", ("default",), None),
+        (MANUAL, None, ("default",), None),
         (PLANS, "auto", ("auto",), PLAN),
         (PLANS, "plan", ("plan",), PLAN),
         (EDITS, "auto", ("auto",), CHANGED),
         (EDITS, "auto", (), CHANGED),
         (AUTO, "auto", ("plan", "auto"), CHANGED),
         (MANUAL, None, ("acceptEdits",), CHANGED),
-        # The account has no auto: Claude Code began in manual by itself, and stays in it.
-        (MANUAL, "auto", ("manual",), ModeNow(passes="manual")),
-        (MANUAL, "auto", ("default", "default"), ModeNow(passes="manual")),
-        (EDITS, "auto", ("acceptEdits",), ModeNow(passes="acceptEdits")),
+        # The account has no auto: Claude Code began in manual by itself, and will again.
+        (MANUAL, "auto", ("manual",), None),
+        (MANUAL, "auto", ("default", "default"), None),
+        (EDITS, "auto", ("acceptEdits",), None),
         # No footer names one (a status line of one's own): the last prompt says it.
         ("  my status line", "auto", ("auto", "plan"), PLAN),
         ("  my status line", "auto", ("auto", "acceptEdits"), CHANGED),
-        ("  my status line", "auto", ("auto",), ModeNow()),
-        ("  my status line", "auto", (), ModeNow()),
+        ("  my status line", "auto", ("auto",), None),
+        ("  my status line", "auto", (), None),
     ],
 )
 def test_claude_code_comes_back_in_the_mode_its_window_began_in(
-    tmp_path: Path, footer: str, asked: str | None, prompted: tuple[str, ...], now: ModeNow
+    tmp_path: Path, footer: str, asked: str | None, prompted: tuple[str, ...], now: str | None
 ) -> None:
     file = _prompts(tmp_path, *enumerate(prompted, start=1)) if prompted else None
-    for launched, recorded in (((), asked), (("claude", "--permission-mode", asked or ""), None)):
-        given = launched if asked else ()
-        assert _ask("claude-code", _claude(footer), launched=given, recorded=recorded,
-                    transcript=file) == now  # fmt: skip
+    given = ("claude", "--permission-mode", asked) if asked else ()
+    assert _ask("claude-code", _claude(footer), launched=given, transcript=file) == now
 
 
 def test_a_mode_from_before_its_window_was_started_says_nothing_of_it(tmp_path: Path) -> None:
     file = _prompts(tmp_path, (-60, "plan"), (-30, "manual"), (5, "auto"))
-    assert _ask("claude-code", _claude(AUTO), recorded="auto", transcript=file) == ModeNow()
+    assert _ask("claude-code", _claude(AUTO), launched=ASKED, transcript=file) is None
 
 
 def test_words_in_a_draft_or_a_reply_are_no_mode() -> None:
     rows = ["⏺ I turned ⏸ plan mode on (shift+tab)", *_claude(AUTO)]
-    assert _ask("claude-code", rows, recorded="auto") == ModeNow()
-    assert _ask("claude-code", REAL_CHOOSER, recorded="auto") == ModeNow(), "no box is drawn"
+    assert _ask("claude-code", rows, launched=ASKED) is None
+    assert _ask("claude-code", REAL_CHOOSER, launched=ASKED) is None, "no box is drawn"
 
 
 # --- Codex ---------------------------------------------------------------------------------------
@@ -133,12 +131,12 @@ def _codex(*footer: str) -> list[str]:
 @pytest.mark.parametrize("footer", CODEX_FOOTERS)
 def test_codex_names_its_plan_mode_under_its_composer(footer: str) -> None:
     said = _ask("codex", _codex(*CODEX_FOOTERS[footer]))
-    assert said == (PLAN if footer.startswith("Plan mode") else ModeNow())
+    assert said == (PLAN if footer.startswith("Plan mode") else None)
 
 
 def test_plan_mode_in_a_codex_reply_is_no_mode() -> None:
     rows = ["  Plan mode (⇧tab to cycle)", "", *_codex(*CODEX_FOOTERS["plain"])]
-    assert _ask("codex", rows) == ModeNow()
+    assert _ask("codex", rows) is None
 
 
 def _turns(tmp_path: Path, *turns: tuple[int, str, str]) -> Path:
@@ -158,17 +156,17 @@ def _turns(tmp_path: Path, *turns: tuple[int, str, str]) -> Path:
 @pytest.mark.parametrize(
     ("turns", "now"),
     [
-        ((), ModeNow()),
-        (((1, "never", "workspace-write"),), ModeNow()),
-        (((1, "never", "workspace-write"), (2, "never", "workspace-write")), ModeNow()),
+        ((), None),
+        (((1, "never", "workspace-write"),), None),
+        (((1, "never", "workspace-write"), (2, "never", "workspace-write")), None),
         (((1, "never", "workspace-write"), (2, "on-request", "workspace-write")), CHANGED),
         (((1, "never", "workspace-write"), (2, "never", "danger-full-access")), CHANGED),
         # What it ran before this window was started is no change in it.
-        (((-9, "on-request", "read-only"), (2, "never", "workspace-write")), ModeNow()),
+        (((-9, "on-request", "read-only"), (2, "never", "workspace-write")), None),
     ],
 )
 def test_codex_approvals_changed_since_its_start_would_be_lost(
-    tmp_path: Path, turns: tuple[tuple[int, str, str], ...], now: ModeNow
+    tmp_path: Path, turns: tuple[tuple[int, str, str], ...], now: str | None
 ) -> None:
     file = _turns(tmp_path, *turns)
     assert _ask("codex", _codex(*CODEX_FOOTERS["plain"]), transcript=file) == now
@@ -187,35 +185,35 @@ def _kimi(footer: str) -> list[str]:
 @pytest.mark.parametrize(
     ("footer", "now"),
     [
-        ("native-fixture thinking  /work/repo  master", ModeNow()),
-        ("Never Ask  native-fixture thinking  /work/repo", ModeNow()),
+        ("native-fixture thinking  /work/repo  master", None),
+        ("Never Ask  native-fixture thinking  /work/repo", None),
         ("plan  native-fixture thinking  /work/repo", PLAN),
         ("Never Ask plan  native-fixture thinking  /work/repo", PLAN),
         ("Ask When Needed plan  native-fixture thinking  /work/repo", PLAN),
-        ("native-fixture thinking  /work/plan  plan", ModeNow()),
+        ("native-fixture thinking  /work/plan  plan", None),
     ],
 )
-def test_kimi_code_names_its_plan_mode_first_under_its_box(footer: str, now: ModeNow) -> None:
+def test_kimi_code_names_its_plan_mode_first_under_its_box(footer: str, now: str | None) -> None:
     assert _ask("kimi", _kimi(footer)) == now
 
 
 def test_no_recorded_kimi_screen_reads_as_plan_mode() -> None:
     for one in (*KIMI_SCREENS["dialogs"], *KIMI_SCREENS["not_dialogs"]):
-        assert _ask("kimi", one["rows"]) == ModeNow(), one["what"]
+        assert _ask("kimi", one["rows"]) is None, one["what"]
 
 
 @pytest.mark.parametrize(
     ("flag", "mode", "now"),
     [
-        ("--auto", None, ModeNow()),
-        ("--auto", "auto", ModeNow()),
+        ("--auto", None, None),
+        ("--auto", "auto", None),
         ("--auto", "manual", CHANGED),
         ("--yolo", "auto", CHANGED),
-        (None, "yolo", ModeNow()),  # resumed with no flag, a session keeps its own
+        (None, "yolo", None),  # resumed with no flag, a session keeps its own
     ],
 )
 def test_a_kimi_mode_changed_since_its_start_would_be_lost(
-    tmp_path: Path, flag: str | None, mode: str | None, now: ModeNow
+    tmp_path: Path, flag: str | None, mode: str | None, now: str | None
 ) -> None:
     if mode is not None:
         set_mode = {"type": "permission.set_mode", "agentId": "main", "mode": mode}

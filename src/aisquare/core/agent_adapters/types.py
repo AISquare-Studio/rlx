@@ -615,28 +615,12 @@ class AgentCapabilities:
 
 
 @dataclass(frozen=True)
-class ModeNow:
-    """What a restart does to the permission mode of a session (:attr:`AgentScreen.mode_now`).
-    Neither: it comes back in the mode it is in, or nothing says which that is."""
-
-    lost: str | None = None
-    """Why it would not come back in its mode, in plain words: it is in a plan mode, or a person
-    changed its mode since its window was started."""
-    passes: str | None = None
-    """The mode it has run in since its window was started, where that is not the one it was
-    asked for: Claude Code starts one asked for ``auto`` in another where the account has no
-    ``auto``. A restart that passes it changes nothing."""
-
-
-@dataclass(frozen=True)
 class RunningSession:
     """A session that runs, for :attr:`AgentScreen.mode_now`: what its window was started with
     and where it writes."""
 
     launched: Sequence[str]
     """Its window's whole command."""
-    permission_mode: str | None
-    """The mode the spawn recorded (``LaunchSpec.permission_mode``)."""
     home: Path
     session_id: str
     transcript: Path | None
@@ -840,10 +824,11 @@ class AgentScreen:
     pane of 11 rows or fewer, a draft's own words read as one. ``None``: nothing named is
     doubted."""
 
-    mode_now: Callable[[Sequence[str], RunningSession], ModeNow] | None = None
-    """The permission mode the session is in, against the one a restart would start it in, read
-    off this screen and the session's own records (UM1: ``services.one_model``). ``None`` for an
-    agent that has no modes to lose."""
+    mode_now: Callable[[Sequence[str], RunningSession], str | None] | None = None
+    """Why a restart would not bring the session back in the permission mode it is in now, in
+    plain words: it is in a plan mode, or a person changed its mode in its window; ``None`` where
+    it would, or nothing says. Read off this screen and the session's own records (UM1:
+    ``services.one_model``). ``None`` for an agent that has no modes to lose."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
@@ -1991,8 +1976,9 @@ class AgentModelList(Protocol):
         ...
 
     def later(self, model: str, than: str) -> bool:
-        """Whether ``model`` is a newer one of the same family than ``than``: what a name whose
-        model changes has come to mean. ``False`` for an agent with no such name."""
+        """Whether ``model`` is a newer one than ``than``, by the version in their names, where
+        one choice may mean both: what a choice whose model changes has come to mean. ``False``
+        for an agent with no such choice."""
         ...
 
     def shown(self, model: str, homes: Sequence[Path] = ()) -> str:

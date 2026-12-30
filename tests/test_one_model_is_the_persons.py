@@ -67,6 +67,8 @@ def test_nor_does_the_accounts_page_of_an_rlx_opened_in_an_agents_shell(in_an_ag
     before = paths.config_path().read_bytes()
     with pytest.raises(settings_service.NotTheOwners, match="nothing was changed"):
         settings_service.set_one_model(CLAUDE, on=False, model="opus", effort="high")
+    with pytest.raises(settings_service.NotTheOwners, match="nothing was changed"):
+        settings_service.try_one_model_again(CLAUDE, 1)
     assert paths.config_path().read_bytes() == before
 
 

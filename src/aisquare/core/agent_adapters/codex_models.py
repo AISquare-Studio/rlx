@@ -28,6 +28,9 @@ RECOMMENDED_LABEL = "Recommended by Codex"
 #: Far past any list's size (0.180.0's own is under 1 MB): what is longer is not read.
 _LONGEST = 8 * 1024 * 1024
 
+#: The version in a model's name: ``gpt-6.3-astra`` is GPT 6.3, ``o4-mini`` is o4.
+_VERSION = re.compile(r"([a-z]+)-?(\d+)(?:\.(\d+))?(?:-|$)")
+
 #: What OpenAI answers for a model the plan lacks, or that does not exist.
 _REFUSED = re.compile(r"\bmodel\b.{0,120}\b(?:is not supported|does not exist)\b", re.I | re.S)
 
@@ -73,6 +76,10 @@ def _answers(record: Mapping[str, Any]) -> bool:
     if str(item.get("type")).endswith("_output"):
         return False  # what a tool gave back
     return item.get("role") in (None, "assistant")
+
+
+def _number(found: re.Match[str]) -> tuple[int, int]:
+    return int(found.group(2)), int(found.group(3) or 0)
 
 
 class CodexModels:
@@ -168,7 +175,12 @@ class CodexModels:
         return _REFUSED.search(message or "") is not None
 
     def later(self, model: str, than: str) -> bool:
-        return False  # a new first in the list is another model asked for (:meth:`asked`)
+        """By the version in its name: what the recommended one has come to mean, never when the
+        list goes back to an older model, or on to another of the same version."""
+        one, other = (_VERSION.match(self._canonical(each)) for each in (model, than))
+        if one is None or other is None or one.group(1) != other.group(1):
+            return False
+        return _number(one) > _number(other)
 
     def shown(self, model: str, homes: Sequence[Path] = ()) -> str:
         """Its name in Codex's own list, else as it is."""

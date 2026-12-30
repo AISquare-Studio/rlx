@@ -8,7 +8,7 @@ import contextlib
 import random
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import fields
+from dataclasses import fields, replace
 from itertools import product
 from pathlib import Path
 from typing import Any, get_args
@@ -19,7 +19,7 @@ from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
-from aisquare.services import one_model
+from aisquare.services import one_model, settings
 from tests import test_fleet_service as fleet_suite
 from tests.one_model_fleet import CLAUDE, OPUS, SONNET, Fleet, fleet_of
 from tests.test_fleet_service import FakeTmux, _events
@@ -85,6 +85,13 @@ def _started(fleet: Fleet) -> str:
 def _on(fleet: Fleet) -> str:
     label = _started(fleet)
     fleet.turn(label, OPUS)
+    return label
+
+
+def _strayed(fleet: Fleet) -> str:
+    """One that had its move and ran the choice, and answers by another model since."""
+    label = _on(fleet)
+    fleet.turn(label, SONNET)
     return label
 
 
@@ -183,9 +190,11 @@ def _a_person_starts_it(fleet: Fleet, label: str) -> None:
 def _its_account(fleet: Fleet, label: str, can: bool) -> None:
     """What the first agent of its account says, another than this one."""
     look = _looks()[label]
-    said = one_model._Account(look.account, can, "another", "agt_another")
     with store_session() as store:
-        one_model._keep_account(store, look.kind, look.slot, said)
+        held = one_model._Looking(store, _now()).standing(look.kind)
+        said = one_model._account_of(store, look.kind, look.row, held)
+        said = replace(said, label="another", row="agt_another", leaves=None)
+        one_model._answered(store, look.kind, look.slot, said, can=can)
 
 
 def _is_named_a_model(fleet: Fleet, label: str) -> None:
@@ -198,7 +207,21 @@ def _another_choice(fleet: Fleet, label: str) -> None:
 
 
 def _a_newer_one(fleet: Fleet, label: str) -> None:
-    fleet.turn(fleet.spawn().label, NEWER)
+    """On its own account, or on another where its own cannot run the choice: the choice has
+    been Opus 5.6 until then."""
+    look = _looks()[label]
+    if look.state in ("cannot", "back"):
+        with store_session() as store:
+            since = one_model._Looking(store, _now()).standing(look.kind).since.isoformat()
+            for model in (OPUS, NEWER):
+                one_model._saw(store, look.kind, one_model._Account(since), look, model)
+        return
+    for model in (OPUS, NEWER):
+        fleet.turn(fleet.spawn().label, model)
+
+
+def _tries_again(fleet: Fleet, label: str) -> None:
+    settings.try_one_model_again(CLAUDE, _looks()[label].slot)
 
 
 def _turn(model: str) -> Callable[[Fleet, str], None]:
@@ -222,12 +245,17 @@ EVENTS: dict[one_model.Event, Callable[[Fleet, str], None]] = {
     "its account, that sent it back, turns out to run the choice": lambda f, one: _its_account(
         f, one, True
     ),
-    "a reply names a newer model": _a_newer_one,
+    "a reply there is by a newer model": _a_newer_one,
+    "a person has its account tried again": _tries_again,
     "a person names a model for it": _is_named_a_model,
-    "the choice changes": _another_choice,
+    "a person changes the choice": _another_choice,
 }
 
-SENT_BACK: one_model.Event = "its account, that sent it back, turns out to run the choice"
+ANOTHER_WAY_THERE: dict[tuple[one_model.State, one_model.Event], Callable[[Fleet], str]] = {
+    ("cannot", "its account, that sent it back, turns out to run the choice"): _sent_back,
+    ("started", "a reply there is by a newer model"): _strayed,
+}
+"""The agent that a line of the table is of, where not each one in that state is."""
 IN_THE_MIDDLE = ("switching", "that is refused for the moment")
 LINES = [
     (state, event, to)
@@ -241,7 +269,7 @@ LINES = [
 def test_what_leads_from_one_state_to_the_next(
     fleet: Fleet, state: one_model.State, event: one_model.Event, to: one_model.State
 ) -> None:
-    label = (_sent_back if event == SENT_BACK else STATES[state])(fleet)
+    label = ANOTHER_WAY_THERE.get((state, event), STATES[state])(fleet)
     assert _at(label) == state
     EVENTS[event](fleet, label)
     assert _at(label) == to
@@ -505,7 +533,6 @@ def test_whatever_happens_no_agent_is_lost_nor_switched_for_ever(fleet: Fleet, s
     for label in set(walk.labels) - walk.stopped - running:  # killed there again and again
         assert f"{label} exited (0): {fleet_service.HANDOVER_FAILED}" in said, walk.steps
     assert "switching" not in {look.state for look in _looks().values()}
-    # Once onto the choice, once back, and once more for a newer model; a person's own starts
-    # give an agent another try.
+    # Once onto the choice and once back, and the same for the one newer model there is.
     most = walk.switched.most_common(1)
-    assert not most or most[0][1] <= 3 + walk.steps.count(f"start {most[0][0][0]}"), walk.steps
+    assert not most or most[0][1] <= 4, (most, walk.steps)

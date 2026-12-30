@@ -5,9 +5,11 @@ worker (``services.one_model``)."""
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -186,6 +188,222 @@ def test_one_a_person_started_again_since_is_left_as_it_is(fleet: Fleet) -> None
     assert fleet.row(agent.label).id == started.id and _left() is None
 
 
+def test_it_is_told_that_rlx_was_cut_off_and_to_stop_if_nothing_was_open(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Told to go on where it left off, one that had finished looked for work (review of #1068)."""
+    agent = _due(fleet)
+    _killed_in(fleet, "_respawn")
+    told: list[str | None] = []
+    restart = fleet_service.restart
+
+    def reads(*args: Any, **kwargs: Any) -> Any:
+        told.append(kwargs.get("first_line"))
+        return restart(*args, **kwargs)
+
+    monkeypatch.setattr(fleet_service, "restart", reads)
+    fleet.work()
+    [line] = told
+    assert line is not None and "\n" not in line
+    assert line.startswith(f"You are {agent.label}, restarted with your session: rlx was cut off ")
+    assert line.endswith("carry on with what you had open, and if nothing was, stop here.")
+
+
+def _found_after(row: FleetAgent, age: timedelta) -> None:
+    """The switch that was cut off, and the end of its agent, as if ``age`` ago."""
+    left = _left()
+    assert left is not None
+    with store_session() as store:
+        one_model._note_switching(store, replace(left, at=left.at - age))
+        assert row.ended_at is None
+        ended = store.get_fleet_agent(row.id)
+        assert ended is not None and ended.ended_at is not None
+        store._conn.execute(  # type: ignore[attr-defined]
+            "UPDATE fleet_agent SET ended_at = ? WHERE id = ?",
+            ((ended.ended_at - age).isoformat(), row.id),
+        )
+        store._conn.commit()  # type: ignore[attr-defined]
+
+
+def test_one_found_within_a_day_is_brought_back(fleet: Fleet) -> None:
+    """The computer was off for a night."""
+    agent = _due(fleet)
+    _killed_in(fleet, "_respawn")
+    _found_after(agent, timedelta(hours=23))
+    fleet.work()
+    assert fleet.row(agent.label).session_id == agent.session_id and _left() is None
+
+
+def test_one_found_after_more_than_a_day_is_said_to_be_stopped(fleet: Fleet) -> None:
+    """Nobody waits for it any more, or somebody does its work: a person says. It is under NEEDS
+    YOU, which shows what ended within the hour, with the Restart that is offered there."""
+    agent = _due(fleet)
+    _killed_in(fleet, "_respawn")
+    _found_after(agent, timedelta(hours=25))
+    fleet.work()
+    assert _live(fleet) == [] and _left() is None
+    [said] = _events(fleet.project, "agent_exited")
+    assert agent.label in said and fleet_service.HANDOVER_FAILED in said
+    needs = [one.agent.id for one in fleet_service.list_agents(fleet.project) if one.not_restarted]
+    assert needs == [agent.id]
+    assert "it was not started again" in fleet.line()
+    fleet_service.restart(fleet.project, agent.label)
+    assert fleet.row(agent.label).session_id == agent.session_id
+
+
+@pytest.mark.parametrize("how", ["it has finished", "its manager wraps up"])
+def test_one_that_was_to_end_for_good_is_not_brought_back(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    agent = _due(fleet)
+    _killed_in(fleet, "_respawn")
+    monkeypatch.setattr(one_model, "_ends", lambda store, row, session: how)
+    fleet.work()
+    assert _live(fleet) == [] and _left() is None
+    assert fleet.line().endswith(f"it was not started again: {how}.")
+    assert agent.label in fleet.line()
+
+
+# --- paused meanwhile ----------------------------------------------------------------------------
+
+
+def _paused(row: FleetAgent) -> bool:
+    with store_session() as store:
+        now = store.get_fleet_agent(row.id)
+    return now is not None and now.paused_at is not None and now.ended_at is not None
+
+
+def _resumes(fleet: Fleet, agent: FleetAgent) -> None:
+    """*Resume agents* brings it back, with its conversation, on the choice."""
+    fleet_service.resume(fleet.project)
+    report = fleet_service.bulk("resume")
+    assert [receipt.agent.label for receipt in report.receipts] == [agent.label]
+    assert fleet.row(agent.label).session_id == agent.session_id
+    assert fleet.launched() == ("opus", "high")
+    fleet.turn(agent.label, OPUS)
+    assert fleet.work() == 0 and fleet.line() == "1 agent runs Opus 5.6 at high effort."
+
+
+def test_a_project_paused_during_a_switch_pauses_its_agent_with_the_others(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Between its stop and its start: it came up in a paused project."""
+    agent = _due(fleet)
+    respawn = fleet_service._respawn
+
+    def paused_now(*args: Any, **kwargs: Any) -> Any:
+        fleet_service.pause(fleet.project)
+        return respawn(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fleet_service, "_respawn", paused_now)
+        assert fleet.work() == 0
+    assert _live(fleet) == [] and _paused(agent) and _left() is None
+    assert "could not switch" not in fleet.line()
+    assert _events(fleet.project, "agent_exited") == []
+    assert fleet.work() == 0
+    _resumes(fleet, agent)
+
+
+def test_a_project_paused_since_a_switch_was_cut_off_has_its_agent_among_the_paused(
+    fleet: Fleet,
+) -> None:
+    agent = _due(fleet)
+    _killed_in(fleet, "_respawn")
+    fleet_service.pause(fleet.project)
+    fleet.work()
+    assert _live(fleet) == [] and _paused(agent) and _left() is None
+    _resumes(fleet, agent)
+
+
+# --- a stop, a pause or a restart of every agent -------------------------------------------------
+
+
+@contextlib.contextmanager
+def _pressed(fleet: Fleet, during: str, press: Callable[[], None]) -> Iterator[None]:
+    """``press`` is a person's, on a thread of its own, as the switch calls ``fleet``'s
+    ``during``; the switch goes on once what was pressed waits for it."""
+    waits, shared = threading.Event(), one_model._alone
+    person = threading.Thread(target=press)
+    called = getattr(fleet_service, during)
+
+    @contextlib.contextmanager
+    def alone(**how: Any) -> Iterator[bool]:
+        if how.get("wait_s"):
+            waits.set()
+        with shared(**how) as free:
+            yield free
+
+    def pressed_now(*args: Any, **kwargs: Any) -> Any:
+        if not person.ident:
+            person.start()
+            assert waits.wait(20), "it waits for the switch"
+        return called(*args, **kwargs)
+
+    with fleet.monkeypatch.context() as patched:
+        patched.setattr(one_model, "_alone", alone)
+        patched.setattr(fleet_service, during, pressed_now)
+        yield
+        person.join(60)
+    assert not person.is_alive()
+
+
+@no_shared_lock
+@pytest.mark.parametrize("action", ["stop", "pause", "restart"])
+def test_what_is_done_to_every_agent_waits_for_the_one_that_is_being_switched(
+    fleet: Fleet, action: fleet_service.BulkAction
+) -> None:
+    """*Stop all* found no agent between its stop and its start, and it came up after that."""
+    fleet.tmux.box_at_once = True  # a stop types /exit there
+    agent, reports = _due(fleet), list[fleet_service.BulkReport]()
+    with _pressed(fleet, "_respawn", lambda: reports.append(fleet_service.bulk(action))):
+        assert fleet.work() == 1
+    [report] = reports
+    assert [receipt.agent.label for receipt in report.receipts] == [agent.label]
+    assert len(_live(fleet)) == (1 if action == "restart" else 0)
+    if action == "restart":
+        assert fleet.launched() == ("opus", "high")
+    if action == "pause":
+        with store_session() as store:
+            [head] = store.fleet_label_heads()
+        assert head.paused_at is not None and head.label == agent.label
+
+
+@no_shared_lock
+def test_no_agent_is_switched_while_every_agent_is_stopped_or_restarted(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _due(fleet), fleet.spawn(model="sonnet", effort="low")
+    fleet.turn(second.label, SONNET)
+    plan, worked = fleet_service.bulk_plan, list[int]()
+
+    def looks(*args: Any, **kwargs: Any) -> Any:
+        worked.append(fleet.work())
+        return plan(*args, **kwargs)
+
+    monkeypatch.setattr(fleet_service, "bulk_plan", looks)
+    fleet_service.bulk("restart")
+    assert worked == [0], "the worker leaves at once"
+    back = fleet.row(first.label)
+    assert back.id != first.id and back.spawned_by != one_model.SPAWNER
+    assert back.launch_spec is not None
+    assert back.launch_spec.model == "opus", "it comes back on the choice by that restart"
+
+
+def test_a_switch_that_never_ends_keeps_nobody_from_stopping_every_agent(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fleet.tmux.box_at_once = True
+    agent = _due(fleet)
+    monkeypatch.setattr(one_model, "SWITCH_ENDS_WITHIN", 0.05)
+    with one_model._alone() as alone:
+        assert alone
+        report = fleet_service.bulk("stop")
+    assert [receipt.agent.label for receipt in report.receipts] == [agent.label] and _live(
+        fleet
+    ) == []
+
+
 # --- a quit of rlx -------------------------------------------------------------------------------
 
 
@@ -201,11 +419,13 @@ def test_no_agent_is_switched_while_rlx_stops_or_brings_back_its_agents(fleet: F
 
 
 @no_shared_lock
-def test_a_quit_waits_for_the_agent_that_is_being_switched(fleet: Fleet) -> None:
+@pytest.mark.parametrize("during", ["restart", "_respawn"])
+def test_a_quit_waits_for_the_agent_that_is_being_switched(fleet: Fleet, during: str) -> None:
     """Begun between the stop and the start, a quit would miss the agent, which then came up
-    after it. Nor is the person told to try again for something they never asked for."""
+    after it. Nor is the person told to try again for something they never asked for: not a
+    moment before either, with nothing written of the switch yet."""
     agent = _due(fleet)
-    respawn, asked = fleet_service._respawn, threading.Event()
+    goes_on, asked = getattr(fleet_service, during), threading.Event()
     seen: list[str] = []
     monkeypatch = fleet.monkeypatch
     monkeypatch.setattr(quit_choices, "_ASK_AGAIN", 0.01)
@@ -224,15 +444,37 @@ def test_a_quit_waits_for_the_agent_that_is_being_switched(fleet: Fleet) -> None
     person = threading.Thread(target=quit_rlx)
 
     def pressed_now(*args: Any, **kwargs: Any) -> Any:
-        assert _live(fleet) == [], "it is stopped, and not started yet"
+        assert (_live(fleet) == [], _left() is not None) == ((during == "_respawn"),) * 2
         person.start()
         assert asked.wait(20), "the quit waits"
-        return respawn(*args, **kwargs)
+        return goes_on(*args, **kwargs)
 
-    monkeypatch.setattr(fleet_service, "_respawn", pressed_now)
+    monkeypatch.setattr(fleet_service, during, pressed_now)
     assert fleet.work() == 1
     person.join(20)
     assert seen == [agent.label] and fleet.launched() == ("opus", "high")
+
+
+@no_shared_lock
+def test_a_quit_pressed_as_a_switch_ends_is_not_refused(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The switch had the quit's lock as that was asked for, and was over as the quit asked
+    whether there was one: it was told that another quit runs (CI of #1068, now and then)."""
+    _due(fleet)
+    monkeypatch.setattr(quit_choices, "_sleep", lambda seconds: None)
+    switch = contextlib.ExitStack()
+    switch.enter_context(fleet_service.beside_no_quit())
+    asked: list[bool] = []
+
+    def ends_now() -> bool:
+        switch.close()
+        asked.append(True)
+        return False
+
+    monkeypatch.setattr(one_model, "under_way", ends_now)
+    with quit_choices._one_at_a_time():
+        assert asked == [True]
 
 
 @no_shared_lock

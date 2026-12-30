@@ -18,7 +18,7 @@ from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Checkbox, Input, Select, Static
+from textual.widgets import Button, Checkbox, Input, Select, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.save_model import page_of
@@ -39,6 +39,7 @@ UNTICKED = "  unticked: each role uses its own model"
 ANOTHER_LABEL = "Another model…"
 ANOTHER = "\N{HORIZONTAL ELLIPSIS}"
 """The list's last entry: type a model's name."""
+AGAIN = "Try again"
 DEFAULT_EFFORT_LABEL = "model's default effort"
 DEFAULT_EFFORT = ""
 ONE_WIDTH, MANY_WIDTH = 82, 69
@@ -74,6 +75,15 @@ class ModelField(InPlaceField, Input):
         return next((node for node in self.ancestors if isinstance(node, OneModelRow)), None)
 
 
+class AgainButton(Button):
+    """*Try again*: has one account that could not run the choice asked for it once more, and no
+    other."""
+
+    def __init__(self, slot: int, label: str) -> None:
+        super().__init__(Text(label), compact=True)
+        self.slot = slot
+
+
 class OneModelRow(Vertical):
     """One kind of agent: its tick, model and effort in a line, and what they do under it."""
 
@@ -101,6 +111,7 @@ class OneModelRow(Vertical):
                     classes="one-model-effort",
                 )
         yield Static(Text(row.line), classes="one-model-said")
+        yield Vertical(*self._again_buttons(row), classes="one-model-again")
 
     def on_mount(self) -> None:
         self._dress()
@@ -112,6 +123,23 @@ class OneModelRow(Vertical):
     @staticmethod
     def _efforts(row: one_model.Row) -> list[tuple[str, str]]:
         return [(DEFAULT_EFFORT_LABEL, DEFAULT_EFFORT), *((f"{e} effort", e) for e in row.efforts)]
+
+    @staticmethod
+    def _again_buttons(row: one_model.Row) -> list[AgainButton]:
+        """One for each account that may be tried again, named where there are several."""
+        one = len(row.again) == 1
+        return [
+            AgainButton(slot, AGAIN if one else f"{AGAIN} on {name}") for slot, name in row.again
+        ]
+
+    def _show_again(self, row: one_model.Row) -> None:
+        """The buttons as ``row`` has them. One that goes with the focus on it leaves that on the
+        tick, so that the next key is still the row's."""
+        held = self.query_one(".one-model-again", Vertical)
+        if any(button.has_focus for button in held.query(AgainButton)):
+            self.query_one(Checkbox).focus()
+        held.remove_children()
+        held.mount(*self._again_buttons(row))
 
     def show_row(self, row: one_model.Row) -> None:
         """``row`` as it was read now. Set here, no change is saved."""
@@ -133,12 +161,15 @@ class OneModelRow(Vertical):
             if box.value != row.on:
                 box.value = row.on
         self.query_one(".one-model-said", Static).update(Text(row.line))
+        if row.again != before.again:
+            self._show_again(row)
         self._dress()
 
     def _dress(self) -> None:
         self.set_class(not self.row.on, "-off")
         self.query_one(".one-model-effort").display = bool(self.row.efforts)
         self.query_one(".one-model-said").display = self.row.on or not self.many
+        self.query_one(".one-model-again").display = bool(self.row.again)
 
     # --- a change ----------------------------------------------------------------------------
 
@@ -156,6 +187,13 @@ class OneModelRow(Vertical):
             self._type_a_name()
         else:
             self._choice_changed(model=str(event.value))
+
+    @on(Button.Pressed)
+    def _again_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        block = next((node for node in self.ancestors if isinstance(node, OneModelBlock)), None)
+        if block is not None and isinstance(event.button, AgainButton):
+            block.try_again(self.row, event.button.slot)
 
     def _type_a_name(self) -> None:
         """A field where the list was, for a model the list does not name."""
@@ -232,6 +270,10 @@ class OneModelBlock(Vertical):
     OneModelBlock .-off Select > SelectCurrent Static#label { color: $text-disabled; }
     OneModelBlock .-off Select > SelectCurrent .arrow { color: $text-disabled; }
     OneModelBlock .one-model-said { height: auto; color: $text-muted; padding-left: 4; }
+    OneModelBlock .one-model-again { height: auto; padding-left: 4; }
+    OneModelBlock AgainButton {
+        min-width: 0; max-width: 100%; text-wrap: nowrap; text-overflow: ellipsis;
+    }
     """
 
     def __init__(self) -> None:
@@ -311,6 +353,16 @@ class OneModelBlock(Vertical):
             self.query_one(f"#one-model-{row.agent}", OneModelRow).show_row(row)
         for title in self.query("#one-model-title").results(Static):
             title.update(self._title(rows))
+
+    def try_again(self, row: one_model.Row, slot: int) -> None:
+        """Have ``slot``'s account of ``row``'s agent asked for the choice once more, and the
+        agents that wait there already looked for."""
+        try:
+            settings_service.try_one_model_again(row.agent, slot)
+        except Exception as exc:  # an agent's window, or a store that cannot be written
+            self.app.notify(f"not tried: {exc}", severity="warning", timeout=8, markup=False)
+            return
+        self.read_rows_again(switch=True)
 
     @staticmethod
     def _title(rows: Sequence[one_model.Row]) -> Text:

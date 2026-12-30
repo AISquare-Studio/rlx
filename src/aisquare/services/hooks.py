@@ -73,7 +73,7 @@ from aisquare.services import project as project_service
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
-    from aisquare.core.agent_adapters.types import AgentTranscript
+    from aisquare.core.agent_adapters.types import AgentAdapter, AgentTranscript
 
 
 def record_trace_join(session_id: str | None) -> str | None:
@@ -391,6 +391,15 @@ def session_ended(
         )
 
 
+def _answered_by(owner: AgentAdapter, transcript: Path) -> str | None:
+    """The model of the turn that just ended, off the session's own record, for an agent whose
+    ``Stop`` names none: its start named its home's default, whatever it runs (Kimi Code 2.9.0).
+    Less the provider it is listed under."""
+    models = owner.model_list
+    wrote = models.wrote(transcript, datetime.min.replace(tzinfo=UTC)) if models else None
+    return wrote.rpartition("/")[2] if wrote else None
+
+
 def turn_stopped(
     cwd: Path | None,
     *,
@@ -427,6 +436,8 @@ def turn_stopped(
     # nothing; another agent's Stop reports them (Codex's rollout), recorded as reported.
     owner = recorded_adapter(agent)
     reported = owner is not None and not owner.capabilities.model_ladders
+    if owner is not None and reported and model is None and transcript_path:
+        model = _answered_by(owner, Path(transcript_path))
     try:
         decision = team_service.hook_stop(
             session_id,

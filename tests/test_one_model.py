@@ -12,7 +12,6 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.config import FleetRoleSettings, load_config, save_config
 from aisquare.core.paths import config_path
 from aisquare.core.store import SqliteStore, store_session
@@ -25,7 +24,7 @@ from aisquare.services.captain import brain
 from tests import captain_screens
 from tests import test_fleet_service as fleet_suite
 from tests.captain_screens import INPUT_BOX
-from tests.one_model_fleet import FABLE, OLD_OPUS, OPUS, SONNET, Fleet, fleet_of
+from tests.one_model_fleet import CLAUDE, FABLE, OLD_OPUS, OPUS, SONNET, Fleet, fleet_of
 from tests.test_fleet_service import FakeTmux, _command, _events, _flag
 from tests.test_managers_fleet import _open_docs
 
@@ -191,33 +190,53 @@ def _it_has_finished(fleet: Fleet, agent: FleetAgent) -> None:
     fleet.monkeypatch.setattr(hooks_service, "_auto_stop_has_it", lambda *args: True)
 
 
+TO_COME = "1 agent switches when its turn ends."
+WAITS = "{label} waits: %s."
+
+
 @pytest.mark.parametrize(
-    "moment",
+    ("moment", "said"),
     [
-        _in_a_turn,
-        _words_unsent,
-        *(pytest.param(_asked(text), id=f"a question {how}") for how, text in QUESTIONS.items()),
-        _in_plan_mode,
-        _in_another_mode_since,
-        _a_message_queued,
-        _work_in_the_background,
-        _a_menu_on_screen,
-        _its_fleet_paused,
-        _it_has_finished,
-        _rlx_is_quitting,
+        (_in_a_turn, TO_COME),
+        (_words_unsent, WAITS % "a draft is in its input box"),
+        *(
+            pytest.param(_asked(text), WAITS % "it asked a question", id=f"a question {how}")
+            for how, text in QUESTIONS.items()
+        ),
+        (_in_plan_mode, WAITS % "it is in plan mode"),
+        (_in_another_mode_since, WAITS % "its permission mode was changed in its window"),
+        (_a_message_queued, WAITS % "a message for it is queued"),
+        (_work_in_the_background, WAITS % "work of its own is still running"),
+        (_a_menu_on_screen, WAITS % "a numbered choice is showing"),
+        (_its_fleet_paused, TO_COME),
+        (_it_has_finished, "1 agent is about to stop and does not switch."),
+        (_rlx_is_quitting, TO_COME),
     ],
 )
 def test_no_agent_is_switched_at_a_bad_moment(
-    fleet: Fleet, moment: Callable[[Fleet, FleetAgent], None]
+    fleet: Fleet, moment: Callable[[Fleet, FleetAgent], None], said: str
 ) -> None:
+    """And the page says what an agent waits for that its next turn's end may not bring."""
     agent = _due(fleet)
     moment(fleet, agent)
     assert fleet.work() == 0
     assert fleet.row(agent.label).id == agent.id
     assert _events(fleet.project, "agent_exited") == []
-    to_come = "1 agent switches when its turn ends."
-    ends = "1 agent is about to stop and does not switch."
-    assert fleet.line() == (ends if moment is _it_has_finished else to_come)
+    assert fleet.line() == said.format(label=agent.label)
+
+
+def test_what_an_agent_waits_for_is_said_until_its_next_turn(fleet: Fleet) -> None:
+    labels = _agents_on(fleet, "sonnet", "low", SONNET, 5)
+    fleet.tick("opus", "high")
+    fleet.later()
+    for label in labels[1:]:
+        _in_plan_mode(fleet, fleet.row(label))
+    _in_a_turn(fleet, fleet.row(labels[0]))
+    assert fleet.work() == 0
+    waits = " ".join(f"{label} waits: it is in plan mode." for label in labels[1:4])
+    assert fleet.line() == f"{TO_COME} {waits} So does 1 more."
+    _in_a_turn(fleet, fleet.row(labels[1]))
+    assert fleet.line().startswith("2 agents switch when their turn ends. ")
 
 
 def test_the_same_agent_is_switched_when_none_of_that_holds(fleet: Fleet) -> None:
@@ -277,9 +296,9 @@ def test_agents_are_switched_with_the_revival_of_killed_agents_turned_off(fleet:
     assert fleet.work() == 1 and fleet.row(agent.label).id != agent.id
 
 
-def test_a_mode_claude_code_chose_itself_is_the_one_it_comes_back_in(fleet: Fleet) -> None:
+def test_a_mode_claude_code_chose_itself_is_asked_for_as_before(fleet: Fleet) -> None:
     """Asked for ``auto``, Claude Code runs another where the account has no ``auto``: that is
-    no change of a person's, and the restart passes what the agent runs."""
+    no change of a person's, and an agent asked for ``auto`` again comes back in the same."""
     agent = _due(fleet)
     before = agent.launch_spec
     assert before is not None and before.permission_mode == "auto"
@@ -288,7 +307,9 @@ def test_a_mode_claude_code_chose_itself_is_the_one_it_comes_back_in(fleet: Flee
     fleet.transcript(agent).unlink()
     fleet.turn(agent.label, SONNET)
     assert fleet.work() == 1
-    assert _flag(_command(fleet.tmux), "--permission-mode") == "manual"
+    assert _flag(_command(fleet.tmux), "--permission-mode") == "auto"
+    after = fleet.row(agent.label).launch_spec
+    assert after is not None and after.permission_mode == "auto", "nor is another recorded"
 
 
 def test_a_prompt_typed_while_it_is_being_switched_stops_the_switch(fleet: Fleet) -> None:
@@ -866,7 +887,9 @@ def test_a_switch_that_fails_is_tried_once_and_said(fleet: Fleet) -> None:
     assert len(notes) == 1
 
 
-def test_a_failed_switch_is_tried_again_for_a_new_version_and_a_new_choice(fleet: Fleet) -> None:
+def test_a_failed_switch_is_tried_again_for_a_new_choice_or_when_a_person_says_so(
+    fleet: Fleet,
+) -> None:
     agent = _due(fleet)
     asked: list[str] = []
 
@@ -876,10 +899,14 @@ def test_a_failed_switch_is_tried_again_for_a_new_version_and_a_new_choice(fleet
 
     fleet.monkeypatch.setattr(fleet_service, "restart", refuses)
     fleet.work()
-    fleet.monkeypatch.setattr(ClaudeCodeAdapter, "layout_version", lambda self, binary: "2.1.400")
+    fleet.work()
+    assert asked == [agent.label]
+    [row] = [row for row in fleet.look() if row.agent == CLAUDE]
+    assert [slot for slot, _ in row.again] == [1], "the page has Try again for its account"
+    one_model.try_again(CLAUDE, 1)
     fleet.work()
     fleet.work()
-    assert asked == [agent.label] * 2, "once for the new version"
+    assert asked == [agent.label] * 2, "once for that"
     fleet.tick("sonnet", "max")
     fleet.later()
     fleet.work()
@@ -946,3 +973,84 @@ def test_the_others_follow_once_one_starts_on_a_newer_model(fleet: Fleet) -> Non
     fleet.turn(old, OLD_OPUS)  # its own install did not follow: said once, not tried again
     assert fleet.work() == 0
     assert fleet.line().startswith("1 agent runs Opus 5.")
+
+
+def test_an_agent_started_while_its_account_is_asked_again_answers_for_it(fleet: Fleet) -> None:
+    """A newer model is out, and before any agent there is switched to it a person starts a new
+    one: that is the trial, and it is not restarted onto what it was started on."""
+    fleet_suite._two_slots_with_usage(fleet.monkeypatch, 10, 20)
+    fleet.tick("opus", "high")
+    fleet.later()
+    fleet.turn(fleet.spawn(account="3").label, OLD_OPUS)
+    first = fleet.spawn(account="2").label
+    fleet.turn(first, HAIKU)
+    assert "account 2 cannot use Opus" in fleet.line()
+    fleet.turn(fleet.spawn(account="3").label, OPUS)
+    label = fleet.spawn(account="2").label
+    assert fleet.launched() == ("opus", "high")
+    before = fleet.row(label).id
+    fleet.turn(label, HAIKU)
+    assert "account 2 cannot use Opus" in fleet.line()
+    fleet.work()
+    assert fleet.row(label).id == before
+
+
+def test_an_agent_started_since_is_not_restarted_for_a_model_it_is_not_given(fleet: Fleet) -> None:
+    """Of two agents started one after the other, the later one runs the older model: its
+    account, or the program its PATH finds, gives it no newer one."""
+    fleet.tick("opus", "high")
+    fleet.later()
+    fleet.turn(fleet.spawn().label, OPUS)
+    label = fleet.spawn().label
+    fleet.turn(label, OLD_OPUS)
+    before = fleet.row(label).id
+    assert fleet.work() == 0 and fleet.row(label).id == before
+
+
+def test_a_newer_model_moves_the_agents_of_the_account_that_has_it(fleet: Fleet) -> None:
+    """What one account is given says nothing of the next one's: its agents follow once an agent
+    there has answered by it."""
+    fleet_suite._two_slots_with_usage(fleet.monkeypatch, 10, 20)
+    fleet.tick("opus", "high")
+    fleet.later()
+    here, there = (fleet.spawn(account=slot).label for slot in ("2", "3"))
+    for label in (here, there):
+        fleet.turn(label, OLD_OPUS)
+    fleet.turn(fleet.spawn(account="2").label, OPUS)
+    before = {label: fleet.row(label).id for label in (here, there)}
+    assert fleet.work() == 1
+    assert fleet.row(here).id != before[here] and fleet.row(there).id == before[there]
+    fleet.turn(here, OPUS)
+    fleet.turn(fleet.spawn(account="3").label, OPUS)
+    assert fleet.work() == 1 and fleet.row(there).id != before[there]
+
+
+def test_an_account_that_could_not_run_the_choice_is_tried_again_for_a_newer_model(
+    fleet: Fleet,
+) -> None:
+    """Two agents there: the one that was sent back is tried, and the other then follows."""
+    fleet_suite._two_slots_with_usage(fleet.monkeypatch, 10, 20)
+    labels = [fleet.spawn(account="2", model="sonnet", effort="low").label for _ in range(2)]
+    for label in labels:
+        fleet.turn(label, SONNET)
+    fleet.tick("opus", "high")
+    fleet.later()
+    fleet.turn(fleet.spawn(account="3").label, OLD_OPUS)
+    assert fleet.work() == 1
+    first = next(label for label in labels if fleet.row(label).spawned_by == one_model.SPAWNER)
+    fleet.turn(first, HAIKU)
+    assert fleet.work() == 1, "sent back"
+    fleet.turn(first, SONNET)
+    fleet.turn(fleet.spawn(account="3").label, OLD_OPUS)
+    assert fleet.work() == 0 and "account 2 cannot use Opus" in fleet.line()
+    fleet.turn(fleet.spawn(account="3").label, OPUS)
+    before = {label: fleet.row(label).id for label in labels}
+
+    def moved() -> list[str]:
+        fleet.work()
+        return [label for label in labels if fleet.row(label).id != before[label]]
+
+    [asks] = moved()
+    assert moved() == [asks], "one of them asks for both"
+    fleet.turn(asks, OPUS)
+    assert sorted(moved()) == sorted(labels) and "cannot use" not in fleet.line()

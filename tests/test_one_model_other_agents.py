@@ -131,11 +131,13 @@ def _put_back(fleet: Fleet, row: FleetAgent) -> str:
     began = fleet_service.started_on(row, None)
     with store_session() as store:
         held = one_model.standing(store, kind, now=fleet.now())
-        key = one_model._key(held.since, "", None, None)
+        cannot = one_model._Account(
+            held.since.isoformat(), can=False, label=row.label, row=row.id, against=""
+        )
         was = one_model._Was(began.model, began.effort)
-        one_model._keep(store, row, one_model._Agent(row.id, tried=key, was=was))
+        tried = one_model._Agent(row.id, moves=(cannot.moment,), tried=cannot.moment, was=was)
+        one_model._keep(store, row, lambda _: tried)
         slot = row.account_slot if row.account_slot is not None else one_model._plain(kind)
-        cannot = one_model._Account(key, can=False, label=row.label, row=row.id)
         one_model._keep_account(store, kind, slot, cannot)
     fleet_service.restart(fleet.project, row.label, fresh=True)
     return _to_the_agent(fleet)

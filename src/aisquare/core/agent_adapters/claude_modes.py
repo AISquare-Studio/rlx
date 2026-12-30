@@ -27,7 +27,6 @@ from typing import Final
 from aisquare.core import transcripts
 from aisquare.core.agent_adapters import claude_screen
 from aisquare.core.agent_adapters.types import (
-    ModeNow,
     RunningSession,
     option_occurrences,
     option_values,
@@ -92,23 +91,21 @@ def _spelled(mode: str) -> str:
     return "manual" if mode == "default" else mode
 
 
-def mode_now(rows: Sequence[str], session: RunningSession) -> ModeNow:
+def mode_now(rows: Sequence[str], session: RunningSession) -> str | None:
     """Claude Code's ``AgentScreen.mode_now``. What the screen shows counts first: a change with
     shift+tab reaches the transcript with the next prompt. What its window began in is what its
     first prompt says, not the option it was started with: one asked for ``auto`` shows
-    ``manual mode on`` where the account has no ``auto`` (measured, 2.1.358)."""
+    ``manual mode on`` where the account has no ``auto`` (measured, 2.1.358), and a restart that
+    asks for ``auto`` again starts it in the same."""
     file = session.transcript
     shown = mode_showing(rows) or (transcripts.latest_mode(file) if file is not None else None)
     if shown is None:
-        return ModeNow()
+        return None
     if shown == _PLAN:
-        return ModeNow(lost="it is in plan mode")
+        return "it is in plan mode"
     named = option_values(session.launched, MODE_OPTION)
-    asked = session.permission_mode or (named[-1] if named else None)
     began = transcripts.first_mode(file, session.since) if file is not None else None
-    began = began or asked
+    began = began or (named[-1] if named else None)
     if began and _spelled(began) != _spelled(shown):
-        return ModeNow(lost="its permission mode was changed in its window")
-    if asked and _spelled(asked) != _spelled(shown):
-        return ModeNow(passes=_spelled(shown))
-    return ModeNow()
+        return "its permission mode was changed in its window"
+    return None

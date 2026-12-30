@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from aisquare.core.agent_adapters import get_adapter
-from aisquare.core.agent_adapters.types import AgentModelList, ModeNow
+from aisquare.core.agent_adapters.types import AgentModelList
 from aisquare.core.store import store_session
 from aisquare.models import ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -51,7 +51,7 @@ def fleet(
 ) -> Fleet:
     """Its panes draw Claude Code's box: what another agent's shows is not looked at here."""
     monkeypatch.setattr(fleet_service, "quiet_prompt_refusal", lambda *args, **kwargs: None)
-    monkeypatch.setattr(fleet_service, "mode_now", lambda *args, **kwargs: ModeNow())
+    monkeypatch.setattr(fleet_service, "loses_its_mode", lambda *args, **kwargs: None)
     return fleet_of(tmux, project, monkeypatch)
 
 
@@ -148,6 +148,95 @@ def test_a_record_that_says_nothing_judges_nothing(
         account = one_model._account(store, kind, due.account.slot)
     assert account is not None and account.can is None, "it can neither be said to nor not to"
     due.rests()
+
+
+def test_a_codex_agent_whose_record_cannot_be_read_stays_where_it_is(fleet: Fleet) -> None:
+    """Its rollout is gone, or another user's: nothing of what it runs is known, and its hooks'
+    word is not taken for it. Neither it nor the other is stopped again."""
+    due = Due(fleet, "codex")
+    assert fleet.work() == 1
+
+    def unreadable(file: Path, *records: dict[str, Any]) -> None:
+        if file.is_file():
+            file.unlink()
+        file.mkdir(exist_ok=True)
+
+    fleet.monkeypatch.setattr(due.turns, "_write", unreadable)
+    for hour in range(6):
+        due.turns.turn(due.label, [due.had, due.choice][hour % 2])
+        assert fleet.session(due.label).state == "waiting"
+        assert _state(due.label) == "started"
+        assert fleet.work() == 0, hour
+        fleet.later(3600)
+    assert "cannot use" not in due.line()
+
+
+def test_recommended_follows_a_newer_model_once_and_never_goes_back(fleet: Fleet) -> None:
+    """The first of Codex's own list, whichever that is: each change of it switched every agent,
+    and each change back as well (review of #1068)."""
+    account = _codex(SOL, ASTRA)
+    turns = Turns(fleet, account, default=SOL)
+    fleet.tick("recommended", "high", agent="codex")
+    fleet.later()
+    slot = str(account.slot)
+    label = turns.spawn(account=slot)
+    turns.turn(label, SOL)
+    assert _state(label) == "on"
+    listed = (account.config_dir / "models_cache.json").read_text(encoding="utf-8")
+
+    def first(model: str) -> None:
+        data = json.loads(listed)
+        for one in data["models"]:
+            one["priority"] = 0 if one["slug"] == model else 1
+        (account.config_dir / "models_cache.json").write_text(json.dumps(data), encoding="utf-8")
+
+    first(ASTRA)
+    assert fleet.work() == 0, "a list is no reply"
+    turns.turn(label, SOL)
+    assert fleet.work() == 0 and _state(label) == "started"
+    turns.turn(turns.spawn(account=slot), ASTRA)
+    before = fleet.row(label).id
+    assert fleet.work() == 1 and fleet.row(label).id != before
+    assert ASTRA in _to_the_agent(fleet)
+    turns.turn(label, ASTRA)
+    for change in range(6):
+        now = [SOL, ASTRA][change % 2]
+        first(now)
+        if change < 2:
+            turns.turn(turns.spawn(account=slot), now)
+        fleet.later(9 * 3600)
+        assert fleet.work() == 0, change
+        turns.turn(label, ASTRA)
+
+
+def test_a_list_that_changes_under_its_first_agent_does_not_send_it_back(fleet: Fleet) -> None:
+    """Codex refreshes its list while it runs: that agent answers by what it was given."""
+    account = _codex(SOL, ASTRA)
+    turns = Turns(fleet, account, default=SOL)
+    label = turns.spawn(account=str(account.slot), model="gpt-6.1-sol")
+    turns.turn(label, "gpt-6.1-sol")
+    fleet.tick("recommended", "high", agent="codex")
+    fleet.later()
+    assert fleet.work() == 1 and SOL in _to_the_agent(fleet)
+    cache = account.config_dir / "models_cache.json"
+    data = json.loads(cache.read_text(encoding="utf-8"))
+    data["models"].reverse()
+    for place, one in enumerate(data["models"]):
+        one["priority"] = place
+    cache.write_text(json.dumps(data), encoding="utf-8")
+    turns.turn(label, SOL)
+    assert fleet.work() == 0 and _state(label) == "started"
+    line = next(row.line for row in one_model.read_rows(["codex"]) if row.agent == "codex")
+    assert "cannot use" not in line
+
+
+def test_the_board_names_the_model_a_kimi_agent_answered_by(fleet: Fleet) -> None:
+    """Not its home's default, which is all that its start names."""
+    due = Due(fleet, "kimi, a default of its own")
+    assert fleet.session(due.label).model == K31.rpartition("/")[2]
+    fleet.work()
+    due.turns.turn(due.label, due.choice)
+    assert fleet.session(due.label).model == K28.rpartition("/")[2]
 
 
 # --- each agent's record -------------------------------------------------------------------------

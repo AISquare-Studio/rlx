@@ -7,17 +7,24 @@ from __future__ import annotations
 import asyncio
 import tomllib
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from textual.pilot import Pilot
-from textual.widgets import Checkbox, Input, Select, Static
+from textual.widgets import Button, Checkbox, Input, Select, Static
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli
 from aisquare.cli.ui import one_model_block
 from aisquare.cli.ui.app import FleetApp
-from aisquare.cli.ui.one_model_block import ANOTHER, ModelField, OneModelBlock, OneModelRow
+from aisquare.cli.ui.one_model_block import (
+    ANOTHER,
+    AgainButton,
+    ModelField,
+    OneModelBlock,
+    OneModelRow,
+)
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.cli.ui.views.accounts import AccountsView
 from aisquare.core.config import load_config
@@ -306,6 +313,118 @@ def test_a_row_fits_the_page_at_every_width(
                     assert control.region.width >= 8
 
     _on_the_page(frame, body, size=(width, 45))
+
+
+# --- an account that could not run the choice ----------------------------------------------------
+
+TWO_ACCOUNTS = ((1, "plain claude"), (2, "a second account with a rather long name"))
+
+
+def _cannot(monkeypatch: pytest.MonkeyPatch, *slots: tuple[int, str]) -> list[tuple[int, str]]:
+    """``slots``' accounts may be tried again, until they are; the list says which still may."""
+    left, read = list(slots), one_model.read_rows
+
+    def rows(signed_in: Any) -> tuple[one_model.Row, ...]:
+        return tuple(
+            replace(row, again=tuple(left)) if row.agent == CLAUDE else row
+            for row in read(signed_in)
+        )
+
+    def tried(agent: str, slot: int) -> None:
+        assert agent == CLAUDE
+        left[:] = [one for one in left if one[0] != slot]
+
+    monkeypatch.setattr(one_model, "read_rows", rows)
+    monkeypatch.setattr(one_model, "try_again", tried)
+    return left
+
+
+def _again(block: OneModelBlock) -> list[str]:
+    buttons = [one for one in block.query(AgainButton) if one.region.area]
+    return [str(button.label) for button in buttons]
+
+
+def test_try_again_has_one_account_asked_again_and_goes(
+    no_network: dict[str, Any],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    left, looked = _cannot(monkeypatch, *TWO_ACCOUNTS), list[bool]()
+    monkeypatch.setattr(one_model, "switch_waiting", lambda: looked.append(True))
+    _tick()
+
+    async def body(pilot: Pilot[None], view: AccountsView, block: OneModelBlock) -> None:
+        app = view.app
+        assert isinstance(app, FleetApp)
+        assert _again(block) == [f"Try again on {name}" for _, name in TWO_ACCOUNTS]
+        looked.clear()
+        second = block.query(AgainButton).last()
+        second.focus()
+        await pilot.press("enter")
+        await settle(app)
+        assert left == [TWO_ACCOUNTS[0]] and _again(block) == ["Try again"]
+        assert looked, "the agents that wait there already are looked for at once"
+        assert block.query_one(Checkbox).has_focus, "and the next key is the row's"
+        assert await pilot.click(block.query_one(AgainButton))
+        await settle(app)
+        assert left == [] and _again(block) == []
+        assert _held() == (True, "opus", "high"), "the choice is as it was"
+
+    _on_the_page(ONE, body)
+
+
+def test_there_is_no_try_again_where_every_account_runs_the_choice_or_it_is_off(
+    no_network: dict[str, Any],  # noqa: F811
+) -> None:
+    async def body(pilot: Pilot[None], view: AccountsView, block: OneModelBlock) -> None:
+        assert not block.query(AgainButton)
+        assert not block.query_one(".one-model-again").display
+
+    _on_the_page(ONE, body)
+    _tick()
+    _on_the_page(ONE, body)
+
+
+def test_an_agent_s_shell_has_nothing_tried_again(
+    no_network: dict[str, Any],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _tick()
+    left = _cannot(monkeypatch, TWO_ACCOUNTS[0])
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+
+    async def body(pilot: Pilot[None], view: AccountsView, block: OneModelBlock) -> None:
+        app = view.app
+        assert isinstance(app, FleetApp)
+        await pilot.click(block.query_one(AgainButton))
+        await settle(app)
+        assert left and _again(block) == ["Try again"]
+        [said] = [each.message for each in app._notifications]
+        assert "the one model for every agent is the owner's switch" in said
+
+    _on_the_page(ONE, body)
+
+
+@pytest.mark.parametrize("width", [80, 100, 190])
+def test_try_again_fits_the_page(
+    no_network: dict[str, Any],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    width: int,
+) -> None:
+    _cannot(monkeypatch, *TWO_ACCOUNTS)
+    _tick()
+
+    async def body(pilot: Pilot[None], view: AccountsView, block: OneModelBlock) -> None:
+        buttons = list(block.query(Button))
+        assert len(buttons) == 2
+        said = block.query_one(".one-model-said").region
+        tops = [button.region.y for button in buttons]
+        assert tops == [said.bottom, said.bottom + 1], "each on a line of its own, below"
+        for button in buttons:
+            assert button.region.right <= block.region.right
+            whole = button.region.width >= len(str(button.label))
+            assert whole or width == 80, "only a long name is cut, and only on a narrow page"
+
+    _on_the_page(ONE, body, size=(width, 45))
 
 
 # --- what the other pages say while it is on -----------------------------------------------------

@@ -41,7 +41,6 @@ from aisquare.core.agent_adapters.types import (
     InstallRoute,
     LastingInstall,
     LaunchPart,
-    ModeNow,
     NativeChoice,
     PermissionArgs,
     PermissionIntent,
@@ -2555,15 +2554,15 @@ _PLAN_ROW = re.compile(r"(?:^|\s{2}|\u00b7 )Plan mode(?: \([^)]*\))?(?: \u00b7 .
 _ASKING = ("approval_policy", "approvals_reviewer", "sandbox_policy")
 
 
-def mode_now(rows: Sequence[str], session: RunningSession) -> ModeNow:
+def mode_now(rows: Sequence[str], session: RunningSession) -> str | None:
     """Codex's ``AgentScreen.mode_now``: Plan mode, which its footer names, and approvals or a
     sandbox that a person changed since its window was started (``/approvals``), which each
     turn's ``turn_context`` records: a restart passes what the spawn recorded."""
     shown = [row for row in (_ESCAPES.sub("", line).rstrip() for line in rows) if row.strip()]
     if any(_PLAN_ROW.search(row) for row in shown[-2:]):
-        return ModeNow(lost="it is in plan mode")
+        return "it is in plan mode"
     if session.transcript is None:
-        return ModeNow()
+        return None
     asked: list[object] = []
     for record in _records_from_end(session.transcript):  # the newest first
         context = record.get("payload")
@@ -2574,8 +2573,8 @@ def mode_now(rows: Sequence[str], session: RunningSession) -> ModeNow:
             break
         asked.append({key: context.get(key) for key in _ASKING})
     if asked and asked[0] != asked[-1]:
-        return ModeNow(lost="its permission mode was changed in its window")
-    return ModeNow()
+        return "its permission mode was changed in its window"
+    return None
 
 
 def _toml_string(value: str) -> str:

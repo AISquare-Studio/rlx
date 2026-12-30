@@ -111,6 +111,34 @@ def test_only_a_newer_one_of_the_same_claude_family_is_later() -> None:
 
 
 @pytest.mark.parametrize(
+    ("model", "than", "later"),
+    [
+        ("gpt-6.3-astra", "gpt-6.2-sol", True),
+        ("gpt-7", "gpt-6.3-astra", True),
+        ("gpt-6.10", "gpt-6.9-sol", True),
+        ("openai/gpt-6.3-astra-2026-12-01", "gpt-6.2-sol", True),
+        ("gpt-6.2-sol", "gpt-6.3-astra", False),
+        ("gpt-6.3-sol", "gpt-6.3-astra", False),
+        ("o4-mini", "o3", True),
+        ("o4-mini", "gpt-5.2", False),
+        ("my-own-model", "gpt-6.2-sol", False),
+        ("gpt-6.3-astra", "my-own-model", False),
+    ],
+)
+def test_a_codex_model_is_later_by_the_version_in_its_name(
+    model: str, than: str, later: bool
+) -> None:
+    """What *Recommended by Codex* has come to mean: never one of the same version, nor an older
+    one that the list went back to."""
+    assert CODEX.later(model, than) is later
+
+
+def test_no_kimi_model_is_later_than_another() -> None:
+    """Each is chosen by its name: none of them is "the latest"."""
+    assert not KIMI.later("kimi-code/k3.2-flash", "kimi-code/k3.1-pro")
+
+
+@pytest.mark.parametrize(
     ("models", "error", "message", "refused"),
     [
         (CLAUDE, "model_not_found", None, True),

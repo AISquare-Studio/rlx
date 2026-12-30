@@ -94,7 +94,6 @@ from aisquare.core.agent_adapters.types import (
     AgentAdapter,
     AgentScreen,
     ForkArgs,
-    ModeNow,
     NativeChoice,
     PermissionIntent,
     RunningSession,
@@ -372,6 +371,15 @@ class AlreadyBack(FleetError):
 class BeingHandedOver(FleetError):
     """A restart or a switch of an agent another hand-over is moving (:func:`_in_hand_over`).
     Nothing was done, and it passes by itself."""
+
+
+class PausedMeanwhile(FleetError):
+    """The start of a replacement on the one model for every agent (``one_model.SPAWNER``) whose
+    project was paused after its agent was stopped for it. Nothing was started, and the agent is
+    one of the paused: a resume brings it back, on that model."""
+
+    def __init__(self, label: str) -> None:
+        super().__init__(f"{label} was paused with its project while it was being switched")
 
 
 class RevivesHeld(FleetError):
@@ -8173,11 +8181,14 @@ def spawn(
             # (`starts_under_way`); refused, it goes.
             revived = spawned_by == revive.ACTOR
             hold_why = revive.held_now(_now()) if revived else revive.going_down(_now())
-            if hold_why is not None:
+            no_start: FleetError | None = RevivesHeld(hold_why) if hold_why is not None else None
+            if no_start is None and not revived and brings_back and _paused_since(brings_back):
+                no_start = PausedMeanwhile(picked)
+            if no_start is not None:
                 launch_seal.withdraw(agent_id)
                 if prompt_file is not None:
                     delivery.discard_prompt_file(prompt_file)
-                raise RevivesHeld(hold_why)
+                raise no_start
         try:
             # Every pair is this window's alone: `spawn_window` keeps them out of
             # the session environment, so a later spawn — or a window opened by hand
@@ -21321,6 +21332,9 @@ def restart(
         if handed_over is not None or paused:
             _leave_the_claims_to(back.live, agent)
         raise
+    except PausedMeanwhile:
+        pause_over_a_stop(agent)  # its claims wait with it, as a paused agent's do
+        raise
     except Exception:
         if handed_over is not None and handed_over.withheld:
             _abandon_handover(handed_over.agent)  # no replacement is coming for the parked claims
@@ -22297,6 +22311,13 @@ def _abandon_handover(stopped: FleetAgent) -> None:
     nudge_manager(
         stopped.project_id, reason=f"{stopped.label} exited", board=_board_of_row(stopped)
     )
+
+
+def _paused_since(row_id: str) -> bool:
+    """Whether the stopped row ``row_id``'s project is paused now, or itself is."""
+    with store_session() as store:
+        row = store.get_fleet_agent(row_id)
+        return row is not None and (row.paused_at is not None or _team().fleet_paused(store, row))
 
 
 def _leave_the_claims_to(live: FleetAgent, stopped: FleetAgent) -> None:
@@ -23391,6 +23412,7 @@ def quit_under_way() -> bool:
 
 
 @beside_no_quit()
+@one_model.beside_no_switch()
 def bulk(
     action: BulkAction,
     *,
@@ -23421,7 +23443,10 @@ def bulk(
     made, in this thread: the CLI prints it, asq toasts it.
 
     Never beside rlx's own stop, restart or return of every agent: refused, nothing done
-    (:class:`BesideAQuit`), and those are refused while this runs.
+    (:class:`BesideAQuit`), and those are refused while this runs. The one agent that rlx is
+    restarting on the one model for every agent is waited for, so that it is not missed between
+    its stop and its start, and no other is switched until this is done
+    (``one_model.beside_no_switch``).
 
     ``shown`` is the plan a person confirmed (asq's dialog). The plan is read again here
     all the same, and only the rows ``shown`` acts on are acted on: an agent started since
@@ -25603,25 +25628,24 @@ def quiet_prompt_refusal(
         return f"tmux would not show its pane ({exc})"
 
 
-def mode_now(agent: FleetAgent, session: TeamSession, home: Path) -> ModeNow:
-    """What a restart of ``agent`` does to the permission mode it is in (``AgentScreen.
-    mode_now``), read off its pane and its session under ``home``. A pane that cannot be read
-    loses it. Never raises."""
+def loses_its_mode(agent: FleetAgent, session: TeamSession, home: Path) -> str | None:
+    """Why a restart of ``agent`` would not bring it back in the permission mode it is in now
+    (``AgentScreen.mode_now``), read off its pane and its session under ``home``, or ``None``. A
+    pane that cannot be read is a reason too. Never raises."""
     asks = screen_of(recorded_adapter(agent.agent)).mode_now
     if asks is None:
-        return ModeNow()
+        return None
     record = _read_record(agent)
     spec = agent.launch_spec if isinstance(record, str) else record.spec
     placement = resolve_place(agent)
     if not isinstance(placement, Placed):
-        return ModeNow(lost=f"its pane is not placed ({placement.why})")
+        return f"its pane is not placed ({placement.why})"
     try:
         lines = placement.pane.captured()
     except (TmuxError, OSError) as exc:
-        return ModeNow(lost=f"tmux would not show its pane ({exc})")
+        return f"tmux would not show its pane ({exc})"
     runs = RunningSession(
         launched=tuple(spec.command) if spec is not None else (),
-        permission_mode=spec.permission_mode if spec is not None else None,
         home=home,
         session_id=session.id,
         transcript=Path(session.transcript_path) if session.transcript_path else None,
@@ -25638,7 +25662,12 @@ def still_there(agent: FleetAgent) -> bool:
 
 def never_came_back(stopped: FleetAgent) -> None:
     """Say that ``stopped``, ended by a restart that was cut off, has no replacement: its claims
-    go back, and its exit is under NEEDS YOU (:func:`_abandon_handover`)."""
+    go back, and its exit is under NEEDS YOU (:func:`_abandon_handover`). One found long after
+    ended now, as a dead agent ends when it is found: a need is shown for
+    :data:`NOT_RESTARTED_WINDOW` after the end."""
+    if stopped.ended_at is not None and _now() - stopped.ended_at > NOT_RESTARTED_WINDOW / 2:
+        with store_session() as store:
+            stopped = store.end_fleet_agent_again(stopped.id) or stopped
     _abandon_handover(stopped)
 
 

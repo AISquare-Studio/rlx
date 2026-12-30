@@ -105,7 +105,7 @@ ANOTHER_ENDS_WITHIN = 600.0
 long as a stop of any fleet takes (PK1's ``SHUTDOWN_HOLD``)."""
 _ASK_AGAIN = 0.5
 
-SWITCH_ENDS_WITHIN = 90.0
+SWITCH_ENDS_WITHIN = one_model.SWITCH_ENDS_WITHIN
 """How long one of these waits for the one agent that rlx itself is restarting on the one model
 for every agent (UM1): a stop and a start. Nobody asked for that one, so nobody is told to try
 again for it."""
@@ -182,14 +182,19 @@ def _one_at_a_time(*, wait: float = 0.0) -> Iterator[None]:
     lock.parent.mkdir(parents=True, exist_ok=True)
     held = locking.open_lock_file(lock, mode=0o600)
     try:
-        began = _monotonic()
+        began, once_more = _monotonic(), True
         while True:
             try:
                 locking.acquire(held, wait_s=0)
                 break
             except TimeoutError:
                 spent = _monotonic() - began
-                if spent >= wait and not (spent < SWITCH_ENDS_WITHIN and one_model.under_way()):
+                if spent < wait or (spent < SWITCH_ENDS_WITHIN and one_model.under_way()):
+                    once_more = True
+                elif once_more:
+                    once_more = False  # a switch that ended between the two questions
+                    continue
+                else:
                     raise AlreadyWorking from None
             _sleep(_ASK_AGAIN)
         _ours = True

@@ -72,7 +72,6 @@ from aisquare.core.agent_adapters.types import (
     LastingInstall,
     LaunchPart,
     LooserMode,
-    ModeNow,
     NativeChoice,
     PermissionArgs,
     PermissionIntent,
@@ -393,18 +392,18 @@ def _mode_named(mode: object) -> str:
     )
 
 
-def mode_now(rows: Sequence[str], session: RunningSession) -> ModeNow:
+def mode_now(rows: Sequence[str], session: RunningSession) -> str | None:
     """Kimi Code's ``AgentScreen.mode_now``: its Plan mode, which its footer names, and a
     permission mode a person changed since (``/permission``), which the session records
     (:func:`session_mode`): a restart passes the flag its window was started with. Started with
     none, the session keeps its own."""
     if kimi_screen.in_plan_mode(rows):
-        return ModeNow(lost="it is in plan mode")
+        return "it is in plan mode"
     began = next((mode for word, mode in _FLAG_MODES.items() if word in session.launched), None)
     now = session_mode(session.home, session.session_id) if began is not None else None
     if now is not None and now != began:
-        return ModeNow(lost="its permission mode was changed in its window")
-    return ModeNow()
+        return "its permission mode was changed in its window"
+    return None
 
 
 _FLAG_MODES: Mapping[str, str] = MappingProxyType(

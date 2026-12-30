@@ -2372,6 +2372,7 @@ class ContextStore(Protocol):
     def mark_fleet_agent_paused(
         self, agent_id: str, *, over_a_stop: bool = False
     ) -> FleetAgent | None: ...
+    def end_fleet_agent_again(self, agent_id: str) -> FleetAgent | None: ...
     def forget_fleet_agent_server_start(self, agent_id: str, started: datetime) -> bool: ...
     def record_fleet_agent_branch(self, agent_id: str, branch: str | None) -> None: ...
     # The Claude account registry (v15, #145): the arrangement of the slots.
@@ -7874,6 +7875,17 @@ class SqliteStore:
         cursor = self._conn.execute(
             "UPDATE fleet_agent SET ended_by = 'stopped', paused_at = ? "
             f"WHERE id = ? AND ended_at IS NOT NULL{stops}",
+            (_now_iso(), agent_id),
+        )
+        self._conn.commit()
+        return self.get_fleet_agent(agent_id) if cursor.rowcount == 1 else None
+
+    def end_fleet_agent_again(self, agent_id: str) -> FleetAgent | None:
+        """Move an ENDED row's end to now: one that a restart stopped and was cut off, found so
+        late that no list of what just ended shows it (``services.fleet.never_came_back``).
+        ``None`` for a live row, or none."""
+        cursor = self._conn.execute(
+            "UPDATE fleet_agent SET ended_at = ? WHERE id = ? AND ended_at IS NOT NULL",
             (_now_iso(), agent_id),
         )
         self._conn.commit()
