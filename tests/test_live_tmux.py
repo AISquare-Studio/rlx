@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -21,7 +22,7 @@ import pytest
 from aisquare.core import procs
 from aisquare.core.tmux import TmuxServer
 from aisquare.services import fleet as fleet_service
-from tests import live_tmux
+from tests import live_tmux, live_tmux_servers
 
 if sys.platform == "win32":
     pytest.skip("rlx runs no tmux on Windows", allow_module_level=True)
@@ -399,6 +400,27 @@ def test_a_test_process_killed_for_good_leaves_no_server_and_no_process(
     _until(lambda: not any(procs.alive(pid) for pid in pids), "the server, its pane, its process")
 
 
+def test_a_command_line_that_is_no_utf8_hides_no_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``ps`` lists every process of the machine, and an argument may be any bytes: one such
+    process anywhere, and no server was found and none was ended."""
+    listed = (
+        b"  261 /usr/bin/python3 -c pass caf\xe9\xff\n"
+        b" 4242 tmux -S /private/own/asq -f /dev/null new-session -d\n"
+        b" 4250 tmux -S /elsewhere/asq -f /dev/null new-session -d\n"
+    )
+    prints = [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({listed!r})"]
+    ps = SimpleNamespace(run=lambda _argv, **how: subprocess.run(prints, **how))
+    monkeypatch.setattr(live_tmux_servers, "subprocess", ps)
+
+    assert list(live_tmux_servers.servers("/private/own")) == [4242]
+
+
+def _argv(pid: int) -> tuple[str, ...]:
+    """What ``pid`` runs now; nothing where that cannot be told."""
+    found = procs.invocation(pid)
+    return found.argv if found is not None else ()
+
+
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 @pytest.mark.parametrize("folder", ["there", "gone"])
 def test_the_tests_servers_end_with_it_even_when_their_folder_is_gone(
@@ -412,6 +434,9 @@ def test_the_tests_servers_end_with_it_even_when_their_folder_is_gone(
     srv.run("new-session", "-d", "-s", "one", "--", "sleep", "300")
     pid = int(srv.run("display-message", "-p", "#{pid}"))
     pane = int(srv.run("display-message", "-p", "-t", "one", "#{pane_pid}"))
+    # tmux answers once it has forked for the pane. Until that process runs its program it has
+    # the server's command line, and is found beside it (red once in CI, on Linux).
+    _until(lambda: _argv(pane) == ("sleep", "300"), "the pane's program")
     assert list(fence.servers()) == [pid], "the premise: it alone is this test's"
     with _gone(fence.folder) if folder == "gone" else contextlib.nullcontext():
         next(running, None)
