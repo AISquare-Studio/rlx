@@ -128,6 +128,21 @@ def test_with_several_providers_each_has_a_row_and_a_tick(
     _on_the_page(THREE, body)
 
 
+def test_an_account_of_another_agent_brings_its_row_while_the_page_is_open(
+    no_network: dict[str, Any],  # noqa: F811
+) -> None:
+    async def body(pilot: Pilot[None], view: AccountsView, block: OneModelBlock) -> None:
+        app = view.app
+        assert isinstance(app, FleetApp)
+        for kinds in (("claude-code", "codex", "kimi"), ("codex",), (), ("claude-code", "codex")):
+            block.read_rows_again(kinds)
+            await settle(app)
+            assert [row.row.agent for row in block.query(OneModelRow)] == list(kinds)
+            assert block.display and len(block.query("#one-model-title")) == (len(kinds) > 1)
+
+    _on_the_page(ONE, body)
+
+
 def test_a_click_saves_at_once_and_undo_takes_the_whole_of_it_back(
     no_network: dict[str, Any],  # noqa: F811
 ) -> None:

@@ -49,9 +49,8 @@ first. For Codex too, end the line with `| sh -s -- --agent both` instead of
 That installs the latest release. To pin a release, run the `install.sh` attached to it
 on [Releases](https://github.com/AISquare-Studio/rlx/releases) (recent releases carry one): `curl -fsSL https://github.com/AISquare-Studio/rlx/releases/download/vX.Y.Z/install.sh | sh`.
 
-On Windows, run `irm https://aisquare.studio/rlx/install.ps1 | iex`
-in PowerShell: it runs that installer inside your WSL2 distribution, or prints the
-command that installs WSL2 if you have none.
+On Windows, run `irm https://aisquare.studio/rlx/install.ps1 | iex` in PowerShell: it runs that
+installer inside your WSL2 distribution, or prints the command that installs WSL2 if you have none.
 
 The package is `aisquare-cli`. Its command is `rlx`; `relax` and `asq` start it too.
 
@@ -90,14 +89,13 @@ rlx fleet manager-policy manager_wake schedule --project <project>
 rlx fleet manager-policy manager_pass_minutes 15 --project <project>
 ```
 
-Urgent news wakes it at once: a question to it, a note to it from you, an agent's usage
-limit, a hand-over that failed, a first prompt not taken, an exit that needs it, and
-watch's urgent lines (a dialog, a crash). Routine news (results, task moves, agents'
-notes) waits until N minutes after its last prompt; it then reads it all in one turn.
-N is 15 unless set; 0 means routine news waits for an urgent wake or your next prompt.
-`team standby` holds until you speak again, with tasks in flight or not. Run
-`rlx fleet manager-policy --project <project>` to read the policy, and `--clear` with a
-key to restore its default.
+Urgent news wakes it at once: a question to it, a note to it from you, an agent's usage limit, a
+hand-over that failed, a first prompt not taken, an exit that needs it, and watch's urgent lines (a
+dialog, a crash). Routine news (results, task moves, agents' notes) waits until N minutes after its
+last prompt; it then reads it all in one turn. N is 15 unless set; 0 means routine news waits for
+an urgent wake or your next prompt. `team standby` holds until you speak again, with tasks in
+flight or not. Run `rlx fleet manager-policy --project <project>` to read the policy, and `--clear`
+with a key to restore its default.
 
 ## Accounts
 
@@ -120,20 +118,8 @@ none (with `prefer`'s default or that switch on), and the account when no usage 
 limit, an agent resumes on one picked the same way, unless the limit lifts within 15 minutes.
 When its agent's accounts are all full, it can start fresh on another agent's, with a brief.
 
-### One model for every agent
-
-Tick *One model for every agent* on the Accounts page, and pick a model and an effort. Every
-agent then runs them, in every project, managers and the captain included; each kind of coding
-agent you have an account for has its own row. Agents already running switch one at a time, when
-their turn has ended and they wait at an empty prompt, and keep their conversation. The first 10
-seconds switch nothing: `Ctrl+Z` takes a wrong click back.
-
-- *Opus (latest)* is whatever your Claude Code calls `opus`, so it moves on when Claude Code
-  does. Pick an exact version, or *Another model…* to type one, to stay on it.
-- For one agent alone, name a model in the Spawn dialog, with `rlx fleet spawn --model` or
-  `rlx fleet restart --model`, or with `/model` in its window. It keeps that until you change
-  the choice for all.
-- Unticked, each role uses its own model again, and no running agent changes.
+*One model for every agent* on the same page runs them all, in every project, on the model and
+effort you pick. Those already running switch when their turn ends, with their conversation.
 
 ### Run Claude Code on your Kimi Code subscription
 
@@ -147,12 +133,11 @@ rlx fleet spawn coder --account <slot> --task <n>
 rlx accounts enable <slot>                       # let rlx pick it automatically too
 ```
 
-`rlx accounts usage` shows its 5-hour and monthly windows, and its tokens count as included
-in the Kimi plan. An agent never moves between Kimi and Anthropic accounts mid-conversation:
-a limit hands it over to another Kimi account you opted in (or, with
-`cross_agent_handover` on and those full, starts it fresh on another agent's account).
-Remote Control, explainability tracing and auto mode stand aside on a Kimi account (its
-agents run in `acceptEdits`).
+`rlx accounts usage` shows its 5-hour and monthly windows, and its tokens count as included in the
+Kimi plan. An agent never moves between Kimi and Anthropic accounts mid-conversation: a limit hands
+it over to another Kimi account you opted in (or, with `cross_agent_handover` on and those full,
+starts it fresh on another agent's account). Remote Control, explainability tracing and auto mode
+stand aside on a Kimi account (its agents run in `acceptEdits`).
 [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has the rest.
 
 ### Run Claude Code on Amazon Ergo
@@ -183,8 +168,7 @@ has the rest, including when the two run different releases.
 ## Memory on its own
 
 Memory works without the fleet. It needs [uv](https://docs.astral.sh/uv/) and
-[Claude Code](https://claude.com/claude-code); no installer, no tmux. Run `init`
-inside your repo:
+[Claude Code](https://claude.com/claude-code); no installer, no tmux. Run `init` inside your repo:
 
 ```sh
 UV_PYTHON_DOWNLOADS=automatic uv tool install --python 3.13 aisquare-cli
@@ -246,6 +230,7 @@ turn ends or at its next prompt.
 | --- | --- |
 | [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) | Run Claude Code on your Kimi Code subscription: adding the account, opting it into automatic selection, where its permission rules come from, what an agent's board commands can reach, usage, limits and cost, what stands aside, troubleshooting (auto mode, Remote Control, tracing) and what works as before (web search and fetch), and removing it |
 | [Amazon Ergo](https://github.com/AISquare-Studio/rlx/blob/main/docs/amazon-ergo.md) | Run Claude Code on Amazon Ergo through Amazon Bedrock: the key and its Region, the inference profiles, what Bedrock's refusals mean, what the account runs, usage and cost (an estimate), what stands aside, the Doctor's rows, and removing it |
+| [One model for every agent](https://github.com/AISquare-Studio/rlx/blob/main/docs/one-model.md) | One tick on the Accounts page for the model and effort of every agent: what you can pick, when a running agent switches, what wins over it, and an account that lacks the model |
 | [Usage sharing](https://github.com/AISquare-Studio/rlx/blob/main/docs/usage-telemetry.md) | Opt-in, anonymous daily counts of how rlx is used: what is collected, what never is, how to see exactly what would be sent, and how to turn it off |
 
 ## Community

@@ -5,7 +5,7 @@ part with its adapter alone."""
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,12 @@ from tests.gemini_shaped_agent import GeminiShapedAdapter
 from tests.one_model_fleet import OPUS, SONNET, Fleet, fleet_of
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
 from tests.test_codex_accounts import _sign_in as _codex_sign_in
+from tests.test_ergo_provider import (  # noqa: F401 - `bridge`, a fixture, by name
+    GLOBAL_ID,
+    Bridge,
+    _ergo_marked,
+    bridge,
+)
 from tests.test_fleet_service import FakeTmux, _command
 from tests.test_kimi_agent_defaults import K28, K31, _account, _models
 from tests.test_kimi_cli_accounts import kimi_on_path  # noqa: F401 - fixture, by name
@@ -134,8 +140,15 @@ def test_kimi_code_starts_on_the_chosen_model_and_is_given_no_effort(
 # --- a Claude Code account on another company's models -------------------------------------------
 
 
-def test_a_kimi_backed_account_keeps_its_own_model(fleet: Fleet) -> None:
-    account = _kimi(accounts_core.create_account())
+@pytest.mark.parametrize(("backed", "runs"), [(_kimi, "k3.1-pro"), (_ergo_marked, GLOBAL_ID)])
+def test_a_claude_code_account_on_another_provider_keeps_its_own_model(
+    fleet: Fleet,
+    bridge: Bridge,  # noqa: F811
+    backed: Callable[[ClaudeAccount], ClaudeAccount],
+    runs: str,
+) -> None:
+    """On Kimi, and on Amazon Ergo."""
+    account = backed(accounts_core.create_account())
     plain = fleet.spawn(account=str(account.slot))
     before = _command(fleet.tmux)
     fleet.tick("opus", "high")
@@ -144,7 +157,7 @@ def test_a_kimi_backed_account_keeps_its_own_model(fleet: Fleet) -> None:
     assert "opus" not in _command(fleet.tmux)
     assert ("--model" in _command(fleet.tmux)) == ("--model" in before)
     assert _state(label) == _state(plain.label) == "own"
-    fleet.turn(label, "k3.1-pro")
+    fleet.turn(label, runs)
     assert fleet.work() == 0
     name = accounts_core.label(account)
     assert fleet.line() == f"2 agents on {name} keep that account's own model."

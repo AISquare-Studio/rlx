@@ -9,21 +9,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Run every agent on one model and effort, with one tick.** On the Accounts page, tick *One
-  model for every agent* and pick a model and an effort; with accounts of several coding agents,
-  Claude Code, Codex and Kimi Code each have their own tick and list. It is off until you tick
-  it. New agents then start on your choice in every project, and agents already running,
-  managers and the captain included, are restarted onto it with their conversation, one at a
-  time, each once its turn has ended and it waits at an empty prompt, asked you nothing and has
-  no work running. Nothing switches for the first 10 seconds, so a wrong click is undone with
+  model for every agent* and pick a model and an effort; with accounts of several coding
+  agents, Claude Code, Codex and Kimi Code each have their own tick and list. It is off until
+  you tick it. New agents then start on your choice in every project, and agents already
+  running, managers included, are restarted onto it with their conversation, one at a time,
+  each once its turn has ended and it waits at an empty prompt, asked you nothing and has no
+  work running. Nothing switches for the first 10 seconds, so a wrong click is undone with
   `Ctrl+Z`. *Opus (latest)* follows new releases: when one agent starts on a newer Opus, the
-  others follow after their next turn. A model you name for one agent, in the Spawn dialog, with
-  `--model` or with `/model` in its window, stays until you change the choice; one an agent
-  names for another is passed over, and that agent is told, unless you asked for it. The line
-  under the tick says how many agents run it, how many are still to switch, and which will not
-  and why: where an account's plan lacks the model, its other agents stay as they are. A Claude
-  Code account on Kimi or Amazon Ergo keeps its own model. Untick it and no running agent
-  changes: from then on each role uses its own model again, which rlx kept. An older rlx ignores
-  the setting and keeps it in your file.
+  others follow after their next turn. A model you name for one agent, in the Spawn dialog,
+  with `--model` or with `/model` in its window, stays until you change the choice; one an
+  agent names for another is passed over, and that agent is told, unless you asked for it. The
+  line under the tick says how many agents run it, how many are still to switch, and which will
+  not and why: where an account's plan lacks the model, its other agents stay as they are. A
+  Claude Code account on Kimi or Amazon Ergo keeps its own model. Untick it and no running
+  agent changes: from then on each role uses its own model again, which rlx kept. An older rlx
+  ignores the setting and keeps it in your file.
 
 ## [0.10.6] - 2026-12-24
 

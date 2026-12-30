@@ -287,24 +287,25 @@ class OneModelBlock(Vertical):
     def _switch_now(self) -> None:
         self.read_rows_again(switch=True)
 
-    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+    async def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         if event.worker.name != ROWS_WORKER:
             return
         event.stop()
         if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, tuple):
-            self.show_rows(event.worker.result)
+            await self.show_rows(event.worker.result)
 
-    def show_rows(self, rows: tuple[one_model.Row, ...]) -> None:
-        """``rows`` drawn: each in place while they are of the same agents."""
+    async def show_rows(self, rows: tuple[one_model.Row, ...]) -> None:
+        """``rows`` drawn: each in place while they are of the same agents. Of others, the old
+        ones are gone before the new are put up: an agent in both has one row, by its id."""
         before, self._rows = self._rows, rows
         self.set_class(bool(rows), "-shown")
         self._fit()
         if [row.agent for row in rows] != [row.agent for row in before]:
             many = len(rows) > 1
             self.set_class(many, "-many")
-            self.remove_children()
+            await self.remove_children()
             head = [Static(self._title(rows), id="one-model-title")] if many else []
-            self.mount(*head, *(OneModelRow(row, many=many) for row in rows))
+            await self.mount(*head, *(OneModelRow(row, many=many) for row in rows))
             return
         for row in rows:
             self.query_one(f"#one-model-{row.agent}", OneModelRow).show_row(row)
@@ -330,7 +331,6 @@ class OneModelBlock(Vertical):
         Undo; whether the file took it. One it would not take goes back, and a toast says why.
         ``undoes``: this is that Undo, and ``unset`` the keys the change had added."""
         held = settings_service.held_keys()
-        row = self.query_one(f"#one-model-{before.agent}", OneModelRow)
         efforts = one_model.efforts_of(before.agent, model)
         if effort is not None and effort not in efforts:
             effort = None  # the model picked takes no such level: its own default
@@ -339,7 +339,8 @@ class OneModelBlock(Vertical):
                 before.agent, on=on, model=model, effort=effort, unset=unset
             )
         except Exception as exc:  # an unreadable file is not written over
-            row.show_row(row.row)
+            for row in self.query(f"#one-model-{before.agent}").results(OneModelRow):
+                row.show_row(row.row)
             self.app.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
             return False
         self.read_rows_again()
