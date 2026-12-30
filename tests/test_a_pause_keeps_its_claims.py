@@ -118,6 +118,7 @@ def test_a_late_end_after_a_pause_by_hand_keeps_the_claim_and_the_resume_finds_i
     monkeypatch: pytest.MonkeyPatch,
     how: str,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet.agents[_coder_label(fleet, "alpha")]
     _resumable(coder, tmp_path)
     tmux.honours_exit = False  # the agent ignores /exit: the kill decides
@@ -193,6 +194,7 @@ def test_a_late_end_in_a_restart_s_gap_keeps_the_claim_for_its_replacement(
 ) -> None:
     """``restart`` takes the hand-over's mark back once its stop returns, then starts the
     replacement: the same session resumed, or a fresh one that takes the claims over."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet.agents[_coder_label(fleet, "alpha")]
     if resumed:
         _resumable(coder, tmp_path)
@@ -225,6 +227,7 @@ def test_the_old_process_s_late_end_after_a_resume_leaves_the_resumed_session_it
     """The same session runs on in a new process; the end is the old process's. Told by the
     pid Claude Code hands its hooks, or by the window the old process ran in (the one proof
     an agent that hands no pid has)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet.agents[_coder_label(fleet, "alpha")]
     _resumable(coder, tmp_path)
     tmux.honours_exit = False
@@ -253,6 +256,7 @@ def test_the_first_process_s_late_end_after_its_resumed_row_was_paused_keeps_the
     stopped still names the first in its window. Its end, landing once the new row is
     paused, is still one the fleet caused: any row of the session counts, not only its
     newest, or a pause's claims went with it."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet.agents[_coder_label(fleet, "alpha")]
     _resumable(coder, tmp_path)
     tmux.honours_exit = False
@@ -335,6 +339,7 @@ def test_a_stop_releases_and_its_late_end_holds_nothing_back(
     tmux: FakeTmux,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet.agents[_coder_label(fleet, "alpha")]
     tmux.honours_exit = False
 
@@ -352,6 +357,7 @@ def test_a_paused_agent_its_owner_stops_gives_its_claim_back(
 ) -> None:
     """The late end parks the claim for a resume; the owner's stop of the paused agent says
     none is coming."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet.agents[_coder_label(fleet, "alpha")]
     tmux.honours_exit = False
     fleet_service.pause_agent(fleet.alpha, coder.label, agent_id=coder.id)
@@ -395,6 +401,7 @@ def test_a_session_the_fleet_ended_then_resumed_by_hand_releases_its_claim_at_it
     (``claude --resume <id>``, ``claude -c``), it works a task, and they end it. Its end
     found the row the fleet had ended and parked the claim: ``doing``, on an ended session
     that prune skips and nothing shows. It is a real end, and releases, as it did before."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet.agents[_coder_label(fleet, "alpha")]
     session = coder.session_id
     assert session is not None

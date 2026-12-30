@@ -210,7 +210,7 @@ def test_an_untouched_machine_gets_one_guidance_line_and_no_errors() -> None:
     checks = ops.checks(ExplainabilitySettings(), env={})
     assert len(checks) == 1
     assert checks[0].status is CheckStatus.ok
-    assert "aisquare explainability enable" in checks[0].detail
+    assert "rlx explainability enable" in checks[0].detail
 
 
 def test_a_half_wired_machine_warns_and_still_never_fails() -> None:
@@ -222,7 +222,7 @@ def test_a_half_wired_machine_warns_and_still_never_fails() -> None:
     switch = checks[0]
     assert switch.status is CheckStatus.warn
     assert switch.fix is not None
-    assert "aisquare explainability enable" in switch.fix
+    assert "rlx explainability enable" in switch.fix
 
 
 def test_switching_tracing_on_promotes_a_missing_gateway_to_a_failure() -> None:
@@ -755,7 +755,7 @@ def test_an_unregistered_identity_points_at_the_register_command() -> None:
     ingest = next(c for c in checks if c.name == "explainability ingest")
     assert ingest.status is CheckStatus.fail
     assert ingest.fix is not None
-    assert "aisquare explainability register" in ingest.fix
+    assert "rlx explainability register" in ingest.fix
 
 
 def test_a_rejected_key_says_so_instead_of_blaming_the_identity() -> None:
@@ -809,7 +809,7 @@ def test_live_on_an_unconfigured_machine_guides_instead_of_probing() -> None:
     gateway = next(c for c in checks if c.name == "explainability gateway")
     assert gateway.status is CheckStatus.warn
     assert gateway.fix is not None
-    assert "aisquare explainability enable" in gateway.fix
+    assert "rlx explainability enable" in gateway.fix
 
 
 # ── the SDK, consumed rather than reimplemented ──────────────────────────────
@@ -1034,7 +1034,7 @@ def test_enable_is_the_one_command_that_turns_tracing_on(runner: CliRunner) -> N
     assert settings.target == "prod"
     assert settings.targets["prod"].gateway_url == "https://prod.example"
     assert settings.targets["prod"].api_key_env == "PROD_KEY"
-    assert "aisquare explainability doctor --live" in result.output
+    assert "rlx explainability doctor --live" in result.output
 
 
 def test_disable_keeps_the_targets_it_was_given(runner: CliRunner) -> None:

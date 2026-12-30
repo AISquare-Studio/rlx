@@ -25,10 +25,12 @@ from textual.widgets import Button, OptionList
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
+from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY
 from aisquare.cli.ui.attach import account_text, bind_text
 from aisquare.cli.ui.spawn import account_choice, default_account_label
 from aisquare.core import claude_accounts as core
-from aisquare.core.agent_adapters import adapters, claude_provider
+from aisquare.core import experimental
+from aisquare.core.agent_adapters import claude_provider, registered
 from aisquare.core.agent_adapters.types import stage_mark
 from aisquare.core.config import RoleLaunchProfile
 from aisquare.models import (
@@ -87,12 +89,25 @@ def _ergo(slot: int, *, alias: str | None = None, disabled: bool = False) -> Cla
     )
 
 
+def _unsigned(status: ClaudeAccountStatus) -> ClaudeAccountStatus:
+    """``status`` signed in as no one: a provider slot whose login cannot be read."""
+    return status.model_copy(update={"identity": None, "signed_in": False})
+
+
 MACHINE = AccountsOverview(
     claude=INSTALLS[core.AGENT],
     accounts=[_status(1, "me@example.com"), _kimi(4), _ergo(5), _ergo(6, disabled=True)],
     installs=INSTALLS,
 )
 """A Claude Code account, a Kimi Code one, an Amazon Ergo one and a disabled Ergo one."""
+
+
+@pytest.fixture
+def native_kimi_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Native Kimi Code off, as 0.10.5 ships: a picker names a Kimi-key slot ``Kimi Code
+    (beta)``. Beside native Kimi Code (on), ``Kimi Code key (beta)``
+    (:func:`test_beside_native_kimi_code_every_picker_names_a_kimi_key_slot_by_its_key`)."""
+    monkeypatch.setenv(experimental.KIMI_ENV, "0")
 
 
 @pytest.fixture(autouse=True)
@@ -110,7 +125,9 @@ def test_kimi_code_and_amazon_ergo_are_beta_by_the_agents_own_mark() -> None:
         assert claude_provider.provider_stage_mark(each.name) == MARK
     assert claude_provider.provider_stage_mark(None) == ""  # an Anthropic slot's
     assert claude_provider.provider_stage_mark("no-such-provider") == ""
-    assert [stage_mark(adapter) for adapter in adapters()] == ["" for _ in adapters()]
+    # The agents stay stable but native Kimi Code (rc/kimi-cli), experimental, switch or not.
+    marks = {adapter.id: stage_mark(adapter) for adapter in registered()}
+    assert marks == {"claude-code": "", "codex": "", "kimi": " (experimental)"}
 
 
 def test_the_add_menu_marks_kimi_and_ergo_beta_dim_after_the_name() -> None:
@@ -134,9 +151,11 @@ def test_the_add_menu_marks_kimi_and_ergo_beta_dim_after_the_name() -> None:
 
     seen = drive(go, overview=MACHINE)
     prompts: dict[str, Text] = seen["prompts"]
-    assert "Kimi Code (beta)  " in prompts["kimi"].plain, prompts["kimi"].plain
-    assert "Amazon Ergo (beta)  " in prompts["ergo"].plain, prompts["ergo"].plain
-    for kind in ("kimi", "ergo"):
+    # The Kimi-key entry's id is KIMI_KEY beside native Kimi Code's "kimi" (KM1); no native
+    # Kimi Code is installed here, so it reads by its 0.10.5 name.
+    assert "Kimi Code (beta)  " in prompts[KIMI_KEY].plain, prompts[KIMI_KEY].plain
+    assert "Amazon Ergo (beta)  " in prompts[ERGO].plain, prompts[ERGO].plain
+    for kind in (KIMI_KEY, ERGO):
         line = prompts[kind]
         at = line.plain.index(MARK)
         dim = [span for span in line.spans if span.start <= at and span.end >= at + len(MARK)]
@@ -169,7 +188,8 @@ def test_a_kimi_and_an_ergo_row_say_beta_under_the_name_and_what_it_means_on_hov
     seen = drive(go, overview=MACHINE)
     assert seen["under"] == {1: [], 4: ["beta"], 5: ["beta"], 6: ["disabled · beta"]}, seen
     lines = seen["table"].splitlines()
-    for name, under in (("Kimi Code key", "beta"), ("Amazon Bedrock key", "beta")):
+    assert "Amazon Bedrock key" not in seen["table"], seen["table"]  # its kind, not its key
+    for name, under in (("Kimi Code key", "beta"), ("Amazon Ergo", "beta")):
         at = next(i for i, line in enumerate(lines) if name in line)
         column = lines[at].index(name)
         assert lines[at + 1][column:].startswith(under), (name, lines[at : at + 2])
@@ -179,18 +199,17 @@ def test_a_kimi_and_an_ergo_row_say_beta_under_the_name_and_what_it_means_on_hov
     assert "beta" not in tips[1], tips[1]
 
 
-def test_spawns_account_list_names_a_beta_kind_as_the_add_menu_does() -> None:
+def test_spawns_account_list_names_a_beta_kind_as_the_add_menu_does(native_kimi_off: None) -> None:
     """Spawn's account list names a provider slot by its kind in the add menu's words, with
     its mark (``Amazon Ergo (beta)``: Ergo is the beta part, not the Bedrock key it signs in
     with); a Claude Code account's as it was."""
     assert account_choice(_status(2, "two@example.com")) == "2 · two@example.com"
     assert account_choice(_kimi(4)) == "4 · Kimi Code (beta)"
     assert account_choice(_ergo(5, alias="aws")) == "5 · aws · Amazon Ergo (beta)"
-    unsigned = _ergo(7).model_copy(update={"identity": None, "signed_in": False})
-    assert account_choice(unsigned) == "7 · not signed in"
+    assert account_choice(_unsigned(_ergo(7))) == "7 · not signed in"
 
 
-def test_spawns_default_line_names_a_beta_kind_as_its_list_does() -> None:
+def test_spawns_default_line_names_a_beta_kind_as_its_list_does(native_kimi_off: None) -> None:
     """The Account field's no-account option, ``(default: headroom · …)``, names a provider
     slot as Spawn's list does; its alias when it has one, as before."""
 
@@ -204,9 +223,12 @@ def test_spawns_default_line_names_a_beta_kind_as_its_list_does() -> None:
     assert default(_kimi(4)) == "(default: headroom · Kimi Code (beta))"
     assert default(_ergo(6, alias="aws")) == "(default: headroom · aws)"
     assert default(_status(2, "two@example.com")) == "(default: headroom · two@example.com)"
+    # one signed in as no one by its number, never by a kind it cannot be told to run on yet
+    assert default(_unsigned(_ergo(7))) == "(default: headroom · account 7)"
+    assert default(_unsigned(_kimi(8))) == "(default: headroom · account 8)"
 
 
-def test_the_target_picker_names_a_beta_kind_as_the_add_menu_does() -> None:
+def test_the_target_picker_names_a_beta_kind_as_the_add_menu_does(native_kimi_off: None) -> None:
     """Spawn's *Pick…* (and a bind's account list) names a provider slot by its kind with its
     mark, once: Ergo's plan, ``Amazon Ergo · pay per token``, does not say the kind again."""
     assert account_text(_ergo(5)) == "5 · Amazon Ergo (beta) · pay per token"
@@ -215,12 +237,24 @@ def test_the_target_picker_names_a_beta_kind_as_the_add_menu_does() -> None:
     # a Kimi slot with no tier read yet: its plan is the kind alone, said once
     assert account_text(_kimi(4, tier=claude_provider.LABEL)) == "4 · Kimi Code (beta)"
     assert account_text(_status(2, "two@example.com")).startswith("2 · two@example.com · ")
+    # one signed in as no one says so, never its kind (RP3c tester, seq 12455, N1)
+    for unsigned in (_unsigned(_ergo(7)), _unsigned(_kimi(8))):
+        said = account_text(unsigned)
+        assert said.startswith(f"{unsigned.account.slot} · not signed in"), said
+        assert MARK not in said, said
 
 
-def test_a_bind_row_names_a_beta_kind_as_the_add_menu_does() -> None:
+def test_a_bind_row_names_a_beta_kind_as_the_add_menu_does(native_kimi_off: None) -> None:
     """A bind's row in *Pick…* (``bind_text``) names the account it launches on as the
     picker does: a provider slot by its kind with its mark, never ``Amazon Bedrock key``."""
-    statuses = [_status(2, "two@example.com"), _kimi(4), _ergo(5), _ergo(6, alias="aws")]
+    statuses = [
+        _status(2, "two@example.com"),
+        _kimi(4),
+        _ergo(5),
+        _ergo(6, alias="aws"),
+        _unsigned(_ergo(7)),
+        _unsigned(_kimi(8)),
+    ]
 
     def row(account: str) -> str:
         return bind_text("coder", RoleLaunchProfile(account=account), statuses)
@@ -229,6 +263,128 @@ def test_a_bind_row_names_a_beta_kind_as_the_add_menu_does() -> None:
     assert row("4") == "coder · claude · Kimi Code (beta)"
     assert row("aws") == "coder · claude · aws · Amazon Ergo (beta)"
     assert row("2") == "coder · claude · two@example.com"
+    # one signed in as no one by its number, as a plain one is (RP3c tester, seq 12455, N1)
+    assert row("7") == "coder · claude · account 7"
+    assert row("8") == "coder · claude · account 8"
+
+
+def test_app_settings_names_a_provider_slot_signed_in_as_no_one_as_not_signed_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """App settings' preset account select names a provider slot by its kind only while it is
+    signed in (tests/test_kimi_slots.py, on a real slot); one signed in as no one reads ``not
+    signed in``, as a plain one does, never ``Amazon Ergo (beta)`` (RP3c tester, seq 12455)."""
+    from types import SimpleNamespace
+
+    from aisquare.cli.ui.views import app_settings
+
+    ergo = ClaudeAccount(slot=7, config_dir=Path("/h/.aisquare/claude-accounts/7"), managed=True)
+    monkeypatch.setattr(core, "identity", lambda account, env=None: None)
+    monkeypatch.setattr(
+        claude_provider,
+        "provider_of",
+        lambda account: SimpleNamespace(spec=claude_provider.ERGO_ROW) if account is ergo else None,
+    )
+    shown = {value: label.plain for label, value in app_settings.account_options([ergo], None)}
+    assert shown["7"] == "7 · not signed in", shown
+
+
+def test_rlx_accounts_names_each_kind_as_the_add_menu_does_its_mark_dim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``rlx accounts``: a provider slot's row names its kind as the add menu does, ``Kimi Code
+    (beta)``, never ``Kimi (beta)``, the mark dim after the name; the line that says a slot is
+    out of automatic selection names the kind with its mark too (RP3c tester, seq 12455)."""
+    from aisquare.cli import accounts as accounts_cli
+
+    console = Console(
+        record=True, width=240, force_terminal=True, color_system="standard", highlight=False
+    )
+    monkeypatch.setattr(accounts_cli, "stdout_console", lambda: console)
+    accounts_cli._emit_overview(MACHINE, with_usage=False)
+    plain = console.export_text(clear=False)
+    styled = console.export_text(styles=True)
+    rows = {
+        slot: next(line for line in plain.splitlines() if line.startswith(f"{slot} "))
+        for slot in (4, 5)
+    }
+    assert "Kimi Code (beta) · global · k3.1-pro" in rows[4], rows[4]
+    assert "Amazon Ergo (beta) · us-west-2 · global.amazon.ergo-1.0" in rows[5], rows[5]
+    assert "Kimi (beta)" not in plain, plain
+    assert plain.count("Ergo (beta)") == plain.count("Amazon Ergo (beta)"), plain
+    for kind in ("Kimi Code", "Amazon Ergo"):  # the name in the row's ink, the mark dim
+        assert f"{kind}\x1b[2m (beta)\x1b[0m" in styled, styled
+    said = " ".join(plain.split())
+    # The slot's kind as pickers name it: Kimi Code key (beta) beside native Kimi Code (KM1).
+    kind = claude_provider.KIMI_ROW.shown
+    assert f"account 4 on {kind} is out of automatic selection until you opt it in:" in said, said
+    assert "account 5 on Amazon Ergo (beta) is out of automatic selection until you opt it in:" in (
+        said
+    ), said
+    assert "(Kimi) is out" not in said and "(Ergo) is out" not in said
+
+
+def test_an_unaliased_ergo_row_on_the_accounts_page_is_named_amazon_ergo() -> None:
+    """The Accounts page names an unaliased Ergo row by its kind, ``Amazon Ergo``, as the add
+    menu does, ``beta`` under it; never ``Amazon Bedrock key``, the key it signs in with (RP3c
+    tester, seq 12455). An alias stays first, its login's words after it; a Kimi row's login
+    says its kind already; a Claude Code row is its email."""
+    from aisquare.cli.ui.views.accounts import name_text
+
+    assert name_text(_ergo(5)).plain == "Amazon Ergo\nbeta"
+    assert name_text(_ergo(6, disabled=True)).plain == "Amazon Ergo\ndisabled · beta"
+    assert name_text(_ergo(6, alias="aws")).plain == "aws Amazon Bedrock key\nbeta"
+    assert name_text(_kimi(4)).plain == "Kimi Code key\nbeta"
+    assert name_text(_status(1, "me@example.com")).plain == "me@example.com"
+    assert name_text(_unsigned(_ergo(7))).plain == "account 7\nbeta"
+
+
+def test_every_surface_names_an_unaliased_ergo_account_as_the_accounts_page_does() -> None:
+    """``display_name`` and ``display_labels`` name an unaliased Ergo account ``Amazon Ergo``,
+    as the Accounts page does: the agent header and the board read ``display_labels``, *Move
+    to* reads ``display_name``, and they said ``Amazon Bedrock key`` while the page said
+    ``Amazon Ergo`` (reviewer-fu2, round 1, NIT 5)."""
+    statuses = [
+        _ergo(5),
+        _ergo(6, alias="aws"),
+        _kimi(4),
+        _status(1, "me@example.com"),
+        _unsigned(_ergo(7)),
+    ]
+    assert accounts_service.display_labels(statuses) == {
+        5: "Amazon Ergo",
+        6: "aws",
+        4: "Kimi Code key",
+        1: "me@example.com",
+        7: "account 7",
+    }
+    ergo = statuses[0]
+    assert accounts_service.display_name(ergo.account, ergo.identity) == "Amazon Ergo"
+    by_key = accounts_service.display_labels_by_account(statuses)
+    assert by_key[accounts_service.account_key(ergo.account)] == "Amazon Ergo"
+
+
+def test_beside_native_kimi_code_every_picker_names_a_kimi_key_slot_by_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With native Kimi Code on, ``Kimi Code`` is the agent's name, whose logins Spawn's list
+    and the target picker list too: a Claude Code slot on a Kimi key reads ``Kimi Code key
+    (beta)`` there (its login's word, as rc/kimi-cli named it, with RP3c's mark), as the add
+    menu tells the two apart. Ergo's and a Claude Code account's as off (the tester's
+    merge-in point, KM1)."""
+    monkeypatch.setenv(experimental.KIMI_ENV, "1")
+    assert account_choice(_kimi(4)) == "4 · Kimi Code key (beta)"
+    assert account_choice(_ergo(5, alias="aws")) == "5 · aws · Amazon Ergo (beta)"
+    choice = accounts_service.AccountChoice(_kimi(4).account, "headroom")
+    default = default_account_label(
+        accounts_service.LaunchDefault(choice), "coder", None, [_kimi(4)]
+    )
+    assert default == "(default: headroom · Kimi Code key (beta))"
+    assert account_text(_kimi(4)) == "4 · Kimi Code key (beta) · Kimi Ultra"
+    assert account_text(_kimi(4, tier=claude_provider.LABEL)) == "4 · Kimi Code key (beta)"
+    row = bind_text("coder", RoleLaunchProfile(account="4"), [_kimi(4)])
+    assert row == "coder · claude · Kimi Code key (beta)"
+    assert claude_provider.ERGO_ROW.shown == "Amazon Ergo (beta)"
 
 
 def test_accounts_add_help_opens_kimi_and_ergo_with_their_beta_mark(
@@ -247,11 +403,16 @@ def test_accounts_add_help_opens_kimi_and_ergo_with_their_beta_mark(
     )
     result = CliRunner().invoke(app, ["accounts", "add", "--help"])
     assert result.exit_code == 0, result.output
-    rows = {
-        flag: next(line for line in result.output.splitlines() if f" {flag} " in line)
+    rows = {  # each flag's own row in the options box, not the intro that names it
+        flag: next(line for line in result.output.splitlines() if f"│ {flag} " in line)
         for flag in ("--kimi", "--ergo", "--agent")
     }
     opens = r"{flag}\s+(?:<bool>\s+)?{kind} \(beta\): a Claude Code account"
     assert re.search(opens.format(flag="--kimi", kind="Kimi Code"), rows["--kimi"]), rows
     assert re.search(opens.format(flag="--ergo", kind="Amazon Ergo"), rows["--ergo"]), rows
     assert MARK not in rows["--agent"], rows["--agent"]
+    # its text names the flags as a person types them, never in literal double backquotes
+    # (RP3c tester, seq 12455: ``--kimi`` makes a Claude Code slot...)
+    assert "``" not in result.output, result.output
+    said = " ".join(result.output.split())
+    assert "Either way the slot's hooks are connected after. --kimi makes a Claude Code" in said

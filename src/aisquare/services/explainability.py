@@ -943,7 +943,7 @@ def wire_session(
             traced=False,
             reason="explainability.proxy_url is empty: no proxy is known for the deployment "
             "this project's traces go to — launching untraced"
-            + prog.shell_advice(" (aisquare explainability status says where to set one)"),
+            + prog.shell_advice(f" ({prog.word()} explainability status says where to set one)"),
         )
 
     # The one value here that can cost a LAUNCH rather than a trace. The agent
@@ -1048,8 +1048,8 @@ def wire_session(
                 f"{settings.proxy_url} is not a local proxy and no workspace key resolved, "
                 "so every model call would be denied — launching untraced."
                 + prog.shell_advice(
-                    f" Set the key: {where}; or attach this project's own: aisquare "
-                    "explainability key set",
+                    f" Set the key: {where}; or attach this project's own: "
+                    f"{prog.word()} explainability key set",
                     app=" Set its key on the Explainability page.",
                 )
             ),
@@ -1598,7 +1598,7 @@ def shipping_state(target_name: str | None = None) -> ShippingState:
     # than the happy one.
     if not settings.ship:
         reason = "off — nothing is captured" + prog.detail_advice(
-            " (aisquare init --explainability to turn it on)"
+            f" ({prog.word()} init --explainability to turn it on)"
         )
     elif not gateway_url:
         reason = f"on, but no gateway URL is configured ({GATEWAY_ENV_VAR})"
@@ -1618,7 +1618,7 @@ def shipping_state(target_name: str | None = None) -> ShippingState:
             )
         elif counts.queued:
             reason = f"{destination} — {counts.queued} buffered" + prog.detail_advice(
-                ", run 'aisquare explainability ship' to drain"
+                f", run '{prog.word()} explainability ship' to drain"
             )
         else:
             reason = f"{destination} — nothing buffered"

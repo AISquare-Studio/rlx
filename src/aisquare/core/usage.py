@@ -11,7 +11,7 @@ is ``claude_usage``'s now.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 #: The tool that starts a subagent: ``Task`` in Claude Code's tool list, ``Agent``
 #: in the calls it writes to the transcript (2.1.309, measured).
@@ -21,6 +21,19 @@ SUBAGENT_TOOLS = frozenset({"Task", "Agent"})
 #: OUTPUT, they mean aisquare reached the model (a tool result may be a file of
 #: this repository that merely names them).
 AISQUARE_MARKERS = ("<aisquare-context>", "<aisquare-team", "<aisquare-team-delta>")
+
+
+MemoryKind = Literal["open", "edit"]
+
+
+class MemoryTouch(NamedTuple):
+    """One fact of the agent's own memory that a tool call opened or wrote (MS1, #179)."""
+
+    fact: str
+    """The fact's file, as the call named it, its home spelled out."""
+    kind: MemoryKind
+    at: str
+    """When, as the transcript writes it; empty for an entry with no time."""
 
 
 @dataclass
@@ -99,6 +112,9 @@ class Usage:
     """Characters aisquare's hooks put in front of the model."""
     aisquare_traces: list[str] = field(default_factory=list)
     """Each sign that aisquare reached this session — empty for a native one."""
+    memory: list[MemoryTouch] = field(default_factory=list)
+    """The facts of its own memory the agent opened or wrote: rows of their own in the store
+    (``memory_use``), so :meth:`to_dict`, what a usage row keeps, leaves them out."""
 
     @property
     def requests(self) -> int:
@@ -169,3 +185,4 @@ class Usage:
         for trace in other.aisquare_traces:
             if trace not in self.aisquare_traces:
                 self.aisquare_traces.append(trace)
+        self.memory.extend(other.memory)

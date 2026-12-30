@@ -15,20 +15,20 @@ projects by folder: edit out what you would not post publicly. -->
 A clear description of the bug.
 
 **Steps to reproduce**
-1. `aisquare ...`
+1. `rlx ...`
 2. ...
 
 **Expected behavior**
 What you expected instead.
 
-**`aisquare doctor` output**
+**`rlx doctor` output**
 ```
-$ aisquare doctor
+$ rlx doctor
 (paste here)
 ```
 
 **Environment**
-- aisquare-cli version: `aisquare --version`
+- rlx version: `rlx --version`
 - Claude Code version: `claude --version`
 - OS (on Windows, say whether this is inside WSL2):
 - Install method: one-line installer / `uv tool install` / pipx / pip / from source

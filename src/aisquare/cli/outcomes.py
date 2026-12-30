@@ -10,6 +10,7 @@ from typing import Annotated
 import typer
 
 from aisquare.cli import usage_format as fmt
+from aisquare.core import pricing
 from aisquare.core import program as prog
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
@@ -173,6 +174,10 @@ def _effort_lines(result: WeeklyOutcomes) -> list[str]:
         *(
             f"  not priced           {fmt.tokens(count)} tokens {note}"
             for note, count in sorted(e.included.items())
+        ),
+        *(
+            f"  not priced           {fmt.tokens(count)} tokens on {pricing.unpriced_name(model)}"
+            for model, count in sorted(e.unpriced.items())
         ),
     ]
 

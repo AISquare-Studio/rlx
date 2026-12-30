@@ -261,6 +261,7 @@ def test_a_resume_from_ssh_with_no_server_says_resume(
 ) -> None:
     """REVIEW-RC092-MI, nit 2: ``fleet resume`` from SSH with no server refused each paused
     agent as "cannot restart": the restart it runs on is not the command the owner gave."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = fleet_service.spawn(project, "coder").agent
     fleet_service.bulk("pause", projects=[project])
     assert not tmux.running, "the pause closed the server's last window, and the server went"

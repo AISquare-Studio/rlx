@@ -21,6 +21,7 @@ import os
 import shutil
 import signal
 import sqlite3
+import subprocess
 import sys
 import time
 import uuid
@@ -427,6 +428,27 @@ def test_an_unpushed_commit_refuses_the_reset_naming_the_tree_its_branch_and_the
     as_json = runner.invoke(app, ["--json", "project", "fresh", "-P", "alpha-x", "--yes"])
     assert json.loads(as_json.stdout)["error"] == "unpushed_work"
     assert _rows(alpha.id) == before and tree.is_dir()
+
+
+def test_changes_a_rebase_under_way_set_aside_refuse_the_reset_as_any_uncommitted_do(
+    runner: CliRunner, unpushed: tuple[ProjectInfo, Path, str]
+) -> None:
+    """``--autostash`` holds them in the tree's own git folder, where no status shows them: the
+    reset found nothing, and removed the tree unasked."""
+    alpha, tree, branch = unpushed
+    _git("merge", "-q", "--ff-only", branch, cwd=alpha.root)  # its commit is on main
+    (tree / "work.txt").write_text("an edit nobody committed\n", encoding="utf-8")
+    begin = ["git", "rebase", "-q", "--autostash", "--exec", "false", "HEAD~1"]
+    subprocess.run(begin, cwd=tree, capture_output=True, check=False)
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=tree, capture_output=True)
+    assert (status.returncode, status.stdout) == (0, b""), "the premise: it reads clean"
+
+    refused = runner.invoke(app, ["project", "fresh", "-P", "alpha-x", "--yes"])
+
+    assert refused.exit_code == 2, refused.output
+    assert "uncommitted changes" in " ".join(refused.output.split())
+    _git("rebase", "--abort", cwd=tree)
+    assert (tree / "work.txt").read_text(encoding="utf-8") == "an edit nobody committed\n"
 
 
 def test_discard_unpushed_removes_the_tree_and_branches_deletes_its_branch_locally(
@@ -868,11 +890,15 @@ def test_a_dead_pane_and_a_stray_process_go_and_only_the_new_managers_window_sta
     """On a real tmux server (the test's own: ``no_real_fleet``'s ``TMUX_TMPDIR``): the
     manager exited and its dead pane stays (``remain-on-exit``), and a coder's row was
     recorded as died while its process still runs. No row is live. After the reset the old
-    session is gone with both, the process too, and the one window is the new manager's."""
+    session is gone with both, the process too, and the one window is the new manager's. The
+    stray draws Claude Code's idle input box, as Claude Code does at rest: a stop types its
+    ``/exit`` only where it finds one, and holds anywhere else (GS1)."""
     alpha = _add(tmp_path / "alpha", "alpha-x")
     srv = fleet_service.server()
     session = fleet_service.session_name("alpha-x")
-    srv.run("new-session", "-d", "-s", session, "-n", "coder-1", "sleep 600")
+    rule = "\u2500" * 40
+    boxed = f"printf '%s\\n' '{rule}' '\u276f ' '{rule}'; sleep 600"
+    srv.run("new-session", "-d", "-s", session, "-n", "coder-1", boxed)
     _indexed(alpha, srv, session)
     srv.run("set-option", "-g", "remain-on-exit", "on")
     # The manager's window runs until the panes are listed, then is killed: a command that

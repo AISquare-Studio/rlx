@@ -1127,6 +1127,8 @@ def _restart(restart: Restarter, project: ProjectInfo, agent: FleetAgent) -> Fle
         # Pinned to the row the listing read, as the agent view's Restart pins it: a label
         # restarted elsewhere since (by the manager) is that agent's, and is left running.
         receipt = restart(project, agent.label, agent_id=agent.id)
+    except fleet_service.AlreadyBack as back:  # restarted elsewhere first: it runs
+        return FleetStep(back.live.label, agent.role, "running", back.live.id, back.live)
     except fleet_service.FleetError as exc:
         # A refusal carries the row it was about: a later row under this label is another.
         return FleetStep(agent.label, agent.role, "refused", _why(exc), agent)

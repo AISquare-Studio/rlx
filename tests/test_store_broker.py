@@ -94,21 +94,25 @@ def _broker(tmp_path: Path) -> store_broker.Broker:
 
 
 def test_the_whitelist_holds_every_board_call_the_role_protocols_teach() -> None:
-    """Every ``aisquare …`` a role's cycle tells an agent to run (``core.harness``) runs
+    """Every ``rlx …`` a role's cycle tells an agent to run (``core.harness``) runs
     through its broker, but what chooses or runs something outside the sandbox, which the
     broker never runs for one: a fleet operation, a launch, a hook (the agent's own run
     outside its sandbox, and a nested agent's in it bind nothing)."""
     source = (ROOT / "src" / "aisquare" / "core" / "harness.py").read_text(encoding="utf-8")
-    taught = set(re.findall(r"`aisquare ([^`]+)`", source))
-    assert taught, "the role cycles name their commands"
+    # As the source writes them: the word is ``program.word``'s, filled in when a line is said.
+    taught = set(re.findall(r"`\{rlx\} ([^`]+)`", source))
+    verbs = {" ".join(command.split()[:2]) for command in taught}
+    assert {"task next", "task review", "task reopen", "team standby", "watch --detach"} <= verbs, (
+        "the role cycles name their commands"
+    )
     for command in taught:
         named = store_broker.command_path(command.split())
         assert not isinstance(named, str), command
         path, _ = named
-        if path[0] in ("fleet", "launch", "hook"):
+        if store_broker.fleet_operation(path):
             assert store_broker.vet(command.split()) is not None, command
             continue
-        assert path in store_broker.WHITELIST, f"aisquare {command} is not brokered"
+        assert path in store_broker.WHITELIST, f"rlx {command} is not brokered"
 
 
 def test_the_whitelist_is_the_one_the_docs_list() -> None:
@@ -2408,17 +2412,30 @@ def test_the_doctors_sandbox_rows_ask_every_agent_that_sandboxes_its_tools(
         unregister(fake.id)
 
 
-def test_a_usage_line_under_python_m_names_the_program_aisquare() -> None:
+@pytest.mark.parametrize("ours", [True, False], ids=["rlx-is-ours", "another-rlx-first-on-path"])
+def test_a_usage_line_under_python_m_names_the_program_to_type(tmp_path: Path, ours: bool) -> None:
     """SMOKE6, observed: a brokered command's usage error named the program ``python -m
-    aisquare``, which the agent cannot type; it is ``aisquare``."""
+    aisquare``, which the agent cannot type; it is the word hints print (``program.word``):
+    ``rlx``, or ``aisquare`` while another program's ``rlx`` comes first. The child asks the
+    PATH it is given, so it is given one: on the suite's own, a machine with a released rlx
+    ahead of this environment's read as the second case (researcher-rm1, seq 13978)."""
+    stranger = tmp_path / "other"
+    stranger.mkdir()
+    (stranger / "rlx").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (stranger / "rlx").chmod(0o755)
+    first = Path(sys.executable).parent if ours else stranger
     done = subprocess.run(
         [*selfcli.isolated_argv_for(["task", "no-such-command"])],
         capture_output=True, text=True, timeout=120, check=False,
-        env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"},
+        env={
+            **os.environ, "NO_COLOR": "1", "TERM": "dumb",
+            "PATH": os.pathsep.join([str(first), os.environ.get("PATH", os.defpath)]),
+        },
     )  # fmt: skip
     # Plain text however the runner styles it (CI forces colour: the escapes split the line).
     said = re.sub(r"\x1b\[[0-9;]*m", "", done.stdout + done.stderr)
-    assert "Usage: aisquare task" in said and "python -m" not in said, said
+    word = "rlx" if ours else "aisquare"
+    assert f"Usage: {word} task" in said and "python -m" not in said, said
 
 
 # --- GATE #113 at 303042b0 ----------------------------------------------------------------

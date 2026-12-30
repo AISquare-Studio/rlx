@@ -464,7 +464,7 @@ def test_init_mentions_the_step_only_when_it_could_be_accepted(
 
     result = runner.invoke(app, ["init", str(tmp_path), "--no-onboard"], catch_exceptions=False)
 
-    assert "aisquare init --explainability" in result.output
+    assert "rlx init --explainability" in result.output
     insights.reset_cache()
     assert insights.shipping_enabled() is False, "mentioning the step must not enable it"
 

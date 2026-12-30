@@ -775,7 +775,8 @@ def test_refresh_status_pushes_the_managers_state(project: ProjectInfo) -> None:
         pane = host.query_one("#manager-pane", TerminalPane)
         header = str(host.query_one("#manager-header").render())
         attached = pane.pane_id
-        view.refresh_status([FleetAgentStatus(agent=coder, state="working")])  # coder only
+        # The coder alone, and stopped: one at work has the tab (NM1).
+        view.refresh_status([FleetAgentStatus(agent=coder, state="exited")])
         await pilot.pause()
         return header, attached, host.query_one("#start-manager", Button).display, pane.display
 
@@ -855,7 +856,8 @@ def test_the_manager_tab_says_the_manager_exited_and_how_to_bring_it_back(
     project: ProjectInfo,
 ) -> None:
     """#138: an exited manager's row stays listed while its window stands (its last
-    screen is readable behind it); the tab must not call that "no manager yet"."""
+    screen is readable behind it); the tab must not call that "no manager yet". Beside a coder
+    that stopped too: one at work has the tab (tests/test_no_manager_shows_an_agent.py)."""
     now = datetime.now(tz=UTC)
     gone = fake_agent(project, pane_id="%31").model_copy(
         update={"ended_at": now, "exit_status": 130}
@@ -867,14 +869,14 @@ def test_the_manager_tab_says_the_manager_exited_and_how_to_bring_it_back(
         view.refresh_status(
             [
                 FleetAgentStatus(agent=gone, state="exited", detail="exit 130"),
-                FleetAgentStatus(agent=coder, state="working"),
+                FleetAgentStatus(agent=coder, state="exited"),
             ]
         )
         await pilot.pause()
         header = str(host.query_one("#manager-header").render())
         button = host.query_one("#start-manager", Button).display
         pane = host.query_one("#manager-pane", TerminalPane).display
-        view.refresh_status([FleetAgentStatus(agent=coder, state="working")])  # no such row
+        view.refresh_status([FleetAgentStatus(agent=coder, state="exited")])  # no such row
         await pilot.pause()
         return header, button, pane, str(host.query_one("#manager-header").render())
 

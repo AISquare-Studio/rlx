@@ -232,6 +232,7 @@ def test_a_take_over_as_another_role_carries_on_in_its_sources_tree_under_its_la
     """The control: a role that keeps the label and the tree takes over as it did. The
     coder is stopped as a hand-over, and the tester runs under its label, on its task, in
     its tree as it stands: same branch, uncommitted work and all, with the claim."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     task = _add_task(project, "Ship auth")
     source = fleet_service.spawn(project, "coder", task_id=task.id, worktree=True).agent
     tree = Path(source.cwd)
@@ -258,6 +259,7 @@ def test_a_take_over_with_no_role_change_is_the_restart_it_always_was(
 ) -> None:
     """The control for the other half of the ruling: with the role as it is, by ``None`` or
     by name, the manager is restarted under its fixed label, and no new rule is asked."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     manager = fleet_service.spawn(project, "manager").agent
 
     again = fleet_service.hand_off(project, "manager", mode="take_over").started.agent

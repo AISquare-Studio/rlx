@@ -324,6 +324,16 @@ class ClaudeAccountRecord(BaseModel):
     created_at: datetime
 
 
+class PlanRefusal(BaseModel):
+    """A login its agent's service will not serve on its plan or workspace
+    (``core.agent_adapters.types.SlotProfile.refused``: a Kimi Code CLI login whose workspace
+    has no Kimi Code): a few words for a cell, why, and the fix."""
+
+    short: str
+    why: str
+    fix: str
+
+
 class AccountProvider(BaseModel):
     """The model provider behind a Claude Code slot that is not Anthropic's: a Kimi Code-backed
     slot's, or an Amazon Ergo slot's (``core.agent_adapters.claude_provider``). Never the key,
@@ -374,8 +384,8 @@ class AccountProvider(BaseModel):
     @property
     def shown(self) -> str:
         """``Amazon Ergo (beta)``, ``Kimi Code (beta)``: the kind as the add menu names it, how a
-        picker names a slot of it (``claude_provider.Provider.shown``); its name for one the
-        table has no row for."""
+        picker names a slot of it (``claude_provider.Provider.shown``: ``Kimi Code key (beta)``
+        beside native Kimi Code); its name for one the table has no row for."""
         from aisquare.core.agent_adapters import claude_provider
 
         found = claude_provider.provider_row(self.name)
@@ -841,6 +851,13 @@ class HeadroomSummary(BaseModel):
     ``--json``, whose keys are numbers."""
     week_left_by_account: dict[tuple[str, int], float] = Field(default_factory=dict, exclude=True)
     """:attr:`week_left_by_slot` by agent and number, as :attr:`limit_by_account` is."""
+    stale: int = Field(default=0, exclude=True)
+    """How many of the :attr:`usable` accounts are counted on no live reading: signed in, their
+    token expired, which only their next session renews (a native Kimi Code account's; rlx
+    never renews one). Each counts in :attr:`usable`, and its last reading, however old, in
+    :attr:`percent_left`, which is then drawn as an old figure (``~58%``); the per-account
+    fields have live readings alone. Only in the summary the line under *Settings* is drawn
+    from (``read_fleet_headroom``), and not in ``--json``."""
 
 
 class StatuslineSession(BaseModel):
@@ -943,6 +960,13 @@ class ClaudeAccountStatus(BaseModel):
     Ergo slot); ``None`` for every other slot, which a dump leaves out: an account's JSON on a
     machine with no provider slot is 0.10.3's, byte for byte
     (``tests/test_shown_usage_is_each_accounts_own.py``)."""
+    workspace: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The workspace a Kimi Code CLI login is on (``Personal``, a Kimi Business workspace's
+    name: ``AgentAccounts.profile``), for display; ``None`` for every other slot and while
+    unread, which a dump leaves out."""
+    refused: PlanRefusal | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Why a Kimi Code CLI login's workspace has no Kimi Code, and the fix
+    (``SlotProfile.refused``); ``None`` otherwise, which a dump leaves out."""
 
 
 class ClaudeInstall(BaseModel):
@@ -1519,6 +1543,9 @@ class UsageStats(BaseModel):
     """Every agent's price list that priced a model here, in adapter order: ``agent`` (its
     label), ``as_of`` and ``source``, as ``TokenSummary.price_lists``; a mixed team's has one
     per agent."""
+    compressed_sessions: dict[str, int] = Field(default_factory=dict)
+    """Sessions counted in no figure here because their agent keeps them compressed, by the
+    agent's label (``usage_stats.compressed_sessions``): ``metrics stats`` fills it in."""
 
 
 class DayRepo(BaseModel):
@@ -1603,6 +1630,10 @@ class OutcomeEffort(BaseModel):
     cost reads (``included in the Kimi plan``): in ``tokens``, never in ``cost_usd``. Left out
     of a dump when there are none: a machine with no Kimi slot prints 0.10.3's ``--json
     outcomes``."""
+    unpriced: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Tokens on models no list prices and no plan includes, by model: in ``tokens``, never in
+    ``cost_usd``, and said by name (``pricing.unpriced_name``) so a week on a model newer than
+    rlx's price list never reads as a cost of $0. Left out of a dump when there are none."""
 
 
 class OutcomeDirection(BaseModel):
@@ -2322,6 +2353,11 @@ class LaunchSpec(BaseModel):
     a hand-over, a resume), so the agent keeps its ``TMPDIR`` and the files in it until it
     really ends. A fork mints its own. ``None`` on a spec recorded before it: the next
     spawn mints one."""
+    took_over: str | None = None
+    """The session a FRESH hand-over took its claims from (``spawn(takes_over=…)``): its row
+    starts on that session and leaves it for its own, and never ran it, so none of its turns is
+    this agent's (``store.session_runs``). Per launch, never replayed. ``None`` for every other
+    launch, and on a spec recorded before it."""
 
 
 class FleetAgent(BaseModel):
@@ -2389,8 +2425,9 @@ class FleetAgent(BaseModel):
     branch: str | None = None
     """The branch its worktree was on, as git said at spawn, at stop, and at reap before
     the tree went: where a restart or switch makes a gone tree again
-    (``services.fleet._remake_worktree``). ``None`` for an agent with no worktree, one on
-    a detached HEAD, or a row spawned before 0.8.1."""
+    (``services.fleet._remake_worktree``), with the commit it was left on
+    (``services.fleet.LEFT_ON``). ``None`` for an agent with no worktree, one that was never
+    on a branch, or a row spawned before 0.8.1."""
     board: str | None = None
     """The id of the board its sessions read, as its spawn gave it: the hub's under
     ``AISQUARE_TEAM_HUB``, else its project's principal checkout's
@@ -2475,6 +2512,14 @@ class FleetAgentStatus(BaseModel):
     ``turn_failed`` line, ``<error>: <message>``: a login that expired, credit run out, the API
     overloaded), as the phone's rule 10 reads it; ``None`` otherwise. Nothing retries it, so
     it needs the person (``services.needs``, RA3). Left out of every dump, as above."""
+    net: str | None = Field(default=None, exclude=True)
+    """For a :attr:`turn_failed` that was the network's (NR1, ``core.netcheck.network_failure``):
+    what the newest check of its own API's host found while the outage lasts (``offline``,
+    ``stale``, ``ok`` or ``proxied``, ``services.net_back``), ``unknown`` for a host rlx does
+    not know, and, once rlx typed its continue and that sits in its box unsent, ``sending``
+    (rlx presses its Enter) or ``unsent`` (rlx gave up: the person presses it); ``None`` before
+    a check, and for any other failure. Its need's words say it
+    (``services.needs.failed_turn_said``). Left out of every dump, as above."""
     not_restarted: bool = Field(default=False, exclude=True)
     """An ended row a hand-over stopped and whose replacement did not start
     (``fleet.HANDOVER_FAILED``), with nothing since: no newer row holds its label, its task is
@@ -2487,6 +2532,14 @@ class FleetAgentStatus(BaseModel):
     says so, asq's pane offers Resume and takes Enter for it, and the watcher says it is
     suspended rather than quiet. Its state is kept beside, and it is never a reason to restart
     it. Left out of every dump, as above."""
+    reviving: bool = Field(default=False, exclude=True)
+    """An exited row a signal from outside rlx ended (exit 143, 137, 129…), that rlx brings back
+    within seconds (``services.revive``): it raises no need while that is due, since rlx, not
+    the person, acts on it. Left out of every dump, as above."""
+    killed_again: bool = Field(default=False, exclude=True)
+    """An exited row killed so again within 10 minutes of rlx bringing it back
+    (``services.revive.KILLED_AGAIN``): left for the person, its need says why, and its row's
+    *Restart (resume)* brings it back. Left out of every dump, as above."""
     program_stopped: bool = Field(default=False, exclude=True)
     """A live row whose agent runs, but a program under it is stopped (``ps`` state ``T``: a job
     stopped on ``SIGTTIN``, a test that stopped its own child). The agent still reads its keys

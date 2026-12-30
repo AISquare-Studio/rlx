@@ -1071,8 +1071,8 @@ def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: Proje
     )
     import_said = held.value.for_role("manager")
     assert import_said.startswith(
-        f"no account to run on by itself: Kimi Code slot {kimi.slot} is out of automatic "
-        "selection until opted in"
+        f"no account to run on by itself: {claude_provider.KIMI_ROW.shown} slot {kimi.slot} is "
+        "out of automatic selection until opted in"
     )
     assert (
         f"Bind manager to it: rlx team bind manager --account {kimi.slot}, or opt it in: "
@@ -1082,20 +1082,23 @@ def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: Proje
 
 
 def test_held_out_says_slots_of_several_and_slot_of_one(fake_home: Path) -> None:
-    """The #785 pre-review's nit: two held Kimi slots read "Kimi Code slot 2, 3 are out of
-    automatic selection"; several are "slots", one is "slot". And its verdict's: with several
-    the tail names one of them ("Name one: --account 2"), not "it"."""
+    """The #785 pre-review's nit: two held Kimi slots read "Kimi Code (beta) slots 2, 3 are out
+    of automatic selection"; several are "slots", one is "slot". And its verdict's: with several
+    the tail names one of them ("Name one: --account 2"), not "it". The kind carries its beta
+    mark, as every other place names it (RP3c tester, seq 12455)."""
     first, second = _kimi_slot("a"), _kimi_slot("b")
 
     several = str(service.HeldOut([first, second]))
     one = str(service.HeldOut([first]))
 
     assert several.startswith(
-        f"no account to run on by itself: Kimi Code slots {first.slot}, {second.slot} are out "
-        "of automatic selection until opted in"
+        f"no account to run on by itself: {claude_provider.KIMI_ROW.shown} slots {first.slot}, "
+        f"{second.slot} "
+        "are out of automatic selection until opted in"
     ), several
     assert one.startswith(
-        f"no account to run on by itself: Kimi Code slot {first.slot} is out of automatic "
+        f"no account to run on by itself: {claude_provider.KIMI_ROW.shown} slot {first.slot} "
+        "is out of automatic "
         "selection until opted in"
     ), one
     assert f". Name one: --account {first.slot}, or opt it in: " in several, several
@@ -1184,6 +1187,10 @@ def test_the_opt_in_hint_names_the_command(fake_home: Path) -> None:
     kimi = _kimi_slot("a")
     hint = claude_kimi.opt_in_hint(kimi)
     assert f"rlx accounts enable {kimi.slot}" in hint and f"--account {kimi.slot}" in hint
+    # the kind as the add menu names it, its beta mark on it (RP3c tester, seq 12455): Kimi
+    # Code key (beta) beside native Kimi Code (KM1)
+    kind = claude_provider.KIMI_ROW.shown
+    assert hint.startswith(f"{kind} slot {kimi.slot} is out of automatic selection")
 
 
 def test_enable_on_the_cli_opts_a_kimi_slot_in(fake_home: Path, runner: CliRunner) -> None:
@@ -1238,9 +1245,8 @@ def test_a_model_the_kimi_slot_cannot_run_is_refused_in_plain_words(model: str) 
         claude_kimi.model_for(model, _provider(), slot=8)
     assert str(refused.value) == (
         f"slot 8 runs on Kimi Code (k3.1-pro): {model!r} is not a Kimi model and would not run "
-        "there. Use one of k3.1-pro, k3.1-pro[1m], k3.1-pro-highspeed, k3, k3-256k, "
-        "kimi-for-coding, kimi-for-coding-highspeed, or a tier (opus, sonnet…) for the slot's own "
-        "model"
+        "there. Use one of k3.1-pro, k3.1-pro[1m], k3.1-pro-highspeed, kimi-for-coding, "
+        "kimi-for-coding-highspeed, or a tier (opus, sonnet…) for the slot's own model"
     )
 
 
@@ -1361,7 +1367,7 @@ def test_the_one_provider_rewrite_is_keyed_on_the_slot_the_environment_runs_on(
 def test_kimi_models_are_included_in_the_plan_with_their_source_never_priced() -> None:
     table = ClaudeCodeAdapter.price_table
     assert table is not None
-    for model in (*claude_kimi.KIMI_IDS, "kimi-k3.1-pro", "kimi-code/k3"):
+    for model in (*claude_kimi.KIMI_IDS, *claude_kimi.RETIRED, "kimi-k3.1-pro", "kimi-code/k3"):
         assert table.price_for(model) is None, model  # never a Claude price
         assert table.included_note(model) == "included in the Kimi plan"
         assert pricing.included_in_plan(model) == "included in the Kimi plan"
@@ -1775,7 +1781,8 @@ def test_the_add_command_says_how_to_opt_in_and_a_new_key_keeps_the_choice(
     account = next(a for a in service.list_accounts() if claude_provider.is_kimi(a))
     said = " ".join(added.output.split())
     assert (
-        f"Kimi slot {account.slot} is out of automatic selection until you opt in: "
+        f"{claude_provider.KIMI_ROW.shown} slot {account.slot} is out of automatic selection "
+        "until you opt in: "
         f"rlx accounts enable {account.slot}." in said
     )
     assert "sk-kimi-test-add" not in added.output

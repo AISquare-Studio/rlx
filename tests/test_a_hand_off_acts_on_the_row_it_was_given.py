@@ -183,6 +183,7 @@ def test_a_take_over_by_row_of_the_row_its_label_names_acts_on_that_row(
 ) -> None:
     """Given the live coder-1's own row, the take-over is that row's restart: it is the one
     stopped, and the replacement carries on in its tree."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there (GS1)
     _old, new, _transcript = _replaced(tmux, project, tmp_path)
 
     receipt = fleet_service.hand_off(project, "coder-1", agent_id=new.id, mode="take_over")

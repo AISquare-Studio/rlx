@@ -868,6 +868,7 @@ def test_every_helpers_old_place_moves_to_the_place_it_names_in_the_new_layout(
             "usage_sweep_lock_path",
             "usage_share_lock_path",
             "active_ping_lock_path",
+            "quit_choices_lock_path",
             "ngrok_token_path",
         )
     }

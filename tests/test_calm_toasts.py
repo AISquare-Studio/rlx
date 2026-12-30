@@ -16,11 +16,13 @@ import asyncio
 import itertools
 import math
 import re
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 import pytest
+import textual.notifications
 from textual import events
 from textual.app import ComposeResult
 from textual.geometry import Region
@@ -662,13 +664,21 @@ def test_a_closing_or_pruned_toast_offers_no_selection() -> None:
     assert before and not closing and not gone
 
 
-def test_no_toast_keeps_a_timer_past_its_own_time() -> None:
+def test_no_toast_keeps_a_timer_past_its_own_time(monkeypatch: pytest.MonkeyPatch) -> None:
     """Textual's ``Toast._on_mount`` sets a timer for the toast's ``_timeout``, which asq set to
     a year, beside the toast's own: on Windows a sleeping Textual timer holds a thread of
     asyncio's default executor, the one Textual's thread workers run on (eight on CI's
     runners), so every toast shown took one for good, and asq's workers starved — eight UI
     tests failed on windows-latest (#517, run 44026703595). Every timer a toast keeps ends
-    by its own time, or the toast holds none while its time is stopped."""
+    by its own time, or the toast holds none while its time is stopped.
+
+    The time a toast has left is read on a clock held still (Textual's notifications read
+    ``time()`` from their own module), so it is the same when a timer is set and when the test
+    reads it after the settle, however long the runner takes between them. On the moving
+    clock, with a second allowed, a runner whose settle took longer failed it
+    (py3.13-ambient-proxy-up, run 50287542543: timers of 9.98 s, 8.44 s left at the read)."""
+    still = time.time()
+    monkeypatch.setattr(textual.notifications, "time", lambda: still)
 
     async def go(app: Host, pilot: Pilot[None]) -> list[tuple[float, float]]:
         for n in range(MAX_SHOWN + 1):
@@ -683,7 +693,7 @@ def test_no_toast_keeps_a_timer_past_its_own_time() -> None:
 
     sleeping = drive(90, go)
     assert sleeping, "the toasts that show keep their time"
-    assert [(interval, left) for interval, left in sleeping if interval > left + 1] == []
+    assert [(interval, left) for interval, left in sleeping if interval > left] == []
 
 
 # --- a holder that leaves as one comes in its place ------------------------------------------

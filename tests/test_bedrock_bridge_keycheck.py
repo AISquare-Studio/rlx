@@ -215,9 +215,11 @@ def test_missing_permissions_are_no_refused_key(fake: FakeBedrock) -> None:
 def test_the_key_rule_is_the_providers_one(
     fake: FakeBedrock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from aisquare.core import key_rule
     from aisquare.core.agent_adapters import claude_provider
 
-    monkeypatch.setattr(claude_provider, "key_flaw", lambda key: "split")
+    assert claude_provider.key_flaw is key_rule.key_flaw  # the add's rule and the bridge's
+    monkeypatch.setattr(key_rule, "key_flaw", lambda key: "split")
     with pytest.raises(ValueError):
         _check(fake)
     assert fake.received == []

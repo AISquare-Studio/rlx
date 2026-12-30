@@ -766,6 +766,7 @@ def _window_effort(
     tokens = UsageTokens()
     cost = 0.0
     included: dict[str, int] = {}
+    unpriced: dict[str, int] = {}
     for row in usage:
         for name, model in row.models.items():
             tokens.input += model.input
@@ -776,6 +777,8 @@ def _window_effort(
                 cost += model.cost_usd
             elif (note := pricing.included_in_plan(name)) is not None:
                 included[note] = included.get(note, 0) + model.total
+            else:
+                unpriced[name] = unpriced.get(name, 0) + model.total
     timed = [turn.seconds for turn in turns if turn.seconds is not None]
     edited = {
         fact.detail
@@ -798,6 +801,7 @@ def _window_effort(
         cost_per_merged_pr=round(cost / outcomes.prs_merged, 2) if outcomes.prs_merged else None,
         cost_per_done_task=round(cost / outcomes.tasks_done, 2) if outcomes.tasks_done else None,
         included=included,
+        unpriced=unpriced,
     )
 
 

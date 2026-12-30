@@ -118,6 +118,7 @@ def test_restart_all_starts_the_dead_again_and_counts_them_apart(
     fleet: Fleet,  # noqa: F811 — pytest resolves fixtures by NAME
     tmux: FakeTmux,  # noqa: F811 — pytest resolves fixtures by NAME
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     killed = fleet.agents["alpha/coder-1"]
     _kill(tmux, killed)
     stopped = fleet.agents["beta/coder-1"]
@@ -168,6 +169,7 @@ def test_restart_all_managers_from_the_command_line_restarts_the_dead_manager_al
     """Acceptance 3: ``fleet restart --all --managers`` after a crash that took alpha's
     manager and coder: the manager comes back, the coder is its to bring back, and the
     receipt's JSON says which row was dead."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     manager, coder = fleet.agents["alpha/manager"], fleet.agents["alpha/coder-1"]
     _kill(tmux, manager)
     _kill(tmux, coder)
@@ -198,6 +200,7 @@ def test_a_restarted_manager_is_told_its_dead_team_and_the_commands_that_restart
 ) -> None:
     """Acceptance 4: the manager's first message names each teammate that died, with its
     state, its task and the exact command; one stopped on purpose is left out."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     manager = fleet.agents["alpha/manager"]
     dead = _spawned(fleet.alpha, "coder-auth", task="Ship auth")
     _kill(tmux, dead)
@@ -234,6 +237,7 @@ def test_a_manager_whose_team_is_alive_is_told_nothing_more(
     tmux: FakeTmux,  # noqa: F811 — pytest resolves fixtures by NAME
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _ready(tmux, monkeypatch)
     tmux.typed.clear()
     started = fleet_service.restart(fleet.alpha, "manager").started
@@ -246,6 +250,7 @@ def test_stop_all_is_unchanged_it_leaves_the_dead_and_stops_the_running(
     tmux: FakeTmux,  # noqa: F811 — pytest resolves fixtures by NAME
 ) -> None:
     """Acceptance 5: a dead agent has nothing to stop: Stop all leaves it, as before."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     killed = fleet.agents["alpha/coder-1"]
     _kill(tmux, killed)
 
@@ -495,6 +500,7 @@ def test_a_stop_whose_exit_the_tick_recorded_first_is_left_down_by_restart_all(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """m2, ``fleet stop``: the death this stop's ``/exit`` caused is the owner's stop."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet.agents["alpha/coder-1"]
     _the_tick_records_the_exit_first(tmux, fleet.alpha, monkeypatch)
 
@@ -581,6 +587,7 @@ def test_a_dead_row_no_listing_could_record_still_shows_its_exit_code(
     """n6: a dead pane whose death no listing could write (a locked store) holds its exit
     code only in the pane. Restart all's list and ``restart --all``'s line show it, as for
     a row that was recorded."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.cli.ui.views.fleet_bulk import plan_text
 
     coder = fleet.agents["alpha/coder-1"]

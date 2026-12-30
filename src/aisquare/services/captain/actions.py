@@ -52,11 +52,12 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from aisquare.core import paths
 from aisquare.core import program as prog
+from aisquare.core.agent_adapters.types import PaneText
 from aisquare.core.state_file import StateUnwritableError
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamTask
-from aisquare.services import fleet
+from aisquare.services import delivery, fleet
 from aisquare.services import project as project_service
 from aisquare.services import team as team_service
 from aisquare.services.captain import gate as captain_gate
@@ -83,8 +84,11 @@ ASK_TIMEOUT_MAX = 600
 _ASK_POLL_S = 2.0
 UI_TIMEOUT_S = 2.0
 
-REPLY_LINE = '(from the captain — answer with: aisquare note "..." --to captain)'
-"""Appended to every ``ask_manager`` question: how the manager's answer finds its way back."""
+
+def reply_line() -> str:
+    """Appended to every ``ask_manager`` question: how the manager's answer finds its way back."""
+    return f'(from the captain — answer with: {prog.word()} note "..." --to captain)'
+
 
 KEYS: dict[str, str] = {
     "y": "y",
@@ -510,16 +514,20 @@ def _board(target: ProjectInfo) -> Outcome:
     )
 
 
-def _pane_tail(agent: FleetAgent, count: int) -> list[str]:
+def _pane_tail(agent: FleetAgent, count: int) -> PaneText:
     """The last ``count`` lines of the agent's pane, escapes stripped, blank tail dropped.
 
     A capture is one screen tall, so history above the screen is read a screen
-    at a time, from the deepest line wanted down to the screen's top.
+    at a time, from the deepest line wanted down to the screen's top. The screen is read as its
+    own agent shows it to a reader of plain text (``screen.pane_as_text``): Claude Code's
+    suggested next prompt and its hints said as what they are, which stripped of their style
+    read as the owner's unsent words, or why they could not be told (GS1).
     """
     count = max(1, min(count, READ_MAX))
     srv = fleet.server_of(agent)
     live = srv.capture(agent.pane_id)
-    rows = [_ESCAPES.sub("", line) for line in live.lines]
+    shown = screen.pane_as_text(agent, live.lines)
+    rows = list(shown.rows)
     while rows and not rows[-1].strip():
         rows.pop()
     older: list[str] = []
@@ -531,17 +539,22 @@ def _pane_tail(agent: FleetAgent, count: int) -> list[str]:
         if take == 0:
             break
         older.extend(_ESCAPES.sub("", line) for line in frame[:take])
-    return (older + rows)[-count:]
+    return PaneText((older + rows)[-count:], shown.unread)
 
 
 def _read(target: ProjectInfo, label: str, lines: int) -> Outcome:
     agent = _live(target, label)
     status = fleet.status_of(agent)
     tail = _pane_tail(agent, lines)
-    return Outcome(
-        {"label": label, "state": status.state, "lines": tail, "untrusted": True},
-        said=f"read {_count(len(tail), 'line')} of {label}",
-    )
+    read: dict[str, Any] = {
+        "label": label,
+        "state": status.state,
+        "lines": tail.rows,
+        "untrusted": True,
+    }
+    if tail.unread is not None:
+        read["unread"] = tail.unread
+    return Outcome(read, said=f"read {_count(len(tail.rows), 'line')} of {label}")
 
 
 def _since(target: ProjectInfo, agent: str | None, advance: bool) -> Outcome:
@@ -588,9 +601,13 @@ def _since(target: ProjectInfo, agent: str | None, advance: bool) -> Outcome:
 
     pane: list[str] | None = None
     pane_error: str | None = None
+    pane_unread: str | None = None
     if row is not None and row.ended_at is None:
         try:
-            pane = _pane_tail(fleet.placed_row(row), READ_DEFAULT)
+            tail = _pane_tail(fleet.placed_row(row), READ_DEFAULT)
+            # Its rows as `read_pane` gives them, and its word when Claude Code's own text in
+            # the input box could not be told from the owner's, as the cycle promises (GS1).
+            pane, pane_unread = tail.rows, tail.unread
         except (TmuxError, fleet.FleetError) as exc:
             # Said, not swallowed: the board's events still answer the question
             # (they are read above, from the store), and the result says the tail
@@ -610,22 +627,21 @@ def _since(target: ProjectInfo, agent: str | None, advance: bool) -> Outcome:
         said = f"{agent} has not joined the board — its pane only"
     if pane_error is not None:
         said += " (its pane could not be read)"
-    return Outcome(
-        {
-            "project": target.id,
-            "agent": agent,
-            "from_seq": mark,
-            "to_seq": to_seq,
-            "events": [_event(event) for event in events],
-            "truncated": truncated,
-            "pane": pane,
-            "pane_error": pane_error,
-            "advanced": False,
-            "said": said,
-        },
-        said=said,
-        after=moved,
-    )
+    data: dict[str, Any] = {
+        "project": target.id,
+        "agent": agent,
+        "from_seq": mark,
+        "to_seq": to_seq,
+        "events": [_event(event) for event in events],
+        "truncated": truncated,
+        "pane": pane,
+        "pane_error": pane_error,
+        "advanced": False,
+        "said": said,
+    }
+    if pane_unread is not None:
+        data["pane_unread"] = pane_unread
+    return Outcome(data, said=said, after=moved)
 
 
 def _tell(target: ProjectInfo, label: str, text: str) -> Outcome:
@@ -650,7 +666,7 @@ def _ask_manager(target: ProjectInfo, text: str, timeout: int) -> Outcome:
     with store_session() as store:
         cursor = store.latest_seq(target.id)
     _before_telling(target, fleet.MANAGER_LABEL, "asked")
-    fleet.tell(target, fleet.MANAGER_LABEL, f"{text}\n\n{REPLY_LINE}", sender=sender)
+    fleet.tell(target, fleet.MANAGER_LABEL, f"{text}\n\n{reply_line()}", sender=sender)
     captain_state.set_waiting(target.id)
     try:
         deadline = _clock() + wait
@@ -936,6 +952,25 @@ def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
             raise Refused(f"the prompt on {label} offers no {key}: {before.question}")
     else:
         sent = KEYS[key]
+    if sent == "Enter" and before is None:
+        # Never at Claude Code's shell mode, where the Enter runs what its box holds as a shell
+        # command (GS1's review, round 3), nor where it finds no box and no dialog it can name
+        # (round 5's review: a draft under a top row it did not know, the transcript view): the
+        # owner's to press, in its pane.
+        from aisquare.core.claude_screen import (
+            AGENT_VIEW_REFUSED,
+            AGENTS_SCREEN_REFUSED,
+            NO_BOX_REFUSED,
+        )
+
+        held = screen.input_held(agent, lines, draft=False, unnamed_no_box=True)
+        if held is not None:
+            elsewhere = (NO_BOX_REFUSED, AGENT_VIEW_REFUSED, AGENTS_SCREEN_REFUSED)
+            ran = "" if held in elsewhere else ", and Enter would run it"
+            raise Refused(
+                f"{label}: {held}{ran} — nothing pressed; only the owner presses Enter there, in "
+                "its pane"
+            )
     srv.send_keys(agent.pane_id, sent)
     data: dict[str, Any] = {
         "label": label,
@@ -977,8 +1012,24 @@ def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
 def _paste(target: ProjectInfo, label: str, text: str, submit: bool = False) -> Outcome:
     if not text:
         raise Refused("nothing to paste")
-    agent, _, srv, _ = _ready(target, label, verb="pasted")
-    srv.paste(agent.pane_id, text)  # one bracketed paste: its newlines submit nothing
+    agent, _, srv, lines = _ready(target, label, verb="pasted")
+    # Never a text to send that starts with `!`, which turns Claude Code's empty box into its
+    # shell mode and its Enter runs as a shell command (GS1's review, round 3).
+    bang = screen.text_unsafe(agent, text) if submit else None
+    if bang is not None:
+        raise Refused(f'{label}: nothing pasted: {bang}; send it without the leading "!"')
+    # Into its input box, where no prompt is showing for the paste to answer: never one in
+    # Claude Code's shell mode, where the text would run as a shell command, under a mark no
+    # reader knows, or one not found at all (GS1).
+    unsafe = (
+        screen.input_unsafe(agent, lines) if screen.prompt_showing(agent, lines) is None else None
+    )
+    if unsafe is not None:
+        raise Refused(f"{label}: {unsafe} — nothing pasted")
+    try:  # one bracketed paste: its newlines submit nothing
+        delivery.paste(srv, agent.pane_id, text, agent=agent.agent)
+    except delivery.TypedCommand as exc:  # Kimi Code's `/auto`, its `!` shell (#110)
+        raise Refused(f"{label}: {exc} — nothing pasted") from exc
     if submit:
         try:
             srv.send_keys(agent.pane_id, "Enter")  # exactly one, for the whole paste (13013)
@@ -1453,7 +1504,7 @@ def _wololo(target: ProjectInfo, label: str, task: str) -> Outcome:
             target,
             label,
             f"rlx: the captain reassigned you — {card.id} is claimed for you: "
-            f"{card.title}. Read it with `aisquare task show {card.id}` and start"
+            f"{card.title}. Read it with `{prog.word()} task show {card.id}` and start"
             + (f"; {'; '.join(moves)}." if moves else "."),
             sender=actor,
         )

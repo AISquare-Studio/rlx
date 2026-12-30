@@ -415,6 +415,22 @@ def test_team_standby_off_ends_it(runner: CliRunner, board: str) -> None:
     assert _standby() is None
 
 
+def test_rlx_standby_is_team_standby_by_its_short_name(runner: CliRunner, board: str) -> None:
+    """RX1: told to "go on rlx standby", an agent types what it was told: the same command,
+    with the same options and the same refusal, and not one more line in ``rlx --help``."""
+    on = runner.invoke(app, ["standby", "--as", MANAGER[:8]])
+    held = _standby()
+    off = runner.invoke(app, ["standby", "--off", "--as", MANAGER[:8]])
+    coder = runner.invoke(app, ["--json", "standby", "--as", SESSIONS["coder"][:8]])
+
+    assert on.exit_code == 0 and "on standby" in on.output, on.output
+    assert held is not None and held.why == "explicit"
+    assert off.exit_code == 0 and "standby ended" in off.output, off.output
+    assert _standby() is None
+    assert coder.exit_code != 0 and "standby_refused" in coder.output
+    assert "standby" not in plain(runner.invoke(app, ["--help"]).output)
+
+
 def test_standby_is_a_managers_alone(runner: CliRunner, board: str) -> None:
     said = runner.invoke(app, ["--json", "team", "standby", "--as", SESSIONS["coder"][:8]])
     assert said.exit_code != 0 and "standby_refused" in said.output
@@ -513,9 +529,9 @@ def test_a_coders_question_or_work_in_flight_puts_no_manager_in_standby(
 
 def test_the_manager_cycle_names_standby() -> None:
     cycle = "\n".join(
-        harness.role_cycle("manager", "abcd1234", fleet=lambda verb: f"aisquare fleet {verb}")
+        harness.role_cycle("manager", "abcd1234", fleet=lambda verb: f"rlx fleet {verb}")
     )
-    assert "aisquare team standby --as abcd1234" in cycle
+    assert "rlx team standby --as abcd1234" in cycle
     assert "urgent news still does" in cycle
 
 

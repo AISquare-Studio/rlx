@@ -30,19 +30,37 @@ on, so no one is cut off by the upgrade, and :func:`settle_remote` writes that `
 from the CLI. ``AISQUARE_EXPERIMENTAL_REMOTE`` wins in both directions, as the captain's does.
 Off, nothing of Remote loads: no tab, worker, server or module (the TUI, the rlx service), and
 ``rlx remote`` exits 2 with :func:`remote_off`. Nothing here imports Remote.
+
+``kimi`` — native Kimi Code CLI agents — ships OFF. ``[experimental]
+kimi = true`` turns them on (``rlx config set experimental.kimi true``), and
+``AISQUARE_EXPERIMENTAL_KIMI`` wins in both directions, as the captain's does. Off, this
+install is one without Kimi Code: the adapter registry (``core.agent_adapters``) leaves its
+adapter out, so no agent picker, Spawn, ``accounts add`` or sidebar offers it or lists its
+accounts, an explicit ``--agent kimi`` is refused with :func:`kimi_off`, and a hook of a Kimi
+Code session still running does nothing and says nothing. Only a removal looks past the switch
+(``agent_adapters.every_agent``: ``rlx uninstall`` takes out the hooks rlx wrote while it was
+on). Claude Code on a Kimi key (released in 0.10.4) is Claude Code, and no part of this.
 """
 
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
+from aisquare.core import paths
 from aisquare.core import program as prog
 from aisquare.core.config import load_config, save_config
 from aisquare.core.places import EXPERIMENTAL_IN_SETTINGS
 
 CAPTAIN_ENV = "AISQUARE_EXPERIMENTAL_CAPTAIN"
 REMOTE_ENV = "AISQUARE_EXPERIMENTAL_REMOTE"
+KIMI_ENV = "AISQUARE_EXPERIMENTAL_KIMI"
+
+
+class ExperimentalAgentOff(ValueError):
+    """An explicitly named agent whose experimental switch is off."""
+
 
 CAPTAIN_OFF_IN_RLX = f"the captain is experimental; turn it on in {EXPERIMENTAL_IN_SETTINGS}"
 """:func:`captain_off` as a person reads it in the app and on the phone (R13): where in rlx,
@@ -116,6 +134,111 @@ def captain_environment() -> dict[str, str]:
     """
     value = os.environ.get(CAPTAIN_ENV)
     return {} if value is None else {CAPTAIN_ENV: value}
+
+
+# --- Native Kimi Code CLI ----------------------------------------------------------------------
+
+KIMI_READ_AGAIN_AFTER = 1.0
+"""Seconds :func:`kimi_enabled` keeps what it read at most, whatever the file's stat says."""
+
+_KIMI_KEPT: tuple[tuple[str | None, ...], Path, tuple[int, int, int] | None, float, bool] | None = (
+    None
+)
+"""What ``[experimental] kimi`` last read as: what named the home then (:func:`_home_named`),
+its config file, that file's stat (``None`` for no file), when (``time.monotonic``), and the
+answer."""
+
+
+KIMI_IN_CONFIG = "[experimental] kimi = true in config.toml"
+"""The switch as rlx's own pages name it: it has no box in Settings, so the file's line."""
+
+
+def kimi_off() -> str:
+    """The one refusal a request for native Kimi Code by name gets while its switch is off
+    (``--agent kimi``, a role bound to it, ``accounts add --agent kimi``): the command at a
+    shell, the config's line in rlx, which has no box for it (R13)."""
+    return "native Kimi Code is experimental and off; turn it on with " + prog.shell_advice(
+        f"{prog.word()} config set experimental.kimi true, or {KIMI_ENV}=1",
+        app=KIMI_IN_CONFIG,
+    )
+
+
+def kimi_forced() -> bool | None:
+    """What :data:`KIMI_ENV` forces: on, off, or ``None`` when it is unset or empty and the
+    config decides."""
+    override = os.environ.get(KIMI_ENV, "").strip().lower()
+    return override in _ON_VALUES if override else None
+
+
+def kimi_enabled() -> bool:
+    """Whether native Kimi Code is on: the variable when set, else ``[experimental] kimi``. A
+    config that cannot be read opts into nothing.
+
+    The adapter registry asks at every walk and at every lookup of Kimi Code's adapter,
+    hundreds of times a screen, where the captain's switch is asked once a command. Asked of
+    the config each time, every ask found the home (``paths.config_path``: eight stats, about
+    half a millisecond measured) and read the file, or with no file built the defaults whole.
+    So the answer is kept, with the file's path, while what names the home stands
+    (:func:`_home_named`) and the file's stat does (its mtime, size and inode; every save of
+    rlx's replaces the file, so each moves it): an ask is then one stat. And for
+    :data:`KIMI_READ_AGAIN_AFTER` at most. A home moved under the same variables, and an edit
+    in place, to the same size, inside one tick of the kernel's clock, move neither
+    (``config._parsed`` measured the second), and are read a second later.
+    """
+    forced = kimi_forced()
+    if forced is not None:
+        return forced
+    global _KIMI_KEPT
+    named, now, kept = _home_named(), time.monotonic(), _KIMI_KEPT
+    if (
+        kept is not None
+        and kept[0] == named
+        and 0 <= now - kept[3] < KIMI_READ_AGAIN_AFTER
+        and kept[2] == _stat_of(kept[1])
+    ):
+        return kept[4]
+    path = paths.config_path()
+    stat = _stat_of(path)  # before the read: a write between the two is read again next time
+    try:
+        on = load_config(copy=False).experimental.kimi  # a read, never a change
+    except Exception:  # an unreadable config is no opt-in
+        on = False
+    _KIMI_KEPT = (named, path, stat, now, on)
+    return on
+
+
+def _home_named() -> tuple[str | None, ...]:
+    """What names this process's home, read without a stat: rlx's two variables and the user's
+    own home's (``paths.home_of`` reads these, then the disk)."""
+    env = os.environ
+    return (
+        env.get(paths.RLX_HOME_ENV),
+        env.get(paths.HOME_ENV_VAR),
+        env.get("HOME"),
+        env.get("USERPROFILE"),
+    )
+
+
+def _stat_of(path: Path) -> tuple[int, int, int] | None:
+    """What moves when the file at ``path`` is written: its mtime, size and inode; ``None``
+    for no file, or one that cannot be read."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return (found.st_mtime_ns, found.st_size, found.st_ino)
+
+
+def kimi_environment() -> dict[str, str]:
+    """The variable as THIS process has it, as the pair a Kimi Code agent's window is started
+    with; unset here, nothing. As the captain's (:func:`captain_environment`): a window's
+    environment is the tmux SERVER's plus the pairs its spawn passes,
+    so a switch set for one shell, the way :func:`kimi_off` itself suggests, passed the
+    spawner's check and was off in the window, whose own ``launch`` then refused the agent:
+    a dead pane under "spawned". The value travels as it is, so the window, and the agent's
+    hooks under it, decide exactly as its starter did."""
+    value = os.environ.get(KIMI_ENV)
+    return {} if value is None else {KIMI_ENV: value}
 
 
 # --- Remote (#46) ------------------------------------------------------------------------------

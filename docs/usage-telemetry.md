@@ -38,7 +38,7 @@ Counts, per local calendar day, and nothing else:
 - **Which features you use**: how often each command (`cli.fleet.spawn`) and each page of the UI
   (`tui.view.usage_stats`) was used, by name. Commands run by tools on your behalf (hooks, the MCP
   server) are not counted, nor those an agent whose usage is not shared runs (a Codex agent's
-  `aisquare task done`, in its shell or through its sandbox's broker): they are not counted on
+  `rlx task done`, in its shell or through its sandbox's broker): they are not counted on
   your machine either.
 - **The fleet**: how many Claude Code agents were started, by built-in role (`coder`, `tester`,
   …; a role you invented is `other`), and how many tasks they (or you, at the shell) marked done.
@@ -152,7 +152,7 @@ with no IP address stored with the counts. So it can count active installs per d
 cannot tell one install from another, or recognise the same install on two days.
 
 **When it is sent:** a day counts as a day you used rlx when you run an rlx command or open the
-app (an agent's `aisquare task …` command counts too; its hooks do not). The ping goes from a
+app (an agent's `rlx task …` command counts too; its hooks do not). The ping goes from a
 background process after the command is done, so it never slows a command or the app. A command
 never prints anything about it. It is sent at most once a day:
 

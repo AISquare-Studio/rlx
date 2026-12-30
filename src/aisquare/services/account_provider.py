@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import spawn
+from aisquare.core import paths, spawn
 from aisquare.core.agent_adapters import claude_kimi, claude_modes, claude_provided, claude_provider
 from aisquare.models import OWN_PROVIDER, ClaudeAccount, LaunchSpec
 
@@ -106,7 +106,7 @@ def in_env(
     if not claude_provider.hosts(each):
         return None
     home = env.get(accounts_core.kind(each).home_env, "").strip()
-    slot = accounts_core.managed_slot(Path(home).expanduser(), each) if home else None
+    slot = accounts_core.managed_slot(paths.expand_user(Path(home)), each) if home else None
     if slot is None:
         return None
     if known is not None and known.agent == each and known.slot == slot:
@@ -119,7 +119,7 @@ def of_home(agent: str, home: Path) -> Routed | None:
     other home (the plain one, a folder of the user's) and for an agent no provider backs."""
     if not claude_provider.hosts(agent):
         return None
-    return of_slot(agent, accounts_core.managed_slot(home.expanduser(), agent))
+    return of_slot(agent, accounts_core.managed_slot(paths.expand_user(home), agent))
 
 
 def of_slot(agent: str, slot: int | None) -> Routed | None:
@@ -224,7 +224,10 @@ def on_provider(
       (:func:`allow_board`), whatever ``[accounts] share_settings`` says: a spawn, restart,
       resume or switch onto a slot made before the add wrote them otherwise waited for a person
       at its first ``aisquare board`` (board #31421); and its key helper reading the key where
-      its key file is now, which a home moved or copied since the add left naming the old place.
+      its key file is now, which a home moved or copied since the add left naming the old place;
+    - on every slot, Claude Code's file tools kept off each Amazon Ergo key there is, on every
+      account (``services.key_denies``): accounts made before the key, or before rlx did this,
+      have the rules from here on.
 
     An agent no provider backs is left as it is."""
     if not claude_provider.hosts(agent):
@@ -236,6 +239,10 @@ def on_provider(
         notes.append(scrub_note(routed, dropped, label=label))
     if routed is not None:
         notes.extend(allow_board(routed))
+    from aisquare.services import key_denies
+
+    home = env.get(accounts_core.kind(agent).home_env, "").strip()
+    notes.extend(key_denies.launch_notes(home or None))
     if routed is None or not argv:
         return OnProvider(list(argv), tuple(notes))
     out, off_auto = off_server_checks(argv, routed)
@@ -244,7 +251,9 @@ def on_provider(
     tail, mapped = claude_provided.launch_argv(
         routed.provider, out[1:], env, slot=routed.account.slot
     )
-    notes.extend(mapped)
+    # A line the slot's own said already is not said twice: a slot on k3 launched with
+    # `--model k3` says once that k3 was retired (keep_current_model's line holds the launch's).
+    notes.extend(line for line in mapped if not any(line in said for said in notes))
     return OnProvider([out[0], *tail], tuple(notes))
 
 
@@ -261,6 +270,7 @@ def allow_board(routed: Routed) -> list[str]:
     from aisquare.core import claude_sharing
 
     notes = keep_bridge(routed) if routed.provider.spec.bridged else keep_key_helper(routed)
+    notes.extend(keep_current_model(routed))
     rules = claude_provider.board_rules()
     retired = claude_provider.retired_board_rules()
     taken_out = claude_sharing.allowing(routed.account, retired)
@@ -310,7 +320,8 @@ def keep_bridge(routed: Routed) -> list[str]:
         changed = provider_bridge.ensure(routed.account, routed.provider)
     except OSError as exc:
         raise provider_bridge.BridgeDown(
-            f"{routed.name}'s settings.json does not name its Bedrock bridge ({exc}): its "
+            f"{routed.name}'s settings.json does not name its Bedrock bridge "
+            f"({exc.strerror or exc}): its "
             "sessions could not sign in to it"
         ) from None
     return (
@@ -352,6 +363,91 @@ def keep_key_helper(routed: Routed) -> list[str]:
         f"{routed.name}'s key is read from {key_path} now: its home moved or was copied since "
         "its key was written"
     ]
+
+
+def keep_current_model(routed: Routed) -> list[str]:
+    """Make sure the slot a launch runs on names no model its provider retired
+    (``claude_provider.RETIRED_MODELS``: Kimi's K3, on 2026-12-18): its marker's model and the
+    model variables of its settings.json (``claude_provider.retired_settings``), each written as
+    the id that runs in its place, the rest of each file kept. The session already runs that
+    id where the marker decides (``claude_provider.provider_of`` reads it so); this records it,
+    so a subagent or a tier the session asks for runs it too. Nothing written, and nothing
+    said, when nothing names one, so its line comes once; one when it could not, which never
+    stops the launch. A settings.json that is a link is not the slot's to write
+    (``claude_sharing.allow_rules``): its line names the file the link points to and what to
+    change there, at every launch until it is changed, as the Doctor's row does. One that is
+    not valid JSON (or no object) is never rewritten: where the marker named a retired id, its
+    line says the marker records the replacement and that file was not rewritten, and why."""
+    from aisquare.core import atomic, claude_sharing
+
+    if not routed.provider.spec.retired:
+        return []
+    account = routed.account
+    runs = routed.provider.model
+    named: list[str] = []
+    linked: claude_provider.RetiredSettings | None = None
+    try:
+        pinned = claude_provider.retired_pin(account)
+        if pinned is not None:
+            claude_provider.update_marker(account, lambda _data: True)
+            named.append(pinned)
+        found = claude_provider.retired_settings(account, routed.provider)
+        if found is not None and found.linked is not None:
+            linked = found
+        elif found is not None:
+            own = claude_sharing.read_settings(found.path, "its own settings.json")
+            env = own.get("env")
+            if isinstance(env, dict):
+                merged = {**own, "env": {**env, **found.pins}}
+                atomic.write_replacing(found.path, json.dumps(merged, indent=2) + "\n")
+                named.extend(found.named)
+    except (claude_sharing.SharingError, OSError, ValueError) as exc:
+        return [
+            f"{routed.name} still names a model Kimi retired, not rewritten ({exc}): the "
+            f"session runs {runs}, and a subagent pinned to the old id may fail"
+        ]
+    unread = _settings_unread(account) if found is None and named else None
+    if unread is not None:
+        recorded = f"the slot's marker records it now, but {unread}, so it was not rewritten"
+    elif linked is None:
+        recorded = "the slot records it now"
+    else:
+        recorded = "the slot's own record says so now"
+    notes = [
+        f"{routed.name}: {claude_kimi.retired_said(model, now=runs)}; {recorded}"
+        for model in dict.fromkeys(named)
+    ]
+    if linked is not None:
+        notes.append(linked_retired_said(routed.name, linked, runs))
+    return notes
+
+
+def _settings_unread(account: ClaudeAccount) -> str | None:
+    """Why ``account``'s ``settings.json`` does not read as a JSON object (``its settings.json
+    (<path>) is not valid JSON``), where it is there and does not; ``None`` where it reads, or
+    is not there."""
+    from aisquare.core import claude_sharing
+
+    path = account.config_dir / claude_provider.SETTINGS_NAME
+    if not path.exists():
+        return None
+    try:
+        claude_sharing.read_settings(path, f"its settings.json ({path})")
+    except claude_sharing.SharingError as exc:
+        return str(exc)
+    return None
+
+
+def linked_retired_said(name: str, found: claude_provider.RetiredSettings, runs: str) -> str:
+    """What a launch says of a slot (``name``) whose settings.json is a link to a file still
+    naming a model its provider retired (``found``), which rlx leaves alone: where that file
+    is, and what to change there."""
+    models = " and ".join(found.named)
+    return (
+        f"{name}'s settings.json is a link to {found.held_in}, which still names {models} "
+        f"({', '.join(found.pins)}), and rlx does not write what a link points to: its sessions "
+        f"can still ask Kimi for {models}. Change each to {runs} in that file"
+    )
 
 
 def denied_board(account: ClaudeAccount) -> list[str]:

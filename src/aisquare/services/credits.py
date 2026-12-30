@@ -385,7 +385,7 @@ def why_unread(session: iam.Session, destination: TraceDestination) -> str:
             "read them; every command in that shell then talks to that API"
         )
     return (f"signed in to {session.api_url}, not this workspace's API") + prog.shell_advice(
-        f" — aisquare login --api-url {destination.api_url} to read them"
+        f" — {prog.word()} login --api-url {destination.api_url} to read them"
     )
 
 

@@ -803,6 +803,7 @@ def test_the_critical_needs_are_every_kind_but_an_agent_waiting_on_the_person() 
         needs_model.MANAGER_DOWN,
         needs_model.FLEET_DOWN,
         needs_model.HANDOVER,
+        needs_model.KILLED_AGAIN,  # PK1: killed again soon after rlx brought it back
     } == needs_model.CRITICAL
     assert needs_model.CRITICAL | {needs_model.WAITING} == set(needs_model.KINDS)
 

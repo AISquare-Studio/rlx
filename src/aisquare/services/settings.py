@@ -15,6 +15,7 @@ from aisquare.core.config import (
     DONT_ASK_STOP,
     ICON_STYLES,
     POWER_SAVER_RANGES,
+    AccountsSettings,
     AppConfig,
     Key,
     PowerSaverSettings,
@@ -202,6 +203,7 @@ DISPLAY_KEYS = (
     "board_autoscroll",
     "always_show_project_path",
     "ask_for_star",
+    "offer_your_week",
     "show_power_saver_toggle",
 )
 """The ``[ui]`` switches App settings' Display tab saves as each is toggled."""
@@ -220,6 +222,18 @@ def set_display_choice(key: str, on: bool, *, unset: Collection[Key] = ()) -> Ui
     setattr(config.ui, key, on)
     save_config(config, chosen=[("ui", key)], unset=unset)
     return config.ui
+
+
+def set_auto_usage(on: bool, *, unset: Collection[Key] = ()) -> AccountsSettings:
+    """Automatic usage management (OA10), ticked on the Accounts page: saved alone at its
+    toggle, even at the default, and ``[accounts]`` as the file now holds it. ``pick`` and
+    ``prefer`` stay as they are: while it is on, launches pick by room in its order
+    (``AccountsSettings.by_room``, ``AccountsSettings.order``), and off, they apply again.
+    ``unset``, and what it raises, as :func:`set_display_choice`."""
+    config = load_config()
+    config.accounts.auto_usage = on
+    save_config(config, chosen=[("accounts", "auto_usage")], unset=unset)
+    return config.accounts
 
 
 def set_icon_style(style: str, *, unset: Collection[Key] = ()) -> UiSettings:
@@ -256,7 +270,8 @@ def power_saver_setting() -> PowerSaverSettings | None:
 
 class NotTheOwners(Exception):
     """A change to power saver asked for from a fleet agent's environment (PS1): its switch and
-    its limits are the owner's, as ending a pause is (``fleet._paused_by_the_owner``). Nothing
+    its limits are the owner's, as ending a pause is (``fleet._paused_by_the_owner``); or to the
+    kill guard's switch (``fleet.kill_guard``), which no agent turns off. Nothing
     was written; the message says whom to ask and how they do it: at a shell, an agent's, the
     command the owner runs; in asq (an asq started from an agent's shell), rlx's own places,
     never a command (R13, ``program.shell_advice``)."""
@@ -266,8 +281,8 @@ OUTSIDE_AN_AGENT = "in rlx opened outside the agents' sessions"
 """Where asq says power saver is changed when its own process may not (R13): the owner's rlx."""
 
 
-def _owners_alone(change: str, how: str) -> None:
-    """Refuse, having written nothing, a change to power saver this process may not make: one
+def _owners_alone(change: str, how: str, *, switch: str = "power saver") -> None:
+    """Refuse, having written nothing, a change to ``switch`` this process may not make: one
     asked for from a fleet agent's environment, other than the captain's own call path
     (``fleet.from_the_owner``). ``change`` is what was asked, ``how`` the owner's way to it,
     a command at a shell and rlx's own places in asq (each caller's ``shell_advice``). asq
@@ -279,9 +294,9 @@ def _owners_alone(change: str, how: str) -> None:
         return
     raise NotTheOwners(
         prog.shell_advice(
-            f"power saver is the owner's switch, and only the owner {change} — ask the owner: "
+            f"{switch} is the owner's switch, and only the owner {change} — ask the owner: "
             f"their {how}; nothing was changed",
-            "power saver is the owner's switch, and this rlx runs in an agent's session, so "
+            f"{switch} is the owner's switch, and this rlx runs in an agent's session, so "
             f"nothing was changed: {how}",
         )
     )
@@ -399,7 +414,8 @@ def set_value(key: str, value: str) -> str:
     default does not move it (CF1).
 
     Raises ``KeyError`` for an unknown key and ``ValueError`` for an invalid value; a
-    ``power_saver`` key raises :class:`NotTheOwners` from a fleet agent's environment (PS1).
+    ``power_saver`` key and ``fleet.kill_guard`` raise :class:`NotTheOwners` from a fleet agent's
+    environment (PS1).
     """
     _owners_key(key)
     data = load_config().model_dump(mode="json")
@@ -413,9 +429,23 @@ def set_value(key: str, value: str) -> str:
     return get_value(key)
 
 
+KILL_GUARD = "fleet.kill_guard"
+"""The kill guard's switch (``core.kill_guard.SWITCH``): no agent turns it off. A reset from an
+agent's environment, which keeps power saver's, puts this one back on."""
+
+
 def _owners_key(key: str) -> None:
-    """``config set`` or ``config unset`` of a ``power_saver`` key: the owner's alone (PS1),
-    refused before anything is read or written."""
+    """``config set`` or ``config unset`` of a ``power_saver`` key (PS1) or of the kill guard's
+    switch: the owner's alone, refused before anything is read or written."""
+    if key == KILL_GUARD:
+        _owners_alone(
+            "sets it",
+            prog.shell_advice(
+                f"`{prog.word()} config set {key} true|false` does it",
+                "it is changed in a terminal outside the agents' sessions",
+            ),
+            switch="the kill guard",
+        )
     if key.partition(".")[0] == "power_saver":
         _owners_alone(
             "turns it on or off or moves its limits",
@@ -443,7 +473,8 @@ def unset_value(key: str) -> str:
     table (``fleet.roles.coder.worktree``): every save writes those tables whole for older
     builds, so the key would stay in the file at today's value, not follow the default
     (review of CF1). Raises, having written nothing, on an unreadable file, and
-    :class:`NotTheOwners` for a ``power_saver`` key from a fleet agent's environment (PS1)."""
+    :class:`NotTheOwners` for a ``power_saver`` key or ``fleet.kill_guard`` from a fleet agent's
+    environment (PS1)."""
     _owners_key(key)
     defaults = AppConfig().model_dump(mode="json")
     _navigate(defaults, key)
@@ -484,13 +515,34 @@ def reads_the_default(key: str) -> bool:
     return bool(_navigate(load_config().model_dump(mode="json"), key) == _navigate(defaults, key))
 
 
+TURNED_OFF = {
+    "fleet.revive_killed": "An agent that something outside rlx kills now stays down until you "
+    "restart it.",
+    "fleet.continue_after_outage": "An agent whose turn failed because the network was down now "
+    "waits at its prompt until you tell it to go on.",
+    KILL_GUARD: "Agents that start from now on may stop processes by name or pattern, so one "
+    "agent's mistake can end the others.",
+}
+"""What turning each of these switches off means, in one line."""
+
+KILL_GUARD_ON = "Agents already running without it get it when they restart."
+"""What turning the kill guard back on does not do by itself, in one line."""
+
+
 def what_it_changes(key: str, stored: str) -> str | None:
     """One line on what a change does, for a key whose name says less than it means:
     ``capture.enabled`` off stops storing prompts but not the board or the CI experiment
     (#268); ``redaction.level`` off sends a pasted key with the text it was pasted into,
     everywhere the level governs: shipping, the CI experiment and a hand-over's brief to
     another agent (SH2: it was set in silence, and said only by a doctor row nobody had a
-    reason to read). ``None`` for every other key."""
+    reason to read); ``fleet.busy_hold_minutes``, whatever it is set to, no longer makes an
+    agent wait longer than 15 s on a busy machine (AD1): it sets how long a burst of new
+    agents counts, so nobody sets 5 minutes to hold agents for 5; and each switch of
+    :data:`TURNED_OFF`, off, and the kill guard's, on. ``None`` for every other key."""
+    if stored == "false" and key in TURNED_OFF:
+        return TURNED_OFF[key]
+    if stored == "true" and key == KILL_GUARD:
+        return KILL_GUARD_ON
     if key == "capture.enabled" and stored == "false":
         return (
             "Prompts are no longer stored or spooled; turn metrics (no text), teammate "
@@ -501,6 +553,21 @@ def what_it_changes(key: str, stored: str) -> str | None:
 
         return (
             f"{redaction_off_said(RedactionLevel.off)} What is kept on this machine is unchanged."
+        )
+    if key == "fleet.busy_hold_minutes":
+        from aisquare.services.fleet import span_said
+
+        minutes = float(stored)
+        if minutes <= 0:
+            return (
+                "Agents held while the machine is busy may try again at once, and each try "
+                "reads the machine again; with 0, no burst of new agents is counted, so the "
+                "burst guard is off."
+            )
+        return (
+            "Agents held while the machine is busy still wait 15 s at most; this sets how long "
+            f"a burst of new agents counts ({span_said(minutes)}), and can make a hold shorter, "
+            "never longer."
         )
     return None
 
@@ -592,9 +659,9 @@ def merge_binding(
     """
     profile = config.team.profiles.setdefault(role, RoleLaunchProfile())
     if agent is not None:
-        from aisquare.core.agent_adapters import get_adapter
+        from aisquare.core.agent_adapters import requested_adapter
 
-        get_adapter(agent)
+        requested_adapter(agent)  # unknown, or one whose experimental switch is off: refused
         profile.agent = agent
     if agent_bin is not None:
         profile.bin = agent_bin
@@ -642,9 +709,11 @@ def replace_role_binding(
     field, written whole as the others are: ``None`` (the binary's) clears a pick.
     """
     if agent is not None:
-        from aisquare.core.agent_adapters import get_adapter
+        from aisquare.core.agent_adapters import requested_adapter
 
-        get_adapter(agent)  # an unknown agent is refused here, as `bind_role` refuses it
+        # An unknown agent is refused here, as `bind_role` refuses it, and so is one whose
+        # experimental switch is off.
+        requested_adapter(agent)
     config = load_config()
     kept = config.team.profiles.get(role, RoleLaunchProfile())
     # A copy, not a new profile: whatever else a binding holds stays, a field added later too.

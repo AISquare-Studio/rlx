@@ -351,9 +351,8 @@ def _walk_files(root: Path) -> list[str]:
     stems = [p.removeprefix("**/").removesuffix("/**") for p in ignore_core.DEFAULT_IGNORE]
     found: list[str] = []
     for current, dirs, files in os.walk(root, onerror=lambda _exc: None):
-        dirs[:] = [
-            name for name in dirs if not any(fnmatch.fnmatchcase(name, stem) for stem in stems)
-        ]
+        own = [name for name in dirs if not any(fnmatch.fnmatchcase(name, stem) for stem in stems)]
+        dirs[:] = paths.own_folders(current, own)
         here = Path(current)
         found += [(here / name).relative_to(root).as_posix() for name in files]
     return found

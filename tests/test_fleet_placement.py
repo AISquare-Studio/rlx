@@ -250,6 +250,10 @@ MINTS: dict[tuple[str, str], str | None] = {
     ("_indexed_sessions", "PlacedSession"): "place.session_id",
     ("_legacy_panes", "PlacedPane"): "place.pane_id",
     ("_recordless_pane", "PlacedPane"): "window.pane_id",
+    # The window of a start that was cut off before its row (QR1): listed by tmux in an `asq-`
+    # session of today's server, its command naming a launch record whose starting process is
+    # gone (`launch_seal.starter_gone`). The store only ever spares one.
+    ("_windows_of", "PlacedPane"): "window.pane_id",
     ("PlacedPane.holding_session", "PlacedSession"): "session_id",
     ("_listed_session", "PlacedSession"): "name",
     ("_address", "_Address"): None,

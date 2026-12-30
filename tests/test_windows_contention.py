@@ -14,6 +14,7 @@ second attempt succeeds, so a caller without the retry fails or, worse, reads
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import os
 import sys
@@ -27,6 +28,9 @@ import pytest
 from aisquare.core import credentials, paths, state_file
 from aisquare.core.atomic import write_replacing
 from aisquare.core.config import load_config, save_config
+from aisquare.services.share import maker
+from aisquare.services.share.card import CardChoices
+from tests.share_weeks import week
 
 
 def _busy_read() -> PermissionError:
@@ -95,6 +99,19 @@ def test_a_state_read_while_busy_is_retried(
     calls = _refuse_first_open(monkeypatch, paths.state_path(), "read_bytes")
     assert state_file.read_state(strict=strict) == {"active_project_id": "p1"}
     assert calls == ["read_bytes", "read_bytes"]
+
+
+def test_a_cards_choices_read_while_busy_are_not_read_as_no_card(
+    isolated_home: Path, windows: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every window writes ``making.json`` as its page is pressed, and every page and the agent's
+    way out read it with no lock: read as empty, there was no card being made."""
+    choices = CardChoices(names=False)
+    body = {"week": maker.kept(week(), names=False), "choices": dataclasses.asdict(choices)}
+    maker._write(maker._kept_path(), body)
+    calls = _refuse_first_open(monkeypatch, maker._kept_path(), "read_text")
+    assert maker.ticks_kept() == choices
+    assert calls == ["read_text", "read_text"]
 
 
 def test_a_config_read_while_busy_is_retried(

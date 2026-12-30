@@ -187,6 +187,7 @@ def test_a_forgotten_projects_workspace_is_asked_about_wherever_a_launch_there_t
     assert [r.workspace_name for r in _read_credits(session)] == ["acme"]
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_the_accounts_page_draws_the_destination_workspaces_bars(
     idp: IdentityProviderStub, pointed: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -213,6 +214,7 @@ def test_the_accounts_page_draws_the_destination_workspaces_bars(
     assert len(drawn.rstrip()) < len(line), "the fixture's line is wider than the page"
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_the_accounts_page_reads_credits_with_no_claude_slot_signed_in(
     idp: IdentityProviderStub, pointed: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -234,6 +236,7 @@ def test_the_accounts_page_reads_credits_with_no_claude_slot_signed_in(
     assert line.startswith("acme [low]  run today ▮▮▮▮▯ 76%"), line
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_signing_out_on_the_accounts_page_clears_the_credits_line(
     idp: IdentityProviderStub, pointed: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -338,6 +341,7 @@ def test_a_truncated_answer_is_a_reason_on_the_row_not_a_traceback(
     assert "credits: acme: credits unavailable" in who.output
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_the_explainability_views_row_says_why_it_has_no_reading(
     runner: CliRunner,
     idp: IdentityProviderStub,
@@ -360,7 +364,7 @@ def test_the_explainability_views_row_says_why_it_has_no_reading(
     rows = dict(status_report(pointed).rows)
     assert rows["credits"] == (
         "(signed in to https://api.aisquare.studio, not this workspace's API — "
-        f"aisquare login --api-url {idp.url} to read them)"
+        f"rlx login --api-url {idp.url} to read them)"
     ), rows["credits"]
     # Round 2: an AISQUARE_TOKEN session cannot `aisquare login` (env_token_set);
     # its API is the environment's to change. The review of that round: and its
@@ -393,11 +397,12 @@ def test_whoami_says_why_a_session_for_another_api_has_no_credits_line(
     assert who.exit_code == 0, who.output
     assert (
         "credits: (signed in to https://api.aisquare.studio, not this workspace's API — "
-        f"aisquare login --api-url {idp.url} to read them)"
+        f"rlx login --api-url {idp.url} to read them)"
     ) in who.output
     assert _balance_calls(idp) == [], "nobody was asked"
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_sign_in_or_out_in_another_terminal_follows_on_the_next_frame(
     idp: IdentityProviderStub, pointed: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -433,6 +438,7 @@ def test_a_sign_in_or_out_in_another_terminal_follows_on_the_next_frame(
     assert again.startswith("acme [low]"), again
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_reading_in_flight_at_sign_out_is_never_painted(
     idp: IdentityProviderStub, pointed: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -480,6 +486,7 @@ def test_a_reading_in_flight_at_sign_out_is_never_painted(
     assert drive(go) == ""
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_another_sign_in_while_the_page_is_hidden_never_shows_the_last_ones_bars(
     idp: IdentityProviderStub, pointed: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:

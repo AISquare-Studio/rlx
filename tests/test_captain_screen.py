@@ -161,16 +161,24 @@ def test_the_box_is_found_on_both_real_captures_whose_top_rule_carries_the_name(
 @pytest.mark.parametrize(
     "line",
     [
-        "the verdict ─── is in",
         f"{'─' * 20} two words ─",
-        f"{'─' * 20} coder-1 ─ and more",
         f"{'─' * 20} coder-1 {'─' * 20}",
-        "─── x ─",
+        f"─── History 14/14 {'─' * 20}",
     ],
 )
-def test_a_rule_carries_one_name_and_a_short_close_nothing_else(line: str) -> None:
-    """The card's shape (T2b): 8 or more rule characters, then optionally one space, the name,
-    one space and a short closing run — nothing else on the line."""
+def test_a_rule_carries_any_words_between_its_ends(line: str) -> None:
+    """GS1's review, round 4: ``/rename`` names a session in several words, and Up draws
+    ``History 14/14`` in the top rule while it recalls a message (Claude Code 2.1.352). Read as
+    no rule, each box was none. A rule carries any words between its ends."""
+    assert claude_screen.RULE.match(line)
+
+
+@pytest.mark.parametrize(
+    "line", ["the verdict ─── is in", f"{'─' * 20} coder-1 ─ and more", "─── x ─"]
+)
+def test_a_rule_starts_and_ends_with_rule_characters(line: str) -> None:
+    """The card's shape (T2b): 8 or more rule characters, starting and ending the line, any
+    words between them; nothing else."""
     assert claude_screen.RULE.match(line) is None
 
 

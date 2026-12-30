@@ -225,9 +225,11 @@ def test_a_signed_in_claude_only_machine_reads_0_9_2s_binary_and_its_source(
     assert shown["agent_source"] == rung, shown["agent_source"]
 
 
-#: 0.9.2's note for a role bound to a wrapper binary (`--bin claude2`), as `team spawn` said it.
+#: 0.9.2's note for a role bound to a wrapper binary (`--bin claude2`), as `team spawn` said it,
+#: its list with the pattern-kill rules 0.10.6 added to every fleet agent's (PK1).
 WITHHELD_0_9_2 = (
-    "coder: --disallowedTools=Artifact ArtifactComments PushNotification ReportFindings "
+    "coder: --disallowedTools=Artifact ArtifactComments Bash(kill * -1) Bash(kill * 0) "
+    "Bash(kill 0) Bash(killall:*) Bash(pkill:*) PushNotification ReportFindings "
     "ScheduleWakeup SendFeedback ShareOnboardingGuide Workflow, skill_listing names withheld: "
     "'claude2' is not claude"
 )

@@ -345,7 +345,7 @@ def resets(view: AccountsView, slot: int) -> dict[str, str]:
 
 
 async def add_account_of(pilot: Pilot[None], kind: str) -> None:
-    """Add an account of ``kind`` (an agent's id, or ``account_menus.KIMI``) as a person does:
+    """Add an account of ``kind`` (an agent's id, or ``account_menus.KIMI_KEY``) as a person does:
     open *+ Add account*'s ▾ and choose its entry (#106)."""
     from textual.widgets import OptionList
 
@@ -629,6 +629,7 @@ def test_grant_text_puts_the_code_first_and_says_what_the_browser_did() -> None:
     assert "Waiting for the approval" in grant_text(grant, opened=None).plain
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_the_status_line_opens_the_page_with_settings_selected_and_the_sign_in_is_there(
     no_network: dict[str, Any],
 ) -> None:
@@ -1242,6 +1243,7 @@ def test_buttons_follow_each_slots_state(no_network: dict[str, Any]) -> None:
     assert buttons[6] == (True, "Log in", True)  # a login recorded, its token gone
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_without_claude_code_add_account_says_where_to_install_it_and_makes_nothing() -> None:
     """#106: *+ Add account* (a Claude Code account) says Claude Code is not installed and links
     its install page, as the page's Claude Code line did before, and opens no sign-in."""
@@ -1521,6 +1523,7 @@ def _script_device_flow(
     return seen
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_sign_in_shows_the_code_then_the_new_session(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1555,6 +1558,7 @@ def test_sign_in_shows_the_code_then_the_new_session(
     assert "aisquare" not in signed_in.lower(), signed_in  # the sign-in is the page's (R21)
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_sign_in_whose_token_could_not_be_restricted_says_so_on_the_page(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1582,6 +1586,7 @@ def test_a_sign_in_whose_token_could_not_be_restricted_says_so_on_the_page(
     assert "other users on this machine may be able to read your session token" in said
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_cancelled_or_denied_sign_in_stores_nothing_and_says_so(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1617,6 +1622,7 @@ def test_a_cancelled_or_denied_sign_in_stores_nothing_and_says_so(
     ],
     ids=["429", "503"],
 )
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_refused_sign_in_says_so_beside_its_button_on_an_80_by_24_screen(
     monkeypatch: pytest.MonkeyPatch,
     no_network: dict[str, Any],
@@ -1672,6 +1678,7 @@ def test_a_refused_sign_in_says_so_beside_its_button_on_an_80_by_24_screen(
     assert out["back"]  # Sign in is offered again
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_denied_sign_in_shows_the_providers_reason(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1692,6 +1699,7 @@ def test_a_denied_sign_in_shows_the_providers_reason(
     assert drive(go) == "✗ The request was denied in the browser."
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_sign_out_revokes_and_forgets(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1723,6 +1731,7 @@ def test_sign_out_revokes_and_forgets(
     assert status.startswith("Not signed in") and not sign_out_shown
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_sign_out_takes_the_keys_the_cli_minted_with_it_as_logout_does(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any], tmp_path: Path
 ) -> None:
@@ -1793,6 +1802,7 @@ def test_sign_out_takes_the_keys_the_cli_minted_with_it_as_logout_does(
         assert store.project_explainability_all() == []
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_sign_out_whose_rewrite_could_not_be_restricted_says_so_on_the_page(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1837,6 +1847,7 @@ def test_a_sign_out_whose_rewrite_could_not_be_restricted_says_so_on_the_page(
     assert credentials.load_all() == {"api_key": api_key}
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_an_environment_token_can_neither_sign_out_nor_start_a_browser_sign_in(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1870,6 +1881,7 @@ def test_an_environment_token_can_neither_sign_out_nor_start_a_browser_sign_in(
 
 
 @pytest.mark.parametrize("windows", [False, True], ids=["here", "asq on Windows"])
+@pytest.mark.usefixtures("tui_login_on")
 def test_quitting_mid_sign_in_cancels_the_device_flow(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any], windows: bool
 ) -> None:
@@ -4098,6 +4110,7 @@ def test_an_agents_mark_is_its_adapters_own_in_its_colour() -> None:
     assert {agent: (mark.plain, str(mark.style)) for agent, mark in marks.items()} == {
         "claude-code": ("✻ ", "#DF8B70"),  # textual-dark's, the default theme
         "codex": (">_", "#6BA1F8"),
+        "kimi": ("⬢ ", "#4ADE80"),  # its slots since KB2 (#111)
     }
 
 
@@ -4311,7 +4324,7 @@ def test_an_unreadable_account_says_why_in_words_across_its_usage_and_the_fix_on
                 "kept": cells(view, 2)["session"],
                 "after": after,
                 "scroll": view.query_one("#accounts-table").scroll_x,
-                "header": [shown(cell) for cell in header.query(Static)][:3],
+                "header": [shown(cell) for cell in header.query(Static) if cell.display][:3],
             }
 
     out = asyncio.run(run())

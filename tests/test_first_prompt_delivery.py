@@ -140,6 +140,7 @@ def _deliver(
         reads_box=True,
         sleep=clock.sleep,
         monotonic=clock.monotonic,
+        agent="claude",
     )
 
 
@@ -341,7 +342,7 @@ def test_spawn_with_a_task_and_no_prompt_passes_a_kickoff(
     sid = team_service.short_id(receipt.agent.session_id or "")
 
     assert kickoff.startswith(f"You are {receipt.agent.label}.\nASSIGNED TO YOU: {task.id}")
-    assert f"`aisquare task claim {task.id} --as {sid}`" in kickoff
+    assert f"`rlx task claim {task.id} --as {sid}`" in kickoff
     assert receipt.prompt_delivery == "argv" and tmux.typed == []
 
     fleet_service.spawn(project, "coder", worktree=False, task_id=task.id, prompt="use OAuth")
@@ -355,6 +356,7 @@ def test_a_restart_replays_no_first_prompt(
     """The restart is given its own first line (the resume line, or a hand-off from the
     board), never the first agent's message: the spec it replays holds none, and the
     replayed launch of the old command finds the old file read and gone."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     first = fleet_service.spawn(project, "coder", worktree=False, prompt="secret first words")
     old = _first_file(_command(tmux))
     assert delivery.take_prompt_file(old) == "secret first words"  # its launch read it

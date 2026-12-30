@@ -14,6 +14,7 @@ import typer
 
 from aisquare.cli.common import fail
 from aisquare.cli.native_args import PassthroughCommand
+from aisquare.core import program as prog
 from aisquare.core.state import get_state
 from aisquare.services import command_reports as service
 
@@ -73,12 +74,12 @@ def _emit_footer(report: service.CommandReport, *, raw: bool, stream: Stream) ->
     hint = (
         f"Saved bytes of report {report.id}; nothing was run again."
         if raw
-        else f"Originals: asq reports show {report.id} --raw (saved bytes; never reruns)."
+        else f"Originals: {prog.word()} reports show {report.id} --raw (saved bytes; never reruns)."
     )
     # The footer must not land in the stream being recovered: `--stream stderr` reads
     # our stderr, so the footer goes to stdout there.
     typer.echo(
-        f"\n[asq report {report.id}; exit {report.exit_code}; {report.format}{detail}]\n{hint}",
+        f"\n[rlx report {report.id}; exit {report.exit_code}; {report.format}{detail}]\n{hint}",
         err=stream != "stderr",
     )
 
@@ -119,7 +120,11 @@ def exec_command(
     Reports are kept 14 days, newest 64; rlx reports show ID reads one back.
     """
     if not ctx.args:
-        fail("Provide a command: asq exec -- COMMAND [ARGS...]", error="usage", exit_code=2)
+        fail(
+            f"Provide a command: {prog.word()} exec -- COMMAND [ARGS...]",
+            error="usage",
+            exit_code=2,
+        )
     if ctx.args[0].startswith("-"):
         # An option `exec` does not know (`asq exec --json -- true`) arrived as the
         # command's first argument: it was run as a command named `--json`, a saved 127.
@@ -189,9 +194,11 @@ def _seal_in_sandbox(report: service.CommandReport) -> None:
     else:
         if answer.get("code") == 0:
             return
-        why = str(answer.get("stderr") or "refused").strip().removeprefix("aisquare: ")
+        why = str(answer.get("stderr") or "refused").strip()
+        # "aisquare: " from a broker an older rlx started: it lives as long as its launch.
+        why = why.removeprefix("aisquare: ").removeprefix("rlx: ")
     sys.stderr.write(
-        f"asq: report {report.id} is not sealed ({why}); it cannot back `brief evidence`\n"
+        f"rlx: report {report.id} is not sealed ({why}); it cannot back `brief evidence`\n"
     )
 
 
@@ -354,7 +361,7 @@ def prune(
         typer.echo(
             f"Removed {len(removed)} saved reports; kept {kept} that recorded evidence "
             "cites. They stay until the briefs that cite them are purged "
-            "(`aisquare project forget --purge`)."
+            f"(`{prog.word()} project forget --purge`)."
         )
     else:
         typer.echo(f"Removed {len(removed)} saved reports.")

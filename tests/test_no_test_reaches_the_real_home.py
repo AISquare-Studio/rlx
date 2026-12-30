@@ -47,11 +47,11 @@ def own_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def scratch_real_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """The guard aimed at a home of this test's, as if it were the developer's: its
-    ``.claude.json``, ``.claude/``, ``.claude-2/``, ``.codex/``, ``.aisquare/`` and ``.rlx/``
-    exist and hold a file each, and a ``notes.txt`` sits directly in it. The run's own
-    configuration is put back after."""
+    ``.claude.json``, ``.claude/``, ``.claude-2/``, ``.codex/``, ``.kimi-code/``, ``.aisquare/``
+    and ``.rlx/`` exist and hold a file each, and a ``notes.txt`` sits directly in it. The run's
+    own configuration is put back after."""
     home = tmp_path / "real-home"
-    for name in (".claude", ".claude-2", ".codex", ".aisquare", ".rlx", "Documents"):
+    for name in (".claude", ".claude-2", ".codex", ".kimi-code", ".aisquare", ".rlx", "Documents"):
         (home / name).mkdir(parents=True)
         (home / name / "kept").write_text("x", encoding="utf-8")
     (home / ".claude.json").write_text("{}", encoding="utf-8")
@@ -135,10 +135,11 @@ def test_the_guard_is_aimed_at_the_real_home_in_this_process_and_in_children() -
 def test_the_shells_own_directories_are_guarded_as_it_named_them(tmp_path: Path) -> None:
     named = {name: str(tmp_path / name.lower()) for name in guard.REAL_DIR_VARS}
     found = guard.guarded_paths(tmp_path / "home", named)
-    assert [str(tmp_path / name.lower()) for name in guard.REAL_DIR_VARS] == found[4:]
-    assert found[:4] == [
+    assert [str(tmp_path / name.lower()) for name in guard.REAL_DIR_VARS] == found[5:]
+    assert found[:5] == [
         str(tmp_path / "home" / ".claude") + "*",
         str(tmp_path / "home" / ".codex") + "*",
+        str(tmp_path / "home" / ".kimi-code") + "*",
         str(tmp_path / "home" / ".aisquare"),
         str(tmp_path / "home" / ".rlx"),
     ]
@@ -153,6 +154,7 @@ REACHES: list[tuple[str, Callable[[Path], object], str]] = [
     ("a slot's dir", lambda h: (h / ".claude-2" / "kept").read_bytes(), "kept"),
     ("list .claude", lambda h: os.listdir(h / ".claude"), ".claude"),
     ("scandir .codex", lambda h: list(os.scandir(h / ".codex")), ".codex"),
+    ("read .kimi-code", lambda h: (h / ".kimi-code" / "kept").read_bytes(), "kept"),
     ("iterdir .aisquare", lambda h: list((h / ".aisquare").iterdir()), ".aisquare"),
     ("glob .rlx", lambda h: list((h / ".rlx").glob("*")), ".rlx"),
     ("mkdir in .rlx", lambda h: (h / ".rlx" / "new").mkdir(), "new"),

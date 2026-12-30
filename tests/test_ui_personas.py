@@ -475,7 +475,12 @@ def test_no_dialog_the_app_level_page_opens_offers_the_project_layer(
         "new": [],
         "import": [],
         "save as": [],
-        "export": ["export-personal-claude-code", "export-personal-codex", "export-directory"],
+        "export": [
+            "export-personal-claude-code",
+            "export-personal-codex",
+            "export-personal-kimi",
+            "export-directory",
+        ],
     }
     assert skills.calls == [{"args": [None]}]
 
@@ -1363,6 +1368,7 @@ def test_export_offers_no_project_skills_without_a_projects_root() -> None:
     assert drive(scenario, dialog=ExportPersonaScreen("pair", None)) == [
         "export-personal-claude-code",
         "export-personal-codex",
+        "export-personal-kimi",
         "export-directory",
     ]
 
@@ -1394,9 +1400,11 @@ def test_export_offers_every_agents_skill_directories_by_its_adapter(
     assert list(seen) == [
         "export-personal-claude-code",
         "export-personal-codex",
+        "export-personal-kimi",
         "export-personal-fake-agent",
         "export-project-claude-code",
         "export-project-codex",
+        "export-project-kimi",
         "export-project-fake-agent",
         "export-directory",
     ]
@@ -1404,6 +1412,8 @@ def test_export_offers_every_agents_skill_directories_by_its_adapter(
     assert str(home / ".agents" / "skills" / "pair") in seen["export-personal-codex"][0]
     assert str(tmp_path / "fake" / "personas" / "pair") in seen["export-personal-fake-agent"][0]
     assert str(repo / ".agents" / "skills" / "pair") in seen["export-project-codex"][0]
+    assert str(home / ".kimi-code" / "skills" / "pair") in seen["export-personal-kimi"][0]
+    assert str(repo / ".kimi-code" / "skills" / "pair") in seen["export-project-kimi"][0]
     assert str(repo / ".fakeagent" / "personas" / "pair") in seen["export-project-fake-agent"][0]
 
 

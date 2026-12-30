@@ -35,6 +35,7 @@ import contextlib
 import logging
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -834,3 +835,86 @@ def flush(timeout: float | None = None) -> bool:
 
 
 atexit.register(flush)
+
+
+# --- a picture ------------------------------------------------------------------------------
+
+PICTURE_TIMEOUT = 8.0
+"""Seconds the platform's tool gets to take a picture: PowerShell alone takes a second to start."""
+
+_APPLE_PICTURE = (
+    "on run argv",
+    "set the clipboard to (read (POSIX file (item 1 of argv)) as \u00abclass PNGf\u00bb)",
+    "end run",
+)
+_WINDOWS_PICTURE = (
+    "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+    "$picture = [System.Drawing.Image]::FromFile({path}); "
+    "[System.Windows.Forms.Clipboard]::SetImage($picture)"
+)
+
+
+def picture_command(
+    picture: Path,
+    *,
+    platform: str,
+    env: Mapping[str, str],
+    which: Callable[[str], str | None] = shutil.which,
+) -> tuple[tuple[str, ...], bool] | None:
+    """What puts the PNG at ``picture`` on the clipboard here, as a picture, and whether it reads
+    it on its stdin; ``None`` when nothing here can. OSC 52 carries text alone, so there is no
+    route but a tool on the person's own machine."""
+    if platform == "darwin":
+        lines = [part for line in _APPLE_PICTURE for part in ("-e", line)]
+        return ("osascript", *lines, str(picture)), False
+    if platform == "win32":
+        # PowerShell ends a quoted string at a curly quote too; any of them doubled is itself.
+        quoted = "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", str(picture)) + "'"
+        script = _WINDOWS_PICTURE.replace("{path}", quoted)
+        return ("powershell", "-NoProfile", "-STA", "-Command", script), False
+    if env.get("WAYLAND_DISPLAY") and which("wl-copy"):
+        return ("wl-copy", "--type", "image/png"), True
+    if env.get("DISPLAY") and which("xclip"):
+        return ("xclip", "-selection", "clipboard", "-t", "image/png", "-i", str(picture)), False
+    return None
+
+
+def _run_picture(argv: tuple[str, ...], png: bytes | None) -> bool:
+    try:
+        done = subprocess.run(
+            argv,
+            input=png,
+            stdin=subprocess.DEVNULL if png is None else None,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=PICTURE_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+_picture_tool: Callable[[tuple[str, ...], bytes | None], bool] = _run_picture
+"""How the platform's tool is run. Tests replace it: no test writes the real clipboard."""
+
+
+def write_picture(picture: Path, png: bytes) -> bool:
+    """Put ``png``, kept at ``picture``, on the clipboard: whether a tool took it. Never on a
+    remote session, whose clipboard is another machine's (:func:`session_is_remote`). It runs
+    the tool and asks tmux, so off the event loop only."""
+    if session_is_remote(os.environ):
+        return False
+    command = picture_command(picture, platform=sys.platform, env=os.environ)
+    if command is None:
+        return False
+    argv, piped = command
+    return _picture_tool(argv, png if piped else None)
+
+
+def copy_and_wait(text: str) -> bool:
+    """Put ``text`` on the clipboard with a native tool and wait for it: for a command, which ends
+    when it is done. Whether one took it; never on a remote session."""
+    if not text or session_is_remote(os.environ):
+        return False
+    return _write_any(text).landed

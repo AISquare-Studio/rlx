@@ -533,9 +533,19 @@ def _held_note(found: _Found, holders: _Holders, pid: int, quit_note: str) -> st
     return quit_note
 
 
-def adopt(ref: str, *, role: str = "coder", label: str | None = None) -> fleet_service.SpawnReceipt:
+def adopt(
+    ref: str,
+    *,
+    role: str = "coder",
+    label: str | None = None,
+    press: fleet_service.PersonsPress | None = None,
+) -> fleet_service.SpawnReceipt:
     """Bring the conversation ``ref`` names under the fleet: a row on its project, resumed
-    by its own agent on its own account in its own directory, keeping its session."""
+    by its own agent on its own account in its own directory, keeping its session.
+
+    ``press``: a person's press of *Adopt* in rlx's app (``fleet.PersonsPress``, AD1), so auto
+    admission reads the machine afresh, says a hold in a person's words (``fleet.BusyHeld``)
+    and starts it over that hold with *Spawn anyway*; ``None`` at a shell (``fleet adopt``)."""
     accounts = _known()
     found = _find(ref, accounts)
     board_id = found.board_id
@@ -564,6 +574,7 @@ def adopt(ref: str, *, role: str = "coder", label: str | None = None) -> fleet_s
         resume=fleet_service.ResumeSpec(
             board_id, found.path, found.native if found.native != board_id else None
         ),
+        press=press,
     )
 
 

@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -28,7 +29,8 @@ from aisquare.cli import launch as launch_cli
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
-from aisquare.core.agent_adapters import claude_screen
+from aisquare.core.agent_adapters import claude_screen, get_adapter
+from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.config import load_config, save_config
 from aisquare.models import ClaudeAccount
 from aisquare.services import claude_accounts as service
@@ -995,6 +997,30 @@ def test_accounts_trust_trusts_the_repository_on_every_account_at_once(
     assert "account 3: already trusted" in human.stdout
 
 
+@pytest.mark.parametrize("in_git", [False, True], ids=["outside git", "a home kept in git"])
+def test_a_start_trusts_the_one_folder_on_the_one_account_and_never_the_repository(
+    three: tuple[ClaudeAccount, ClaudeAccount, ClaudeAccount],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_git: bool,
+) -> None:
+    """*Start* is a yes to the agent's own folder. A yes at Claude Code's question records the
+    repository's root instead, so a home kept in git was trusted whole."""
+    _, second, third = three
+    home = _repo(tmp_path / "dotfiles") if in_git else tmp_path / "plain"
+    folder = home / ".rlx" / "share" / "your-week"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(service, "choose", lambda **_kw: types.SimpleNamespace(account=second))
+    assert service.trust_for_start(folder, role="agent", agent="claude-code") == second
+    assert _trusted(second) == [_key(folder)]
+    assert _trusted(third) == []
+    records = json.loads(core.claude_json_path(second).read_text(encoding="utf-8"))
+    assert sharing.trusted_by(records, sharing.trust_scope(folder)) == _key(folder), "and it counts"
+    assert sharing.trusted_by(records, sharing.trust_scope(home)) is None
+    assert service.trust_for_start(folder, role="agent", agent="claude-code") == second
+    assert _trusted(second) == [_key(folder)], "once"
+
+
 def test_accounts_trust_heads_its_report_with_the_accounts_that_can_hold_it(
     three: tuple[ClaudeAccount, ...], tmp_path: Path, runner: CliRunner
 ) -> None:
@@ -1389,6 +1415,13 @@ def test_a_launch_links_a_slot_made_after_the_part_was_turned_on(
     assert "now shares the plain claude's skills" in result.stderr
 
 
+def _kill_guard() -> dict[str, Any]:
+    """The hook every Claude Code fleet launch carries in its ``--settings`` (PK1)."""
+    adapter = get_adapter("claude-code")
+    assert isinstance(adapter, ClaudeCodeAdapter)
+    return adapter.kill_guard_settings()
+
+
 def test_memory_on_every_launch_carries_the_shared_directory_for_its_project(
     three: tuple[ClaudeAccount, ...],
     tmp_path: Path,
@@ -1407,21 +1440,29 @@ def test_memory_on_every_launch_carries_the_shared_directory_for_its_project(
         assert argv.count("--settings") == 1, "one --settings for every key aisquare sets"
         settings = json.loads(argv[argv.index("--settings") + 1])
         want = service.shared_memory_root() / sharing.memory_key(Path.cwd())
-        # The coder's skill listing (P1 WS-1) and the shared memory (P2-W7), both: the
-        # memory stood down on the role's own --settings, so no coder shared any (sync #367).
-        assert settings == {"skillListingMaxDescChars": 1, "autoMemoryDirectory": str(want)}
+        # The coder's skill listing (P1 WS-1), rlx's kill guard (PK1) and the shared memory
+        # (P2-W7), all: the memory stood down on the role's own --settings, so no coder
+        # shared any (sync #367).
+        assert settings == {
+            "skillListingMaxDescChars": 1,
+            "autoMemoryDirectory": str(want),
+            **_kill_guard(),
+        }
         assert sharing.memory_key(Path.cwd()).endswith("-work-repo")
     # The operator's own --settings wins over both, and the launch says why.
     result = runner.invoke(app, ["launch", "coder", "--account", "3", "--settings", "{}"])
     assert launched["argv"].count("--settings") == 1
     assert launched["argv"][launched["argv"].index("--settings") + 1] == "{}"
     assert "its own --settings wins" in result.stderr
-    # A manager keeps the full skill listing: its --settings is the memory's alone.
+    # A manager keeps the full skill listing: its --settings is the memory's and the guard's.
     result = runner.invoke(app, ["launch", "manager", "--account", "3"])
     assert result.exit_code == 0, result.output
     argv = launched["argv"]
     assert argv.count("--settings") == 1
-    assert json.loads(argv[argv.index("--settings") + 1]) == {"autoMemoryDirectory": str(want)}
+    assert json.loads(argv[argv.index("--settings") + 1]) == {
+        "autoMemoryDirectory": str(want),
+        **_kill_guard(),
+    }
 
 
 def test_memory_off_adds_nothing_to_a_launch(
@@ -1434,11 +1475,15 @@ def test_memory_off_adds_nothing_to_a_launch(
     monkeypatch.chdir(tmp_path)
     runner.invoke(app, ["launch", "coder", "--account", "3"])
     argv = launched["argv"]
-    # The coder's own skill listing (P1 WS-1) and nothing of the memory's.
+    # The coder's own skill listing (P1 WS-1), rlx's kill guard (PK1), nothing of the memory's.
     assert argv.count("--settings") == 1
-    assert json.loads(argv[argv.index("--settings") + 1]) == {"skillListingMaxDescChars": 1}
+    assert json.loads(argv[argv.index("--settings") + 1]) == {
+        "skillListingMaxDescChars": 1,
+        **_kill_guard(),
+    }
     runner.invoke(app, ["launch", "manager", "--account", "3"])
-    assert "--settings" not in launched["argv"]
+    argv = launched["argv"]
+    assert json.loads(argv[argv.index("--settings") + 1]) == _kill_guard()
 
 
 def test_the_first_memory_enable_merges_every_slots_memory_without_overwriting(

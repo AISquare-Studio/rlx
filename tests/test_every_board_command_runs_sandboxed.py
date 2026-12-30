@@ -22,19 +22,21 @@ import os
 import re
 import shlex
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import typer.main
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import harness, paths
+from aisquare.core import harness, paths, program
 from aisquare.core.agent_adapters import adapters, register, unregister
 from aisquare.core.agent_adapters.types import AgentAdapter
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamSession, TeamTask
-from aisquare.services import briefs, store_broker, watch
+from aisquare.services import briefs, handoff, home_migration, store_broker, watch
 from aisquare.services import fleet as fleet_service
 from aisquare.services import parent as parent_service
 from aisquare.services import team as team_service
@@ -53,8 +55,17 @@ from tests.test_third_agent_seams import SYNTHETIC_AGENTS
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="the broker is POSIX's (FIFOs)")
 
-#: ``aisquare <command> [<subcommand>]`` (or ``asq …``) wherever a text names one.
-COMMAND = re.compile(r"(?<![\w-])(?:aisquare|asq)\s+([a-z][a-z-]*)(?:\s+([a-z][a-z-]*))?")
+_TOP = "|".join(sorted(map(re.escape, typer.main.get_command(app).commands)))  # type: ignore[attr-defined]
+_FLAGS = r"(?:--?[\w-]+\s+)*"
+#: ``rlx <command> [<subcommand>]`` wherever a text names one: any word after ``rlx`` that opens
+#: a code span (a command the CLI lacks is still found, and then refused), and one of the CLI's
+#: commands elsewhere, where ``rlx`` is also the product's name ("rlx paused you"). ``\s+`` takes
+#: a command cut at a line's end as the one it is.
+COMMAND = re.compile(
+    rf"(?:(?<=`)rlx\s+([a-z][a-z-]*)|(?<![\w./`-])rlx\s+({_TOP})\b)(?:\s+([a-z][a-z-]*))?"
+)
+#: The same by a name rlx had before: what no text may tell an agent to run (RX1).
+OLD_NAME = re.compile(rf"(?<![\w./~@{{$-])(?:aisquare|asq)\s+{_FLAGS}(?:{_TOP})\b")
 
 
 #: The synthetic third agents (tests/test_third_agent_seams.py's), registered for their sweep.
@@ -138,8 +149,27 @@ def _fleet_lines(
         cwd=project.root,
         created_at=datetime.now(tz=UTC),
     )
+    brief = handoff.HandoffBrief(
+        label="coder-y", source="coder-x", source_agent=agent, target_agent=agent, task=task
+    )
+    pause = home_migration.Pause(
+        paused_at=datetime.now(tz=UTC), old_root="/old", new_root="/new", named=False
+    )
+    stopped = home_migration.PausedAgent(
+        project_id=project.id, project="p", agent_id=row.id, label=row.label, role=row.role
+    )
     return [
         fleet_service._restart_prompt(row),
+        fleet_service._restart_prompt(row, woken=True),
+        fleet_service._restart_prompt(
+            row.model_copy(update={"ended_at": row.created_at, "paused_at": row.created_at})
+        ),
+        brief.text(),
+        replace(brief, fork=True).text(),
+        *(
+            home_migration.resume_line(pause, stopped.model_copy(update=cut))
+            for cut in ({"waiting_on": "question"}, {"waiting_on": "draft"}, {"cut": True}, {})
+        ),
         fleet_service._resume_prompt(row, None),
         fleet_service._resume_prompt(row, None, automatic=False),
         fleet_service._fork_prompt(row, task, events, resumed=True),
@@ -191,7 +221,7 @@ def _agent_texts(work: Path, agent: str = "codex") -> dict[str, str]:  # noqa: F
             harness.role_cycle(
                 "manager",
                 MINE[:8],
-                fleet=lambda verb: f"aisquare fleet {verb} --project x",
+                fleet=lambda verb: program.words("fleet", verb, "--project", "x"),
                 escalate_to_parent=True,
             )
         )
@@ -204,7 +234,7 @@ def _agent_texts(work: Path, agent: str = "codex") -> dict[str, str]:  # noqa: F
         Path("/watch/p/20261103T000000Z.json"),
     )
     texts["fleet lines"] = "\n".join(_fleet_lines(project, tasks[0], events, agent))
-    texts["brief hints"] = briefs.record_hint(project.id, tasks[0].id, "B1") + briefs._MORE
+    texts["brief hints"] = briefs.record_hint(project.id, tasks[0].id, "B1") + briefs._more()
     claimed = CliRunner().invoke(app, ["task", "claim", tasks[1].id, "--as", MINE[:8]])
     assert claimed.exit_code == 0, claimed.output
     texts["claim's hint"] = claimed.output
@@ -216,7 +246,7 @@ def _agent_texts(work: Path, agent: str = "codex") -> dict[str, str]:  # noqa: F
             team_service.NoSuchSession("coder-x", "why"),
         )
     )
-    assert long.seq is not None and f"aisquare team show {long.seq}" in texts["delta"]
+    assert long.seq is not None and f"{program.word()} team show {long.seq}" in texts["delta"]
     texts.update(_parent_texts(work, project, agent))
     return texts
 
@@ -265,8 +295,8 @@ def _parent_texts(work: Path, project: ProjectInfo, agent: str) -> dict[str, str
             fleet=project,
             cwd=work,
         )
-    assert "You are the parent manager of:" in pack and "aisquare task add" in pack, pack
-    assert routed.text.endswith(" — aisquare board --project api"), routed.text
+    assert "You are the parent manager of:" in pack and f"{program.word()} task add" in pack, pack
+    assert routed.text.endswith(f" — {program.word()} board --project api"), routed.text
     return {"parent manager's start pack": pack, "routed line": routed.text}
 
 
@@ -276,7 +306,7 @@ def test_every_command_aisquare_tells_an_agent_to_run_runs_through_its_broker_if
     each_agent: AgentAdapter,
 ) -> None:
     """Each command the texts name is one the broker runs, or one the CLI runs in the
-    sandbox itself (``store_broker.LOCAL``: ``asq exec``). A fleet operation (a manager's
+    sandbox itself (``store_broker.LOCAL``: ``rlx exec``). A fleet operation (a manager's
     spawn, a cleanup's reap, the memory gate, the watcher a manager detaches) the broker
     never runs: a sandboxed agent asks for it to run outside its sandbox, which is what the
     broker's refusal tells it (``store_broker.fleet_operation``). Each agent's texts are
@@ -339,9 +369,67 @@ def test_a_cycle_with_no_project_names_project_list_only_to_an_unsandboxed_sessi
     assert me is not None
     claude = "\n".join(team_service._role_cycle(me.model_copy(update={"role": "coder"}), None))
     codex = "\n".join(team_service._role_cycle(_codex(me, "coder"), None))
-    assert "`aisquare project list` names them" in claude
+    assert "`rlx project list` names them" in claude
     assert "project list" not in codex and "the human who runs this fleet" in codex
     assert store_broker.vet(["project", "list"]) is not None
+
+
+@pytest.mark.parametrize("ours", [True, False], ids=["rlx-is-ours", "another-rlx-first-on-path"])
+def test_every_text_rlx_hands_an_agent_names_its_commands_by_one_word(
+    work: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    each_agent: AgentAdapter,
+    ours: bool,
+) -> None:
+    """RX1: an agent asked to "go on rlx standby" ran ``aisquare team standby``, because every
+    text it had been given said ``aisquare``. Each of them names its commands ``rlx …`` now, a
+    command cut at a line's end included (the manager's cycle held "`aisquare" on one line and
+    "watch --detach`" on the next, which a search of single strings passes). With another
+    program's ``rlx`` first on PATH, every one says ``aisquare`` instead: none of them sends
+    the agent to that program."""
+    monkeypatch.setattr(harness, "_test_gate_on", lambda: True)
+    monkeypatch.setattr(program, "ours_on_path", lambda name: ours)
+    program.word.cache_clear()
+    texts = _agent_texts(work, each_agent.id)
+
+    said, never = (COMMAND, OLD_NAME) if ours else (OLD_NAME, COMMAND)
+    named = {source: [m.group(0) for m in never.finditer(text)] for source, text in texts.items()}
+    assert {source: found for source, found in named.items() if found} == {}
+    assert [source for source, text in texts.items() if not said.search(text)] == [], (
+        "each of them names a command, so each was searched"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "caught"),
+    [
+        ("never sleep in a loop: `aisquare\nwatch --detach` runs one", True),
+        ("`asq exec --project p -- CMD`", True),
+        ("#12 cli note: a line … → aisquare team show 12", True),
+        ("`aisquare --json task list`", True),
+        ("`rlx task list`", False),
+        ("/tools/aisquare-cli/bin/aisquare hook stop", False),
+        ("the aisquare-cli package, in /work/aisquare", False),
+    ],
+)
+def test_the_old_name_search_finds_what_it_should(text: str, caught: bool) -> None:
+    """The control of the test above, whose search finds nothing in a text that is right."""
+    assert bool(OLD_NAME.search(text)) is caught
+
+
+def test_standby_by_its_short_name_is_the_brokers_team_standby(
+    work: Path,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """A sandboxed manager told to "go on rlx standby" types it so: its broker runs it as the
+    ``team standby`` it lists, where an unlisted name is refused before anything runs."""
+    assert store_broker.command_path(["standby", "--as", "x"]) == (
+        ("team", "standby"),
+        ["--as", "x"],
+    )
+    ran = _answer(_broker(tmp_path), _request(["--json", "standby", "--as", MINE[:8]], work))
+    # It ran: what refuses it is the command's own rule, as the launch here is a coder's.
+    assert "standby_refused" in str(ran["stdout"]), ran
 
 
 # --- team show, end to end ---------------------------------------------------------------
@@ -440,8 +528,9 @@ def test_watch_show_through_the_broker_reads_its_own_projects_detail_files_alone
 
 
 def test_the_watcher_itself_stays_out_of_the_broker() -> None:
-    """``watch show`` reads; the watcher, its detach and its stop run processes."""
-    for argv in (["watch"], ["watch", "--detach"], ["watch", "--stop"], ["watch", "--once"]):
+    """``watch show`` reads; the watcher, its detach, its stop and its restart run processes."""
+    for flag in ([], ["--detach"], ["--stop"], ["--restart"], ["--once"]):
+        argv = ["watch", *flag]
         why = store_broker.vet(argv)
         assert why is not None and "fleet operation" in why and "an approval" in why, argv
         assert store_broker.refusal_kind(argv) == "fleet"
@@ -471,7 +560,7 @@ def test_a_parent_managers_routed_lines_run_as_written_through_its_broker(
     origin, _ = team_service.add_task("ship auth", cwd=work)
     with store_session() as store:
         briefing = "\n".join(parent_service.briefing(store, origin.project_id))
-    [verb] = re.findall(r"`(aisquare task add [^`]+)`", briefing)
+    [verb] = re.findall(r"`(rlx task add [^`]+)`", briefing)
     filled = verb.replace("…", "auth API").replace("<member>", "api")
     delegation = shlex.split(filled.replace("<task>", str(origin.number)))
     pointer = shlex.split(routed.text.rsplit(" — ", 1)[1])

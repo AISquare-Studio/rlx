@@ -99,10 +99,14 @@ WAKE_TEXTS = (WAKE_TEXT, LEGACY_WAKE_TEXT)
 """Every line that reads as the fleet's nudge (:func:`is_wake`): today's, and the one before."""
 
 
+_WAKES = re.compile(f"(?:{'|'.join(map(re.escape, WAKE_TEXTS))})+")
+
+
 def is_wake(prompt: str | None) -> bool:
     """Whether ``prompt`` is the fleet's nudge, today's or the one before (:data:`WAKE_TEXTS`),
-    its whitespace folded as the input box folds it."""
-    return prompt is not None and " ".join(prompt.split()) in WAKE_TEXTS
+    its whitespace folded as the input box folds it: once, or several times with nothing between
+    (two posts at the same moment each typed it, before 0.10.6; WK1)."""
+    return prompt is not None and _WAKES.fullmatch(" ".join(prompt.split())) is not None
 
 
 MAX_AGE = timedelta(minutes=30)
@@ -161,10 +165,41 @@ def origin_markers_dir() -> Path:
     return paths.run_dir() / "origin"
 
 
+_NOT_KEPT = frozenset({"Cf", "Cc"})
+"""The Unicode categories of characters Claude Code drops from a paste, or draws nothing for
+(:func:`as_kept`): a zero-width space or joiner, a byte-order mark, a soft hyphen, a direction
+mark, a bell."""
+_STANDS_FOR_ONE = "\ufffd"
+"""What its input box shows for a character that sets or ends a run's direction (U+2068, U+202A):
+left out with them."""
+
+
+def as_kept(text: str) -> str:
+    """``text`` as two copies of it compare once Claude Code had one: its characters with no
+    width out (:data:`_NOT_KEPT`, :data:`_STANDS_FOR_ONE`, the marks that pick an emoji's form)
+    and composed (NFC), its whitespace as it was. Claude Code 2.1.352 draws, and submits, a letter
+    and its combining accent (as macOS spells a file's name) as one letter, and a zero-width
+    space not at all (GS1, measured)."""
+    import unicodedata  # lazy: every hook imports this module
+
+    kept = (
+        char
+        for char in text
+        if char.isspace()
+        or not (
+            char == _STANDS_FOR_ONE
+            or unicodedata.category(char) in _NOT_KEPT
+            or "\ufe00" <= char <= "\ufe0f"
+        )
+    )
+    return unicodedata.normalize("NFC", "".join(kept))
+
+
 def origin_digest(text: str) -> str:
     """The marker's name for ``text``: whitespace folded, so a paste the input box re-wrapped is
-    the same text."""
-    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:32]
+    the same text, and compared as Claude Code keeps it (:func:`as_kept`), so a tell with an
+    accent macOS spells in two characters is still the tell, not a prompt a person typed."""
+    return hashlib.sha256(" ".join(as_kept(text).split()).encode()).hexdigest()[:32]
 
 
 def origin_sender() -> str:

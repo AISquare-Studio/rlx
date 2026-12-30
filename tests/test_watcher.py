@@ -142,7 +142,7 @@ def test_a_waiting_manager_gets_one_watch_line_with_counts_and_a_path_and_one_nu
     [event] = _watch_events(project.id)
     path = report.files[project.id]
     assert event.to_role == "manager"
-    assert event.text == f"watch: 2 new (2 permission): aisquare watch show {path}"
+    assert event.text == f"watch: 2 new (2 permission): rlx watch show {path}"
     excerpt = fleet_service.trust_prompt_detail(project.root)
     assert excerpt not in event.text and "coder-1" not in event.text, "counts, never text"
     assert nudges == [(project.id, fleet_service.board_of_row(manager))]

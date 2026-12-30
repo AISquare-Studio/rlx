@@ -3029,17 +3029,17 @@ init_home() {
     fi
 
     if [ "$DRY_RUN" = 1 ]; then
-        printf '  %swould run:%s aisquare %s\n' "$C_DIM" "$C_RESET" "$*"
+        printf '  %swould run:%s %s %s\n' "$C_DIM" "$C_RESET" "$(program_word)" "$*"
         if wants_claude || wants_codex; then
-            printf '  %swould run:%s aisquare agents refresh-hooks --recorded\n' "$C_DIM" "$C_RESET"
+            printf '  %swould run:%s %s agents refresh-hooks --recorded\n' "$C_DIM" "$C_RESET" "$(program_word)"
         fi
         if wants_codex && ! wants_claude; then
-            printf '  %swould run:%s aisquare agents use codex\n' "$C_DIM" "$C_RESET"
+            printf '  %swould run:%s %s agents use codex\n' "$C_DIM" "$C_RESET" "$(program_word)"
         fi
         if [ "$WANT_SERVICE" = 1 ]; then
-            printf '  %swould run:%s aisquare service install --if-undecided\n' "$C_DIM" "$C_RESET"
+            printf '  %swould run:%s %s service install --if-undecided\n' "$C_DIM" "$C_RESET" "$(program_word)"
         fi
-        printf '  %swould run:%s aisquare app-entry install --if-wanted\n' "$C_DIM" "$C_RESET"
+        printf '  %swould run:%s %s app-entry install --if-wanted\n' "$C_DIM" "$C_RESET" "$(program_word)"
         return 0
     fi
     if [ "$_ih_marks" = 1 ]; then
@@ -3047,14 +3047,14 @@ init_home() {
         debug "run: aisquare --json $*"
         if ! _ih_report=$(aisquare --json "$@" 2>&1); then
             [ "$VERBOSE" = 1 ] && say_lines "$_ih_report"
-            die "\`aisquare $*\` failed. Rerun with --verbose to see its output."
+            die "\`$(program_word) $*\` failed. Rerun with --verbose to see its output."
         fi
         [ "$VERBOSE" = 1 ] && say_lines "$_ih_report"
         case "$_ih_report" in
             *'"first_run":true'*) FIRST_RUN=1 ;;
         esac
     elif ! run aisquare "$@"; then
-        die "\`aisquare $*\` failed. Rerun with --verbose to see its output."
+        die "\`$(program_word) $*\` failed. Rerun with --verbose to see its output."
     fi
     # The hooks of every directory this home connected or made, its account homes too, as
     # this release writes them, the way `aisquare upgrade` and asq's Update rewrite them. An
@@ -3064,13 +3064,13 @@ init_home() {
     # fatal: a release before 0.10.1 has no --recorded, and doctor below names what is short.
     if wants_claude || wants_codex; then
         if ! run aisquare agents refresh-hooks --recorded; then
-            warn "\`aisquare agents refresh-hooks --recorded\` failed: some agent directories may keep their old hooks. Rerun with --verbose to see its output."
+            warn "\`$(program_word) agents refresh-hooks --recorded\` failed: some agent directories may keep their old hooks. Rerun with --verbose to see its output."
         fi
     fi
     # Codex alone: the agent launches use, which is Claude Code until told otherwise
     # (the account order, `core.agent_adapters`). With both, Claude Code stays it.
     if wants_codex && ! wants_claude; then
-        run aisquare agents use codex || die "\`aisquare agents use codex\` failed. Rerun with --verbose to see its output."
+        run aisquare agents use codex || die "\`$(program_word) agents use codex\` failed. Rerun with --verbose to see its output."
     fi
     # The rlx service at each login (S2): installing is the person's act, so this registers an
     # undecided default home even under CI, where init alone does not. A choice on record, and
@@ -3083,7 +3083,7 @@ init_home() {
             say_lines "$service_said"
         else
             say_lines "$service_said"
-            warn "\`aisquare service install --if-undecided\` failed: the rlx service may not start at login."
+            warn "\`$(program_word) service install --if-undecided\` failed: the rlx service may not start at login."
         fi
     fi
     # rlx in the installed apps, with its icon (AE1): the menu entry or
@@ -3317,13 +3317,13 @@ doctor_count() {
 run_doctor() {
     step "Verifying with $(program_word) doctor"
     if [ "$DRY_RUN" = 1 ]; then
-        printf '  %swould run:%s aisquare --json doctor\n' "$C_DIM" "$C_RESET"
+        printf '  %swould run:%s %s --json doctor\n' "$C_DIM" "$C_RESET" "$(program_word)"
         return 0
     fi
 
     DOCTOR_RAW=$(doctor_json)
     if [ -z "$DOCTOR_RAW" ]; then
-        warn "\`aisquare --json doctor\` produced no output — cannot verify this install."
+        warn "\`$(program_word) --json doctor\` produced no output — cannot verify this install."
         UNEXPECTED=$((UNEXPECTED + 1))
         return 0
     fi

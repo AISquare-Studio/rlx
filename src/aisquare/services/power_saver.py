@@ -1044,7 +1044,8 @@ def _pause(row: FleetAgent) -> None:
 class StaysPaused(Exception):
     """An agent power saver paused that turning off leaves paused, and forgets: its project
     is paused by the owner since (``fleet.is_paused``), and the owner's resume of the project
-    brings it back with the rest. Its text is what the report says."""
+    brings it back with the rest; or its conversation is open under another label
+    (``fleet.AlreadyBack``, #1014). Its text is what the report says."""
 
 
 def _resume(paused: Paused) -> bool:
@@ -1066,9 +1067,14 @@ def _resume(paused: Paused) -> bool:
         return False
     if fleet_service.is_paused(project):
         raise StaysPaused(f"{paused.label} stays paused with its project")
-    fleet_service.restart(
-        project, paused.label, agent_id=paused.agent_id, spawned_by="user", verb="resume"
-    )
+    try:
+        fleet_service.restart(
+            project, paused.label, agent_id=paused.agent_id, spawned_by="user", verb="resume"
+        )
+    except fleet_service.AlreadyBack as back:
+        if back.live.label != paused.label:
+            raise StaysPaused(f"{paused.label} stays paused: {back}") from None
+        return False  # resumed by another hand meanwhile: left as it is
     return True
 
 

@@ -48,6 +48,9 @@ FLOORS: Mapping[str, tuple[float, float]] = {
     # locally on its own suites and A1's, 98.9 / 94.9.
     f"{PACKAGE}/core/agent_adapters/claude_kimi.py": (97.9, 93.9),
     f"{PACKAGE}/core/agent_adapters/claude_ledger.py": (91.8, 84.7),
+    # Which memories a session opened (MS1): measured locally on its own suite and the usage
+    # readers', 98.31 / 96.15.
+    f"{PACKAGE}/core/agent_adapters/claude_memory.py": (97.3, 95.1),
     # Claude Code's permission mode on another provider's account (rc/kimi A3): measured
     # locally on its own suite (tests/test_kimi_fleet.py), 100.0 / 100.0.
     f"{PACKAGE}/core/agent_adapters/claude_modes.py": (99.0, 99.0),

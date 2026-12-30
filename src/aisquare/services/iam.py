@@ -557,7 +557,7 @@ def fetch_userinfo(endpoints: Endpoints, token: str) -> dict[str, Any]:
         raise IamError(
             "session_expired",
             "Your AISquare session has expired or was revoked."
-            + prog.shell_advice(" Run aisquare login."),
+            + prog.shell_advice(f" Run {prog.word()} login."),
         )
     _reject_common(result, "identify you")
     if result.status != 200 or not isinstance(result.body, dict):
@@ -764,14 +764,14 @@ def request(
     session = current_session(resolved)
     if session is None:
         raise IamError(
-            "not_authenticated", "Not signed in." + prog.shell_advice(" Run aisquare login.")
+            "not_authenticated", "Not signed in." + prog.shell_advice(f" Run {prog.word()} login.")
         )
     if session.source == "file" and session.api_url != resolved:
         raise IamError(
             "api_url_mismatch",
             f"You are signed in to {session.api_url} but this command targets {resolved}."
             + prog.shell_advice(
-                f" Run aisquare login --api-url {resolved}, or unset {API_URL_ENV_VAR}."
+                f" Run {prog.word()} login --api-url {resolved}, or unset {API_URL_ENV_VAR}."
             ),
         )
     headers = {"Authorization": f"Bearer {session.token}"}
@@ -791,7 +791,7 @@ def request(
         raise IamError(
             "session_expired",
             "Your AISquare session has expired or was revoked."
-            + prog.shell_advice(" Run aisquare login."),
+            + prog.shell_advice(f" Run {prog.word()} login."),
         )
     if result.status == 429:
         raise IamError(

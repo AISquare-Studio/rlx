@@ -21,12 +21,13 @@ import os
 import stat
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from typing import NamedTuple
 
-from aisquare.core.paths import aisquare_home
+from aisquare.core.paths import aisquare_home, is_link_or_junction, own_folders
 from aisquare.core.spawn import git_env
 from aisquare.core.workspace import git_argv, marked_ancestor
 
@@ -230,14 +231,21 @@ def _walk(top: Path) -> Iterator[Path]:
         raise ValueError(f"cannot list source directory: {error}") from None
 
     for directory, dirs, files in os.walk(top, followlinks=False, onerror=unreadable):
-        dirs[:] = sorted(d for d in dirs if d not in GENERATED_DIRECTORIES)
-        for dirname in dirs:
-            link = Path(directory) / dirname
-            if link.is_symlink():
-                yield link
+        found = sorted(d for d in dirs if d not in GENERATED_DIRECTORIES)
+        dirs[:] = own_folders(directory, found)
+        yield from (Path(directory) / name for name in found if name not in dirs)  # the links
         for filename in sorted(files):
             if not _absent(Path(directory) / filename):
                 yield Path(directory) / filename
+
+
+def _is_link(path: Path) -> bool:
+    """Whether ``path`` is a symbolic link or a Windows junction, which ``is_symlink`` says is
+    none (``paths.is_link_or_junction``); ``False`` where it cannot be looked at."""
+    try:
+        return is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def placeholder(path: Path) -> bool:
@@ -266,13 +274,23 @@ def placeholder(path: Path) -> bool:
         return False
 
 
-#: The paths :func:`mount_targets` names, as ``os.fspath`` of each.
-_MOUNT_TARGETS: ContextVar[frozenset[str]] = ContextVar("source_mount_targets", default=frozenset())
+class _MountTargets(NamedTuple):
+    """What :func:`mount_targets` names: the paths, as ``os.fspath`` of each, and who may
+    say an empty file someone may write there is a sandbox's mount point."""
+
+    paths: frozenset[str]
+    made: Callable[[Path], bool] | None
+
+
+_MOUNT_TARGETS: ContextVar[_MountTargets | None] = ContextVar("source_mount_targets", default=None)
 
 
 @contextmanager
-def mount_targets(paths: Iterable[Path]) -> Iterator[None]:
-    """Read each of ``paths`` that holds an empty file no one may write as no file, inside.
+def mount_targets(
+    paths: Iterable[Path], made: Callable[[Path], bool] | None = None
+) -> Iterator[None]:
+    """Read each of ``paths`` that holds an empty file no one may write, or an empty file
+    ``made`` says the sandbox made there, as no file, inside.
 
     bwrap makes the mount target of each missing read-only path on the disk it binds, the
     checkout's, while a sandboxed command runs: an empty file no one may write (0444 under
@@ -284,8 +302,10 @@ def mount_targets(paths: Iterable[Path]) -> Iterator[None]:
     evidence --report`` refused a report its sandbox saved as changed since it ran. The
     sandbox's own view of those paths is a :func:`placeholder`. Only the paths a launch's
     sandbox holds read-only are named (``services.store_broker.sandbox_mount_targets``),
-    and only an empty file no one may write there is read as none."""
-    token = _MOUNT_TARGETS.set(frozenset(os.fspath(path) for path in paths))
+    and only an empty file there is read as none: one no one may write, or one its owner
+    may that the agent's own record says its sandbox made (``made``: Codex 0.180.0 makes
+    each itself, mode 0600, ``AgentAdapter.sandbox_mount_point``)."""
+    token = _MOUNT_TARGETS.set(_MountTargets(frozenset(os.fspath(path) for path in paths), made))
     try:
         yield
     finally:
@@ -294,13 +314,17 @@ def mount_targets(paths: Iterable[Path]) -> Iterator[None]:
 
 def _mount_target(path: Path) -> bool:
     targets = _MOUNT_TARGETS.get()
-    if not targets or os.fspath(path) not in targets:
+    if targets is None or os.fspath(path) not in targets.paths:
         return False
     try:
         status = os.lstat(path)
     except OSError:
         return False
-    return stat.S_ISREG(status.st_mode) and status.st_size == 0 and not status.st_mode & 0o222
+    if not stat.S_ISREG(status.st_mode) or status.st_size != 0:
+        return False
+    if not status.st_mode & 0o222:
+        return True
+    return targets.made is not None and targets.made(path)
 
 
 def _absent(path: Path) -> bool:
@@ -362,7 +386,7 @@ def _hash_entry(root: Path, path: Path, entry: hashlib._Hash, seen: set[Path]) -
     and target (:func:`_hash_link`), a regular file its bytes, and anything else, a FIFO
     or a socket, only a marker: it has no content to read, and reading one would hang
     or fail every report (tester's Y6 on #14)."""
-    if path.is_symlink():
+    if _is_link(path):
         return _hash_link(root, path, entry, seen)
     if not path.exists() or _absent(path):
         entry.update(b"deleted\0")
@@ -374,7 +398,7 @@ def _hash_entry(root: Path, path: Path, entry: hashlib._Hash, seen: set[Path]) -
 
 
 def _hash_link(root: Path, path: Path, entry: hashlib._Hash, seen: set[Path]) -> list[str]:
-    """Add a symlink's text and, when it points inside the checkout, what it points at:
+    """Add a link's text and, when it points inside the checkout, what it points at:
     an untracked ``conftest.py`` linked to a file in an ignored directory is that file's
     content, not the link's (tester's X3 on #14). A linked directory is taken through
     :func:`_walk`, and links inside it the same way (Y5).
@@ -438,7 +462,7 @@ def _iter_source_entries(root: Path) -> Iterator[tuple[str, str, dict[str, str]]
         entry = hashlib.sha256()
         entry.update(os.fsencode(name) + b"\0")
         stamps: dict[str, str] = {}
-        if path.is_dir() and not path.is_symlink():
+        if path.is_dir() and not _is_link(path):
             # A gitlink (submodule) or an untracked nested repository: one entry in the
             # parent's listing, whose files the parent never lists. An uninitialised
             # submodule is an empty directory and contributes only its recorded commit.

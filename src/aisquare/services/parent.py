@@ -176,7 +176,7 @@ def routed_text(store: ContextStore, event: TeamEvent, member: ProjectInfo, fold
     more = f", +{folded} folded" if folded else ""
     return (
         f"routed from {name}#{event.seq} ({event.kind} by {_who(store, event)}{more}): {first}"
-        f" — aisquare board --project {name}"
+        f" — {prog.word()} board --project {name}"
     )
 
 
@@ -277,7 +277,7 @@ def briefing(store: ContextStore, project_id: str) -> list[str]:
             named.append(f"{member.codename or member.id}{' (manager up)' if manager else ''}")
         lines.append(f"  {group.name}: {', '.join(named) or 'no members yet'}")
     lines += [
-        'Delegate with `aisquare task add "…" --project <member> --origin <task>`; members\'',
+        f'Delegate with `{prog.word()} task add "…" --project <member> --origin <task>`; members\'',
         "questions, blocks, results and linked tasks reach you as `routed` lines.",
     ]
     text = "\n".join(lines)
@@ -365,7 +365,7 @@ def cap_refusal(store: ContextStore, project_id: str) -> str | None:
             return (
                 f"group {name} already runs {len(live)} agents (its cap is "
                 f"{settings.max_agents}) — stop one"
-                + prog.shell_advice(f", or `aisquare project group cap {name} <n>`")
+                + prog.shell_advice(f", or `{prog.word()} project group cap {name} <n>`")
             )
     return None
 

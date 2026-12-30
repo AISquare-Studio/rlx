@@ -296,6 +296,7 @@ def test_a_codex_agent_switched_onto_claude_code_starts_fresh_there_with_the_bri
     reader, delivered as Claude Code's first message; the claims moved onto the new
     session, the old one ended, and the new launch record names Claude Code, which its
     restart keeps."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     own = _codex_slot(10)
     claude = _claude_slot(monkeypatch, 10)
     task = _task(project, "Wire the auth flow")
@@ -360,6 +361,7 @@ def test_a_claude_code_agent_switched_to_a_codex_account_takes_the_brief_as_its_
     """``fleet switch --to <a Codex slot>`` of a Claude Code agent: ``--to`` names an account
     of another agent, which brings its agent. Claude Code's transcript read by its reader,
     delivered as Codex's first message, which the window's command names and never holds."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     claude = _claude_slot(monkeypatch, 95)
     codex = _codex_slot(10)
     task = _task(project, "Ship the router")
@@ -417,6 +419,7 @@ def test_the_automatic_hand_over_resumes_on_its_own_agent_while_one_of_its_accou
 ) -> None:
     """A Codex account with more room is no reason to cross: an own account under the line
     resumes natively, losing nothing."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     full, roomy = _claude_slots(monkeypatch, 95, 40)
     _codex_slot(5)
     agent = fleet_service.spawn(project, "coder", worktree=False, account=str(full.slot)).agent
@@ -505,6 +508,7 @@ def test_either_versions_five_hour_notice_marks_its_account_and_the_hand_over_cr
     instead of crossing to the Codex account with room. Each version's own StopFailure
     payload, through the hook, marks the account's session window now, and the hand-over
     crosses."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from typer.testing import CliRunner
 
     from aisquare.cli.app import app
@@ -583,6 +587,7 @@ def test_a_replacement_the_hand_over_started_on_another_agent_moves_again_only_w
     """One switch per limit holds across agents: a manager woken by the same limit cannot move
     the Claude Code replacement the hand-over just started, back to Codex or anywhere, without
     ``--force`` (``hooks.fresh_replacement_refusal``)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.services import hooks
 
     full = _codex_slot(100, "full@example.com")

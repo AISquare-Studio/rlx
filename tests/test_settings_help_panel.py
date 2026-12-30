@@ -51,7 +51,7 @@ from aisquare.cli.ui.views.app_settings import (
 )
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.cli.ui.views.settings import FRESH_ABOUT, NICKNAME_ABOUT, PAUSE_ABOUT
-from aisquare.cli.ui.views.settings_hub import LINKS, SettingsHubView
+from aisquare.cli.ui.views.settings_hub import SettingsHubView, links
 from tests.fleet_fakes import tmux_sessions_as
 from tests.test_ui_app_settings import AppHost, drive, settle
 from tests.test_ui_shell import card_for, fleet_app, seed
@@ -431,8 +431,8 @@ def test_the_hub_says_what_a_link_opens_in_its_panel_at_the_bottom() -> None:
         return seen
 
     seen = drive_app(go, size=(80, 24))
-    about = dict((stem, words) for stem, _label, words in LINKS)
-    assert seen["opened"] == LINKS[0][2] and seen["bottom"] is True, seen
+    about = dict((stem, words) for stem, _label, words in links())
+    assert seen["opened"] == links()[0][2] and seen["bottom"] is True, seen
     assert seen["hovered"] == about["accounts"]
     assert seen["keyboard"] == about["doctor"]
     assert [line for line in seen["drawn"] if line in about.values()] == []

@@ -930,6 +930,56 @@ def test_tell_types_into_a_codex_0_167_agent_at_its_empty_prompt_before_any_hook
     assert _notes_to(codex.project, codex.agent.label) == []
 
 
+#: Codex 0.174.0's screens (``tests/fixtures/agent_screens/codex.json``, the entries named
+#: ``0.174.0: …``), its composer between two rules of U+2500, by what each shows.
+CODEX_0_174 = {
+    shown["what"].removeprefix("0.174.0: "): shown["rows"]
+    for screens in [
+        json.loads(
+            (Path(__file__).parent / "fixtures" / "agent_screens" / "codex.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    ]
+    for part in ("dialogs", "not_dialogs")
+    for shown in screens[part]
+    if shown["what"].startswith("0.174.0: ")
+}
+
+
+@pytest.mark.parametrize(
+    "what",
+    [
+        "its empty prompt at its start, its logo drawn, its composer between two rules",
+        "its empty prompt after a turn at its limit, its composer between two rules",
+    ],
+)
+def test_tell_types_into_a_codex_0_174_agent_at_its_empty_composer_between_two_rules(
+    codex_agent: tuple[Codex, TeamTask],
+    tmux: FakeTmux,  # noqa: F811
+    clock: FakeClock,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    what: str,
+) -> None:
+    """Codex 0.174.0 draws its composer between two rules. The draft guard read every pane
+    with Claude Code's box reader, which took that for Claude Code's box under a mark it does
+    not know and the placeholder (``Ask Codex to do anything``) for a draft: every tell to a
+    Codex agent was refused, "a draft is in its input box" (GS1, CI on 0.174.0). Claude Code's
+    box is read in Claude Code's pane alone; Codex's empty composer takes the line."""
+    codex, _ = codex_agent
+    pane = codex.agent.pane_id
+    tmux.set_command(pane, "codex")
+    tmux.screens[pane] = CODEX_0_174[what]
+    typed = _timed_input(tmux, clock, monkeypatch)
+
+    told = fleet_service.tell(codex.project, codex.agent.label, "reply ok")
+
+    assert told.delivered is True and "typed" in told.how, told
+    [(kind, text, _typed_at), (key, enter, _entered_at)] = typed
+    assert (kind, text, key, enter) == ("paste", "reply ok", "key", "Enter")
+    assert _notes_to(codex.project, codex.agent.label) == []
+
+
 @pytest.mark.parametrize(
     "what",
     [
@@ -1745,6 +1795,9 @@ def _waiting_manager_on(
         assert manager.session_id is not None
         team_service.hook_session_start(manager.session_id, where.root, "startup")
         team_service.hook_stop(manager.session_id, where.root)
+        # Its pane shows Claude Code's idle input box: rlx types into no Claude Code pane
+        # whose box it cannot find (GS1).
+        server.draws_box = True
     server.set_command(manager.pane_id, "codex" if agent == "codex" else "claude")
     row = _row(manager.id)
     assert fleet_service.status_of(row).state == "waiting"

@@ -22,6 +22,7 @@ from textual.containers import Vertical
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
+from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, kind_line
 from aisquare.cli.ui.views.accounts import (
     account_cells,
     account_kinds,
@@ -29,6 +30,7 @@ from aisquare.cli.ui.views.accounts import (
     reading_age,
 )
 from aisquare.core import claude_accounts as core
+from aisquare.core import experimental
 from aisquare.core.tmux import TmuxServer, WindowInfo
 from aisquare.models import (
     AccountsOverview,
@@ -60,6 +62,7 @@ from tests.test_ui_accounts import (  # noqa: F401 — `no_real_tmux` is an auto
 from tests.ui_workers import settle_until
 
 CODEX = "codex"
+KIMI_CODE = "kimi"
 DEVICE_AUTH = ["login", "--device-auth"]
 """Every Codex sign-in the page opens: ``codex login --device-auth`` (R13 of #113)."""
 NOW = datetime.now(tz=UTC).replace(microsecond=0)
@@ -335,6 +338,102 @@ def test_codex_is_in_the_add_menu_installed_or_not_and_says_how_to_install_it() 
     assert codex(installed) == (True, "0.162.1 · /opt/bin/codex")
 
 
+@pytest.mark.parametrize("width", [100, 160])
+def test_the_add_menu_draws_codex_s_install_page_on_one_line_at_100_columns(width: int) -> None:
+    """N2 of #861: the Kimi-key entry's name (32 cells, decision 134; 38 with RP3c's *beta*)
+    set the ▾'s name column so wide that, at 100 columns, Codex's not-installed line wrapped,
+    its install page from the menu's left edge. Where the widest line fits, every detail
+    starts in one column, as at 160; where it would not, the column narrows to what lets every
+    detail fit (``account_menus.name_column``) and a name wider than it runs on into its own
+    row, so every entry is still drawn on one line. The Kimi-key entry has that name only
+    beside native Kimi Code's (0.10.5: else it reads *Kimi Code*, as 0.10.5 has it), so the
+    frame lists native Kimi Code; Amazon Ergo's entry is last."""
+    from textual.widgets import OptionList
+
+    native = ClaudeInstall(installed=True, binary="/opt/bin/kimi", version="2.9.0")
+    overview = AccountsOverview(
+        claude=INSTALLED[core.AGENT],
+        accounts=[],
+        installs={
+            core.AGENT: INSTALLED[core.AGENT],
+            CODEX: ClaudeInstall(installed=False),
+            KIMI_CODE: native,
+        },
+    )
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], int]:
+        app = fleet_app(pilot)
+        await pilot.resize_terminal(width, 40)
+        await open_accounts(pilot)
+        await pilot.click("#accounts-add-kinds")
+        await settle(app)
+        options = app.screen.query_one("#accounts-add-options", OptionList)
+        prompts = [
+            str(options.get_option_at_index(index).prompt).rstrip()
+            for index in range(options.option_count)
+        ]
+        return prompts, options.virtual_size.height
+
+    prompts, drawn = drive(go, overview=overview)
+    install = "install it from https://developers.openai.com/codex/cli"
+    claude, codex, kimi, key, ergo = prompts
+    assert drawn == len(prompts), f"an entry wrapped at {width} columns: {prompts}"
+    assert codex.endswith(f"not installed · {install}")
+    if width == 160:  # room for the widest name: every detail in one column
+        assert codex.endswith(f"{'Codex':38}  not installed · {install}")
+        assert key.endswith("Kimi (Claude Code on a Kimi key, beta)  a Kimi Code Console key")
+        assert claude.index("2.1.266") == codex.index("not installed") == key.index("a Kimi Code")
+        assert kimi.index("2.9.0") == ergo.index("Claude Code on") == key.index("a Kimi Code")
+    else:  # the column narrowed: the short names still line up; the two long ones run on
+        assert claude.index("2.1.266") == codex.index("not installed") == ergo.index("Claude")
+        assert key.endswith("Kimi (Claude Code on a Kimi key, beta)  a Kimi Code Console key")
+        assert kimi.endswith("Kimi Code (native, experimental)  2.9.0 · /opt/bin/kimi")
+
+
+@pytest.mark.parametrize("width", [80, 100, 160])
+def test_with_native_kimi_off_the_add_menu_is_0_10_5_s_at_every_width(
+    width: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """n1 of the review of #993: with native Kimi Code off, the ▾ is the one 0.10.5 draws at
+    every width, its name column the widest name as shown, where narrowing it to the screen
+    (``account_menus.name_column``, for the Kimi-key entry's long name beside native Kimi
+    Code's) ran Codex's not-installed line on from its name at 80 columns."""
+    from textual.widgets import OptionList
+
+    monkeypatch.setenv(experimental.KIMI_ENV, "0")
+    overview = AccountsOverview(
+        claude=INSTALLED[core.AGENT],
+        accounts=[],
+        installs={core.AGENT: INSTALLED[core.AGENT], CODEX: ClaudeInstall(installed=False)},
+    )
+    kinds = account_kinds(overview)
+    assert [kind.shown for kind in kinds] == [
+        "Claude Code",
+        "Codex",
+        "Kimi Code (beta)",
+        "Amazon Ergo (beta)",
+    ]
+    # 0.10.5's own column (`AddAccountMenu.__init__` there): the widest name, as shown.
+    column = max(len(kind.shown) for kind in kinds)
+    released = [str(kind_line(kind, name_width=column)).rstrip() for kind in kinds]
+
+    async def go(pilot: Pilot[None]) -> list[str]:
+        app = fleet_app(pilot)
+        await pilot.resize_terminal(width, 24)
+        await open_accounts(pilot)
+        await pilot.click("#accounts-add-kinds")
+        await settle(app)
+        options = app.screen.query_one("#accounts-add-options", OptionList)
+        return [
+            str(options.get_option_at_index(index).prompt).rstrip()
+            for index in range(options.option_count)
+        ]
+
+    prompts = drive(go, overview=overview)
+    assert prompts == released
+    assert f"{'Codex':18}  not installed · install it from https://" in prompts[1]
+
+
 # --- the page ----------------------------------------------------------------------------------
 
 
@@ -433,7 +532,7 @@ def test_a_claude_only_machine_lists_codex_in_the_add_menu_dim_with_how_to_insta
 
     seen = drive(go, overview=overview)
     install = "install it from https://developers.openai.com/codex/cli"
-    assert list(seen["entries"]) == [core.AGENT, CODEX, "kimi", "ergo"]
+    assert list(seen["entries"]) == [core.AGENT, CODEX, KIMI_KEY, ERGO]
     # its words line up after the widest name, "Amazon Ergo (beta)" (RP3c, 0.10.5)
     assert seen["entries"][CODEX].endswith(f"Codex{' ' * 15}not installed · {install}")
     assert core.kind(CODEX).install_command not in seen["entries"][CODEX]  # R13

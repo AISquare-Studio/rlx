@@ -212,10 +212,13 @@ def test_rlxs_mcp_server_for_an_agents_launch_names_only_its_own_boards_tasks(
 def test_team_and_brief_commands_of_an_agent_act_only_as_itself(
     boards: tuple[str, TeamTask, TeamTask],
 ) -> None:
-    """F2: ``team`` and ``brief`` are scoped too (``cli.app.LAUNCH_SCOPED_COMMANDS``)."""
+    """F2: ``team``, ``brief`` and ``standby`` are scoped too
+    (``cli.app.LAUNCH_SCOPED_COMMANDS``)."""
     board, _, _ = boards
     before = _events(board)
     assert _error(_run("team", "focus", "the release", "--as", THEIRS)) == "not_your_session"
+    for named in (("team", "standby"), ("standby",)):  # by its short name too (RX1)
+        assert _error(_run(*named, "--as", THEIRS)) == "not_your_session", named
     refused = _run("brief", "create", "a brief", "--requirement", "it works", "--as", THEIRS)
     assert refused.exit_code != 0 and "not this agent's own session" in _said(
         "brief", "create", "a brief", "--requirement", "it works", "--as", THEIRS

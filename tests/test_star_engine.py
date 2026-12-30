@@ -32,6 +32,7 @@ from aisquare.cli.app import app as cli_app
 from aisquare.cli.ui.views.doctor import names_a_command
 from aisquare.core import paths
 from aisquare.services import star
+from tests.real_tools import real_tool
 
 START = datetime(2026, 12, 6, 15, 0, tzinfo=UTC)
 
@@ -341,11 +342,11 @@ def stand_in_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
     script = bin_dir / "gh"
     script.write_text(STAND_IN.format(log=log, put=0))
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
-    sh = shutil.which("sh")
+    sh = real_tool("sh")
     assert sh is not None
     (bin_dir / "sh").symlink_to(sh)
     for tool in ("env", "grep", "sort", "printf"):
-        found = shutil.which(tool)
+        found = real_tool(tool)
         if found is not None:
             (bin_dir / tool).symlink_to(found)
     monkeypatch.setenv("PATH", str(bin_dir))

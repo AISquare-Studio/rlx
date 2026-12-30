@@ -326,8 +326,8 @@ def _open_or_say(argv: Sequence[str], say: Sequence[str], *, if_there: str | Non
     return f"{shlex.join(argv)} || {said}"
 
 
-def mac_alert(text: str) -> list[str]:
-    """macOS's alert saying :data:`NOT_OPENED` and ``text`` (``osascript``, its words passed as
+def mac_alert(text: str, title: str = NOT_OPENED) -> list[str]:
+    """macOS's alert saying ``title`` and ``text`` (``osascript``, its words passed as
     arguments, never into the script)."""
     return [
         OSASCRIPT,
@@ -338,14 +338,14 @@ def mac_alert(text: str) -> list[str]:
         f"{int(ALERT_SECONDS) - 10}",
         "-e",
         "end run",
-        NOT_OPENED,
+        title,
         text,
     ]
 
 
-def linux_notice(text: str) -> list[str]:
-    """A desktop notification saying :data:`NOT_OPENED` and ``text`` (``notify-send``)."""
-    return ["notify-send", "-a", PRODUCT_NAME, "-i", entry_id(), NOT_OPENED, text]
+def linux_notice(text: str, title: str = NOT_OPENED) -> list[str]:
+    """A desktop notification saying ``title`` and ``text`` (``notify-send``)."""
+    return ["notify-send", "-a", PRODUCT_NAME, "-i", entry_id(), title, text]
 
 
 def desktop_text(
@@ -983,14 +983,15 @@ def _let_the_desktop_know(
     return notes
 
 
-def say_on_the_desktop(text: str, platform: str | None = None) -> bool:
+def say_on_the_desktop(text: str, platform: str | None = None, *, title: str = NOT_OPENED) -> bool:
     """Tell the person why rlx did not open, where they clicked: macOS's alert, or a desktop
-    notification where ``notify-send`` is. Whether it was said."""
+    notification where ``notify-send`` is. Whether it was said. With a ``title``, what the menu
+    bar says as it goes, with no menu left to say it in (``tray.Tray.stop_agents_and_quit``)."""
     where = platform_of(platform)
     if where == "darwin":
-        return _run_tool(mac_alert(text), seconds=ALERT_SECONDS)
+        return _run_tool(mac_alert(text, title), seconds=ALERT_SECONDS)
     if where == "linux" and shutil.which("notify-send") is not None:
-        return _run_tool(linux_notice(text))
+        return _run_tool(linux_notice(text, title))
     return False
 
 

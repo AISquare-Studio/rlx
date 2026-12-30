@@ -1756,6 +1756,7 @@ def test_a_typed_tell_leaves_a_marker_and_a_refused_one_none(
         reads_box=True,
         sleep=clock.sleep,
         monotonic=clock.monotonic,
+        agent="claude",
         origin=prompt_origin.TELL,
     )
     assert done.told.typed == "yes" and seen == ["agent:tell"]
@@ -1776,6 +1777,7 @@ def test_a_typed_tell_leaves_a_marker_and_a_refused_one_none(
         reads_box=True,
         sleep=clock.sleep,
         monotonic=clock.monotonic,
+        agent="claude",
         origin=prompt_origin.TELL,
     )
     assert prompt_origin.take_origin("never pasted") is None, (

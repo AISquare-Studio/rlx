@@ -440,6 +440,10 @@ class Reattached:
     home_left: bool = False
     """Whether a press for the tray left a home from before 0.10.2 still to move: its move
     stopped or was refused (review of #748, MINOR 4). Read for such a press only."""
+    watcher: str | None = None
+    """The release the fleet's watcher keeps after an update that moved rlx
+    (``watch.Status.left_on``); ``None`` when none runs or it runs this one. The upgrade's own
+    last line says it too, which a one-click update that worked shows nobody."""
 
     @property
     def updated(self) -> bool:
@@ -481,7 +485,10 @@ class Reattached:
         if self.failed:
             why = ", ".join(f"{label}: {reason}" for label, reason in self.failed)
             parts.append(f"not restarted ({why})")
-        return f"{head} — {', '.join(parts)}"
+        said = f"{head} — {', '.join(parts)}"
+        if self.watcher is not None:
+            said += f". The fleet watcher still runs {self.watcher}: restart it from the Doctor"
+        return said
 
 
 class _RunningAgain(Exception):
@@ -561,6 +568,13 @@ def reattach_agents(press: Press) -> Reattached:
         except _RunningAgain:
             kept.append(agent.label)
             continue
+        except fleet_service.AlreadyBack as back:
+            # Restarted by another hand first, or open under another label: not a failure.
+            if back.live.label == agent.label:
+                kept.append(agent.label)
+            else:
+                left.append((agent.label, str(back)))
+            continue
         except _Leave as exc:
             left.append((agent.label, str(exc)))
             continue
@@ -595,6 +609,7 @@ def reattach_agents(press: Press) -> Reattached:
         except Exception:
             home_left = False
     return Reattached(
+        watcher=_watcher_left(press),
         previous=press.previous,
         version=__version__,
         kept=tuple(kept),
@@ -605,6 +620,20 @@ def reattach_agents(press: Press) -> Reattached:
         tray_added=added,
         home_left=home_left,
     )
+
+
+def _watcher_left(press: Press) -> str | None:
+    """The release the fleet's watcher keeps after the update of ``press`` moved rlx
+    (:attr:`Reattached.watcher`); ``None`` when that cannot be read, never a failure to look at
+    the agents."""
+    if install_route.same_version(__version__, press.previous):
+        return None
+    from aisquare.services import watch
+
+    try:
+        return watch.watch_status().left_on(__version__)
+    except Exception:
+        return None
 
 
 def reattach_after_update() -> Reattached | None:

@@ -161,6 +161,7 @@ def test_the_dialogs_take_over_onto_another_agent_starts_it_fresh_with_the_brief
     tmp_path: Path,
     started: list[dict[str, Any]],
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     leg = _spans(monkeypatch, tmp_path, project, tmux, source)
     spawns = len(started)
 
@@ -219,6 +220,7 @@ def test_the_take_over_onto_another_agent_through_restart_says_it_started_there(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     leg = _spans(monkeypatch, tmp_path, project, tmux, source)
 
     receipt = fleet_service.restart(project, leg.agent.label, fresh=True, to_agent=leg.target)
@@ -343,6 +345,7 @@ def test_a_key_the_human_pasted_reaches_neither_the_first_message_nor_the_brief_
     """The conversation goes to another agent's vendor, so what is typed into it is scrubbed
     first (the owner's decision on r22 f4): a key the human pasted into the source's session is
     in the transcript, and in neither the new agent's first message nor the file."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     key = "sk-ant-api03-" + "Zq9xW3mK" * 6
     leg = _spans(monkeypatch, tmp_path, project, tmux, "claude-code")
     leg.transcript.write_text(
@@ -396,6 +399,7 @@ def test_credentials_the_reader_wraps_or_the_window_cuts_reach_neither_the_messa
     prompt's window begins inside it. The reader wraps a line at 110 columns, where no pattern
     matches half a key, and the window cuts the start of a block off its end: each is scrubbed
     in the record, whole, before either happens."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     key = "sk-ant-api03-" + "Qw3rTy9uIo" * 9 + "Zx7cV"  # 108 characters, a real key's length
     jwt = ".".join(
         [
@@ -480,6 +484,7 @@ def test_a_jwt_after_a_hyphen_a_key_cut_short_a_quoted_name_and_a_key_after_othe
     the conversation. A JWT after a hyphen (``token-eyJ``), a private key cut short (``head``
     of ``id_rsa``: a header and no footer), a JSON-quoted name, and a key straight after text
     in another script, which ``\\b`` does not see a boundary in."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     leg = _spans(monkeypatch, tmp_path, project, tmux, "claude-code")
     records = [
         _talk("user", 1, f"my session is token-{R24_JWT} and it is rejected"),
@@ -568,6 +573,7 @@ def test_the_redaction_level_the_config_holds_is_the_one_a_hand_off_sends_at(
 ) -> None:
     """``off`` is the owner's word that the conversation goes as typed; the rest scrub it, and
     ``strict`` takes who and where out of it too."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.core.config import load_config, save_config
     from aisquare.models import RedactionLevel
 
@@ -619,6 +625,7 @@ def test_a_credential_of_any_length_reaches_neither_the_message_nor_the_file(
     """The reader wraps a pasted token at 110 columns, over several lines (a bearer token over 108
     characters is one the old rules also capped at 400): none of its windows of ten characters
     reaches the first message or the file of a hand-off, whatever its kind and length (task #25)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     import random
 
     from tests.test_a_credential_is_removed_whole import KINDS, surviving

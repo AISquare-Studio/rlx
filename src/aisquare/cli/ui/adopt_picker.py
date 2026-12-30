@@ -23,6 +23,7 @@ from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.models import AdoptableConversation
 from aisquare.services import adopt as adopt_service
@@ -135,6 +136,9 @@ the shell's hand-over waits out (``app._waited_reads``)."""
 ADOPT_WORKER = "adopt-conversation"
 """Adopts the one picked (``services.adopt.adopt``): a fleet spawn, so a writer a quit refuses
 beside (``app._writing_workers``)."""
+ADOPT_VIA = "rlx app: Adopt a conversation"
+"""Where a person's *Adopt* came from, as ``admission.jsonl`` logs a *Spawn anyway* over auto
+admission's hold of it (AD1)."""
 
 Say = Callable[[str, str], None]
 """How a flow tells the person what happened: its text, and a tone, ``dim`` (under way), ``ok``
@@ -156,6 +160,8 @@ class AdoptFlow:
         # ties a call to every function of its name (``say`` is a captain command, and a thread's
         # ``.start()`` reached a method of this flow named ``start``).
         self.report_adoption = say
+        self._adopting: str | None = None
+        """The session id the adopt running now (or last) was pressed for."""
 
     def begin_adoption(self) -> None:
         """``fleet adopt --list`` as a picker: read off the UI thread, then shown."""
@@ -188,6 +194,17 @@ class AdoptFlow:
                     "fleet now, on its project's card in the sidebar",
                     "ok",
                 )
+            elif state is WorkerState.ERROR and isinstance(worker.error, fleet_service.BusyHeld):
+                # Auto admission held the person's press (AD1): plain words, Spawn anyway.
+                held, session_id = worker.error, self._adopting or ""
+                self.report_adoption(f"{held.headline} Nothing was adopted.", "dim")
+                offer_spawn_anyway(
+                    self.node.app,
+                    held,
+                    f"Nothing was adopted: {session_id[:8]} is as it was.",
+                    ADOPT_VIA,
+                    lambda press: self._adopt_conversation_pressed(session_id, press),
+                )
             elif state is WorkerState.ERROR:
                 self.report_adoption(f"✗ {worker.error}", "error")
             return True
@@ -196,9 +213,17 @@ class AdoptFlow:
     def _adopt_conversation_picked(self, session_id: str | None) -> None:
         if session_id is None:
             return
+        self._adopt_conversation_pressed(session_id, fleet_service.PersonsPress(via=ADOPT_VIA))
+
+    def _adopt_conversation_pressed(
+        self, session_id: str, press: fleet_service.PersonsPress
+    ) -> None:
+        """Adopt ``session_id`` on a worker, as the person's ``press`` (``fleet.PersonsPress``,
+        AD1): auto admission reads the machine afresh, and a hold comes back in their words."""
+        self._adopting = session_id
         self.report_adoption(f"adopting {session_id[:8]}…", "dim")
         self.node.run_worker(
-            lambda: adopt_service.adopt(session_id),
+            lambda: adopt_service.adopt(session_id, press=press),
             name=ADOPT_WORKER,
             group=ADOPT_WORKER,
             exclusive=True,

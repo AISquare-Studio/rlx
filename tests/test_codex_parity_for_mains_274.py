@@ -189,6 +189,7 @@ def test_a_claude_code_row_on_no_account_is_restarted_on_its_plain_home(
     """Main's bug too: a row spawned on "(this shell's)" (no slot) went back through the
     ladder, and the machine default moved it to slot 2. Restart all says it keeps the account.
     Asked for one, it still moves."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     source = fleet_service.spawn(project, "coder", worktree=False).agent
     assert source.account_slot is None
     accounts_core.create_account()  # slot 2

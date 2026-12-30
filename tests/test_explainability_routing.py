@@ -105,7 +105,7 @@ def test_a_stale_proxy_in_a_slots_settings_makes_doctor_warn(fake_home: Path) ->
 
     assert row.status is CheckStatus.warn
     assert str(path) in row.detail
-    assert row.fix is not None and "aisquare explainability reset" in row.fix
+    assert row.fix is not None and "rlx explainability reset" in row.fix
     assert "wk-SECRET" not in row.detail + (row.fix or "")
 
 
@@ -386,7 +386,7 @@ def test_disable_names_the_leftovers_and_the_reset(
     result = runner.invoke(app, ["explainability", "disable"])
     assert result.exit_code == 0, result.output
     assert str(path) in result.output
-    assert "aisquare explainability reset" in result.output
+    assert "rlx explainability reset" in result.output
     as_json = runner.invoke(app, ["--json", "explainability", "disable"])
     assert json.loads(as_json.output)["leftovers"][0]["where"] == str(path)
 

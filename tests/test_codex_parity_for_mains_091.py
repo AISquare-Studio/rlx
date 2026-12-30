@@ -478,6 +478,8 @@ _LEFT: tuple[str, ...] = (
     "launch-session:",
     "fleet-stopped:",
     "launch-refused:",
+    fleet_service.AUTO_WOKEN,
+    fleet_service.LEFT_ON,
     fleet_service.NUDGE_OWED,
     "broker-refused:",
 )
@@ -526,6 +528,8 @@ def _spawned_and_bound(on: ProjectInfo, monkeypatch: pytest.MonkeyPatch) -> list
     with store_session() as store:
         for row in rows:
             assert fleet_service._end_store_ended(store, row.id, 0) is not None, "the fixture"
+            for kind in (fleet_service.AUTO_WOKEN, fleet_service.LEFT_ON):  # FU6's
+                store.set_meta(f"{kind}{row.id}", "{}")
         store.set_meta(fleet_service.NUDGE_OWED + on.id, datetime.now(UTC).isoformat())
     return rows
 

@@ -222,7 +222,7 @@ def test_every_cause_has_a_row_here_and_in_the_one_table_of_fixes() -> None:
 def test_every_cause_reads_with_its_reason_and_its_fix_or_says_there_is_none(
     cause: UsageCause, fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    account = core.create_account()
+    account = core.create_account(core.AGENT)
     reason, fix = CAUSES[cause]
     reading = _reading(cause, account, monkeypatch)
 
@@ -243,6 +243,31 @@ def test_every_cause_reads_with_its_reason_and_its_fix_or_says_there_is_none(
     assert problem_tooltip(status, reading, now=NOW) == f"{shown}\n{said}"
     # `accounts list --usage` and `accounts usage`: no hover, so the two on one line.
     assert service.explain_usage(reading) == f"{reason}; {said}"
+
+
+def test_a_kimi_code_cli_logins_plan_refusal_reads_with_its_own_reason_and_fix(
+    fake_home: Path,
+) -> None:
+    """``plan_refused`` off a Kimi Code CLI login whose workspace has no Kimi Code (#5): its own
+    reason and fix, the plan here (a personal-only Free login), the switch where a Business
+    workspace is listed (tests/test_kimi_business_workspace.py). The table above reads the
+    cause off a Kimi-backed Claude Code slot (#958)."""
+    from tests.test_kimi_business_workspace import KimiApi, _login
+    from tests.test_kimi_cli_accounts import _sign_in as _kimi_sign_in
+
+    account = core.create_account("kimi")
+    _kimi_sign_in(account.config_dir, "dev", expires_at=NOW + timedelta(days=3))
+    reading = service.usage(
+        account, now=NOW, fetch=KimiApi({"dev": _login("free", "personal_only")})
+    )
+    reason = "no Kimi Code: it is on your personal workspace, whose plan is Free"
+    fix = "move the Kimi account to a plan that includes Kimi Code"
+
+    assert not reading.available
+    assert (reading.cause, reading.reason, reading.fix) == (UsageCause.plan_refused, reason, fix)
+    status = service.describe(account)
+    assert problem_tooltip(status, reading, now=NOW) == f"{reason}\nfix: {fix}"
+    assert service.explain_usage(reading) == f"{reason}; fix: {fix}"
 
 
 def test_a_rate_limits_fix_says_when_reads_resume_and_without_a_time_that_they_do() -> None:

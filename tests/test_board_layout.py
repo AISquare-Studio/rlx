@@ -18,6 +18,7 @@ from typing import Any, ClassVar, TypeVar
 import pytest
 from rich.cells import cell_len
 from textual.app import App, ComposeResult
+from textual.containers import VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, OptionList, Static
 
@@ -44,7 +45,7 @@ from aisquare.models import (
     TeamTask,
 )
 from aisquare.services import team as team_service
-from tests.ui_workers import settle_page
+from tests.ui_workers import settle_page, settle_until
 
 CODER_ICON = icons.ROLE_ICON["coder"]
 MANAGER_ICON = icons.ROLE_ICON["manager"]
@@ -630,6 +631,68 @@ def test_a_follower_lines_detail_and_the_frozen_copy_name_its_author_in_full(
     assert _author_in(shown) is None, "the premise: the coder's second line in a row"
     assert detail.startswith("task_blocked by coder-auth (")
     assert [line.count("coder-auth") for line in frozen.splitlines()[1:3]] == [1, 1]
+
+
+@pytest.mark.parametrize(
+    "order", ["as-it-comes", "laid-out-after-the-screen-looked"], ids=lambda order: order
+)
+def test_select_mode_opens_its_copy_at_its_newest_line_and_lets_the_person_scroll(
+    board: dict[str, Any], order: str
+) -> None:
+    """``v``'s frozen copy of a long Stream opens at its newest line, however late its layout
+    comes. It was scrolled once, after the next refresh, and that read the box as it was before
+    the copy was laid out whenever the screen ran it first (a batch update open, or a slow
+    runner's order): the copy stayed at its oldest line. A batch held across ``v`` keeps the
+    copy unlaid while the screen runs what was queued after a refresh; a marker queued after
+    ``v``'s own says when that has run. Scrolled up by the person, it stays where they put it
+    through a relayout."""
+    board["events"] = [_event(seq, CODER.id, "note", f"line {seq}") for seq in range(1, 61)]
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> dict[str, float]:
+        await _stream_in_view(pilot, app, panel)
+        wrap = panel.query_one("#feedtext", VerticalScroll)
+        seen: dict[str, float] = {}
+        if order == "as-it-comes":
+            panel.action_toggle_select()
+        else:
+            with app.batch_update():
+                panel.action_toggle_select()
+                looked = asyncio.Event()
+                wrap.call_after_refresh(looked.set)  # after v's own, in the order queued
+                await looked.wait()
+                seen["max while unlaid"] = wrap.max_scroll_y
+        await settle_until(app, lambda: wrap.max_scroll_y > 0 and wrap.scroll_y > 0)
+        seen["scroll"], seen["max"] = wrap.scroll_y, wrap.max_scroll_y
+        wrap.scroll_to(y=0, animate=False)  # the person scrolls up to read the oldest
+        await settle_page(app)
+        await pilot.resize_terminal(140, 36)
+        await settle_page(app)
+        seen["after the person's scroll"] = wrap.scroll_y
+        return seen
+
+    seen = drive((140, 40), go)
+    if order != "as-it-comes":
+        assert seen["max while unlaid"] == 0, "the premise: the screen looked before the layout"
+    assert seen["max"] > 0, "the copy is longer than its box"
+    assert seen["scroll"] == seen["max"], "it opens at its newest line"
+    assert seen["after the person's scroll"] == 0, "where the person put it, through a relayout"
+
+
+def test_a_short_frozen_copy_starts_at_the_top_of_its_box(board: dict[str, Any]) -> None:
+    """Kept to its end, a copy shorter than its box would sit at the box's foot under empty
+    rows: it fills the box (``#feedstatic``) and starts at the top."""
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> tuple[float, int, int]:
+        await _stream_in_view(pilot, app, panel)
+        panel.action_toggle_select()
+        wrap = panel.query_one("#feedtext", VerticalScroll)
+        await settle_until(app, lambda: wrap.region.area > 0)
+        copy = panel.query_one("#feedstatic", Static)
+        return wrap.scroll_y, copy.region.y, wrap.content_region.y
+
+    scroll, top, box_top = drive((140, 40), go)
+    assert scroll == 0
+    assert top == box_top, "its first line on the box's first row"
 
 
 def test_the_text_board_names_each_runs_author_once_from_its_first_line(

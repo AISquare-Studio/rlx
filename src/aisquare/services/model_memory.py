@@ -111,7 +111,7 @@ def remembered(*, agent: str | None = None, store: ContextStore | None = None) -
         except Exception:  # a pick is a default; a store that cannot say has none
             return Pick()
     model_key, effort_key = _keys(agent)
-    model = harness.clean_model_id(store.ui_state(model_key))
+    model = _current(harness.clean_model_id(store.ui_state(model_key)))
     return Pick(
         None if _foreign(model, agent) else model,
         _effort(agent, store.ui_state(effort_key)),
@@ -149,7 +149,7 @@ def remember(
         return
     model_key, effort_key = _keys(agent)
     for key, value, clean in (
-        (model_key, model, harness.clean_model_id),
+        (model_key, model, _clean_model),
         (effort_key, effort, lambda level: _effort(agent, level)),
     ):
         if value is None or (key == model_key and _foreign(value, agent)):
@@ -158,6 +158,42 @@ def remember(
             store.set_ui_state(key, None)
         elif clean(value) is not None:
             store.set_ui_state(key, clean(value))
+    if model is None:  # this save keeps the model: as the one that runs, if Kimi retired it
+        kept = harness.clean_model_id(store.ui_state(model_key))
+        if kept is not None and _current(kept) != kept:
+            store.set_ui_state(model_key, _current(kept))
+
+
+def _clean_model(model: str) -> str | None:
+    """``model`` as a pick keeps it (``harness.clean_model_id``), current (:func:`_current`)."""
+    return _current(harness.clean_model_id(model))
+
+
+def _current(model: str | None) -> str | None:
+    """``model`` as a pick keeps it: an id Kimi retired (``claude_kimi.RETIRED``: ``k3``,
+    ``k3-256k``) as the one that runs in its place, so the Spawn dialog never offers it and
+    a spawn never asks for it; anything else as it is."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    return claude_kimi.replacement(model) or model if model is not None else None
+
+
+def retired_picks(*, store: ContextStore | None = None) -> list[tuple[str, str]]:
+    """Each agent's pick (:func:`_keys`) the store still records as an id Kimi retired, with
+    the id it reads as (:func:`remembered`) until its next save writes that; ``[]`` for none,
+    or a store that cannot be read. For the doctor, which says so."""
+    if store is None:
+        try:
+            with store_session() as opened:
+                return retired_picks(store=opened)
+        except Exception:  # a pick is a default; a store that cannot say has none
+            return []
+    found: list[tuple[str, str]] = []
+    for key in dict.fromkeys(_keys(adapter.id)[0] for adapter in adapters()):
+        kept = harness.clean_model_id(store.ui_state(key))
+        if kept is not None and _current(kept) != kept:
+            found.append((kept, _current(kept) or kept))
+    return list(dict.fromkeys(found))
 
 
 @dataclasses.dataclass(frozen=True)

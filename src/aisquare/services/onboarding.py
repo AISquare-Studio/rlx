@@ -570,8 +570,10 @@ KNOWN_FIXES: tuple[_KnownFix, ...] = (
     _KnownFix(
         "fleet switch", ("fleet", "switch"), "machine", valued=frozenset({"--project"}), label=True
     ),
-    # The watcher (the fleet-watcher row): stopped first when it stopped looking, then started
-    # in the fleet's own tmux, where it outlives asq.
+    # The watcher (the fleet-watcher row), when it stopped looking or keeps a release from before
+    # an update: stopped and started in the fleet's own tmux, where it outlives asq, in one
+    # press. In two, the first made the row pass, and the second was no longer there.
+    _KnownFix("watch --restart", ("watch", "--restart"), "machine"),
     _KnownFix("watch --stop", ("watch", "--stop"), "machine"),
     _KnownFix("watch --detach", ("watch", "--detach"), "machine"),
     # rlx's service (the service row, SV1): started in the background, through the OS where it
@@ -659,6 +661,8 @@ class FixCommand:
             return "Fix what the checks can"
         if head == ("fleet", "switch"):
             return f"Move {self.argv[-1]} to an account with room"
+        if self.argv == ("watch", "--restart"):
+            return "Restart the watcher"
         if self.argv == ("watch", "--stop"):
             return "Stop the watcher"
         if self.argv == ("watch", "--detach"):

@@ -381,6 +381,7 @@ def test_a_forced_off_ping_cannot_be_pressed_and_says_why(why: str) -> None:
     assert line == f"Off — forced: {why}. No ping is sent."
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_the_line_says_whether_the_server_linked_the_shipments_to_the_account() -> None:
     base = SharingStatus(enabled=True, switch=True, last_sent_at=SENT)
     anonymous = status_text(base)

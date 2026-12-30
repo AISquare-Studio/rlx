@@ -640,6 +640,7 @@ def test_forget_purge_deletes_every_row_the_project_owns_and_its_data_dir(
         "metric": 1,
         "usage_turn": 1,
         "usage_session": 1,
+        "memory_use": 0,
         "brief": 0,
         "project_setting": 0,
         "project_explainability": 0,

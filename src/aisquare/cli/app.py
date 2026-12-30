@@ -47,6 +47,7 @@ from aisquare.cli import instances as instances_cli
 from aisquare.cli import metrics as metrics_cli
 from aisquare.cli import outcomes as outcomes_cli
 from aisquare.cli import power_saver as power_saver_cli
+from aisquare.cli import share as share_cli
 from aisquare.cli import star as star_cli
 from aisquare.cli import tidy as tidy_cli
 from aisquare.cli.common import fail
@@ -128,7 +129,7 @@ def main_callback(
         _scope_to_its_launch(ctx)
 
 
-LAUNCH_SCOPED_COMMANDS = frozenset({"note", "task", "team", "brief"})
+LAUNCH_SCOPED_COMMANDS = frozenset({"note", "task", "team", "brief", "standby"})
 """rlx's commands whose ``--as`` and task references an agent's launch scopes
 (``team.scope_to_launch``): the board's, every one an agent's rules may let run unasked
 (``claude_provider.BOARD_COMMANDS``) among them. Not ``fleet``, a manager's, whose ``--as``
@@ -230,7 +231,10 @@ _GROUP_ALIASES = {"ctx": "context", "workspace": "project"}
 
 #: The hidden aliases of a command (``app.command("reset", hidden=True)(fresh)``), by the path
 #: they resolve to: counted under the command's own name.
-_COMMAND_ALIASES = {"cli.project.reset": "cli.project.fresh"}
+_COMMAND_ALIASES = {
+    "cli.project.reset": "cli.project.fresh",
+    "cli.standby": "cli.team.standby",
+}
 
 
 def _asks_for_help(words: list[str]) -> bool:
@@ -374,6 +378,8 @@ app.add_typer(team.app, name="team")
 app.add_typer(task.app, name="task")
 app.add_typer(brief.app, name="brief")
 app.command("note")(team.note)
+# What "go on rlx standby" reads as, typed as it is said: `team standby`, by its short name.
+app.command("standby", hidden=True)(team.standby)
 app.command("board")(team.board)
 app.command("outcomes")(outcomes_cli.outcomes)
 launch.register(app)  # needs context_settings to forward agent args
@@ -400,6 +406,10 @@ app.command("move-home", hidden=True)(home.migrate_home)
 # The GitHub star ask's state (ST1), for testers and the owner's sandbox: hidden, as `service
 # install --if-undecided` is, since nobody needs it to use rlx.
 app.add_typer(star_cli.app, name="star", hidden=True)
+
+# What the agent of Your week's *Make it your own* runs (SHR1): hidden, as a person does it all in
+# the app.
+app.add_typer(share_cli.app, name="share", hidden=True)
 # Visible: unlike the roadmap groups above, every leaf here does something on a
 # stock machine — `enable` is the one command that turns tracing on, and the
 # rest report or wire it. A surface an operator has to be told exists is not an
@@ -413,8 +423,8 @@ def main(prog_name: str | None = None) -> None:
     In an agent's sandbox, where the aisquare store is read-only, a command goes to its
     launch's broker outside it and prints what ran there (``services.store_broker``).
     ``prog_name`` is what a usage line calls the program: ``python -m aisquare`` (what the
-    broker, the hooks and the fleet run) passes ``aisquare``, which Click would otherwise
-    print as ``python -m aisquare`` (SMOKE6).
+    broker, the hooks and the fleet run) passes the word hints print (``program.word``),
+    where Click would otherwise print ``python -m aisquare`` (SMOKE6).
 
     First of all, a Windows pipe or file gets stdout and stderr in UTF-8
     (``console.ensure_utf8_output``): a command printing with ``typer.echo``, and what the

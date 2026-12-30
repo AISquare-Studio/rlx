@@ -19,7 +19,7 @@ Codex keeps that trust across plugin updates whose hooks are unchanged, and asks
 
 ## What runs
 
-The hooks are SessionStart, UserPromptSubmit, Stop, SessionEnd, Interrupt, PermissionRequest, PreToolUse (for `request_user_input`) and PostToolUse. Each one runs `aisquare hook codex`, the same entry point the `hooks.json` hooks use, told which Codex home the plugin was installed in:
+The hooks are SessionStart, UserPromptSubmit, Stop, SessionEnd, Interrupt, PermissionRequest, PreToolUse (for `request_user_input`) and PostToolUse. Each one runs rlx's hook for Codex, the same entry point the `hooks.json` hooks use, told which Codex home the plugin was installed in:
 
 - the `aisquare` command on your `PATH`, or in `~/.local/bin` where `uv tool install` puts it;
 - otherwise the release the plugin pins, through `uvx`. On a machine with only [uv](https://docs.astral.sh/uv/), the hooks run with nothing else installed: they capture your prompts and hand each new session what is saved. The first session start downloads the release, which takes a few seconds;

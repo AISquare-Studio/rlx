@@ -2099,7 +2099,7 @@ def test_the_remote_control_row_names_each_blocker_without_its_value(
     assert "coder: CLAUDE_CODE_OAUTH_TOKEN is set in this shell" in check.detail
     assert "explainability tracing sends every traced launch through its proxy" in check.detail
     assert "secret" not in check.detail and "sk-ant" not in check.detail
-    assert check.fix is not None and "aisquare explainability disable" in check.fix
+    assert check.fix is not None and "rlx explainability disable" in check.fix
     assert "every launch on this machine, not for these roles alone" in check.fix
 
 

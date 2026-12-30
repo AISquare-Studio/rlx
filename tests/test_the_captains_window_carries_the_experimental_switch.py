@@ -197,6 +197,7 @@ def test_a_restart_hands_the_window_the_switch_the_restarting_process_has(
 ) -> None:
     """A restart replays the row's launch spec, and the pair is not in it: each start reads
     the variable of the process that makes it."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     monkeypatch.setenv(ENV, "true")
     brain.start()
     monkeypatch.setenv(ENV, "1")  # another shell restarts it
@@ -211,6 +212,7 @@ def test_a_restart_from_a_process_without_the_variable_passes_none(
 ) -> None:
     """Started under the variable, restarted where the config alone says on: nothing of the
     first start's value was recorded on the row to come back."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     first = brain.start().agent
     assert first.launch_spec is not None
     assert not any(ENV in word for word in first.launch_spec.extra_args)
@@ -281,6 +283,7 @@ def test_the_fleet_cli_says_the_one_line_for_a_refused_captain_restart(
 def test_another_agents_restart_is_not_refused_while_the_switch_is_off(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet_service.spawn(project, "coder", worktree=False).agent
     monkeypatch.delenv(ENV)
     receipt = fleet_service.restart(project, coder.label)

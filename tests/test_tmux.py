@@ -825,8 +825,8 @@ def test_one_listing_says_every_pane_s_size_and_when_it_last_printed(
         "pane_height": "43",
         "window_activity": "1760346007",
     }
-    asked = [
-        field.removeprefix("#{").removesuffix("}")
+    asked = [  # a slot's first field: the dead status's slot asks the signal beside (PK1)
+        field.removeprefix("#{").partition("}")[0]
         for field in tmux_module._EVERY_FORMAT.split(_SEP)
     ]
     fake = FakeTmux(Completed(0, _SEP.join(said[field] for field in asked) + "\n", ""))

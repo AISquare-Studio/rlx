@@ -481,7 +481,7 @@ def test_in_fleetapp_a_resize_past_its_fit_hands_the_ask_to_st1_s_toast(
     a slow runner (CI run 47915417587, Windows), where a press aimed then found no toast and
     pressed nothing. So this waits for the toast itself, finds exactly one, and presses that."""
     seed(tmp_path, ("prj_a", "a", "able-ant"))
-    script["prj_a"] = [_row("waiting")]
+    script["prj_a"] = []  # at work, its pane would be on the Manager tab, and toast that it is gone
     toast_kind: type[CalmToast] = AskToast if answered == "unanswered" else CalmToast
 
     async def go(

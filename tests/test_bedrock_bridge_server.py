@@ -222,6 +222,73 @@ def test_a_request_naming_another_host_is_refused_before_the_token_is_looked_at(
     assert bridge.fake.received == []
 
 
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        pytest.param("HEAD", "/api/hello", id="warm-up"),
+        pytest.param("GET", "/_bridge/health", id="health"),
+        pytest.param("GET", f"/_bridge/proof?nonce={'ab' * 16}", id="proof"),
+        pytest.param("GET", "/v1/models", id="unknown"),
+        pytest.param("POST", "/v1/messages", id="messages"),
+        pytest.param("POST", "/_bridge/stop", id="stop"),
+        pytest.param("PUT", "/v1/messages", id="put"),
+        pytest.param("OPTIONS", "/v1/messages", id="options"),
+        pytest.param("DELETE", "/_bridge/health", id="delete"),
+        pytest.param("PATCH", "/v1/messages", id="patch"),
+    ],
+)
+def test_the_403_under_another_host_name_names_nothing(
+    bridge: Bridge, method: str, path: str
+) -> None:
+    """A page a DNS name rebinds to 127.0.0.1 reads all of an answer it gets: under a Host name
+    that is not loopback's, every route's 403 is bare, with no body and no ``Server`` header,
+    by any method, token or not, and nothing reaches Bedrock or stops the bridge."""
+    for token in (None, ""):  # without the token, and with it
+        body = _ask() if method == "POST" else None
+        response = bridge.call(method, path, body, token=token, host="rebound.example")
+        assert response.status == 403, token
+        assert response.getheader("server") is None, token
+        assert response.read() == b"", token
+    assert bridge.fake.received == []
+    assert bridge.call("GET", server.HEALTH).status == 200  # still running
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "status"),
+    [
+        pytest.param("PUT", "/v1/messages", {}, 501, id="no-such-method"),
+        pytest.param("GET", "/" + "a" * 65_600, {}, 414, id="a-long-line"),
+        pytest.param("GET", "/", {"x-long": "a" * 65_600}, 431, id="a-long-header"),
+        pytest.param("GET", "/", {f"x-{n}": "a" for n in range(120)}, 431, id="many-headers"),
+    ],
+)
+def test_the_refusals_of_the_library_itself_are_bare_too(
+    bridge: Bridge, method: str, path: str, headers: dict[str, str], status: int
+) -> None:
+    response = bridge.call(method, path, None, token=None, headers=headers)
+    assert response.status == status
+    assert response.getheader("server") is None
+    assert response.read() == b""
+
+
+@pytest.mark.parametrize(
+    "line", ["GET / HTTP/9.9", "GET / nonsense", "one two three four", "nonsense"]
+)
+def test_a_request_line_the_library_cannot_read_gets_no_more_than_a_status(
+    bridge: Bridge, line: str
+) -> None:
+    import socket
+
+    said = b""
+    with socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=10) as sock:
+        sock.sendall(f"{line}\r\nHost: rebound.example\r\n\r\n".encode())
+        with contextlib.suppress(ConnectionError):
+            while chunk := sock.recv(65536):
+                said += chunk
+    head, _, body = said.partition(b"\r\n\r\n")
+    assert body == b"" and b"server:" not in head.lower() and b"bridge" not in said.lower()
+
+
 # --- what it answers ----------------------------------------------------------------------------
 
 
@@ -301,7 +368,7 @@ def test_the_warming_probe_is_answered_only_under_a_loopback_host_name(bridge: B
         response = bridge.call("HEAD", "/api/hello", None, token=None, host=host)
         assert response.status == 200, host
         response.read()
-    for host in ("evil.example", f"127.0.0.1.nip.io:{port}", ""):
+    for host in ("evil.example", f"127.0.0.1.nip.io:{port}", "", "localhost:x", "[::1]x"):
         for token in (None, ""):  # without the token, and with it
             response = bridge.call("HEAD", "/api/hello", None, token=token, host=host)
             assert response.status == 403, (host, token)

@@ -21,6 +21,7 @@ from aisquare.cli.team import (
     emit_write_warning,
     receipt_suffix,
 )
+from aisquare.core import program as prog
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
 from aisquare.core.store import BriefChangedError
@@ -213,7 +214,8 @@ def list_(as_session: SessionRef = None) -> None:
         )
         return
     if not briefs and not unreadable:
-        _out('No briefs on this board. Create one: asq brief create "request" -r "requirement"')
+        create = f'{prog.word()} brief create "request" -r "requirement"'
+        _out(f"No briefs on this board. Create one: {create}")
     for brief in briefs:
         _out(
             f"{brief.label} {brief.id} r{brief.revision} "

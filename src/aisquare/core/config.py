@@ -211,10 +211,15 @@ class ExperimentalSettings(BaseModel):
     (``core.experimental.remote_enabled``, the one reader, with
     ``AISQUARE_EXPERIMENTAL_REMOTE``). ``true`` and ``false`` are a choice made, kept by a
     reset as ``[service]`` is, so an off is never turned back on behind the person's back.
+
+    ``kimi``: native Kimi Code CLI agents. Off, agent pickers and account lists omit them and
+    an explicit request refuses with how to turn them on. Claude Code accounts on Kimi keys
+    are independent of this switch. ``AISQUARE_EXPERIMENTAL_KIMI`` wins either way.
     """
 
     captain: bool = False
     remote: bool | None = None
+    kimi: bool = False
 
 
 class RoleLaunchProfile(BaseModel):
@@ -372,7 +377,9 @@ class FleetRoleSettings(BaseModel):
     (descriptions cut to nothing, every name kept) or ``off`` (the ``Skill`` tool denied)."""
     board_context: Literal["all", "relevant", "none"] = "all"
     """What of the board an agent of this role reads (P1 WS-2, #279): ``all``; ``relevant``
-    (its own tasks, what is addressed to it, decisions); ``none`` (no recent updates at
+    (its own tasks, what is addressed to it or names it, decisions, and what a manager or a
+    person tells everyone — the coder's and the tester's default since 0.10.6: 9% and 4% of
+    the lines they were shown before concerned them, MS1); ``none`` (no recent updates at
     start and no per-prompt deltas — the reviewer's default, so it judges a change cold).
     ``fleet spawn --board-context`` overrides it per spawn. A manager reads ``all``."""
 
@@ -427,8 +434,8 @@ def _default_fleet_roles() -> dict[str, FleetRoleSettings]:
     """
     return {
         "manager": FleetRoleSettings(skill_listing="full"),
-        "coder": FleetRoleSettings(worktree=True),
-        "tester": FleetRoleSettings(),
+        "coder": FleetRoleSettings(worktree=True, board_context="relevant"),
+        "tester": FleetRoleSettings(board_context="relevant"),
         "reviewer": FleetRoleSettings(worktree=True, board_context="none"),
         "validator": FleetRoleSettings(),
         "ui-tester": FleetRoleSettings(),
@@ -478,8 +485,9 @@ _FORMER_REVIEWER_ARGS = ["--restricted"]
 #: the next save records the version reached, so a step runs once per file: what the file
 #: holds after that was written by a build that knew the step, and is kept. Not a setting,
 #: and not a field. Version 2 is the first that writes only what the user changed; version
-#: 3 the first whose reviewer denies its editing tools as a role, not in ``extra_args``.
-CONFIG_VERSION = 3
+#: 3 the first whose reviewer denies its editing tools as a role, not in ``extra_args``;
+#: version 4 the first whose coders and testers read only the board's lines that concern them.
+CONFIG_VERSION = 4
 _VERSION_KEY = "config_version"
 #: The first version that writes only what the user changed (:func:`_migrate`).
 _FIRST_SPARSE_VERSION = 2
@@ -551,7 +559,9 @@ def split_denied_tools(args: Sequence[str]) -> tuple[set[str], list[str]]:
 
     Each value of ``--disallowedTools`` (either spelling), given with ``=`` or as the
     words after the flag up to the next option, split on spaces and commas as Claude
-    Code splits it. Nothing after a bare ``--`` is an option, so it is kept as it is.
+    Code splits it: never inside a rule's parentheses (``Bash(kill * -1)`` is one rule, as
+    its own help's ``"Bash(git *) Edit"`` is two), so a rule with spaces in it survives the
+    fold into one token (PK1). Nothing after a bare ``--`` is an option, so it is kept as it is.
     """
     denied: set[str] = set()
     kept: list[str] = []
@@ -563,16 +573,38 @@ def split_denied_tools(args: Sequence[str]) -> tuple[set[str], list[str]]:
         flag, equals, value = arg.partition("=")
         if flag in _DISALLOWED_TOOLS:
             taking = not equals
-            denied.update(re.split(r"[\s,]+", value))
+            denied.update(split_tool_list(value))
             continue
         if arg.startswith("-"):
             taking = False
         elif taking:
-            denied.update(re.split(r"[\s,]+", arg))
+            denied.update(split_tool_list(arg))
             continue
         kept.append(arg)
     denied.discard("")
     return denied, kept
+
+
+def split_tool_list(value: str) -> list[str]:
+    """``value``, a list of tools or rules, split on spaces and commas outside parentheses as
+    Claude Code splits its tool lists: ``"Edit,Write Bash(kill * -1)"`` is three."""
+    items: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for char in value:
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif depth == 0 and (char == "," or char.isspace()):
+            if current:
+                items.append("".join(current))
+                current = []
+            continue
+        current.append(char)
+    if current:
+        items.append("".join(current))
+    return items
 
 
 def denied_tools_at(args: Sequence[str]) -> int | None:
@@ -712,12 +744,31 @@ def _drop_the_reviewer_default_args(data: dict[str, Any]) -> None:
         del reviewer["extra_args"]
 
 
+def _drop_the_former_board_context(data: dict[str, Any]) -> None:
+    """A coder or a tester whose ``board_context`` is exactly ``all``, the default until 0.10.6,
+    loads with today's, ``relevant`` (MS1, #179).
+
+    Every file with a role table holds that value, as the tables are written whole
+    (:func:`_with_whole_role_tables`), and it says nothing of who chose it: kept, the new
+    default would reach nobody who ever changed a setting. Once, as every step: ``config set
+    fleet.roles.coder.board_context all`` after it is a choice, and stays. ``relevant`` and
+    ``none`` were chosen, and stay.
+    """
+    fleet = data.get("fleet")
+    roles = fleet.get("roles") if isinstance(fleet, dict) else None
+    for role in ("coder", "tester"):
+        table = roles.get(role) if isinstance(roles, dict) else None
+        if isinstance(table, dict) and table.get("board_context") == "all":
+            del table["board_context"]
+
+
 #: The steps that bring a config file to :data:`CONFIG_VERSION`, in order: the one at
 #: index ``n`` takes a parsed file from version ``n`` to ``n + 1``, in place.
 _MIGRATIONS: tuple[Callable[[dict[str, Any]], None], ...] = (
     _replace_the_former_reviewer_default,
     _keep_only_what_v1_did_not_write_by_default,
     _drop_the_reviewer_default_args,
+    _drop_the_former_board_context,
 )
 
 
@@ -813,6 +864,7 @@ def _migrate(data: dict[str, Any]) -> None:
     if version >= _FIRST_SPARSE_VERSION and _written_whole(data):
         _keep_only_what_v1_did_not_write_by_default(data)
     _carry_snapshot_ignore(data)
+    _carry_retired_models(data)
 
 
 def _carry_snapshot_ignore(data: dict[str, Any]) -> None:
@@ -836,6 +888,83 @@ def _carry_snapshot_ignore(data: dict[str, Any]) -> None:
         code["ignore"] = list(ignore)
 
 
+def _model_settings(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], str]]:
+    """Every place a parsed config file names a model, as ``(where, table, key)``: a role's
+    ``[fleet.roles.<role>]`` ``extra_args`` and each list of its ``agent_args``, a
+    ``[team.profiles.<role>]`` ``args``, and an ``[agents.models.<agent>]`` ``model``, its
+    roles' too. An argument list is ``table[key]``, as a model is; only what is there."""
+
+    def tables(parent: Any, *keys: str) -> Iterator[tuple[str, dict[str, Any]]]:
+        found = parent
+        for key in keys:
+            found = found.get(key) if isinstance(found, dict) else None
+        for name, table in found.items() if isinstance(found, dict) else ():
+            if isinstance(table, dict):
+                yield str(name), table
+
+    for role, table in tables(data, "fleet", "roles"):
+        yield f"fleet.roles.{role}.extra_args", table, "extra_args"
+        agent_args = table.get("agent_args")
+        if isinstance(agent_args, dict):
+            for agent in agent_args:
+                yield f"fleet.roles.{role}.agent_args.{agent}", agent_args, str(agent)
+    for role, table in tables(data, "team", "profiles"):
+        yield f"team.profiles.{role}.args", table, "args"
+    for agent, table in tables(data, "agents", "models"):
+        yield f"agents.models.{agent}.model", table, "model"
+        for role, seat in tables(table, "roles"):
+            yield f"agents.models.{agent}.roles.{role}.model", seat, "model"
+
+
+def _current_value(value: Any) -> Any:
+    """``value`` (an argument list or a model) with every model in it that its provider
+    retired as the one that runs in its place (``claude_kimi.current_args``,
+    ``claude_kimi.replacement``); anything else, and a value with none, as it is."""
+    if isinstance(value, list) and value and all(isinstance(arg, str) for arg in value):
+        from aisquare.core.agent_adapters import claude_kimi
+
+        return claude_kimi.current_args(value)
+    if isinstance(value, str) and value.strip():
+        from aisquare.core.agent_adapters import claude_kimi
+
+        return claude_kimi.replacement(value) or value
+    return value
+
+
+def _carry_retired_models(data: dict[str, Any]) -> None:
+    """Every model a setting names (:func:`_model_settings`) that its provider retired, read as
+    the one that runs in its place, in place: Kimi's ``k3`` and ``k3-256k`` as ``k3.1-pro``
+    (``claude_kimi.RETIRED``, retired on 2026-12-18). So a role or a binding that still
+    names one keeps working, the Spawn dialog never shows it, and the next save writes the
+    replacement; until then doctor's *retired models* row says so (:func:`retired_models`).
+    Not a version step: a file at any version can name one."""
+    for _, table, key in _model_settings(data):
+        if key in table:
+            table[key] = _current_value(table[key])
+
+
+def retired_models(path: Path | None = None) -> list[tuple[str, str]]:
+    """Each place the config file at ``path`` still names a model its provider retired
+    (:func:`_carry_retired_models`), with what it names there, in the file's order. Read from
+    the file, since loading reads it as the replacement. Empty for a file that is absent or
+    will not parse: the config row says that much itself."""
+    target = path or paths.config_path()
+    try:
+        data = _parse_toml(target.read_bytes())
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return []
+    found: list[tuple[str, str]] = []
+    for where, table, key in _model_settings(data):
+        value = table.get(key)
+        if _current_value(value) == value:
+            continue
+        from aisquare.core.agent_adapters import claude_kimi
+
+        named = claude_kimi.retired_in(value) if isinstance(value, list) else [str(value)]
+        found.append((where, ", ".join(named)))
+    return found
+
+
 def _versioned(dumped: dict[str, Any]) -> dict[str, Any]:
     """``dumped`` as a file this build writes: ``config_version`` at its top.
 
@@ -851,7 +980,8 @@ BUSY_HOLD_DEFAULT_MINUTES = 0.25
 """How long auto admission holds a project, by default (``busy_hold_minutes``): 15 seconds,
 the owner's own setting made the default for 0.10.5 (it was 5 minutes). A held spawn may be
 tried again 15 s later, when the machine is read again, and the burst guard's window is the
-same 15 s. A ``busy_hold_minutes`` in a person's config still wins."""
+same 15 s. A ``busy_hold_minutes`` in a person's config still sets that window, and a
+shorter hold; no hold lasts longer than 15 s (AD1, ``fleet.HELD_SPAWN_WAIT``)."""
 BUSY_HOLD_MAX_MINUTES = 365 * 24 * 60
 """The longest hold ``busy_hold_minutes`` takes: a year of minutes."""
 BUSY_FLOOR_MAX = 1000
@@ -903,12 +1033,17 @@ class FleetSettings(BaseModel):
     ``max_agents_per_project`` is a number of at least 1, refused at as it always was, or
     ``"auto"`` (in any case), the default: a spawn is admitted unless the machine is busy,
     and while it is, a spawn into a project that already runs ``busy_floor`` live agents is
-    held (refused, ``capacity_busy``) for ``busy_hold_minutes``, without probing again; a
-    project below the floor is always admitted. Auto has no fixed per-project number: on a
+    held (refused, ``capacity_busy``) for ``busy_hold_minutes`` and at most 15 seconds,
+    without probing again (AD1: an agent's retry is never answered by an older reading); a
+    person's press of a spawn button in the app (the Spawn dialog, an agent's *Restart*, the
+    two *Adopt*s) reads the machine afresh, and can *Spawn anyway*;
+    a project below the floor is always admitted. Auto has no fixed per-project number: on a
     calm machine the only per-project bound is ``busy_burst``, the new agents a project
     above the floor is admitted per ``busy_hold_minutes`` (default 2; ``0`` turns the guard
     off), since the load average moves minutes after a burst of spawns does; one more is
-    held as a busy one is (``capacity_busy``), until the oldest of those admits is that old.
+    held as a busy one is (``capacity_busy``), until the oldest of those admits is that old;
+    an agent's retry is due within 15 seconds and counted again then, and a person's press
+    can *Spawn anyway* past it (AD1).
     Busy is any one of: the 5-minute load average per logical CPU at ``busy_load_per_cpu``,
     Linux's CPU pressure (``some avg60``) at ``busy_cpu_psi`` (``0`` turns either off),
     memory pressure at ``busy_memory``, macOS's thermal pressure at ``busy_thermal``
@@ -1004,6 +1139,19 @@ class FleetSettings(BaseModel):
     """Whether a program in an agent's pane may set your clipboard (OSC 52, tmux's
     ``set-clipboard``). Off by default: on, any program a pane runs can write it. Applies
     to a server started after the change."""
+    revive_killed: bool = True
+    """Whether rlx brings back an agent that something outside rlx killed (``services.revive``).
+    Off, it stays down until you restart it."""
+    continue_after_outage: bool = True
+    """Whether rlx types "The network is back. Continue where you left off." into an agent whose
+    turn failed because the network was down (``services.net_back``). Off, the agent waits at its
+    prompt until you tell it to go on, and rlx follows no outage."""
+    kill_guard: bool = True
+    """Whether an agent is refused a command that stops processes by name or pattern
+    (``core.kill_guard``, and its deny rules). Off, one agent's mistake can end the others. Read
+    as an agent starts: one already running keeps what it started with. Its role still tells it to
+    stop processes by PID. Only the owner turns it off (``services.settings``), never an agent,
+    whose ``config reset`` puts it back on."""
 
 
 class AgentModelDefault(BaseModel):
@@ -1165,11 +1313,14 @@ class AccountsSettings(BaseModel):
     ``pick`` is how a launch chooses an account when nothing names one (no
     ``--account``, no role binding, no project default): ``headroom``, the
     default, reads each enabled, signed-in account's
-    usage and takes, in priority order, the first one under ``switch_at``
-    percent of the fuller of its two windows (five-hour and weekly) — or, when
-    every account is over it, the one with the most room left; ``default`` takes
-    the machine default (#145). Usage is the
-    undocumented endpoint Claude Code's own
+    usage and weighs those under ``switch_at`` percent of the fuller of their two
+    windows (five-hour and weekly) by plan, what is left of the week, the agents
+    already on them and the new agent's role, the priority order settling ties
+    (``services.claude_accounts.balanced_pick``) — or, when every account is over it,
+    takes the one with the most room left; ``default`` takes the machine default
+    (#145). With accounts of more than one agent, the first in the order with room says
+    which agent a launch that names none runs (with ``prefer``'s default, or ``auto_usage``
+    on; ``agent_pick``, there). Usage is the undocumented endpoint Claude Code's own
     ``/usage`` reads (docs/plans/claude-accounts.md §5), so ``headroom`` is best
     effort: an account whose usage cannot be read is skipped with a note, and
     when none can be read the machine default decides as before.
@@ -1178,8 +1329,8 @@ class AccountsSettings(BaseModel):
     limit (Claude Code's ``StopFailure`` hook, error ``rate_limit``): ``wait``
     marks the row ``limited`` and wakes the manager, and leaves Claude Code's own
     wait-and-continue-at-reset in place; ``switch``, the default, also hands the
-    agent over — ``aisquare fleet switch`` — to the account with the most headroom,
-    unless the limit resets within ``wait_if_reset_within_minutes`` (a reset ten
+    agent over — ``aisquare fleet switch`` — to an account under ``switch_at``, weighed the
+    same way, unless the limit resets within ``wait_if_reset_within_minutes`` (a reset ten
     minutes away is cheaper than a cold start elsewhere). With no other enabled,
     signed-in account to go to, ``switch`` is ``wait``
     (``services.claude_accounts.somewhere_to_hand_over``). ``switch_at`` doubles as
@@ -1200,14 +1351,28 @@ class AccountsSettings(BaseModel):
     ``wait_if_reset_within_minutes`` are waited for, as after a limit, in both modes
     (``services.hooks.check_before_limit``).
 
-    ``prefer`` orders the accounts under ``switch_at`` (#277): ``priority``, the default,
-    takes the first in the operator's order, rank 1 (the machine default, #406) first;
-    ``reset-soonest`` takes the one whose weekly window resets first, priority breaking
-    ties, so a week's allowance is spent before it lapses rather than draining accounts
-    with days still to run. It applies to a launch's headroom pick and to a hand-over's;
-    under ``pick = "default"`` the preferred account, rank 1, decides and ``prefer`` is
-    not read. The week is the shared seven-day window's reset, for every
+    ``prefer`` says which account under ``switch_at`` most coders go to (#277), and a launch
+    with no role: ``priority``, the default, the one with the most left by plan and week (its
+    name is from when it took the first in the operator's order); ``reset-soonest`` the one
+    whose weekly window resets first, so a week's allowance is spent before it lapses rather
+    than draining accounts with days still to run. Managers, and a coder whose task another
+    waits on, go where the week has longest to run, testers and reviewers where it resets
+    soonest, whatever it says (``agent_tier``, there). Where the pick is between agents,
+    ``priority`` is the first in the order with room. It applies to a launch's headroom pick
+    and to a hand-over's; under ``pick = "default"`` the preferred account, rank 1, decides
+    and ``prefer`` is not read. The week is the shared seven-day window's reset, for every
     agent: a family week (Opus, Sonnet) only ever makes an account read fuller.
+
+    ``auto_usage``, off by default, is automatic usage management (OA10, the Accounts page's
+    tick): while on, every choice ``prefer`` orders spends first the week that resets soonest,
+    for every tier, passing over an account whose five hours are nearly used or filling faster
+    than they reset, and a plan too small to take an agent
+    (``services.claude_accounts.balanced_pick``'s ``auto``). Which agent a launch that names
+    none runs stays the order's (``agent_pick``, there): the tick orders the accounts within
+    it. It takes ``prefer``'s place while on (:attr:`order`), and a launch then picks by room
+    whatever ``pick`` says (:attr:`by_room`): a launch on the default account spends nothing by
+    its reset. ``prefer`` is kept as it was, so turning it off returns to it. A file without it
+    (0.10.2's) is off.
 
     ``cross_agent_handover``, on by default, lets a limit's hand-over cross agents once the
     agent's own other accounts were all read over ``switch_at`` (or it has none): the
@@ -1241,10 +1406,23 @@ class AccountsSettings(BaseModel):
     before_limit: Literal["off", "warn", "switch"] = "off"
     wait_if_reset_within_minutes: int = Field(default=15, ge=0)
     prefer: Literal["priority", "reset-soonest"] = "priority"
+    auto_usage: bool = False
     cross_agent_handover: bool = True
     share_trust: bool = True
     share_settings: bool = False
     share: list[str] = Field(default_factory=list)
+
+    @property
+    def order(self) -> Literal["priority", "reset-soonest", "auto"]:
+        """How the accounts under ``switch_at`` are ordered: ``auto`` while :attr:`auto_usage`
+        is on, else ``prefer``."""
+        return "auto" if self.auto_usage else self.prefer
+
+    @property
+    def by_room(self) -> bool:
+        """Whether a launch nothing names an account for picks by room (``headroom``):
+        ``pick = "headroom"``, or :attr:`auto_usage` on."""
+        return self.pick == "headroom" or self.auto_usage
 
 
 class UpdatesSettings(BaseModel):
@@ -1374,8 +1552,11 @@ class UiSettings(BaseModel):
     :attr:`silence`), ``board_autoscroll`` (the board follows its live feed when it opens;
     ``a`` still toggles it) and ``ask_for_star`` (now and then, at a good moment, a calm toast
     asks for a GitHub star on rlx, ``services.star``; off, it never asks and never asks ``gh``
-    about it) and ``show_power_saver_toggle`` (QT1: power saver's quick toggle at the end of the
-    sidebar's *Settings* row; off hides it, and power saver itself is left as it is).
+    about it), ``offer_your_week`` (now and then, at a milestone, a calm card says what got done
+    in your week and offers to show it, ``services.share.state``; off, it never does: the card's
+    own *Don't ask again* turns it off) and ``show_power_saver_toggle`` (QT1: power saver's quick
+    toggle at the end of the sidebar's *Settings* row; off hides it, and power saver itself is
+    left as it is).
 
     ``icons`` (IC1): the look of the app's own marks, one of :data:`ICON_STYLES` (Outline, Solid,
     Symbols, the default, a colour bar), chosen under Display and drawn at once, as a theme
@@ -1402,6 +1583,7 @@ class UiSettings(BaseModel):
     critical_while_silenced: bool = False
     board_autoscroll: bool = True
     ask_for_star: bool = True
+    offer_your_week: bool = True
     show_power_saver_toggle: bool = True
     icons: Annotated[str, BeforeValidator(icon_style_of)] = DEFAULT_ICON_STYLE
 
@@ -1783,9 +1965,39 @@ def _with_whole_role_tables(sparse: dict[str, Any], full: dict[str, Any]) -> dic
     plain = _plain_role()
     if roles.get(plain) == _dumped(FleetRoleSettings()):
         roles = {role: table for role, table in roles.items() if role != plain}
+    roles = _without_defaults_kept_in_code(roles, sparse)
     whole = dict(sparse)
     whole["fleet"] = {**sparse.get("fleet", {}), "roles": roles}
     return whole
+
+
+#: The role settings a whole table leaves out while at today's default and set by nobody: a
+#: default this build changed and an older one reads in a way of its own (MS1 round 2). Written,
+#: a coder's and a tester's ``board_context = "relevant"`` stayed after a rollback to 0.10.5, whose
+#: narrower ``relevant`` drops what a manager tells everyone and the lines that name the agent
+#: (tester-ms1, 15618). Left out, an older build reads its own default, ``all``, and this one
+#: reads its own.
+_DEFAULTS_KEPT_IN_CODE: frozenset[tuple[str, str]] = frozenset(
+    {("coder", "board_context"), ("tester", "board_context")}
+)
+
+
+def _without_defaults_kept_in_code(roles: dict[str, Any], sparse: dict[str, Any]) -> dict[str, Any]:
+    """``roles`` (whole tables) less each :data:`_DEFAULTS_KEPT_IN_CODE` setting at its default
+    that ``sparse`` (what the person set) does not hold."""
+    fleet = sparse.get("fleet")
+    chosen = fleet.get("roles") if isinstance(fleet, dict) else None
+    defaults = _default_fleet_roles()
+    kept = dict(roles)
+    for role, key in sorted(_DEFAULTS_KEPT_IN_CODE):
+        table = kept.get(role)
+        default = defaults.get(role)
+        set_here = isinstance(chosen, dict) and key in (chosen.get(role) or {})
+        if not isinstance(table, dict) or default is None or set_here:
+            continue
+        if table.get(key) == getattr(default, key):
+            kept[role] = {name: value for name, value in table.items() if name != key}
+    return kept
 
 
 def _flat(values: dict[str, Any], prefix: str = "") -> dict[str, Any]:

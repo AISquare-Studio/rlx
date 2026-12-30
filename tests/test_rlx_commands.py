@@ -318,7 +318,7 @@ def test_the_receipt_records_every_entrypoint_by_its_path(tmp_path: Path) -> Non
             "upgrade",
             ("/h/.local/bin/relax",),
             "/h/.local/bin/relax is another program, which the reinstall would replace "
-            "without a word: rename or move it first, then run `aisquare upgrade` again.",
+            "without a word: rename or move it first, then run `rlx upgrade` again.",
         ),
         (
             "upgrade",

@@ -35,7 +35,8 @@ from aisquare.services import fleet as fleet_service
 from tests import test_fleet_service as fleet_suite
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
 from tests.test_codex_fleet_parity import Codex
-from tests.test_fleet_service import FakeTmux, _command, _flag
+from tests.test_fleet_auto_admission import Machine
+from tests.test_fleet_service import FakeTmux, _coder, _command, _flag
 
 # The fleet suite's fixtures, bound here so pytest finds them for this module's tests.
 tmux = fleet_suite.tmux
@@ -1453,3 +1454,29 @@ def test_fleet_adopt_help_names_no_internal_ref(runner: CliRunner) -> None:
     assert shown.exit_code == 0, shown.output
     assert "under the fleet" in shown.stdout, "the premise: the command's own line"
     assert "(#" not in shown.stdout, shown.stdout
+
+
+def test_a_persons_adopt_on_a_busy_machine_is_their_press_through_the_real_spawn(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AD1 (review round 2, finding 2): both Adopts pass the person's press to ``adopt``, and
+    ``adopt`` passes it to the spawn. Held at the floor of a busy machine, a person's adopt
+    is said in their words (``BusyHeld``), with nothing started; with *Spawn anyway* it
+    starts; an adopt at a shell has no press, and gets the agents' text. Dropping the press
+    on the way, the person read the agents' text: the button tests replace ``adopt``."""
+    slot = core.create_account()
+    _transcript(slot, SESSION, project.root)
+    for _ in range(3):  # the floor: admitted however busy the machine is
+        _coder(project)
+    Machine(monkeypatch).busy()
+    via = "rlx app: Adopt a conversation"
+    with pytest.raises(fleet_service.BusyHeld) as held:
+        adopt_service.adopt(SESSION, press=fleet_service.PersonsPress(via=via))
+    assert held.value.headline.startswith("This computer is busy right now"), held.value
+    with pytest.raises(fleet_service.CapacityRefused) as shell:
+        adopt_service.adopt(SESSION)
+    assert not isinstance(shell.value, fleet_service.BusyHeld)
+    assert "busy_floor = 3" in str(shell.value), "the agents' text"
+    receipt = adopt_service.adopt(SESSION, press=fleet_service.PersonsPress(anyway=True, via=via))
+    assert receipt.agent.session_id == SESSION
+    assert any(note.startswith("started anyway, as you chose") for note in receipt.notes)

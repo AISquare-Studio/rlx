@@ -8,7 +8,9 @@ session-start``…), Codex's is ``aisquare hook codex``, and any other agent's i
 hook event --agent <id>``, so a new agent needs no subcommand of its own.
 
 These run on every session start / prompt submit, so they are defensive: any
-failure is swallowed and the command exits 0, never disrupting the agent.
+failure is swallowed and the command exits 0, never disrupting the agent. ``hook held`` alone is
+the other way round: it stands between one confined session and everything else, so its failure
+is a no.
 """
 
 from __future__ import annotations
@@ -21,14 +23,33 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from typer.core import TyperGroup
 
-from aisquare.core import paths
+from aisquare.core import experimental, paths
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters.types import GENERIC_HOOK, AgentAdapter
 from aisquare.services import hooks as hooks_service
 from aisquare.services.team import ManagerWakeupError, TurnEndDeliveryError
 
+KIMI_ONLY_HOOKS = frozenset({"kimi-asks"})
+"""The handlers native Kimi Code brought: listed in the group's help only while it is on
+(:class:`_Hooks`). Off, they still run when named: a Kimi Code session started while it was on
+still calls its hook (NIT-4 of the test of #993)."""
+
+
+class _Hooks(TyperGroup):
+    """``rlx hook``: its help lists :data:`KIMI_ONLY_HOOKS` only while native Kimi Code is on,
+    as ``rlx accounts`` lists ``workspace``. Asked when the help is drawn, never at import."""
+
+    def list_commands(self, ctx: Any) -> list[str]:
+        names: list[str] = super().list_commands(ctx)
+        if experimental.kimi_enabled():
+            return names
+        return [name for name in names if name not in KIMI_ONLY_HOOKS]
+
+
 app = typer.Typer(
+    cls=_Hooks,
     help="Internal hook handlers for agent integrations.",
     hidden=True,
     no_args_is_help=True,
@@ -307,6 +328,29 @@ def notification() -> None:
     _installed("notification")
 
 
+@app.command("held", hidden=True)
+def held(
+    agent: Annotated[str, typer.Option("--agent", help="The confined session's agent.")],
+    command: Annotated[list[str], typer.Option("--command", help="One it may run.")],
+    file: Annotated[list[Path], typer.Option("--file", help="One it may read and write.")],
+) -> None:
+    """Before each tool call of a confined session: nothing for one of ``--command`` or ``--file``,
+    a refusal for every other (``AgentAdapter.confined_args``).
+
+    No settings file holds it: it is an argument of that one session's launch
+    (``core.agents.held_command``). Whatever goes wrong here is a refusal, exit 2.
+    """
+    from aisquare.core.agent_adapters import get_adapter
+
+    try:
+        reply = get_adapter(agent).confined_reply(_payload(), command, files=file)
+    except Exception as exc:
+        typer.echo(f"rlx: refused, as it could not be checked ({type(exc).__name__})", err=True)
+        raise typer.Exit(2) from exc
+    if reply:
+        typer.echo(reply)
+
+
 @app.command("codex")
 def codex(
     config_dir: str | None = typer.Option(None, "--config-dir"),
@@ -323,6 +367,23 @@ def codex(
         definition=definition,
         cost=_NATIVE_COST,
     )
+
+
+@app.command(
+    "kimi-asks",
+    help="Kimi Code's check before a Bash command: a force push, a remote delete or a merge is "
+    "asked of a person first, or refused where nobody would answer.",
+)
+def kimi_asks(
+    config_dir: str | None = typer.Option(None, "--config-dir"),
+) -> None:
+    """Kimi Code's ``PreToolUse`` on ``Bash``: a force push, a remote delete or a merge asked
+    of a person first, or refused where nobody answers (``core.agent_adapters.kimi_asks``).
+    Installed as this interpreter's run of the package, whose ``__main__`` answers it before
+    rlx's commands are imported; this is the same handler under rlx's own command."""
+    from aisquare.core.agent_adapters import kimi_asks as asks
+
+    asks.main(["--config-dir", config_dir] if config_dir else [])
 
 
 @app.command(GENERIC_HOOK)
@@ -342,6 +403,8 @@ def event(
     from aisquare.core.agent_adapters import get_adapter
 
     try:
+        # By the hook's own word, whatever the agent's experimental switch says now: a
+        # session that is running is its agent's, and the board goes on following it.
         adapter = get_adapter(agent)
         payload = _payload()
         if hook_event:

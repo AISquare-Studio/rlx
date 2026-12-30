@@ -634,18 +634,21 @@ timeout each) per project, inside the loop and the store session (review of
 #172); now they share this, and what it does not reach stays owed.
 """
 
-REVOKE_RETRY = (
-    "`aisquare explainability use`, `aisquare doctor --live` and `aisquare logout` try "
-    "again while signed in to the API that minted it; or revoke it in the dashboard's key "
-    "list (aisquare-cli <host> <project>)"
-)
-"""Where a key still owed is tried again — the one remedy every surface names."""
+
+def shell_revoke_retry() -> str:
+    """Where a key still owed is tried again — the one remedy every surface names."""
+    rlx = prog.word()
+    return (
+        f"`{rlx} explainability use`, `{rlx} doctor --live` and `{rlx} logout` try "
+        "again while signed in to the API that minted it; or revoke it in the dashboard's key "
+        "list (aisquare-cli <host> <project>)"
+    )
 
 
 def revoke_retry() -> str:
-    """:data:`REVOKE_RETRY` where asq may show it: the dashboard's way alone (R13b)."""
+    """:func:`shell_revoke_retry` where asq may show it: the dashboard's way alone (R13b)."""
     return prog.shell_advice(
-        REVOKE_RETRY,
+        shell_revoke_retry(),
         app="revoke it in the dashboard's key list (aisquare-cli <host> <project>)",
     )
 
@@ -872,7 +875,7 @@ def mint_key(
             f"the project has a key attached by hand for target {binding.target}, and rlx "
             "does not overwrite it"
             + prog.shell_advice(
-                " — `aisquare explainability key set --target "
+                f" — `{prog.word()} explainability key set --target "
                 f"{destination.environment}` replaces it, `key clear` removes it"
             ),
         )
@@ -892,7 +895,7 @@ def mint_key(
             "key_exchange_unsupported",
             "the API does not accept a sign-in token on its key endpoint yet "
             f"({BACKEND_ISSUE}); until it does, attach a key from the dashboard"
-            + prog.shell_advice(" with `aisquare explainability key set --from-env VAR`"),
+            + prog.shell_advice(f" with `{prog.word()} explainability key set --from-env VAR`"),
         )
     if result.status == 403:
         raise DestinationError(
@@ -1077,7 +1080,7 @@ def describe(destination: TraceDestination | None, *, key_source: str | None = N
     if destination is None:
         return (
             "(none chosen"
-            + prog.shell_advice(" — aisquare explainability use <workspace>/<studio>")
+            + prog.shell_advice(f" — {prog.word()} explainability use <workspace>/<studio>")
             + ")"
         )
     parts = [destination.label, destination.environment]

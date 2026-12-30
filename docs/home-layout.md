@@ -33,7 +33,8 @@ until `rlx upgrade` moves it ([Moving a home from before 0.10.2](#moving-a-home-
 ```
 
 Some folders are the same in both layouts and not listed above: `briefs/`, `reports/`,
-`captain/`, `personas/`, `explainability/`, `launchers/`, `handoffs/`, `screenshots/`. The plain
+`captain/`, `personas/`, `explainability/`, `launchers/`, `handoffs/`, `screenshots/`, `share/`
+(Your week's: when rlx may point it out, and what an agent of yours made for it). The plain
 Claude Code login stays in `~/.claude`, and the plain Codex login in `~/.codex`. rlx never moves
 either.
 
@@ -118,7 +119,7 @@ The old layout keeps everything at the top of the home:
 | Launch seals | `launch-seals/` | `fleet/launch-seals/` |
 | The fleet's tmux options | `fleet-tmux.conf` | `fleet/tmux.conf` |
 | Running instances | `instances/` | `run/instances/` |
-| Locks | `usage-sweep.lock`, `usage-share.lock`, `active-ping.lock` | `run/locks/` |
+| Locks | `usage-sweep.lock`, `usage-share.lock`, `active-ping.lock`, `quit-choices.lock` | `run/locks/` |
 | Remote | `remote.json`, `remote-audit.log`, `remote-dist/`, `remote-needs.json`, `remote-push.json`, `ngrok-authtoken`, `remote-ngrok-v*.yml` | `remote/remote.json`, `remote/audit.log`, `remote/dist/`, `remote/needs.json`, `remote/push.json`, `remote/ngrok-authtoken`, `remote/remote-ngrok-v*.yml` |
 
 Everything else has the same name in both.

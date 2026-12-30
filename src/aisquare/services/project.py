@@ -16,7 +16,6 @@ from aisquare.core import program as prog
 from aisquare.core.config import ProjectsSettings, load_config
 from aisquare.core.entries import new_entry
 from aisquare.core.names import name_flaw
-from aisquare.core.shell_line import command_line
 from aisquare.core.state_file import StateUnwritableError
 from aisquare.core.store import ContextStore, is_the_home, store_session
 from aisquare.core.workspace import (
@@ -248,13 +247,13 @@ def resolve(ref: str) -> ProjectInfo:
         return _one_match(store, ref)
 
 
-def fleet_command(verb: str, project: ProjectInfo, *words: str, word: str | None = None) -> str:
+def fleet_command(verb: str, project: ProjectInfo, *words: str) -> str:
     """``rlx fleet <verb> --project <ref> [words…]`` for ``project``, quoted for this shell
-    (review of #257). ``rlx`` is the word hints print (``core.program.word``); ``word``
-    names another, as the agents' role cycles do (``core.program.PROTOCOL``). Always with
-    the project: alone, a fleet command acts on the active project, not on the one a message
-    is about (review of #259, round 19). ``words`` (a label, a flag) come after it, quoted
-    too; a placeholder such as ``<label>`` is the caller's to append, unquoted.
+    (review of #257). ``rlx`` is the word every hint prints, an agent's and a person's alike
+    (``core.program.word``). Always with the project: alone, a fleet command acts on the
+    active project, not on the one a message is about (review of #259, round 19). ``words``
+    (a label, a flag) come after it, quoted too; a placeholder such as ``<label>`` is the
+    caller's to append, unquoted.
 
     Named by its codename, else its id, never its nickname: free text that ``find_projects``
     matches last, so ``--project web`` for a project nicknamed "web" shut down ``/work/web``'s
@@ -262,9 +261,7 @@ def fleet_command(verb: str, project: ProjectInfo, *words: str, word: str | None
     captured rows share. One place for the rule: :class:`ProjectBusyError` and doctor's
     capture-off line each built it (round 20)."""
     ref = project.codename or project.id
-    if word is None:
-        return prog.words("fleet", verb, "--project", ref, *words)
-    return command_line([word, "fleet", verb, "--project", ref, *words])
+    return prog.words("fleet", verb, "--project", ref, *words)
 
 
 class Frees(NamedTuple):

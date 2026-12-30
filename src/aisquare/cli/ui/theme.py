@@ -26,8 +26,10 @@ from rich.terminal_theme import TerminalTheme
 from textual.app import App, ComposeResult
 from textual.color import Color, rgb_to_lab
 from textual.containers import Vertical
+from textual.content import Content
 from textual.filter import dim_color
 from textual.screen import ModalScreen
+from textual.style import Style
 from textual.theme import Theme
 from textual.visual import VisualType
 from textual.widget import Widget
@@ -243,6 +245,21 @@ def register_themes(app: App[Any]) -> None:
     # as a string (Textual 8.2.8, ``_selection_list.py``), and a property there broke every
     # SelectionList (review of #563, seq 463). A RadioButton keeps its own glyph as well.
     setattr(Checkbox, "BUTTON_INNER", property(_check_glyph))  # noqa: B010
+
+
+class OutlinedCheckbox(Checkbox):
+    """A checkbox with an outline: ``[ ]``, ``[✓]`` ticked, on the three cells every checkbox's
+    box takes. Textual draws the sides in the box's fill, all but the page's own colour, so an
+    unticked one shows nothing to click. Here they are in the widget's text colour on its own
+    ground. For a checkbox that stands alone on a page: build this in place of ``Checkbox``."""
+
+    BUTTON_LEFT = "["
+    BUTTON_RIGHT = "]"
+
+    @property
+    def _button(self) -> Content:
+        tick = Style(foreground=self.get_visual_style("toggle--button").foreground)
+        return Content.assemble(self.BUTTON_LEFT, (self.BUTTON_INNER, tick), self.BUTTON_RIGHT)
 
 
 def _luminance(colour: Color) -> float:

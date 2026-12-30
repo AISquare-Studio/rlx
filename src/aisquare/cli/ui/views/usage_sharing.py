@@ -44,6 +44,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import tui_login
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.save_model import UNDO_BINDING, SavesAsYouGo
 from aisquare.models import SharingStatus, ShipReport
@@ -97,6 +98,14 @@ ABOUT_SAMPLE = (
 
 
 def consent_text() -> str:
+    """The question. A login already on this machine links what is sent, so it says so even
+    while the app shows no AISquare login (``ui.tui_login``): then without a word of signing in."""
+    linked = (
+        "If you are signed in to AISquare, it is linked to your account; if not, it is anonymous."
+        if tui_login.TUI_LOGIN
+        else "What is sent is anonymous, or linked to your AISquare account if rlx has one on "
+        "this machine."
+    )
     return (
         "Share anonymous usage with AISquare?\n\n"
         "It tells us how rlx is used, so we can make it better: daily counts of tokens, "
@@ -105,9 +114,9 @@ def consent_text() -> str:
         "coarse traits per repository (its host, main language, size).\n\n"
         f"{usage_share.COVERAGE}\n\n"
         "We never collect repository names, paths or remotes, prompts, file names, emails, account "
-        "aliases or command arguments. If you are signed in to AISquare, it is linked to your "
-        "account; if not, it is anonymous. Only days from the moment you say yes are sent, nothing "
-        "from before. Turn it off at any time: Settings ▸ Usage & stats.\n\n"
+        f"aliases or command arguments. {linked} "
+        "Only days from the moment you say yes are sent, nothing from before. Turn it off at any "
+        "time: Settings ▸ Usage & stats.\n\n"
         "Separate from this, whatever you answer: a daily active ping, one anonymous ping on each "
         "day you use rlx (the date, rlx's version, OS, CPU type and install method; no id) to "
         "count active installs. It has its own switch there."
@@ -168,7 +177,8 @@ class Sharing:
 
 
 def status_text(status: SharingStatus) -> str:
-    """The line under the switch."""
+    """The line under the switch. Linked is said whether or not the app shows the AISquare login
+    (``ui.tui_login``), as it is so; how to link it, only while it does."""
     if status.forced_off:
         return f"Off — forced: {status.forced_off}. Nothing leaves this machine."
     if not status.enabled:
@@ -179,14 +189,16 @@ def status_text(status: SharingStatus) -> str:
     else:
         sent = status.last_sent_at.astimezone().strftime("%Y-%m-%d %H:%M")
         head += f" — last sent {sent}"
-    if status.signed_in:
-        link = (
-            "linked to your AISquare account"
-            if status.linked
-            else "signed in; the next shipment is linked to your AISquare account"
-        )
+    if status.signed_in and status.linked:
+        link = "linked to your AISquare account"
+    elif status.signed_in:
+        link = "the next shipment is linked to your AISquare account"
+        if tui_login.TUI_LOGIN:
+            link = f"signed in; {link}"
     else:
-        link = "anonymous (sign in to AISquare to link it to your account)"
+        link = "anonymous"
+        if tui_login.TUI_LOGIN:
+            link += " (sign in to AISquare to link it to your account)"
     return f"{head} · {link}"
 
 

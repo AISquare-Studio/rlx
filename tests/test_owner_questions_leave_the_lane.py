@@ -279,6 +279,12 @@ def _rows_for(kind: str) -> list[FleetAgentStatus]:
                 update={"not_restarted": True}
             ),
         ],
+        needs_model.KILLED_AGAIN: [  # PK1: killed from outside again, soon after rlx's revive
+            manager,
+            _ended(coder, exit_status=143, ended_by="died").model_copy(
+                update={"killed_again": True}
+            ),
+        ],
     }
     assert set(by_kind) == set(needs_model.KINDS), "a kind with no rows here: add its rows"
     return by_kind[kind]

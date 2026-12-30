@@ -96,6 +96,7 @@ def _pairs() -> list[str]:
 def test_the_captains_environment_is_launchs_and_never_its_agents(
     tmux: FakeTmux, captain_on_its_agent: str
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = brain.start().agent
     pairs, native = _as_launch_reads(tmux.spawned[-1]["command"])
     assert pairs == _pairs()
@@ -156,6 +157,7 @@ def test_a_captain_row_0_8_2_recorded_restarts_with_todays_arguments_alone(
     launch, never replayed. A 0.8.2 row replayed its old confinement after today's, two
     ``--mcp-config`` values, one a frozen ``mcp.json`` (no start at all once that file is
     gone)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = brain.start().agent
     _, fresh = _as_launch_reads(tmux.spawned[-1]["command"])
     record = launch_seal.read(agent.id)

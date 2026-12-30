@@ -1011,3 +1011,46 @@ def test_connect_gives_the_context_hooks_room_for_the_ci_ceiling(
     for event in ("Stop", "Notification", "StopFailure"):
         assert "timeout" not in settings["hooks"][event][0]["hooks"][0], event
     assert CONTEXT_HOOK_TIMEOUT_SECONDS > 60
+
+
+def test_a_record_of_a_made_file_waits_for_the_registry_lock(
+    tmp_path: Path, fake_home: Path
+) -> None:
+    """A launch records a file it made under the registry's lock, which a connect holds too: it
+    waits for one held elsewhere, and writes once that is let go (review of round 4, item 7)."""
+    import threading
+
+    from aisquare.core import locking
+
+    made = tmp_path / "kimi-home" / "tui.toml"
+    registry = paths.agents_registry_path()
+    paths.ensure_home()
+    lock = registry.with_name(f"{registry.name}.lock")
+    with locking.holding(lock, wait_s=1):
+        writer = threading.Thread(target=agents.record_made, args=(made,))
+        writer.start()
+        writer.join(timeout=0.5)
+        assert writer.is_alive(), "it wrote the registry while another held its lock"
+        assert not agents.made_here(made)
+    writer.join(timeout=10)
+    assert not writer.is_alive()
+    assert agents.made_here(made)
+
+
+def test_launches_and_a_connect_at_once_lose_nothing_of_the_registry(fake_home: Path) -> None:
+    """Records of made files and a connect, all at once: each lands, and none takes away
+    another's (each reads and writes the registry under its lock, and writes it whole by
+    rename, so no reader sees it half written)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    agents.set_connected("claude-code", True)
+    made = [fake_home / f"kimi-{n}" / "tui.toml" for n in range(12)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        recorded = [pool.submit(agents.record_made, path) for path in made]
+        connected = pool.submit(agents.set_connected, "codex", True)
+        for future in [*recorded, connected]:
+            future.result(timeout=30)
+    registry = json.loads(paths.agents_registry_path().read_text(encoding="utf-8"))
+    assert set(registry["hook_files_made"]) == {str(path) for path in made}
+    assert {"claude-code", "codex"} <= set(registry["connected"])
+    assert not list(paths.agents_registry_path().parent.glob(".agents.json.*.tmp"))

@@ -1851,6 +1851,7 @@ def test_an_agent_with_no_transcript_to_resume_is_told_the_move_s_line_after_its
     hand-off and dropped the move's own first line (the tester's NIT on #758, round 2): an
     agent cut at a question or with a draft came back with no word of what was waiting. The
     line now follows the hand-off, on its own line; one that resumes is given the line alone."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     project = _project(tmp_path, "delta")
     coder = fleet_service.spawn(project, "coder", label="coder-1", worktree=False).agent
     fleet_service.pause_agent(project, coder.label, agent_id=coder.id)
@@ -1864,6 +1865,41 @@ def test_an_agent_with_no_transcript_to_resume_is_told_the_move_s_line_after_its
     [prompt] = _first_lines(tmux, receipt.started.pane_id)
     assert prompt.startswith("You are coder-1, taking over from a previous session"), prompt
     assert prompt.endswith(f"\n{told}"), prompt
+
+
+@pytest.mark.parametrize("told", ["/auto", "\ufeff/auto", "\x01!touch f"])
+def test_a_first_line_its_agent_takes_as_a_command_is_refused_before_anything_is_stopped(
+    tmux: FakeTmux,  # noqa: F811
+    tmp_path: Path,
+    told: str,
+) -> None:
+    """The #110 tester's should-fix 1 (round 5): ``fleet.restart(first_line="/auto")`` of a
+    Kimi Code agent stopped it, and only then did the replacement's spawn refuse the line:
+    the row ended, its pane gone, no replacement. Refused now before the stop, saying that
+    nothing was: the row lives on, its pane is as it was, and nothing is typed."""
+    from aisquare.core import launch_seal
+
+    project = _project(tmp_path, "delta")
+    coder = fleet_service.spawn(project, "coder", label="coder-1", worktree=False).agent
+    record = launch_seal.read(coder.id)
+    assert isinstance(record, launch_seal.LaunchRecord)
+    spec = record.spec.model_copy(
+        update={"binary": "kimi", "permission_mode": "workspace:auto", "extra_args": []}
+    )
+    kimi = record.model_copy(update={"agent": "kimi", "binary": "kimi", "spec": spec})
+    assert launch_seal.write(kimi) is None  # the row runs Kimi Code
+    before = _typed(tmux, coder)
+
+    with pytest.raises(fleet_service.FleetError) as refused:
+        fleet_service.restart(project, "coder-1", agent_id=coder.id, first_line=told)
+
+    said = str(refused.value)
+    assert said.startswith("cannot restart 'coder-1': its first message is not typed: "), said
+    assert said.endswith("— nothing was stopped"), said
+    with store_session() as store:
+        row = store.get_fleet_agent(coder.id)
+    assert row is not None and row.ended_at is None, "the agent was stopped"
+    assert _typed(tmux, coder) == before, "nothing is typed: no /exit, no line"
 
 
 def test_a_named_home_is_paused_laid_out_anew_in_place_and_resumed(

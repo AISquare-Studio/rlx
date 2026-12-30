@@ -142,12 +142,14 @@ def test_the_needs_come_in_the_lane_s_order_and_no_frame_raises_any(now: datetim
         needs.CRASHED,
         needs.HANDOVER,
         needs.NOT_RESTARTED,
+        needs.KILLED_AGAIN,
     )
     assert {
         needs.WAITING,
         needs.FAILED,
         needs.HANDOVER,
         needs.NOT_RESTARTED,
+        needs.KILLED_AGAIN,
         needs.LOST,
         needs.CRASHED,
     } == needs.AGENT_KINDS

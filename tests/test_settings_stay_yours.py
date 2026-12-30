@@ -41,9 +41,15 @@ from aisquare.models import RedactionLevel
 from aisquare.services import explainability as explainability_service
 from aisquare.services import settings as settings_service
 
-#: The role tables every save writes whole, for builds before the layers.
+#: The settings a whole role table leaves out at their default (MS1 round 2): a default 0.10.6
+#: changed, which an older build reads as its own after a rollback.
+_KEPT_IN_CODE = {("coder", "board_context"), ("tester", "board_context")}
+#: The role tables every save writes whole, for builds before the layers: every role's at its
+#: defaults, less those.
 _ROLES: dict[str, Any] = {
-    role: table for role, table in system_defaults()["fleet"]["roles"].items() if role != PLAIN_ROLE
+    role: {key: value for key, value in table.items() if (role, key) not in _KEPT_IN_CODE}
+    for role, table in system_defaults()["fleet"]["roles"].items()
+    if role != PLAIN_ROLE
 }
 
 

@@ -43,6 +43,7 @@ OLD_NAMES = frozenset(
         "usage-sweep.lock",
         "usage-share.lock",
         "active-ping.lock",
+        "quit-choices.lock",
     }
 )
 ALLOWED = {

@@ -20,6 +20,13 @@ NAME: Final = "ergo-bridge-slot-{slot}"
 UNRESPONSIVE_FIX: Final = (
     "stop the slot's agents and start them again: rlx starts a new bridge for the slot"
 )
+FULL_WORDS: Final = (
+    "turned connections away with a 503, which Claude Code retries only for a few seconds: "
+    "a turn sent then may have stopped with a capacity error, and sending it again goes on"
+)
+"""What a full bridge did, after when (``State.full_at``): a turned-away session gives up after
+a few seconds ("The API is at capacity", reviewer-eg1 round 6), so the row never says the
+503 is retried as if nothing was lost."""
 
 
 @dataclass(frozen=True)
@@ -68,11 +75,8 @@ def row(config_dir: Path, slot: int | None) -> Row | None:
         said = f"stopped; it starts{kept} with the slot's next agent"
     ok = found.state != "unresponsive"
     fix: str | None = UNRESPONSIVE_FIX if not ok else None
-    if found.full_at is not None:
-        said += (
-            f"; it was full {_when(found.full_at)} and turned connections away with a 503 "
-            "Claude Code retries"
-        )
+    if found.full_at is not None:  # retried for a few seconds only, then the turn stops
+        said += f"; it was full {_when(found.full_at)} and {FULL_WORDS}"
     if found.last_error and found.last_error_at is not None:
         since = found.last_ok_at is not None and found.last_ok_at >= found.last_error_at
         said += f"; last Bedrock error {_when(found.last_error_at)}: {found.last_error}"

@@ -296,6 +296,7 @@ def _record_usage(
     # Lazy: services.project imports the store layer this module is imported by, and the
     # adapters load only for a record.
     from aisquare.core.agent_adapters import recorded_adapter
+    from aisquare.services import memory_use
     from aisquare.services import project as project_service
 
     adapter = recorded_adapter(agent)
@@ -407,6 +408,15 @@ def _record_usage(
             previous_state=state,
             metric_counts=counts,
             more_turns=rows,
+            memory=memory_use.uses_of(
+                store,
+                delta.memory,
+                session_id=session_id,
+                project_id=project_id,
+                runs=runs,
+                own=own,
+                now=now,
+            ),
         )
     return turn if written else None
 

@@ -595,7 +595,7 @@ def test_screen_replays_what_the_live_display_draws_and_erases() -> None:
     [
         (
             ["pending", "pending", "expired"],
-            "The code expired before it was approved. Run aisquare login again.",
+            "The code expired before it was approved. Run rlx login again.",
         ),
         (["pending", "denied"], "The request was denied in the browser. Nothing was stored."),
         (["pending", "paused"], "Sign-in from rlx is temporarily paused. Try again later."),
@@ -777,7 +777,7 @@ def test_auth_status_shapes(runner: CliRunner, idp: IdentityProviderStub) -> Non
     assert dead["live"] == {
         "ok": False,
         "error": "session_expired",
-        "message": "Your AISquare session has expired or was revoked. Run aisquare login.",
+        "message": "Your AISquare session has expired or was revoked. Run rlx login.",
     }
 
 

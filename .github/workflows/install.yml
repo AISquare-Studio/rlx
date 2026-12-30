@@ -755,6 +755,7 @@ jobs:
           kill "$WATCHER_PID"
           sleep 2
           python tests/install/sni_watcher.py "$log" &
+          echo "WATCHER_PID=$!" >> "$GITHUB_ENV"
           for _ in $(seq 1 40); do [ "$(grep -c '^registered ' "$log")" -ge 2 ] && break; sleep 0.5; done
           cat "$log"
           test "$(grep -c '^registered ' "$log")" -ge 2
@@ -779,7 +780,7 @@ jobs:
           # No watcher: the tray waits 45 s, exits with no place for an icon, and the service
           # tries again later, asking the bus first. The watcher comes at 70 s.
           log="$RUNNER_TEMP/late.log"
-          pkill -f 'tests/install/sni_watcher.py' || true
+          kill "$WATCHER_PID" || true
           started=$(date +%s)
           systemctl --user restart rlx.service
           sleep 70

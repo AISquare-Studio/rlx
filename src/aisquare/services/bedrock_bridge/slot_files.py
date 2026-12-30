@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from aisquare.core import atomic
+from aisquare.core import atomic, key_rule
 
 FOLDER: Final = "bedrock-bridge"
 CONFIG: Final = "config.json"
@@ -173,13 +173,12 @@ def renewed_token(config_dir: Path) -> str:
 
 
 def cleaned_key(key: str) -> str | None:
-    """``key`` stripped; ``None`` when it is not one key a request can carry, by the provider's
-    one rule (``claude_provider.key_flaw``: empty, split by a space or a line break, or holding
-    a character no key has)."""
-    from aisquare.core.agent_adapters import claude_provider  # here: it costs rlx's start
-
+    """``key`` stripped; ``None`` when it is not one key a request can carry, by the one
+    rule every provider's key is held to (``core.key_rule``: empty, split by a space or a line
+    break, or holding a character no key has). That module alone, not the provider's: the
+    bridge process, which reads the key, loads nothing more of rlx for it."""
     key = key.strip()
-    return None if claude_provider.key_flaw(key) is not None else key
+    return None if key_rule.key_flaw(key) is not None else key
 
 
 def read_key(key_path: Path) -> str | None:

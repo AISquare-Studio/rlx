@@ -104,6 +104,7 @@ def test_a_hand_over_of_a_session_with_no_model_on_record_never_lands_on_a_spent
     The agent's model is not on record, so it may run Opus: slot 3 is no target, and the
     hand-over (the hook's, and a switch by hand) takes slot 4. Weighed as no family at all,
     it took slot 3."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _three_slots(
         monkeypatch,
         **{
@@ -134,6 +135,7 @@ def test_an_agent_known_to_run_sonnet_still_goes_where_only_the_opus_week_is_spe
 ) -> None:
     """The control: a family on record is weighed as itself. An Opus week binds an Opus
     agent only, so a Sonnet agent takes slot 3, the most room, as it did before."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _three_slots(
         monkeypatch,
         **{
@@ -190,6 +192,7 @@ def test_switch_to_a_spent_account_is_refused_and_with_force_the_receipt_names_i
     stopped, saying so and when it resets; ``--to 3 --force`` moves the agent there, and its
     receipt says the account is spent and when it resets. Taken as named, it was accepted
     without a word."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _three_slots(
         monkeypatch,
         **{
@@ -240,6 +243,7 @@ def test_switch_to_an_account_at_a_limit_it_named_is_refused_for_the_family_it_b
     """Slot 3 refused with its Opus limit (a limit mark, no reading on record). ``--to 3``
     is refused for an agent whose model is not on record, which may run Opus, saying the
     limit and when it lifts; an agent on record as Sonnet is not bound by it and moves."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _three_slots(monkeypatch)  # nothing read: the mark alone says it
     until = datetime.now(tz=UTC) + timedelta(days=2, hours=1)
     accounts_service.remember_limit(3, "opus", until)

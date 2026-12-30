@@ -31,6 +31,7 @@ OLD_FILES: dict[str, str] = {
     "usage-sweep.lock": "",
     "usage-share.lock": "",
     "active-ping.lock": "",
+    "quit-choices.lock": "",
     "log/capture.log": "",
     "projects/prj_old/manager/state.md": "# state\n",
     "briefs/prj_old/brf_1/evidence.txt": "",

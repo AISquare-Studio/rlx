@@ -39,7 +39,9 @@ from aisquare.core.config import (
     RoleLaunchProfile,
     load_config,
     save_config,
+    split_tool_list,
 )
+from aisquare.core.kill_guard import DENY_RULES
 from aisquare.services import settings as settings_service
 from tests.role_policy import policy_args
 
@@ -1058,7 +1060,14 @@ def _denied_by(flags: Sequence[str]) -> list[str]:
     """The names of the ONE ``--disallowedTools`` token in ``flags``."""
     tokens = [flag for flag in flags if flag.startswith("--disallowedTools")]
     assert len(tokens) == 1, flags
-    return tokens[0].partition("=")[2].split(" ")
+    return split_tool_list(tokens[0].partition("=")[2])
+
+
+def _settings_of(flags: Sequence[str]) -> dict[str, Any]:
+    """The ``--settings`` JSON rlx put in ``flags``."""
+    assert flags.count("--settings") == 1, flags
+    settings: dict[str, Any] = json.loads(flags[flags.index("--settings") + 1])
+    return settings
 
 
 class TestToolPolicy:
@@ -1067,7 +1076,7 @@ class TestToolPolicy:
     def test_the_reviewer_is_denied_its_editing_tools_and_the_fleets_eight(self) -> None:
         policy = _policy("reviewer")
         assert _denied_by(policy.args) == sorted(
-            {"Edit", "Write", "NotebookEdit", *FLEET_DENY_TOOLS}
+            {"Edit", "Write", "NotebookEdit", *FLEET_DENY_TOOLS, *DENY_RULES}
         )
         assert policy.denied == _denied_by(policy.args)
 
@@ -1117,18 +1126,24 @@ class TestToolPolicy:
         assert "withheld" in note and "'aider' is not claude" in note and "Edit" in note
 
     def test_names_cuts_the_skill_descriptions_and_full_leaves_them(self) -> None:
-        assert _policy("coder").args[-2:] == ["--settings", claude_code.SKILL_NAMES_SETTINGS]
-        assert "--settings" not in _policy("manager").args
+        guard = claude_code.ClaudeCodeAdapter().kill_guard_settings()
+        names = json.loads(claude_code.SKILL_NAMES_SETTINGS)
+        assert _settings_of(_policy("coder").args) == {**names, **guard}
+        assert _settings_of(_policy("manager").args) == guard, "the guard alone (PK1)"
 
     def test_names_is_withheld_beside_a_settings_already_given(self) -> None:
         policy = _policy("coder", ["--settings", "{}"])
         assert "--settings" not in policy.args
-        assert policy.notes == ["skill_listing withheld: --settings already given"]
+        assert policy.notes == [
+            "skill_listing withheld: --settings already given",
+            claude_code.KILL_GUARD_WITHHELD,
+        ]
+        assert set(DENY_RULES) <= set(policy.denied), "the deny rules stand without the hook"
 
     def test_off_denies_the_skill_tool(self) -> None:
         policy = _policy("coder", skill_listing="off")
         assert "Skill" in policy.denied
-        assert "--settings" not in policy.args
+        assert "skillListingMaxDescChars" not in _settings_of(policy.args)
 
     def test_ultracode_keeps_workflow_and_says_so(self) -> None:
         """Ultracode is xhigh plus workflow orchestration: the default deny of Workflow

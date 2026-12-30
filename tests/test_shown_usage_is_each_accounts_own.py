@@ -90,7 +90,16 @@ from tests.test_a_shared_account_number_mixes_no_usage import (  # noqa: F401 - 
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
 from tests.test_fleet_service import claude_on_path  # noqa: F401 - fixture, by name
 from tests.test_ui_accounts import cells, line, open_accounts, row
-from tests.test_ui_shell import Script, card_for, drive, fleet_app, on_screen, settle, shown
+from tests.test_ui_shell import (
+    PRIVATE_SOCKET,
+    Script,
+    card_for,
+    drive,
+    fleet_app,
+    on_screen,
+    settle,
+    shown,
+)
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
 from tests.test_usage_aware_accounts import _Usage
@@ -869,6 +878,7 @@ def shared(
                     label=label,
                     role=label.split("-")[0],
                     pane_id=f"%{n}",
+                    tmux_socket=PRIVATE_SOCKET,  # its pane may be on a Manager tab (NM1)
                     cwd=work.root,
                     account_slot=2,
                     agent=agent,

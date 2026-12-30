@@ -1121,20 +1121,21 @@ def test_every_hidden_alias_of_a_group_is_counted_under_the_group() -> None:
 
 def test_every_hidden_alias_of_a_command_is_counted_under_the_command() -> None:
     """Re-review of #444 (nit): `project reset` is `app.command("reset", hidden=True)(fresh)`; a
-    hidden command that shares its callback with a visible one in its group must be put in
-    `_COMMAND_ALIASES`, or its uses are counted as a feature of their own."""
+    hidden command that shares its callback with a visible one, in its group or in another
+    (`standby` is `team standby`, RX1), must be put in `_COMMAND_ALIASES`, or its uses are
+    counted as a feature of their own."""
     from aisquare.cli.app import _COMMAND_ALIASES
 
-    found: dict[str, str] = {}
+    visible: dict[int, str] = {}
+    hidden: list[tuple[int, str]] = []
 
     def walk(typer_app: Any, prefix: str) -> None:
-        def named(info: Any) -> str:
-            return str(info.name or info.callback.__name__.replace("_", "-"))
-
-        visible = {id(i.callback): named(i) for i in typer_app.registered_commands if not i.hidden}
         for info in typer_app.registered_commands:
-            if info.hidden and id(info.callback) in visible:
-                found[f"{prefix}.{named(info)}"] = f"{prefix}.{visible[id(info.callback)]}"
+            path = f"{prefix}.{info.name or info.callback.__name__.replace('_', '-')}"
+            if info.hidden:
+                hidden.append((id(info.callback), path))
+            else:
+                visible[id(info.callback)] = path
         seen: set[int] = set()
         for group in typer_app.registered_groups:
             if not group.hidden and id(group.typer_instance) not in seen:
@@ -1142,6 +1143,7 @@ def test_every_hidden_alias_of_a_command_is_counted_under_the_command() -> None:
                 walk(group.typer_instance, f"{prefix}.{group.name}")
 
     walk(app, "cli")
+    found = {path: visible[callback] for callback, path in hidden if callback in visible}
 
     assert found == _COMMAND_ALIASES
 

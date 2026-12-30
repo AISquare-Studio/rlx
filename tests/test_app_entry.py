@@ -566,6 +566,8 @@ def test_a_failed_open_says_its_own_reason_where_the_person_clicked(
     argv = no_real_app_entry.calls[-1]
     assert argv[0] == (app_entry.OSASCRIPT if where == "darwin" else "notify-send")
     assert argv[-2:] == [app_entry.NOT_OPENED, "no terminal app found to open rlx in"]
+    assert app_entry.say_on_the_desktop("what it says", where, title="another title")
+    assert no_real_app_entry.calls[-1][-2:] == ["another title", "what it says"]
 
 
 def test_the_open_verb_says_its_reason_and_ends_well(

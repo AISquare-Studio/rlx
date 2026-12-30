@@ -105,6 +105,21 @@ CODEX_0_167 = {
     for shown in screens[part]
     if shown["what"].startswith("0.167.0: ")
 }
+#: Codex 0.174.0's screens from the same file, the entries named ``0.174.0: …``: its composer
+#: between two rules of U+2500.
+CODEX_0_174 = {
+    shown["what"].removeprefix("0.174.0: "): shown["rows"]
+    for screens in [
+        json.loads(
+            (Path(__file__).parent / "fixtures" / "agent_screens" / "codex.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    ]
+    for part in ("dialogs", "not_dialogs")
+    for shown in screens[part]
+    if shown["what"].startswith("0.174.0: ")
+}
 #: What a Codex rollout reads as through the Claude transcript reader: no record it knows.
 ROLLOUT_UNREAD = TranscriptTail(
     pending=(), newest="none", newest_at=None, last_text=None, last_text_at=None, marker_key=None
@@ -375,6 +390,47 @@ def test_a_codex_0_167_at_its_empty_prompt_takes_a_prompt_tell(
     else:
         scan.session, scan.tail = _stopped_turn(project), ROLLOUT_UNREAD
     pane.screen = CODEX_0_167[what]
+    response = phone.post("agent/tell", agent=LABEL, text="read the task", mode="prompt")
+    assert response.status_code == 200, response.text
+    assert response.json()["delivered"] is True
+    assert [(kind, sent) for _pane, kind, sent in pane.sent] == [
+        ("paste", "read the task"),
+        ("key", "Enter"),
+    ]
+
+
+@pytest.mark.parametrize("fresh", [True, False], ids=["before-any-hook", "after-its-stop"])
+@pytest.mark.parametrize(
+    "what",
+    [
+        "its empty prompt at its start, its logo drawn, its composer between two rules",
+        "its empty prompt after a turn at its limit, its composer between two rules",
+    ],
+)
+def test_a_codex_0_174_at_its_empty_composer_between_two_rules_takes_a_prompt_tell(
+    phone: Phone,  # noqa: F811
+    scan: OneRowScan,
+    pane: CodexPane,
+    project: ProjectInfo,  # noqa: F811
+    what: str,
+    fresh: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex 0.174.0 draws its composer between two rules, and the draft guard read it with
+    Claude Code's box reader: its placeholder was a draft, and every tell from the phone was
+    refused (409, "a draft is in its input box", GS1's CI on 0.174.0). Read in Claude Code's
+    pane alone, Codex's empty composer takes the line and its Enter. The guard reads the pane
+    as captured, escapes kept: here that capture is Codex's screen too, not the fake's
+    Claude Code box."""
+    _row(project, session=None if fresh else "ses_codex")
+    if fresh:
+        scan.session, scan.tail, scan.state = None, None, "waiting"
+    else:
+        scan.session, scan.tail = _stopped_turn(project), ROLLOUT_UNREAD
+    pane.screen = CODEX_0_174[what]
+    monkeypatch.setattr(
+        pane, "capture", lambda pane_id, **_kwargs: SimpleNamespace(lines=list(pane.screen))
+    )
     response = phone.post("agent/tell", agent=LABEL, text="read the task", mode="prompt")
     assert response.status_code == 200, response.text
     assert response.json()["delivered"] is True

@@ -200,6 +200,10 @@ PROJECT_OF: dict[tuple[str, str], str] = {
         "refuses (tester on #97, B1)"
     ),
     ("services/fleet.py", "_replaced"): _FLEET_OP,
+    ("services/fleet.py", "_already_back"): (
+        _FLEET_OP + ": named only when the live agent's row is in it (#1014)"
+    ),
+    ("services/fleet.py", "copy_said"): "the receipt's own, the paused copy's project (#1014)",
     ("services/fleet.py", "_in_hand_over"): _FLEET_OP,
     ("services/fleet.py", "_refuse_an_agents_setting_command"): _FLEET_OP,
     ("services/fleet.py", "_refuse_an_agents_opening_command"): _FLEET_OP,
@@ -226,7 +230,7 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ),
     ("services/fleet.py", "switch"): _FLEET_OP,
     ("services/fleet.py", "restart"): _FLEET_OP,
-    ("services/fleet.py", "pause_agent"): _FLEET_OP,
+    ("services/fleet.py", "_say_paused"): _FLEET_OP,
     ("services/fleet.py", "_paused_by_the_owner"): (
         _FLEET_OP + ", or the paused row's project in a bulk plan (``bulk_plan``'s covered)"
     ),
@@ -250,6 +254,10 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ),
     ("services/project.py", "_of"): (
         "the project forget refused, or each project whose fleet agents read its board"
+    ),
+    ("services/team.py", "_agent_lists"): (
+        "``_start_pack``'s ``home``: ``_cycle_project``'s, whose live rows the list is, else the "
+        "board's"
     ),
     ("services/team.py", "fleet_switches"): _ROW_OF_SESSION,
     ("services/team.py", "_limited_text"): _ROW_OF_SESSION,

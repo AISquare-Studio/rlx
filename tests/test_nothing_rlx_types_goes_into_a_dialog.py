@@ -247,7 +247,8 @@ def test_every_captured_dialog_is_refused_and_no_other_capture_is(agent: str) ->
     for its input). And every other capture, not only those ready for a line, is refused by
     nothing but its ``modal``: Claude Code's highlighted list over a running turn among them.
     A draft is checked as the text just pasted, before its Enter (round 2 read Codex's composer
-    holding it as a menu): before a paste a draft is no place to type (round 4)."""
+    holding it as a menu): before a paste a draft is no place to type (round 4). Codex's agent
+    command center is a list too: an Enter there opens the task it highlights (TL2)."""
     row = _row(None if agent == "claude-code" else agent)
     screen = screen_of(get_adapter(agent))
     dialogs = _fixture("dialogs", agent)
@@ -265,6 +266,8 @@ def test_every_captured_dialog_is_refused_and_no_other_capture_is(agent: str) ->
     drafts = 0
     for shown in others:  # every one: a draft, and a list above a running turn among them
         expected = shown.get("modal")  # the rating survey over a ready box, named as before
+        if "agent command center" in shown["what"]:
+            expected = pane_screen.MENU_SAID
         held = screen.input_on_screen(shown["rows"]) if screen.input_on_screen else None
         if "draft" in shown["what"]:
             assert held, shown["what"]
@@ -356,6 +359,7 @@ def test_the_door_types_nothing_into_a_dialog_and_says_which(
         reads_box=True,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=agent.agent,
         dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
     )
 
@@ -433,6 +437,7 @@ def test_an_input_box_gone_at_the_enter_gets_no_enter_either(
         reads_box=True,
         sleep=lambda seconds: None,
         monotonic=iter(range(1000)).__next__,
+        agent=agent.agent,
         dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
     )
 
@@ -475,6 +480,7 @@ def test_the_phones_paste_reads_the_screen_before_its_enter(
         "please rebase",
         agent.label,
         press="press Enter on the pad",
+        agent=agent.agent,
         sleep=lambda seconds: None,
         dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
     )
@@ -518,8 +524,10 @@ def test_a_spawns_prompt_whose_paste_meets_a_dialog_says_it_may_sit_unsent(
         "fix the build",
         notes,
         to=(project, agent.label),
+        runs=agent.agent,
         reads_box=True,
         dialog=fleet_service._dialog_reader(agent),
+        claude_box=True,
     )
 
     assert typed == ("no", None) and [k for _p, k, _t in tmux.typed] == ["paste"]
@@ -645,6 +653,7 @@ def test_the_door_sends_our_text_from_codexs_composer(
         reads_box=False,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=_row("codex").agent,
         dialog=fleet_service._dialog_reader(_row("codex")),
     )
 
@@ -763,6 +772,7 @@ def test_a_dialog_codex_drew_as_the_text_went_in_gets_no_enter(
         reads_box=False,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=_row("codex").agent,
         dialog=fleet_service._dialog_reader(_row("codex")),
     )
 
@@ -790,6 +800,7 @@ def test_a_typed_first_prompt_at_a_dialog_codex_drew_types_nothing(
         reads_box=False,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=_row("codex").agent,
         dialog=fleet_service._dialog_reader(_row("codex")),
     )
 
@@ -835,6 +846,7 @@ def test_our_text_is_sent_whatever_codexs_footer_names(
         reads_box=False,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=_row("codex").agent,
         dialog=fleet_service._dialog_reader(_row("codex")),
     )
 
@@ -971,6 +983,7 @@ def _through_the_codex_door(
         reads_box=False,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=_row("codex").agent,
         dialog=fleet_service._dialog_reader(_row("codex")),
     )
 
@@ -1394,6 +1407,7 @@ def test_a_re_press_reads_claude_codes_tall_box_holding_our_text_as_its_input(
         reads_box=True,
         sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
         monotonic=lambda: now[0],
+        agent=_row().agent,
         dialog=fleet_service._dialog_reader(_row()),
     )
 
@@ -1578,8 +1592,10 @@ def test_a_spawns_typed_prompt_is_not_typed_into_a_dialog_and_the_note_says_whic
         "fix the build",
         notes,
         to=(project, agent.label),
+        runs=agent.agent,
         reads_box=True,
         dialog=fleet_service._dialog_reader(agent),
+        claude_box=True,
     )
 
     assert typed == ("no", None) and tmux.typed == []
@@ -1671,3 +1687,56 @@ def test_a_hooked_launch_at_rest_past_the_wait_still_reads_its_first_message_not
     [status] = fleet_service.list_agents(project)
 
     assert status.state == "attention" and len(_unsent_events(project)) == 1
+
+
+# --- each agent's own reader, Codex's view mark and Kimi Code's chip side by side ----------------
+
+#: Kimi Code 2.9.0's own screens of a kickoff (``tests/test_kimi_kickoff_waits_for_its_prompt.py``).
+KIMI_KICKOFF = json.loads(
+    (Path(__file__).parent / "fixtures" / "agent_screens" / "kimi_kickoff.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+def _own_readers() -> dict[str, tuple[object, object, object]]:
+    """Each agent's input reader, view mark and paste chip, from its own module."""
+    from aisquare.core.agent_adapters import codex, kimi_screen
+
+    return {
+        "claude-code": (adapters_screen.input_text, None, None),
+        "codex": (codex.input_text, codex.view_on_screen, None),
+        "kimi": (kimi_screen.input_text, None, kimi_screen.PASTE_CHIP),
+    }
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "codex", "kimi"])
+def test_the_guard_reads_each_agents_input_with_that_agents_own_reader(agent: str) -> None:
+    """With Codex's view mark (TL2) and Kimi Code's chip for a long paste (#117) on one
+    ``AgentScreen``, the guard asks each agent's row for its own parts: Claude Code's, Codex's
+    and Kimi Code's input each read by its own module, the view mark Codex's alone and the chip
+    Kimi Code's alone."""
+    screen = pane_screen._screen(_row(agent))
+    assert screen is not None
+    reads, view, chip = _own_readers()[agent]
+    assert screen.input_on_screen is reads
+    assert screen.view_on_screen is view
+    assert screen.paste_chip is chip
+
+
+def test_kimi_codes_chip_is_its_own_input_and_no_other_agents() -> None:
+    """Kimi Code 2.9.0's box showing ``[paste #1 +60 lines]`` for a 60-line kickoff is its own
+    input, holding that paste, as its own screen reads it; without its chip it is not, and
+    neither Claude Code's nor Codex's screen reads it so."""
+    import dataclasses
+
+    [shot] = [s for s in KIMI_KICKOFF["screens"] if s.get("box", "").startswith("[paste #")]
+    rows, pasted = shot["rows"], shot["pasted"]
+    kimi = pane_screen._screen(_row("kimi"))
+    assert kimi is not None
+    assert pane_screen._its_own_input(kimi, rows, pasted)
+    assert not pane_screen._its_own_input(dataclasses.replace(kimi, paste_chip=None), rows, pasted)
+    for other in ("claude-code", "codex"):
+        screen = pane_screen._screen(_row(other))
+        assert screen is not None
+        assert not pane_screen._its_own_input(screen, rows, pasted), other

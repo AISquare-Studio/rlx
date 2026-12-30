@@ -54,10 +54,10 @@ from pathlib import Path
 from typing import Any
 
 from aisquare.core import pricing
-from aisquare.core.agent_adapters import usage_tally
+from aisquare.core.agent_adapters import claude_memory, usage_tally
 from aisquare.core.agent_adapters.types import FirstEdit, TurnChunk, TurnsScan, UsageScan
 from aisquare.core.pricing import RequestTokens
-from aisquare.core.usage import AISQUARE_MARKERS, ModelUsage, Usage
+from aisquare.core.usage import AISQUARE_MARKERS, MemoryTouch, ModelUsage, Usage
 
 #: The tools whose first call ends a session's exploration: the agent has found
 #: where to change and is changing it.
@@ -395,7 +395,7 @@ def _assistant(entry: dict[str, Any], usage: Usage, state: ScanState) -> None:
         return
     for block in content:
         if isinstance(block, dict) and block.get("type") == "tool_use":
-            _tool_use(block, usage, state)
+            _tool_use(block, usage, state, entry.get("timestamp"))
 
 
 def _count_request(
@@ -437,7 +437,7 @@ def _count_request(
         state.before_edit_weighted += weighted or 0.0
 
 
-def _tool_use(block: dict[str, Any], usage: Usage, state: ScanState) -> None:
+def _tool_use(block: dict[str, Any], usage: Usage, state: ScanState, stamp: Any) -> None:
     tool_id = block.get("id")
     if isinstance(tool_id, str) and tool_id:
         if tool_id in state.tool_ids:
@@ -447,6 +447,9 @@ def _tool_use(block: dict[str, Any], usage: Usage, state: ScanState) -> None:
     if not isinstance(name, str) or not name:
         return
     usage.tools[name] = usage.tools.get(name, 0) + 1
+    at = stamp if isinstance(stamp, str) else ""
+    for fact, kind in claude_memory.touched(name, block.get("input")):
+        usage.memory.append(MemoryTouch(fact, kind, at))
     if is_lookup_call(name, block.get("input")):
         usage.lookup_calls += 1
     if name.startswith("mcp__") and is_lookup_call(name, None):

@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
+import hashlib
 import os
 import shlex
 import shutil
@@ -18,6 +19,7 @@ import sqlite3
 import sys
 import sysconfig
 import tempfile
+import time
 import urllib.error
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
@@ -49,6 +51,17 @@ from aisquare.services import project as project_service
 from tests import private_fleets, shards
 from tests.keychain_guard import rlx_keychain_guard, rlx_network_guard
 from tests.usage_stats_support import Machine, pin_hook_clock
+
+KIMI_SWITCH_ENV = "AISQUARE_TEST_EXPERIMENTAL_KIMI"
+"""``0`` runs the suite with native Kimi Code OFF, the state rlx ships in: a sweep of what
+stands without it (``AISQUARE_TEST_EXPERIMENTAL_KIMI=0 pytest …``; the Kimi Code suites then
+fail, as they ask for the agent). Unset, the suite runs with it on."""
+KIMI_SWITCH = "0" if os.environ.get(KIMI_SWITCH_ENV, "").strip() == "0" else "1"
+
+# The suite runs with native Kimi Code ON (`kimi_on`). In the process's own environment too:
+# the Kimi suites ask the registry for its adapter as they are collected (`get_adapter` at a
+# module's top), before any fixture runs, and a child a test starts inherits it.
+os.environ[experimental.KIMI_ENV] = KIMI_SWITCH
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -241,6 +254,11 @@ AMBIENT_ENV_VARS = (
     # chose (`services.agent_launch`): a suite run from inside a Codex session, or a
     # fleet pane, would otherwise detect, connect and launch THEIR agent.
     "CODEX_HOME",
+    # Kimi Code's, and what it sets in its tools' shells: a suite run from a Kimi Code
+    # session would otherwise read and write the developer's own home.
+    "KIMI_CODE_HOME",
+    "KIMI_CODE_SESSION_ID",
+    "KIMI_CODE_WORKSPACE_ID",
     "AISQUARE_CODING_AGENT",
     "AISQUARE_LAUNCH_AGENT",
     "AISQUARE_LAUNCH_ID",
@@ -627,9 +645,10 @@ rlx_keychain_guard.install()
 #: The variables that name a user's home: ``HOME``, and on Windows ``USERPROFILE``, which is
 #: the one ``Path.home()`` reads there.
 USER_HOME_VARS = ("HOME", "USERPROFILE") if os.name == "nt" else ("HOME",)
-#: The test files that exist to run the real ``claude`` and ``codex`` (the native suites, as
-#: ``tests/run_claude_native.py`` and ``tests/run_codex_native.py`` select them).
-NATIVE_SUITES = ("test_claude_native", "test_codex_native")
+#: The test files that exist to run the real ``claude``, ``codex`` and ``kimi`` (the native
+#: suites, as ``tests/run_claude_native.py``, ``run_codex_native.py`` and ``run_kimi_native.py``
+#: select them).
+NATIVE_SUITES = ("test_claude_native", "test_codex_native", "test_kimi_native")
 #: The one test file that may ask for :func:`real_home`: the opt-in real-account e2e.
 REAL_HOME_FILES = frozenset({"test_cross_account_e2e.py"})
 #: The opt-in live tests on another model provider's account, which run the real ``claude``
@@ -847,6 +866,103 @@ def real_agent_binaries(
     before, _ = rlx_keychain_guard.lift(agents=True)
     yield
     rlx_keychain_guard.lift(agents=before)
+
+
+#: The agent no test finds on PATH unless it asks for :func:`real_kimi` (decision 107). rlx
+#: offers Kimi Code where ``kimi`` is installed (``core.claude_accounts.offered_agents``,
+#: decision 103), so a developer's own ``kimi`` changed what dozens of tests saw: each now runs
+#: as CI does, where none is installed. A stand-in a test puts on PATH itself is still found.
+HIDDEN_AGENT = "kimi"
+#: The test files that may ask for :func:`real_kimi`, by their names' start: the native Kimi
+#: Code suite, which drives the real ``kimi``.
+REAL_KIMI_SUITES = ("test_kimi_native",)
+_KIMI_FREE: dict[str, str] = {}
+
+
+def _hides(name: str) -> bool:
+    """Whether a directory entry is :data:`HIDDEN_AGENT` under any spelling a lookup takes."""
+    return os.path.splitext(name)[0].lower() == HIDDEN_AGENT
+
+
+def _shadow(entry: str, shadow: Path) -> bool:
+    """``shadow``, made once: a link to every entry of the directory ``entry`` but the hidden
+    agent's, so ``node`` and the rest beside it resolve as before. On Windows a ``.cmd`` or
+    ``.bat`` one is a forwarder, not a link: npm's shims find their package from where they
+    are run (``%~dp0``). Whether it could be made: a link this machine refuses (Windows
+    without the right to make one) leaves no shadow."""
+    if shadow.is_dir():
+        return True
+    building = shadow.with_name(shadow.name + ".part")
+    shutil.rmtree(building, ignore_errors=True)
+    building.mkdir(parents=True)
+    try:
+        for name in os.listdir(entry):
+            if _hides(name):
+                continue
+            target = os.path.join(entry, name)
+            if sys.platform == "win32" and os.path.splitext(name)[1].lower() in (".cmd", ".bat"):
+                (building / name).write_text(f'@"{target}" %*\r\n', encoding="utf-8")
+            else:
+                os.symlink(target, building / name)
+    except OSError:
+        shutil.rmtree(building, ignore_errors=True)
+        return False
+    building.rename(shadow)
+    return True
+
+
+def kimi_free_path(path: str, shadows: Path) -> str:
+    """``path`` with every directory in which :data:`HIDDEN_AGENT` is found replaced by its
+    shadow under ``shadows`` (:func:`_shadow`), or left out where none can be made; every
+    other directory as it was, in its place."""
+    kept: list[str] = []
+    for entry in path.split(os.pathsep):
+        if not entry or not os.path.isdir(entry) or shutil.which(HIDDEN_AGENT, path=entry) is None:
+            kept.append(entry)
+            continue
+        shadow = shadows / hashlib.sha256(os.path.abspath(entry).encode()).hexdigest()[:16]
+        if _shadow(entry, shadow):
+            kept.append(str(shadow))
+    return os.pathsep.join(kept)
+
+
+@pytest.fixture(autouse=True)
+def no_real_kimi(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """Decision 107: no test finds a ``kimi`` the machine has, on PATH or by any lookup its
+    children make, but one that asks for :func:`real_kimi`, so a developer with Kimi Code
+    installed gets what CI gets. Cheap where there is none: the PATH is looked through once a
+    session."""
+    if "real_kimi" in request.fixturenames:
+        return
+    path = os.environ.get("PATH", "")
+    if path not in _KIMI_FREE:
+        _KIMI_FREE[path] = kimi_free_path(path, tmp_path_factory.getbasetemp() / "kimi-free-path")
+    if _KIMI_FREE[path] != path:
+        monkeypatch.setenv("PATH", _KIMI_FREE[path])
+
+
+def may_ask_for_real_kimi(file_name: str) -> bool:
+    """Whether a test in ``file_name`` may ask for :func:`real_kimi`: the native Kimi suite's
+    alone (:data:`REAL_KIMI_SUITES`)."""
+    return file_name.startswith(REAL_KIMI_SUITES)
+
+
+@pytest.fixture
+def real_kimi(request: pytest.FixtureRequest) -> None:
+    """The ``kimi`` the session found on PATH, left there for this test and its children
+    (:func:`no_real_kimi` steps aside): the native Kimi suite's opt-in. A test in any other
+    file that asks for it fails at setup."""
+    if not may_ask_for_real_kimi(request.node.path.name):
+        pytest.fail(
+            f"{request.node.nodeid} may not ask for real_kimi: only the native Kimi suite "
+            f"({', '.join(f'{name}*' for name in REAL_KIMI_SUITES)}) may (tests/conftest.py, "
+            "decision 107)",
+            pytrace=False,
+        )
 
 
 @pytest.fixture
@@ -1515,6 +1631,29 @@ def no_real_tray(
     monkeypatch.setattr(tray, "backend_for", refuse)
 
 
+@pytest.fixture(autouse=True)
+def no_real_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test looks up a real name, asks for a real route or flushes this machine's DNS cache
+    (NR1, ``core.netcheck``): the system resolver and the route test answer "not found" and "no
+    route", so the network check reads ``offline`` unless a test hands it its own stand-ins,
+    and the flush's one seam refuses. A test of the flush passes ``run=``; never ``osascript``,
+    ``dscacheutil``, ``killall`` or ``ipconfig`` for real. No proxy applies, whatever this
+    machine's own settings say: a test of one hands the check its own (``proxy=``, or this
+    seam)."""
+    from aisquare.core import netcheck
+
+    def not_found(host: str) -> list[tuple[int, str]]:
+        raise OSError(f"a test may not look up {host} (tests/conftest.py::no_real_dns)")
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("a test may not flush the DNS cache (tests/conftest.py::no_real_dns)")
+
+    monkeypatch.setattr(netcheck, "_system_lookup", not_found)
+    monkeypatch.setattr(netcheck, "_system_route", lambda _family, _address: False)
+    monkeypatch.setattr(netcheck, "_run_flush", refuse)
+    monkeypatch.setattr(netcheck, "_proxy_for", lambda _host, _environ=None: None)
+
+
 @pytest.fixture
 def tray_seams() -> None:
     """Keep the tray's real seams and backend lookup for this test, which stubs them itself
@@ -1932,6 +2071,12 @@ def keychain_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 
 rlx_network_guard.install()  # in this process from its first test on (#80)
 
+#: What a child's probe reads on ``sys`` to say the network guard is in it
+#: (``rlx_network_guard.installed()``) without importing the guard: only this file and the
+#: guard's own may name it (``test_no_test_reaches_the_network``). A test hands it to its probe as
+#: a value (``tests/test_kimi_e2e_knock_outs.py``).
+NETWORK_GUARD_MARK = rlx_network_guard.INSTALLED_MARK
+
 #: Names the venv a scratch run made for itself, by its prefix (``sys.prefix``): the suite's
 #: ``.pth`` may go in there, as on CI (:func:`run_owns_the_venv`).
 OWN_VENV_VAR = "RLX_TESTS_OWN_VENV"
@@ -1972,6 +2117,13 @@ def run_owns_the_venv(
     return False
 
 
+#: How long a worker Windows refuses the ``.pth`` goes on trying, in seconds, and how often. What
+#: refuses it, a rename or a read, is over in microseconds (``paths.despite_windows_contention``),
+#: so only a run that is about to fail ever waits this long.
+_PTH_REFUSED_FOR = 10.0
+_PTH_TRIED_EVERY = 0.05
+
+
 def _place_network_guard_pth() -> None:
     """Put the ``.pth`` in a run-owned venv, whole, once (runs in parallel may each write it); in
     any other, take away one an older run left. It runs the bootstrap at its literal path
@@ -1980,9 +2132,12 @@ def _place_network_guard_pth() -> None:
     Windows refuses a rename over a file another process has open, and every interpreter that
     starts opens each ``.pth`` in ``site-packages``: xdist's workers placing it at once, or a
     sibling's child starting, refused a worker's replace with ``WinError 5`` and errored every
-    test of a Windows shard in setup (1654 errors, #6644, #6671). A refused worker goes on when
-    the ``.pth`` holds the line by then, which another worker placed whole; any other content
-    still fails the run. Its staged copy goes whatever happened, on any error too."""
+    test of a Windows shard in setup (1654 errors, #6644, #6671). For the width of a sibling's
+    rename it refuses the read too, so a refused worker that looked once saw no line and failed
+    all the same (2240 errors, WG1). It looks again and tries again for
+    :data:`_PTH_REFUSED_FOR`, and goes on once the ``.pth`` holds the line, its own or a
+    sibling's, whole. Missing or holding anything else by then, it still fails the run. Its
+    staged copy goes whatever happened, on any error too."""
     pth = network_guard_pth()
     if not run_owns_the_venv():
         with contextlib.suppress(FileNotFoundError):
@@ -1994,11 +2149,15 @@ def _place_network_guard_pth() -> None:
     temporary = pth.with_name(f".{pth.name}.{os.getpid()}")
     try:
         temporary.write_text(line, encoding="utf-8")
-        try:
-            os.replace(temporary, pth)
-        except PermissionError:
-            if not _pth_holds(pth, line):
-                raise
+        until = time.monotonic() + _PTH_REFUSED_FOR
+        while not _pth_holds(pth, line):  # never over a sibling's: one worker's is enough
+            try:
+                os.replace(temporary, pth)
+                break
+            except PermissionError:
+                if time.monotonic() >= until:
+                    raise
+            time.sleep(_PTH_TRIED_EVERY)
     finally:
         with contextlib.suppress(OSError):  # renamed away when the replace worked
             temporary.unlink()
@@ -2551,6 +2710,16 @@ def captain_gate_off(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
 
 
 @pytest.fixture(autouse=True)
+def kimi_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The suite runs with native Kimi Code ON (``AISQUARE_EXPERIMENTAL_KIMI=1``): every Kimi
+    Code pin was written while the agent was always there, and runs unchanged. The switch has
+    its own pins (``tests/test_kimi_experimental.py``), which unset the variable or set it to
+    ``0`` themselves: off is how it ships. :data:`KIMI_SWITCH_ENV` set to ``0`` runs the whole
+    suite with it off instead."""
+    monkeypatch.setenv(experimental.KIMI_ENV, KIMI_SWITCH)
+
+
+@pytest.fixture(autouse=True)
 def remote_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The suite runs with Remote ON (``AISQUARE_EXPERIMENTAL_REMOTE=1``, #46): every Remote
     pin was written while Remote was always there, and runs unchanged. Remote's switch has its
@@ -2564,6 +2733,23 @@ def remote_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remote OFF, as a fresh home has it: the variable set to ``0``, which wins over the
     config and the home's state."""
     monkeypatch.setenv(experimental.REMOTE_ENV, "0")
+
+
+@pytest.fixture
+def tui_login_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The AISquare login shown in the app (``ui.tui_login``, LG1), for a test of that login.
+    It ships hidden, and every other test runs as it ships."""
+    from aisquare.cli.ui import tui_login
+
+    monkeypatch.setattr(tui_login, "TUI_LOGIN", True)
+
+
+@pytest.fixture
+def tui_login_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The AISquare login hidden, as it ships: set, so its pins hold once it is shown again."""
+    from aisquare.cli.ui import tui_login
+
+    monkeypatch.setattr(tui_login, "TUI_LOGIN", False)
 
 
 @pytest.fixture

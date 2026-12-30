@@ -87,6 +87,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, TypeVar
 
 from aisquare.core import prompt_origin
+from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.services import delivery, remote_needs, remote_server
 from aisquare.services.remote_server import RequestError
 
@@ -1024,12 +1025,77 @@ def action_screen_dialog(agent: FleetAgent, server: TmuxServer | None = None) ->
     return pane_screen.typing_refused(agent, lines)
 
 
-def action_keys_guard(target: ProjectInfo, label: str, pin: str) -> None:
+def action_input_held(
+    agent: FleetAgent, server: TmuxServer | None = None, *, keys_only: bool = False
+) -> str | None:
+    """What ``agent``'s own input box holds that keys and their Enter would join or run
+    (``captain.screen.input_held``: Claude Code's shell mode, a mark no reader here knows or none
+    in sight, a draft), or that no box was found where text would go, or ``None``; ``None`` for a
+    screen tmux will not show, as :func:`action_screen_dialog` reads one.
+
+    ``keys_only``, a body of keys and no text (Enter, Backspace, the arrows): a draft at Claude
+    Code's prompt is no bar to them, so the Transcript tab can send or clear text it typed with
+    ⏎ off; its shell mode, a mark not known or not seen, and no box still are (GS1's review,
+    round 4)."""
+    from aisquare.core.tmux import TmuxError
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services.captain import screen as pane_screen
+
+    try:
+        on = server if server is not None else fleet_service.server_of(agent)
+        lines = on.capture(agent.pane_id).lines
+    except TmuxError:
+        return None
+    held = pane_screen.input_held(agent, lines, no_box=True)
+    return None if keys_only and held in pane_screen.DRAFTS else held
+
+
+def action_held_sentence(label: str, held: str) -> str:
+    """409 ``input_held``'s sentence: what the agent's input box holds and the way on."""
+    from aisquare.core.claude_screen import (
+        AGENT_VIEW_REFUSED,
+        AGENTS_SCREEN_REFUSED,
+        NO_BOX_REFUSED,
+    )
+    from aisquare.services.captain import screen as pane_screen
+
+    if held == AGENT_VIEW_REFUSED:
+        return (
+            f"{label}: {held}; pick main in the agent list under its input box, then send "
+            "again — nothing was sent"
+        )
+    if held == AGENTS_SCREEN_REFUSED:
+        return (
+            f"{label}: {held}; go back to its session in its pane, then send again — nothing "
+            "was sent"
+        )
+    if held == pane_screen.DRAFT_HELD:
+        return (
+            f"{label} has unsent text in its input box; send or clear it, then send again — "
+            "nothing was sent"
+        )
+    if held == pane_screen.UNSURE_HELD:
+        return (
+            f"rlx cannot tell whether the text in {label}'s input box was typed or is Claude "
+            "Code's own suggestion; look at its pane, send or clear it, then send again — "
+            "nothing was sent"
+        )
+    if held == NO_BOX_REFUSED:
+        return f"{label}: {held} — nothing was sent; look at its pane first"
+    return f"{label}: {held}; clear its input box, then send again — nothing was sent"
+
+
+def action_keys_guard(
+    target: ProjectInfo, label: str, pin: str, *, keys_only: bool = False
+) -> None:
     """``send-keys`` with ``dialog_guard``: nothing is typed unless the agent's pane is at
     rest (:func:`action_at_rest`) and the agent is not parked on its usage limit. 409
     ``dialog_open`` while anything typed may answer a dialog (:func:`action_may_answer`),
-    ``agent_busy`` while the agent is at work or limited, and ``not_agent`` for a pane
-    the agent is not running.
+    ``input_held`` while its input box holds what the keys would join or run
+    (:func:`action_input_held`: Claude Code's shell mode, where an Enter ran the owner's ``!``
+    draft as a command, or a draft, GS1's review, round 3; ``keys_only``, a body of keys and no
+    text, passes a draft, round 4; no box found stops all of it), ``agent_busy`` while the agent is
+    at work or limited, and ``not_agent`` for a pane the agent is not running.
 
     For a sender that does not see the pane: the page's Transcript tab, whose Send
     types its text and then Enter, ⏎ being on by default. Into a permission prompt
@@ -1054,6 +1120,9 @@ def action_keys_guard(target: ProjectInfo, label: str, pin: str) -> None:
     showing = action_screen_dialog(agent)
     if showing is not None:
         raise action_prompt_up(label, showing)
+    held = action_input_held(agent, keys_only=keys_only)
+    if held is not None:
+        raise RequestError(409, "input_held", action_held_sentence(label, held))
     if remote_needs.needs_tool_pending(snap):
         raise RequestError(
             409,
@@ -1159,7 +1228,11 @@ def action_paste(
     # Never over a human's draft (P0-W2, #276): a draft in its input box, or someone typing
     # in its pane in asq, and nothing is pasted (`delivery.draft_guard`).
     held = delivery.draft_guard(
-        server, agent.pane_id, quiet=fleet_service.settings().draft_quiet_seconds
+        server,
+        agent.pane_id,
+        quiet=fleet_service.settings().draft_quiet_seconds,
+        # Claude Code's box read only in Claude Code's pane: a Codex composer is no draft (GS1).
+        claude_box=fleet_service.claude_box_of(recorded_adapter(agent.agent)),
     )
     if held is not None:
         raise RequestError(
@@ -1180,20 +1253,40 @@ def action_paste(
             sent + up.message,
             audit=trail(f"delivered=no{escape} failed=dialog_open") if interrupted else None,
         )
+    # Nor into Claude Code's shell mode, where the text and its Enter would run as a shell
+    # command (GS1): the draft guard above reads a draft there, and an empty `!` box is none.
+    # Nor where its input box is not found: nothing types where it cannot see (round 4).
+    held = action_input_held(agent, server)
+    if held is not None:
+        raise RequestError(
+            409,
+            "input_held",
+            sent + action_held_sentence(label, held),
+            audit=trail(f"delivered=no{escape} failed=input_held") if interrupted else None,
+        )
     from aisquare.services.captain import screen as pane_screen
 
-    with prompt_origin.sent_by(prompt_origin.HUMAN):  # the phone's holder sent it
-        told = fleet_service.type_then_enter(
-            server,
-            agent.pane_id,
-            text,
-            label,
-            press="press Enter on the pad",
-            origin=prompt_origin.TELL,
-            # Read again right before the Enter: a dialog that came up as the text went in
-            # takes no Enter either (TL1).
-            dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
-        )
+    try:
+        with prompt_origin.sent_by(prompt_origin.HUMAN):  # the phone's holder sent it
+            told = fleet_service.type_then_enter(
+                server,
+                agent.pane_id,
+                text,
+                label,
+                press="press Enter on the pad",
+                agent=agent.agent,
+                origin=prompt_origin.TELL,
+                # Read again right before the Enter: a dialog that came up as the text went in
+                # takes no Enter either (TL1).
+                dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
+            )
+    except delivery.TypedCommand as exc:  # `action_type_now` asked first: its backstop
+        raise RequestError(
+            409,
+            "fleet_error",
+            f"{sent}{label}: {exc} — nothing was typed",
+            audit=trail(f"delivered=no{escape} failed=command"),
+        ) from exc
     if not isinstance(told, fleet_service.PaneWrite) and told.dialog is not None:
         raise RequestError(
             409,
@@ -1236,7 +1329,9 @@ def action_type_now(
     only at an idle prompt, and otherwise says what the agent is doing.
     ``interrupt`` sends one Escape and waits for the prompt to come back. If it does
     not, nothing is typed. By then the Escape has cut the agent's turn short, so a
-    refusal after it is audited: ``trail`` words the tell's line from how it ended.
+    refusal after it is audited: ``trail`` words the tell's line from how it ended. A line
+    the agent takes as its own command (``delivery.typed_command``) is refused in both modes
+    before any key, and audited.
     An agent whose own screen shows its empty prompt with no turn on it
     (:func:`remote_needs.needs_screen_at_rest`) has no turn to stop: its line is typed
     with no Escape, which there could be the second one, into Codex's transcript.
@@ -1258,6 +1353,16 @@ def action_type_now(
     if remote_needs.needs_dialog_open(snap):
         raise action_prompt_up(label)
     agent = action_pane_agent(snap, label)  # refused here, before the interrupt's Escape
+    # A line the agent takes as its own command (Kimi Code's `/auto`, its `!` shell), however
+    # it opens: refused before the Escape, as the paste itself would (`delivery.paste`; #110).
+    refused = delivery.typed_command(agent.agent, text)
+    if refused is not None:
+        raise RequestError(
+            409,
+            "fleet_error",
+            f"{label}: {refused} — nothing was typed",
+            audit=trail("delivered=no failed=command"),
+        )
     if action_state(snap) == "limited":
         raise RequestError(409, "agent_busy", action_busy_sentence(snap, label))
     if not interrupt:

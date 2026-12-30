@@ -126,6 +126,9 @@ DOCUMENTED = (
     "docs/kimi-code.md",
     # Amazon Ergo accounts (EG2): adding the account, its Region and profile, opting it in.
     "docs/amazon-ergo.md",
+    # The Kimi Code CLI guide for a Kimi Business seat, experimental (task #3 on humble-weasel):
+    # the install, the checks, connecting rlx and spawning a Kimi agent are steps a reader types.
+    "docs/kimi-code-experimental.md",
 )
 
 #: Directories the staleness sweep never enters. Everything else under the repo
@@ -748,7 +751,7 @@ _NOT_AN_INVOCATION = (
     ("a tree of CLI commands, not a shell invocation", re.compile(r"^\s*[│├└]")),
     (
         "the line `asq exec` prints about its report, not a command",
-        re.compile(r"^\s*\[asq report "),
+        re.compile(r"^\s*\[(?:asq|rlx) report "),
     ),
     # `…/aisquare` with a WORD after it is an invocation by absolute path, not a
     # path. Without the lookahead this reason silently swallowed a cron
@@ -812,6 +815,10 @@ CENSUS = {
     # at 24 when it gained Amazon Ergo's block of two (EG2); it had read 22 before that.
     # Re-measured 2026-12-14 at 23: the Ergo block kept one command (`accounts add --ergo`), its
     # `accounts enable` left to the docs page when the README was trimmed (EG2 round 2).
+    # rc/kimi-cli had re-measured it 2026-12-05 at 24 when it gained Kimi Code (native)'s
+    # block (#112: `agents connect kimi`, `fleet spawn --agent kimi`). Merged for 0.10.6
+    # (KM1), native Kimi Code is experimental, which the front page does not name
+    # (test_readme_presents_rlx): its block stays on docs/kimi-code.md, and this is 0.10.5's.
     "README.md": (23, 2),
     # 2026-10-30 (#20): `aisquare instances` and its `--json`, in one block.
     "docs/multi-instance.md": (2, 0),
@@ -824,10 +831,22 @@ CENSUS = {
     # fenced commands (`accounts add --kimi`, `list`, `run`, `fleet spawn`, `launch`, `team
     # bind`, `accounts enable`, `accounts remove`) and no other mention. Re-measured the same
     # day at 9 by the docs pass for the merged feature (#99), which added `doctor --live`.
-    "docs/kimi-code.md": (9, 0),
+    # Re-measured 2026-12-05 at 13 when it gained Kimi Code (native) (#112): `agents connect
+    # kimi`, `doctor`, `fleet spawn --agent kimi`, `team bind --agent kimi`. Re-measured the
+    # same day at 15 when its native section gained Kimi Code accounts (#112 part 2): `accounts
+    # add --agent kimi`, `accounts enable`.
+    "docs/kimi-code.md": (15, 0),
     # Amazon Ergo accounts (EG2), measured 2026-12-13 on the day the page was written: four
     # fenced commands (`accounts add --ergo` three ways, `accounts enable`) and no other mention.
     "docs/amazon-ergo.md": (4, 0),
+    # The Kimi Code CLI guide (task #3 on humble-weasel), measured 2026-12-14 on the day
+    # it was written: six fenced commands (`doctor` after the install; `agents connect kimi`,
+    # `agents status kimi`, `doctor`; `fleet spawn --agent kimi`, `fleet ls`) and two classified
+    # mentions (the `uv tool install` line's `aisquare-cli` and its git URL). Re-measured
+    # 2026-12-15 at (7, 0) when KM1 merged it for release: its install from the branch gave way
+    # to the experimental switch, so no mention is left to classify, and `config set
+    # experimental.kimi`, there since the switch, is the seventh command.
+    "docs/kimi-code-experimental.md": (7, 0),
 }
 
 

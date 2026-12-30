@@ -188,6 +188,33 @@ def test_a_failed_add_whose_bridge_forget_raises_still_drops_the_key_and_the_slo
     assert core.managed_accounts() == []
 
 
+def test_a_failed_add_whose_key_file_cannot_be_deleted_still_drops_the_slot(
+    fake_home: Path, bedrock: Bedrock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The twin of the bridge's forget raising: a key file that cannot be deleted (a
+    ``PermissionError`` from ``forget_key``) costs nothing either. The add's own error is
+    raised, never forget's, and the slot is still discarded, its key file with its folder
+    (tester-eg2, seq 11890: mutant FG2, the suppress around ``forget_key`` dropped, passed)."""
+    kept: list[Path] = []
+
+    def refused(account: Any) -> Any:
+        kept.append(account.config_dir / provider.ERGO_KEY_FILE)
+        raise OSError("the sign-in could not be completed")
+
+    def undeletable(account: Any) -> None:
+        raise PermissionError("the key file could not be deleted")
+
+    monkeypatch.setattr(accounts_service, "complete_sign_in", refused)
+    monkeypatch.setattr(provider, "forget_key", undeletable)
+    with pytest.raises(OSError, match="sign-in") as raised:  # the add's own error
+        ergo_slots.add(ERGO_KEY)
+    assert raised.type is OSError, raised.value
+    [key] = kept
+    assert bedrock.forgotten == [key.parent]
+    assert not key.exists() and not key.parent.exists()
+    assert core.managed_accounts() == []
+
+
 @pytest.mark.parametrize(
     ("answer", "says", "never"),
     [
@@ -495,7 +522,8 @@ def test_accounts_add_ergo_names_the_new_slot_and_never_the_key(
     )
     assert result.exit_code == 0, result.output
     (account,) = core.managed_accounts()
-    assert f"Added Ergo account {account.slot}" in result.output
+    # the kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6)
+    assert f"Added Amazon Ergo (beta) account {account.slot}" in result.output, result.output
     assert ERGO_KEY not in result.output and ERGO_KEY[-8:] not in result.output
     assert bedrock.checked == [("us-east-2", US_ID, 0)]
 

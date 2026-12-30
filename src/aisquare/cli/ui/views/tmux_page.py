@@ -44,11 +44,13 @@ from textual.widgets import Button, Collapsible, ContentSwitcher, DataTable, Sta
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.fleet_top_render import duration
+from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.sidebar import AgentSelected
 from aisquare.cli.ui.terminal import EscapeToSidebar, TerminalPane
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core.tmux import TmuxServer
 from aisquare.services import adopt as adopt_service
+from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
 from aisquare.services import tmux_panes
 from aisquare.services.tmux_panes import Pane, TmuxReport
@@ -62,6 +64,9 @@ REFRESH_SECONDS = 5.0
 READ_WORKER = "tmux-page-read"
 ACT_WORKER = "tmux-page-act"
 """A stop, an adopt's look first, or an adopt: one at a time, every act button greyed."""
+TMUX_ADOPT_VIA = "rlx app: Settings, tmux, Adopt"
+"""Where a person's *Adopt* of a pane's agent came from, as ``admission.jsonl`` logs a *Spawn
+anyway* over auto admission's hold of it (AD1)."""
 
 TITLE = "tmux"
 ABOUT = "Every window on rlx's own tmux server, an agent's or not."
@@ -327,6 +332,8 @@ class TmuxView(VerticalScroll):
         self._timer: Timer | None = None
         self._acting: Pane | None = None
         """The pane the act running is on (its plan's, while an adopt is asked about)."""
+        self._adopting: adopt_service.PanePlan | None = None
+        """The plan the adopt running now (or last) was confirmed for: what a hold of it names."""
         self.focus_on_show = False
         """Put the keyboard on the table at the next Show (:func:`show_page` sets it)."""
 
@@ -614,9 +621,18 @@ class TmuxView(VerticalScroll):
         def answered(yes: bool | None) -> None:
             self.focus_rows()
             if yes:
-                self._act(pane, lambda: tmux_panes.adopt(pane, plan))
+                self._adopt_pane_pressed(pane, plan, fleet_service.PersonsPress(via=TMUX_ADOPT_VIA))
 
         self.app.push_screen(ConfirmPaneScreen(adopt_question(pane, plan), "Adopt"), answered)
+
+    def _adopt_pane_pressed(
+        self, pane: Pane, plan: adopt_service.PanePlan, press: fleet_service.PersonsPress
+    ) -> None:
+        """Adopt as the person's ``press`` (``fleet.PersonsPress``, AD1): auto admission is asked
+        before the agent is quit (``tmux_panes.adopt``), afresh, and a hold comes back in their
+        words, the agent still running."""
+        self._adopting = plan
+        self._act(pane, lambda: tmux_panes.adopt(pane, plan, press=press))
 
     def _act(self, pane: Pane, work: Callable[[], object]) -> None:
         self._acting = pane
@@ -628,7 +644,18 @@ class TmuxView(VerticalScroll):
             return
         pane, self._acting = self._acting, None
         self._paint_acts()
-        if state is WorkerState.ERROR:
+        plan = self._adopting
+        if state is WorkerState.ERROR and isinstance(worker.error, fleet_service.BusyHeld):
+            if pane is not None and plan is not None:
+                held_pane = pane
+                offer_spawn_anyway(
+                    self.app,
+                    worker.error,
+                    f"Nothing was quit: {plan.agent_label} runs on in {pane.where}.",
+                    TMUX_ADOPT_VIA,
+                    lambda press: self._adopt_pane_pressed(held_pane, plan, press),
+                )
+        elif state is WorkerState.ERROR:
             self.notify(str(worker.error), severity="warning", timeout=10, markup=False)
         elif state is WorkerState.SUCCESS:
             result = worker.result

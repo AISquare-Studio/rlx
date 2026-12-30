@@ -17,7 +17,9 @@ from aisquare.cli.common import (
     fail,
 )
 from aisquare.core import agents as agent_core
+from aisquare.core import experimental
 from aisquare.core import program as prog
+from aisquare.core.agent_adapters import every_agent, requested_adapter
 from aisquare.core.agents import AgentSettingsError
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
@@ -85,6 +87,12 @@ TakeOver = Annotated[
 @app.command("connect")
 def connect(name: AgentName, config_dir: ConfigDir = None, take_over: TakeOver = False) -> None:
     """Connect an agent: install rlx's hooks and ingest its existing context."""
+    try:
+        requested_adapter(name)
+    except experimental.ExperimentalAgentOff as exc:  # its hooks are written once it is on
+        fail(str(exc), error="usage", ref=name, hint=str(exc))
+    except ValueError:
+        pass  # an agent rlx only detects, or one it does not know: connect says which, below
     # Read before connect points the hooks here: afterwards they are this home's (RB2).
     other = agent_core.other_home(name, config_dir) if take_over else None
     try:
@@ -119,6 +127,7 @@ def connect(name: AgentName, config_dir: ConfigDir = None, take_over: TakeOver =
 
 
 @app.command("disconnect")
+@every_agent()  # a removal: hooks connected while an agent's switch was on go, off or not
 def disconnect(
     name: AgentName,
     config_dir: ConfigDir = None,

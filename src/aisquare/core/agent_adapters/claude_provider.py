@@ -56,13 +56,15 @@ import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PureWindowsPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import urlparse
 
 from aisquare.core import atomic, locking, parsed_files
+from aisquare.core.key_rule import KeyFlaw as KeyFlaw
+from aisquare.core.key_rule import key_flaw as key_flaw
 from aisquare.models import AccountProvider, ClaudeAccount
 
 if TYPE_CHECKING:
@@ -94,6 +96,11 @@ REGION_LABELS: Mapping[str, str] = MappingProxyType(
 
 LABEL: Final = "Kimi Code"
 
+MENU_NAME: Final = "Kimi (Claude Code on a Kimi key)"
+"""What the ▾ beside the Accounts page's add button calls the entry that adds a Kimi-backed slot,
+beside Kimi Code the agent's, which bears :data:`LABEL` and so reads "Kimi Code (native,
+experimental)" there (``cli.ui.views.accounts.account_kinds``, #112)."""
+
 IDENTITY: Final = "Kimi Code key"
 """What a Kimi slot reads as where an Anthropic slot shows its email (``ClaudeIdentity.email``):
 it is signed in by a key, not by a person's login."""
@@ -108,6 +115,20 @@ CONTEXT_WINDOWS: Mapping[str, int] = MappingProxyType(
 256K, or its 1M variant (Pro plans and up)."""
 
 KIMI_MODELS: tuple[str, ...] = tuple(CONTEXT_WINDOWS)
+
+RETIRED_SOURCE: Final = "https://www.kimi.com/code/docs/en/kimi-code/models.html"
+"""Kimi's notice of the ids it retired (:data:`RETIRED_MODELS`), read 2026-12-17."""
+
+RETIRED_ON: Final = "2026-12-18"
+"""When Kimi retired :data:`RETIRED_MODELS` from the Kimi Code plan (20:00 UTC+8)."""
+
+RETIRED_MODELS: Mapping[str, str] = MappingProxyType(
+    {"k3": DEFAULT_MODEL, "k3-256k": DEFAULT_MODEL}
+)
+"""Kimi Code ids Kimi has retired, each to the id that runs in its place: K3 and K3 256K left
+the Kimi Code plan on :data:`RETIRED_ON`, and Kimi's notice (:data:`RETIRED_SOURCE`) says to
+move to K3.1 Pro. Never offered (no picker lists them, no refusal names them), and never sent:
+a slot, a setting or a launch that still names one runs its replacement, and says so."""
 
 MODEL_VARS: tuple[str, ...] = (
     "ANTHROPIC_MODEL",
@@ -125,6 +146,8 @@ EFFORT_VAR: Final = "CLAUDE_CODE_EFFORT_LEVEL"
 EFFORT: Final = "high"
 WINDOW_VARS: tuple[str, ...] = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS")
 KEY_HELPER: Final = "apiKeyHelper"
+SETTINGS_NAME: Final = "settings.json"
+"""A slot's own settings file, in its home (``core.claude_sharing.SETTINGS_FILE``)."""
 
 BOARD_COMMANDS: tuple[str, ...] = (
     "task add",
@@ -277,7 +300,10 @@ Claude Code's web search, a server tool Anthropic's API runs, which no other pro
 and Claude Code's file tools on the slot's Bedrock key file and on its bridge's folder
 (``services.bedrock_bridge.slot_files.FOLDER``: its token, config and log). The key is long-term
 and the bridge alone reads it: no agent's tool has a reason to. A ``Read`` rule also keeps the
-Edit and Write tools off a path; ``Edit`` keeps NotebookEdit off the key too."""
+Edit and Write tools off a path, and is the kind Claude Code applies to Grep and Glob, and to
+commands in its sandbox (a path rule of Grep's own does nothing); ``Edit`` keeps NotebookEdit
+off the key too. Every other Claude Code account denies those that name a file as well
+(:func:`file_rules`)."""
 
 _REGION = re.compile(r"[a-z]{2}(?:-gov)?-[a-z]+-\d{1,2}")
 """An AWS Region's spelling (``us-west-2``, ``eu-central-1``, ``ap-southeast-2``), matched
@@ -372,6 +398,10 @@ class Provider:
     where the file names none, so one a person set there holds through every later launch and
     re-key; ``None`` writes none (Kimi's, whose effort is pinned). It pins nothing: ``/effort``
     and a launch's ``--effort`` still change it (Ergo's: :data:`ERGO_EFFORT`)."""
+    retired: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    """Ids the provider has retired, each to the one that runs in its place (Kimi's
+    :data:`RETIRED_MODELS`): a marker naming one reads as its replacement (:func:`provider_of`),
+    and the marker's next write records the replacement (:func:`update_marker`)."""
     release_stage: ReleaseStage = "stable"
     """How far rlx's support for this kind of account has come, as an agent's
     (``types.ReleaseStage``): ``beta`` while it works, is new, and may change. A label only:
@@ -391,8 +421,17 @@ class Provider:
     def shown(self) -> str:
         """``Amazon Ergo (beta)``: the kind as the add menu names it, with its mark; how a
         picker names a slot of it (Spawn's account list and default, the target picker,
-        App settings' preset account), where an email would be."""
-        return self.label + self.stage_mark
+        App settings' preset account), where an email would be.
+
+        Kimi's by its key, ``Kimi Code key (beta)`` (:data:`IDENTITY`, rc/kimi-cli's word for
+        the slot), while native Kimi Code is on (``experimental.kimi``): ``Kimi Code`` is the
+        agent's name then, whose own logins the same pickers list, and the add menu tells the
+        two apart too (:data:`MENU_NAME`, too wide for a picker's 36 cells). Off, as 0.10.5
+        names it (KM1)."""
+        from aisquare.core import experimental
+
+        native = self.name == KIMI and experimental.kimi_enabled()
+        return (self.identity if native else self.label) + self.stage_mark
 
     def base_url(self, region: str) -> str | None:
         """Where this provider's requests for ``region`` go (Kimi: the region's own base URL;
@@ -434,6 +473,7 @@ KIMI_ROW: Final = Provider(
     key_source="the Kimi Code Console",
     short="Kimi",
     key_noun="Kimi key",
+    retired=RETIRED_MODELS,
     release_stage="beta",
 )
 
@@ -681,7 +721,7 @@ def provider_of(account: ClaudeAccount) -> SlotProvider | None:
     if recorded is None or spec is None:
         return None
     region = recorded.get("region")
-    model = recorded.get("model")
+    model = current_model(spec, recorded.get("model"))
     key_file = recorded.get("key_file") or spec.key_file
     base_url = spec.base_url(region) if isinstance(region, str) else None
     if not isinstance(region, str) or base_url is None:
@@ -703,6 +743,97 @@ def provider_of(account: ClaudeAccount) -> SlotProvider | None:
     )
 
 
+def current_model(spec: Provider, model: object) -> object:
+    """``model`` as a slot of ``spec``'s records it, with an id the provider retired read as the
+    one that runs in its place (:attr:`Provider.retired`), a context suffix kept (``k3[1m]``
+    is ``k3.1-pro[1m]``); anything else as it is."""
+    if not isinstance(model, str):
+        return model
+    base, bracket, size = model.strip().lower().partition("[")
+    found = spec.retired.get(base)
+    return model if found is None else found + bracket + size
+
+
+def retired_pin(account: ClaudeAccount) -> str | None:
+    """The retired id ``account``'s marker still records as its model (one of its provider's
+    :attr:`Provider.retired`), which it runs as the replacement until the marker's next write;
+    ``None`` for any other marker, or a slot that is no provider's."""
+    if not getattr(account, "managed", False) or not _claude_code(account.agent):
+        return None
+    recorded = _recorded(_marker(account))
+    name = recorded.get("name") if recorded is not None else None
+    spec = provider_row(name) if isinstance(name, str) else None
+    model = recorded.get("model") if recorded is not None else None
+    if spec is None or not isinstance(model, str) or current_model(spec, model) == model:
+        return None
+    return model.strip()
+
+
+def retired_pins(settings: Mapping[str, Any], provider: SlotProvider) -> dict[str, str]:
+    """The model variables (:data:`MODEL_VARS`) a slot's parsed ``settings.json`` sets in its
+    ``env`` to an id ``provider``'s retired, each with the id that runs in its place
+    (:func:`current_model`): what a launch writes there (``services.account_provider``), so a
+    subagent or a tier the session asks for runs it too. ``{}`` for none."""
+    env = settings.get("env")
+    if not isinstance(env, Mapping):
+        return {}
+    found: dict[str, str] = {}
+    for name in MODEL_VARS:
+        value = env.get(name)
+        current = current_model(provider.spec, value)
+        if isinstance(value, str) and isinstance(current, str) and current != value:
+            found[name] = current
+    return found
+
+
+@dataclass(frozen=True)
+class RetiredSettings:
+    """What a slot's ``settings.json`` still names that its provider retired
+    (:func:`retired_settings`)."""
+
+    path: Path
+    """The slot's own ``settings.json``."""
+    linked: Path | None
+    """Where it points when it is a link: a file that is not the slot's to write, so rlx says
+    where it is and leaves it (``core.claude_sharing``'s rule); ``None`` for a file of its
+    own."""
+    pins: Mapping[str, str]
+    """Each model variable naming a retired id (:func:`retired_pins`), with its replacement."""
+    named: tuple[str, ...]
+    """The retired ids those variables name, each once, as written."""
+
+    @property
+    def held_in(self) -> Path:
+        """The file that holds them: the link's target, else the slot's own."""
+        return self.path if self.linked is None else self.linked
+
+
+def retired_settings(account: ClaudeAccount, provider: SlotProvider) -> RetiredSettings | None:
+    """The model variables ``account``'s ``settings.json`` sets to an id ``provider``'s retired
+    (:func:`retired_pins`), read through a link as Claude Code reads it, and whether it is one
+    (what a launch rewrites, and what it and the Doctor name until then); ``None`` when it
+    names none, is missing, or does not read as a JSON object."""
+    path = account.config_dir / SETTINGS_NAME
+    settings = parsed_files.parsed_or(path, parsed_files.json_object, None)
+    pins = retired_pins(settings, provider) if settings is not None else {}
+    if settings is None or not pins:
+        return None
+    env = settings["env"]
+    named = tuple(dict.fromkeys(str(env[name]).strip() for name in pins))
+    linked = Path(os.path.realpath(path)) if path.is_symlink() else None
+    return RetiredSettings(path, linked, MappingProxyType(pins), named)
+
+
+def _record_current(data: dict[str, Any]) -> None:
+    """A marker's ``data`` with its provider record's model current (:func:`current_model`), in
+    place: what every marker write records."""
+    record = data.get(MARKER_FIELD)
+    name = record.get("name") if isinstance(record, dict) else None
+    spec = provider_row(name) if isinstance(name, str) else None
+    if isinstance(record, dict) and spec is not None and "model" in record:
+        record["model"] = current_model(spec, record["model"])
+
+
 def kimi_region(url: str) -> str | None:
     """The Kimi Code region (:data:`REGIONS`) whose host ``url`` names, else ``None``: THE way a
     Kimi URL is recognised in a URL someone or something else wrote (an environment's
@@ -718,6 +849,13 @@ def kimi_region(url: str) -> str | None:
 def region_label(region: str) -> str:
     """``Kimi Code · global (kimi.ai)``: the region as a person reads it."""
     return REGION_LABELS.get(region, f"Kimi Code · {region}")
+
+
+def names_kimi(name: str | None) -> bool:
+    """Whether a provider's name (``AccountProvider.name``, a usage row's key) is Kimi's,
+    :data:`KIMI`: asked here, since Kimi Code the agent goes by the same word, so a shared
+    module's comparison with it would read as one with an agent's id."""
+    return name == KIMI
 
 
 def is_kimi(account: ClaudeAccount) -> bool:
@@ -759,11 +897,6 @@ def host_agent() -> str:
     return AGENT
 
 
-KeyFlaw = Literal["missing", "empty", "split", "not_ascii"]
-"""Why a slot holds no key to send (:func:`key_file_flaw`): its file is missing or unreadable,
-empty, has spaces, line breaks or control characters inside (``split``), or a character no key
-has (``not_ascii``: a pasted key cut short ends in '…')."""
-
 KEY_FLAW_WORDS: Final[dict[KeyFlaw, str]] = {
     "missing": "is missing or cannot be read",
     "empty": "is empty",
@@ -771,20 +904,6 @@ KEY_FLAW_WORDS: Final[dict[KeyFlaw, str]] = {
     "not_ascii": "is not a whole key: it has a character no key has",
 }
 """How a key file with each flaw is said, after its name (never with any of its bytes)."""
-
-
-def key_flaw(key: str) -> KeyFlaw | None:
-    """Why ``key`` (already stripped) is not one key a request can carry, else ``None``: THE
-    rule, which the add (``services.kimi_slots.clean_key``) and the reader (:func:`read_key`)
-    both apply. A key with a line break inside put in a request header makes the HTTP client
-    raise an error that quotes the header, the key with it (tester's S3 on #784)."""
-    if not key:
-        return "empty"
-    if any(ch.isspace() or not ch.isprintable() for ch in key):
-        return "split"
-    if not key.isascii():
-        return "not_ascii"
-    return None
 
 
 def _key_text(provider: SlotProvider) -> str | None:
@@ -944,7 +1063,7 @@ def apply_settings(
     from aisquare.core.claude_sharing import with_allowed
 
     allowed = with_allowed(merged, board_rules(), retired=retired_board_rules())
-    return _denying(allowed, denied_rules(provider))
+    return with_denied(allowed, denied_rules(provider))
 
 
 def denied_rules(provider: SlotProvider) -> list[str]:
@@ -953,7 +1072,18 @@ def denied_rules(provider: SlotProvider) -> list[str]:
     the slot's directory is, and again as it really is (links resolved) where the two differ.
     Written at the add, at a re-key and at every launch, so a home moved since has them for
     its new place."""
-    if not provider.spec.denied:
+    return _rules_filled(provider, provider.spec.denied)
+
+
+def file_rules(provider: SlotProvider) -> list[str]:
+    """Those of :func:`denied_rules` that name the slot's own files (its key, its bridge's
+    folder), and no tool it has none of: the ones every other Claude Code account here denies
+    too (``services.key_denies``)."""
+    return _rules_filled(provider, [each for each in provider.spec.denied if "{" in each])
+
+
+def _rules_filled(provider: SlotProvider, templates: Sequence[str]) -> list[str]:
+    if not templates:
         return []
     key = provider.key_path.absolute()
     places = [(key, key.parent)]
@@ -961,7 +1091,7 @@ def denied_rules(provider: SlotProvider) -> list[str]:
     if real not in places:
         places.append(real)
     rules: list[str] = []
-    for template in provider.spec.denied:
+    for template in templates:
         for file, slot in places:
             rule = template.format(key=rule_path(file), slot=rule_path(slot))
             if rule not in rules:
@@ -984,7 +1114,7 @@ def rule_path(path: PurePath) -> str:
     return "/" + _RULE_GLOB.sub(r"\\\1", posix)
 
 
-def _denying(settings: dict[str, Any], rules: Sequence[str]) -> dict[str, Any]:
+def with_denied(settings: dict[str, Any], rules: Sequence[str]) -> dict[str, Any]:
     """``settings`` with ``rules`` in its ``permissions.deny`` where it lacks them, its other
     rules kept, one naming a place the slot had before (a home moved) among them: a deny is
     never dropped, and the old home stays a link to the new for a release. A ``permissions``
@@ -1072,13 +1202,16 @@ def update_marker(
     can run at once, and each read the marker before the other wrote it, so a re-key racing an
     enable lost one of the two (R1 hard review, nits). Now the second waits for the first and
     reads what it wrote. What :func:`_recorded` kept of the marker is forgotten with the
-    write. ``TimeoutError`` (an ``OSError``) past
-    :data:`MARKER_LOCK_WAIT_SECONDS`; ``load``'s errors as it raises them."""
+    write. Every write records the provider's model current: a model its provider retired
+    is written as the one that runs in its place (:func:`current_model`). ``TimeoutError``
+    (an ``OSError``) past :data:`MARKER_LOCK_WAIT_SECONDS`; ``load``'s errors as it raises
+    them."""
     marker = _marker(account)
     with locking.holding(account.config_dir / MARKER_LOCK, wait_s=MARKER_LOCK_WAIT_SECONDS):
         data = load(marker)
         if not change(data):
             return False
+        _record_current(data)
         atomic.write_replacing(marker, dump(data))
         forget(marker)  # this process's kept answer is the old bytes' (a number reused, too)
     return True

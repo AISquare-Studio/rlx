@@ -226,11 +226,13 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("services/explainability_ops.py::probe_ingest", "--live"): (
         "data: the probe span's source attribute, sent to the gateway, never shown"
     ),
-    ("services/explainability_ops.py::<module>", "--proxy-url"): (
-        "data: _PROXY_FIX and _PROXY_DESTINATION_FIX, the CLI doctor's proxy row's fix and a "
-        "proxy's remediation, which asq's Explainability page shows only when it names no "
-        "command, and these name one"
-    ),
+    **{
+        (f"services/explainability_ops.py::{name}", "--proxy-url"): (
+            "data: the CLI doctor's proxy row's fix and a proxy's remediation, which asq's "
+            "Explainability page shows only when it names no command, and this names one"
+        )
+        for name in ("_proxy_fix", "_proxy_destination_fix")
+    },
     ("services/explainability_ops.py::apply_fixes", "--reinit"): (
         "cli: `explainability doctor --fix`'s own steps, printed at a shell"
     ),

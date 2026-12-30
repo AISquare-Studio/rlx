@@ -98,6 +98,8 @@ def config_unset(
     # model ties) would read back unchanged under a line saying it follows the default.
     if not get_state().json_output and settings_service.reads_the_default(key):
         stdout_console().print(f"{key} is the system default's now, and follows it", style="dim")
+    if key == settings_service.KILL_GUARD and not get_state().json_output:  # as `config set` says
+        stdout_console().print(settings_service.what_it_changes(key, stored), style="dim")
 
 
 @app.command("redaction")

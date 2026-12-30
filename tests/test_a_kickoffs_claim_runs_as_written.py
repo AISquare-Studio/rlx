@@ -47,7 +47,7 @@ from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     tmux,
 )
 
-CLAIM = re.compile(r"`aisquare (task claim [^`]+)`")
+CLAIM = re.compile(r"`rlx (task claim [^`]+)`")
 
 
 def _claim_as_written(kickoff: str) -> list[str]:

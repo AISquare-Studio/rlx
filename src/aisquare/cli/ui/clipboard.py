@@ -154,7 +154,10 @@ class ClipboardApp(App[ReturnType]):
         """Every event the driver hands in, on every screen, modal ones included: a press on
         what a fast click has just closed — a toast, asq's or Textual's own — is dropped
         before Textual builds a selection from its parent, which is gone
-        (``toasts.pressed_on_a_pruned_widget``, #517)."""
+        (``toasts.pressed_on_a_pruned_widget``, #517). A key or a press is told to
+        :meth:`person_pressed` on its way."""
+        if isinstance(event, events.Key | events.MouseDown) and not event.is_forwarded:
+            self.person_pressed()
         if isinstance(event, events.MouseDown) and not event.is_forwarded:
             try:
                 screen = self.screen
@@ -163,6 +166,10 @@ class ClipboardApp(App[ReturnType]):
             if screen is not None and toasts.pressed_on_a_pruned_widget(screen, event):
                 return
         await super().on_event(event)
+
+    def person_pressed(self) -> None:
+        """A key or a press arrived: the person is at the app. Nothing here; the fleet's app has
+        something to say then (*Your week*'s card)."""
 
     def _refresh_notifications(self) -> None:
         """Show the notifications on the current screen as asq does (``toasts.show_calm``);

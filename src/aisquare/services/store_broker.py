@@ -337,7 +337,7 @@ WHITELIST: dict[tuple[str, ...], str] = {
     ("brief", "evidence"): "record a check, backed by a report or a file",
     ("brief", "check"): "check a work brief against the source",
     ("brief", "finding"): "record a failure found in a task's work",
-    ("reports", "seal"): "seal the report an `asq exec` saved here (for `brief evidence`)",
+    ("reports", "seal"): "seal the report a run saved here (for `brief evidence`)",
 }
 """Every command a sandboxed agent's broker runs, by its path: what the role protocols
 (``core.harness``) and the memory use, every command aisquare's own text tells an agent to
@@ -1045,8 +1045,14 @@ def launch_dir(store: Path, launch_id: str) -> Path:
 # --- what runs: the whitelist -----------------------------------------------------------
 
 
+_SHORT_NAMES: dict[tuple[str, ...], tuple[str, ...]] = {("standby",): ("team", "standby")}
+"""A command's hidden short name (``cli.app``) -> the command it runs, which is what
+:data:`WHITELIST` lists."""
+
+
 def command_path(argv: Sequence[str]) -> tuple[tuple[str, ...], list[str]] | str:
-    """The command ``argv`` names, canonical (``ctx`` is ``context``), and the arguments
+    """The command ``argv`` names, canonical (``ctx`` is ``context``, ``standby`` is ``team
+    standby``), and the arguments
     after it; or why it names none the broker can tell apart. Only the global output flags
     may come before it (``cli.global_flags``)."""
     path: list[str] = []
@@ -1064,7 +1070,8 @@ def command_path(argv: Sequence[str]) -> tuple[tuple[str, ...], list[str]] | str
         rest.pop(0)
         if len(path) == 2 or path[0] not in _GROUPS.values():
             break
-    return tuple(path), rest
+    named = tuple(path)
+    return _SHORT_NAMES.get(named, named), rest
 
 
 def _short_cluster(token: str, flag: str) -> bool:
@@ -1075,7 +1082,7 @@ def vet(argv: Sequence[str]) -> str | None:
     """Why the broker refuses ``argv``, or ``None`` when it runs it."""
     named = command_path(argv)
     if isinstance(named, str):
-        return f"aisquare from this sandbox cannot take {named}. {_runs()}"
+        return f"{prog.word()} from this sandbox cannot take {named}. {_runs()}"
     path, rest = named
     shown = " ".join(path) or "with no command"
     asks_help = any(token in _HELP for token in rest)
@@ -1084,18 +1091,18 @@ def vet(argv: Sequence[str]) -> str | None:
             token == "--watch" or token.startswith("--watch=") or _short_cluster(token, "w")
             for token in rest
         ):
-            return "aisquare board --watch is a full-screen view: read the board without it"
+            return f"{prog.word()} board --watch is a full-screen view: read the board without it"
         return None
     if asks_help and any(known[: len(path)] == path for known in WHITELIST):
         return None
     if fleet_operation(path):
         return (
-            f"aisquare {shown} is a fleet operation, which the broker never runs for a "
+            f"{prog.word()} {shown} is a fleet operation, which the broker never runs for a "
             "sandboxed agent: ask for it to run outside the sandbox (an approval), or "
             f"leave it to the operator. {_runs()}"
         )
     return (
-        f"aisquare {shown} cannot run from this agent's sandbox, where the aisquare store "
+        f"{prog.word()} {shown} cannot run from this agent's sandbox, where rlx's store "
         f"is read-only. {_runs()}"
     )
 
@@ -1194,7 +1201,7 @@ def forward(argv: Sequence[str]) -> int | None:
     try:
         answer = ask(broker, list(argv))
     except BrokerUnavailable as exc:
-        sys.stderr.write(f"aisquare: {exc}\n")
+        sys.stderr.write(f"rlx: {exc}\n")
         return 75
     sys.stdout.write(str(answer.get("stdout", "")))
     sys.stdout.flush()
@@ -1306,7 +1313,7 @@ def ask(broker: Path, argv: list[str], *, wait: float = ANSWER_WAIT) -> dict[str
                 )
             raise BrokerUnavailable(
                 f"this agent's broker took the command and did not answer in {wait:.0f}s: it "
-                "may have run, so read the board (aisquare team log) before running it again"
+                f"may have run, so read the board ({prog.word()} team log) before running it again"
             )
         if now - checked >= 1.0:
             checked = now
@@ -1340,7 +1347,7 @@ def _write_answer(outbox: Path, rid: str, answer: Mapping[str, object]) -> None:
 
 
 def _refused(message: str, code: int = 2) -> dict[str, object]:
-    return {"code": code, "stdout": "", "stderr": f"aisquare: {message}\n"}
+    return {"code": code, "stdout": "", "stderr": f"rlx: {message}\n"}
 
 
 def _remove(inbox_fd: int, name: str) -> bool:
@@ -1728,12 +1735,12 @@ class Broker:
         stderr = b"".join(err).decode("utf-8", errors="replace")
         if cut[0]:
             stderr += (
-                f"aisquare: the store broker cut this command's output at {MAX_OUTPUT} bytes; "
+                f"rlx: the store broker cut this command's output at {MAX_OUTPUT} bytes; "
                 "narrow it (--limit, a filter) and run it again\n"
             )
             code = code or 74
         if self._closing.is_set() and code < 0:
-            stderr += "aisquare: this agent exited while the command ran; it was stopped\n"
+            stderr += "rlx: this agent exited while the command ran; it was stopped\n"
         return {"code": code, "stdout": stdout, "stderr": stderr}
 
     def _handle(self, rid: str, raw: bytes | str) -> None:
@@ -2003,7 +2010,11 @@ def sandbox_mount_targets(root: Path) -> Iterator[None]:
     disk holds it without the agent's sandbox: what the sandbox holds read-only and bwrap
     made a mount target for, while the agent's command that asked runs, is no file
     (``core.source_revision.mount_targets``): the paths :func:`launch_paths` names for
-    ``root``, as the launch named them to its sandbox. Outside one, nothing changes."""
+    ``root``, as the launch named them to its sandbox. An empty file there that someone may
+    write is one only where an agent's own record says its sandbox made it
+    (``AgentAdapter.sandbox_mount_point``), each registered agent asked as
+    :func:`launch_inputs` asks each. Outside one, nothing changes."""
+    from aisquare.core.agent_adapters import adapters
     from aisquare.core.source_revision import mount_targets
 
     if not brokered_call():
@@ -2013,7 +2024,12 @@ def sandbox_mount_targets(root: Path) -> Iterator[None]:
         protect, _ = launch_paths(os.environ, _resolved(root))
     except Exception:
         protect = ()
-    with mount_targets(protect):
+    asked = tuple(adapter.sandbox_mount_point for adapter in adapters())
+
+    def made_by_a_sandbox(path: Path) -> bool:
+        return any(ask(path) for ask in asked)
+
+    with mount_targets(protect, made_by_a_sandbox):
         yield
 
 

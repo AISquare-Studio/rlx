@@ -10,7 +10,8 @@ one is every call the provider side makes of it, so none is made twice or worded
   Code the bridge's LOCAL token, never the Bedrock key): at every launch onto the slot
   (``services.account_provider.on_provider``) and at the add. A bridge that would not start
   stops the launch with :class:`BridgeDown`, which every launch site already stops on.
-- :func:`state` is the doctor's reading of it; :func:`forget` goes with the slot's removal;
+- :func:`state` is the doctor's reading of it; :func:`forget` goes with the slot's removal,
+  which :func:`bridge_sessions` holds back while Claude Code sessions run on the slot;
   :func:`check_key` asks Bedrock whether a key works before an add makes a slot.
 
 The bridge reads the slot's key file itself, per request; nothing here reads or passes the key
@@ -72,6 +73,8 @@ def bridge_settings(account: ClaudeAccount, provider: SlotProvider) -> dict[str,
         running = module.ensure_running(slot)
         found = module.settings_for(slot, running)
     except OSError as exc:
+        if getattr(exc, "kept", False):  # it runs, kept for its sessions: its words say it all
+            raise BridgeDown(f"slot {account.slot}: {exc}") from None
         raise BridgeDown(
             f"slot {account.slot}'s Bedrock bridge did not start ({exc}): its "
             f"{provider_core.ERGO_LABEL} sessions cannot reach Bedrock"
@@ -89,7 +92,7 @@ def ensure(account: ClaudeAccount, provider: SlotProvider) -> bool:
     start; an ``OSError`` when the file cannot be written, and when it is a link: what it
     points to is not the slot's to write, and unlinking it would drop what it holds, so it is
     refused and left as it is (a re-add, *Replace key*, gives the slot a file of its own)."""
-    from aisquare.core import atomic
+    from aisquare.core import atomic, regular_files
     from aisquare.core import claude_sharing as sharing
 
     target = sharing.settings_path(account)
@@ -100,11 +103,11 @@ def ensure(account: ClaudeAccount, provider: SlotProvider) -> bool:
         )
     found = bridge_settings(account, provider)
     try:
-        own: Any = json.loads(target.read_text(encoding="utf-8"))
+        own: Any = json.loads(regular_files.read_regular(target).decode("utf-8"))
     except FileNotFoundError:
         own = {}
-    except ValueError as exc:
-        raise OSError(f"{target} is not JSON ({exc})") from None
+    except (ValueError, RecursionError) as exc:  # nested past Python's depth
+        raise OSError(f"{target} is not JSON rlx reads ({exc})") from None
     if not isinstance(own, dict):
         raise OSError(f"{target} holds no JSON object")
     try:
@@ -131,6 +134,17 @@ def state(account: ClaudeAccount) -> claude_ergo.BridgeState | None:
         state=str(raw_state) if raw_state is not None else "unknown",
         port=port if isinstance(port, int) else None,
     )
+
+
+def bridge_sessions(account: ClaudeAccount) -> int:
+    """How many Claude Code sessions run on ``account`` now, by the bridge's own check
+    (``running_sessions``: each session's file in the slot, a fleet agent's or not): its
+    removal stops the bridge and deletes the key under them. 0 in a build without the bridge,
+    where none can reach Bedrock anyway."""
+    try:
+        return int(bridge().running_sessions(account.config_dir))
+    except (BridgeDown, OSError):
+        return 0
 
 
 def forget(account: ClaudeAccount) -> None:

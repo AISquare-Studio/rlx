@@ -111,6 +111,7 @@ def test_a_spawn_mints_a_key_that_its_window_carries_and_a_restart_keeps(
 def test_a_switch_keeps_the_key_and_a_fork_gets_its_own(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     fleet_suite._two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     key = _key_of(agent)

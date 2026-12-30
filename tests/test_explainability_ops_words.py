@@ -252,7 +252,7 @@ def test_the_routing_row_s_fix_is_the_shell_s_and_the_app_says_its_own_way(
     monkeypatch.setenv(prog.IN_APP_ENV, "1")
     app = diagnostics._check_anthropic_routing(server=FakeServer(running=False))
 
-    assert shell.status is CheckStatus.warn and shell.fix == ops.RESET_COMMAND, shell
+    assert shell.status is CheckStatus.warn and shell.fix == ops.reset_command(), shell
     assert "team bind coder --unset ANTHROPIC_BASE_URL" in binding.fix, binding.fix
     assert names_a_command(shell.fix), "never shown as it is"
     assert app.fix == shell.fix, "the manager is handed the shell's fix whole"

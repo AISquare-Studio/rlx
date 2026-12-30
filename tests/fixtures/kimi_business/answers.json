@@ -1,0 +1,68 @@
+{
+  "how": "Kimi Code CLI logins' answers from Kimi's API base (…/coding/v1), as rlx reads them for #5. Shapes: /me as Kimi Code's parseManagedUserInfoPayload reads it (packages/oauth/src/managed-userinfo.ts); /workspaces RECONSTRUCTED, not recorded, from its parseManagedWorkspacesPayload (managed-workspaces.ts and managed-workspaces.test.ts, MoonshotAI/kimi-code at ea3d32b): no live Business /workspaces answer has been seen yet, so replace these with a redacted capture (names made up, ids removed) once the docs' live check has run; the Free plan (user_level 10), the empty /usages and the 403's words as measured on a Kimi Business owner's sign-in on 2026-12-13 (board seq 16523, 16546). Every name, id and email here is made up; no token, id or name of a real account.",
+  "me": {
+    "free": {
+      "user_id": "kimi-test-user-0005",
+      "nickname": "dev",
+      "status": "STATUS_ACTIVE",
+      "region": "global",
+      "user_level": 10,
+      "user_level_name": "Free",
+      "domain": 1,
+      "domain_name": "kimi.ai",
+      "email": "dev@example.test"
+    },
+    "ultra": {
+      "user_id": "kimi-test-user-0005",
+      "nickname": "dev",
+      "status": "STATUS_ACTIVE",
+      "region": "global",
+      "user_level": 30,
+      "user_level_name": "Ultra",
+      "domain": 1,
+      "domain_name": "kimi.ai",
+      "email": "dev@example.test",
+      "workspace_name": "Acme Studio"
+    }
+  },
+  "workspaces": {
+    "personal_and_business": {
+      "workspaces": [
+        {"type": "personal", "roles": ["ROLE_OWNER"], "current": true, "user": {"nickname": "dev"}},
+        {
+          "type": "business",
+          "business": {"id": "kimi-test-biz-0005", "name": "Acme Studio", "status": "STATUS_ACTIVE"},
+          "roles": ["ROLE_MEMBER"],
+          "current": false
+        }
+      ]
+    },
+    "on_business": {
+      "workspaces": [
+        {"type": "personal", "roles": ["ROLE_OWNER"], "current": false, "user": {"nickname": "dev"}},
+        {
+          "type": "business",
+          "business": {"id": "kimi-test-biz-0005", "name": "Acme Studio", "status": "STATUS_ACTIVE"},
+          "roles": ["ROLE_MEMBER"],
+          "current": true
+        }
+      ]
+    },
+    "personal_only": {
+      "workspaces": [
+        {"type": "personal", "roles": ["ROLE_OWNER"], "current": true, "user": {"nickname": "dev"}}
+      ]
+    }
+  },
+  "usages_empty": {},
+  "prompt_refused": {
+    "status": 403,
+    "body": {
+      "type": "error",
+      "error": {
+        "type": "permission_error",
+        "message": "Your current subscription does not have access to Kimi Code right now."
+      }
+    }
+  }
+}
