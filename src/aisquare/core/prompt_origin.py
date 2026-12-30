@@ -358,11 +358,17 @@ def only_task_notifications(prompt: str | None) -> bool:
 
 
 def origin_of_prompt(
-    prompt: str | None, *, notice: bool = False, now: datetime | None = None
+    prompt: str | None,
+    *,
+    notice: bool = False,
+    handed: str | None = None,
+    now: datetime | None = None,
 ) -> str:
     """The origin of the turn ``prompt`` starts: its marker's, else ``agent:notice`` for Claude
     Code's own notice (``notice``, the caller's reading: :func:`only_task_notifications`), else
-    ``agent:wake`` for the fleet's nudge (:func:`is_wake`), else a person typed it."""
+    ``agent:wake`` for the fleet's nudge (:func:`is_wake`), else a person typed it: but never
+    one ``handed`` to the agent past its prompt (``AgentEvent.handed``, its kind), where nobody
+    types."""
     marked = take_origin(prompt, now=now)
     if marked is not None:
         return marked
@@ -372,7 +378,7 @@ def origin_of_prompt(
         # The fleet's nudge, its marker taken by another wake or gone stale: no person types
         # it, and the report's inference reads it so too.
         return compose_origin(AGENT, WAKE)
-    return HUMAN_TYPED
+    return compose_origin(AGENT, handed) if handed else HUMAN_TYPED
 
 
 def _now() -> datetime:

@@ -1,0 +1,10 @@
+{"type":"open","timestamp":"2026-12-30T06:38:56.473Z","v":1,"session":"ses_d3a53a62bffeiDMfevSvpEhZKO","cwd":"/work/repo","pid":70470,"opencode":"2.7.0"}
+{"type":"queued","timestamp":"2026-12-30T06:38:56.490Z","n":1,"id":"msg_2c5ac59d5001R6XbMYFu6Xqd1V","item":{"kind":"prompt","text":"a second conversation"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:56.491Z","n":2,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:38:56.494Z","n":4,"id":"msg_2c5ac59d5001R6XbMYFu6Xqd1V","text":"a second conversation"}
+{"type":"title","timestamp":"2026-12-30T06:38:56.503Z","n":6,"text":"Native fixture"}
+{"type":"text","timestamp":"2026-12-30T06:38:56.514Z","n":10,"step":"msg_2c5ac59f20013IwUA7xCkbM8EY","text":"native fixture heard you: ok"}
+{"type":"step","timestamp":"2026-12-30T06:38:56.524Z","n":12,"id":"msg_2c5ac59f20013IwUA7xCkbM8EY","model":"stand/native-fixture","agent":"build","finish":"stop","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"usage","timestamp":"2026-12-30T06:38:56.526Z","n":13,"source":"side","model":"stand/native-fixture","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"turn","timestamp":"2026-12-30T06:38:56.526Z","n":13,"state":"ended"}
+{"type":"closed","timestamp":"2026-12-30T06:38:57.290Z"}
