@@ -18,7 +18,7 @@ are stand-ins; nothing looks up a name (``tests/conftest.py::no_real_dns``).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -31,6 +31,7 @@ from aisquare.services import delivery, needs, net_back
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests import test_fleet_service as fleet_suite
+from tests import test_nr1_net_back as net_suite
 from tests.captain_screens import INPUT_BOX, MARK
 from tests.test_fleet_service import FakeTmux, _board_session
 
@@ -40,20 +41,12 @@ clock = fleet_suite.clock
 claude_on_path = fleet_suite.claude_on_path
 repo = fleet_suite.repo
 project = fleet_suite.project
+#: The hooks' and the tick's clock: ``clock`` here is the fleet suite's.
+when = net_suite.clock
 
 OLDER = "Network's back. Carry on from where you stopped."
 """A wording rlx might have typed before today's (none has shipped yet): the tests add it to
 ``CONTINUE_TEXTS`` as a rewording would."""
-
-
-@pytest.fixture
-def when(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
-    """The hooks' and the tick's clock (``team._now``, ``net_back._now``), a step ahead of the
-    store's own: a failure the hooks write is newer than its session's last hook."""
-    now = [datetime.now(UTC) + timedelta(seconds=2)]
-    monkeypatch.setattr(team_service, "_now", lambda: now[0])
-    monkeypatch.setattr(net_back, "_now", lambda: now[0])
-    return now
 
 
 def _waiting_coder(

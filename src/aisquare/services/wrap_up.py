@@ -523,6 +523,16 @@ def asks_something(message: str | None) -> bool:
     return not lines or bool(_question_in(message))
 
 
+def left_a_question(row: FleetAgent) -> bool:
+    """Whether ``row``'s agent waits for its person's answer: its last turn ended in words that
+    ask something (:func:`asks_something`). One that has not replied yet asks nothing (UM1)."""
+    tail = _end_of_talk(row)
+    if tail is None:
+        return False
+    ends = tail.under_own if tail.newest == "own" else tail.newest
+    return ends == "assistant_text" and asks_something(tail.last_text)
+
+
 def _question_in(message: str | None) -> str:
     """The last lines of ``message`` that ask something, in one."""
     lines = [line.strip() for line in (message or "").splitlines() if line.strip()]

@@ -20,11 +20,13 @@ from aisquare.core import program as prog
 from aisquare.core.agent_adapters import codex_config, codex_mounts
 from aisquare.core.agent_adapters.codex_shared import SHARE_PARTS
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_NAME, DEVTOOLS_PACKAGE, CodexMcp
+from aisquare.core.agent_adapters.transcripts import record_time
 from aisquare.core.agent_adapters.types import (
     ROLES_IN_SETTINGS,
     AgentCapabilities,
     AgentEvent,
     AgentMark,
+    AgentModelList,
     AgentScreen,
     AgentTranscript,
     BadEffortError,
@@ -46,6 +48,7 @@ from aisquare.core.agent_adapters.types import (
     PriceTable,
     PromptRecord,
     ReleaseStage,
+    RunningSession,
     SandboxWrites,
     ScreenPrompt,
     SkillDirs,
@@ -1129,6 +1132,7 @@ class CodexAdapter:
         screen_prompt=screen_prompt,
         input_on_screen=input_text,
         view_on_screen=view_on_screen,
+        mode_now=lambda rows, session: mode_now(rows, session),
     )
     capabilities = AgentCapabilities(
         approves_for_me=True,
@@ -1258,6 +1262,13 @@ class CodexAdapter:
         return CodexTelemetry()
 
     price_table: PriceTable | None = PRICE_TABLE
+
+    @property
+    def model_list(self) -> AgentModelList:
+        from aisquare.core.agent_adapters.codex_models import CodexModels
+
+        # Its lowest level is one the picker shows for no model: a launch may still name it.
+        return CodexModels(REASONING_EFFORTS[1:], canonical_model)
 
     @property
     def transcript_reader(self) -> AgentTranscript:
@@ -2536,6 +2547,34 @@ def turn_settings(path: Path) -> tuple[str | None, str | None]:
             effort if isinstance(effort, str) and effort else None,
         )
     return None, None
+
+
+_PLAN_ROW = re.compile(r"(?:^|\s{2}|\u00b7 )Plan mode(?: \([^)]*\))?(?: \u00b7 .*)?$")
+"""Codex's footer in Plan mode: ``Plan mode (⇧tab to cycle)``, at the end of its row."""
+_ASKING = ("approval_policy", "approvals_reviewer", "sandbox_policy")
+
+
+def mode_now(rows: Sequence[str], session: RunningSession) -> str | None:
+    """Codex's ``AgentScreen.mode_now``: Plan mode, which its footer names, and approvals or a
+    sandbox that a person changed since its window was started (``/approvals``), which each
+    turn's ``turn_context`` records: a restart passes what the spawn recorded."""
+    shown = [row for row in (_ESCAPES.sub("", line).rstrip() for line in rows) if row.strip()]
+    if any(_PLAN_ROW.search(row) for row in shown[-2:]):
+        return "it is in plan mode"
+    if session.transcript is None:
+        return None
+    asked: list[object] = []
+    for record in _records_from_end(session.transcript):  # the newest first
+        context = record.get("payload")
+        if record.get("type") != "turn_context" or not isinstance(context, dict):
+            continue
+        at = record_time(record)
+        if at is None or at < session.since:
+            break
+        asked.append({key: context.get(key) for key in _ASKING})
+    if asked and asked[0] != asked[-1]:
+        return "its permission mode was changed in its window"
+    return None
 
 
 def _toml_string(value: str) -> str:

@@ -44,6 +44,7 @@ from aisquare.cli.ui.manager_dialogs import AddManagerScreen, StopManagerScreen
 from aisquare.cli.ui.managers import ManagerSeat
 from aisquare.cli.ui.names_dialog import OwnNamesScreen
 from aisquare.cli.ui.sidebar import (
+    AccountsSelected,
     AgentRow,
     AgentSelected,
     AppSettingsSelected,
@@ -1335,6 +1336,8 @@ def test_no_kind_of_page_is_kept_by_the_names_it_follows(
                 await pilot.click("#manager-tab-board")  # its board, with the line over it
                 await settle(app)
         app.post_message(AppSettingsSelected())
+        await settle(app)
+        app.post_message(AccountsSelected())  # the one model's lines name agents
         await settle(app)
         await app.action_welcome()
         await settle(app)
