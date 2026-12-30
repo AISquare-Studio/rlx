@@ -46,6 +46,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -5207,6 +5208,23 @@ class _Tick:
         (:meth:`TmuxServer.windows_or_raise`), out of the one answer."""
         every, _ = self.every_window(srv)
         return _server_start(every), every.get(name, [])
+
+
+_ONE_ANSWER: ContextVar[_Tick | None] = ContextVar("one_answer", default=None)
+
+
+@contextlib.contextmanager
+def one_answer_per_server() -> Iterator[None]:
+    """Every :func:`list_agents` and :func:`status_of` in this thread, inside it, reads each
+    tmux server's one answer (:class:`_Tick`), as :func:`list_agents_many` does for the app. For
+    a watcher's look, which lists every project in turn: with 32 agents on 21 projects a tick
+    started 260 tmux processes for what one question says (WT1). Short, and for looking alone:
+    what it said may be as old as the block, so nothing is stopped or typed into by it."""
+    token = _ONE_ANSWER.set(_Tick())
+    try:
+        yield
+    finally:
+        _ONE_ANSWER.reset(token)
 
 
 def _server_start(every: Mapping[str, Sequence[WindowInfo]]) -> datetime | None:
@@ -13300,7 +13318,7 @@ def list_agents(
         listing = _listing(store, project)
     if looked_up is not None:
         looked_up.update(listing.by_id)
-    return _statuses(listing, live_only=live_only)
+    return _statuses(listing, live_only=live_only, tick=_ONE_ANSWER.get())
 
 
 @dataclass(frozen=True)
@@ -14250,7 +14268,7 @@ def status_of(
         session = store.get_session(agent.session_id) if agent.session_id else None
     config = settings()
     placement = resolve_place(agent, record, config)
-    views = _observe_sockets([placement])
+    views = _observe_sockets([placement], tick=_ONE_ANSWER.get())
     if session is not None and isinstance(placement, Placed):
         reached = () if _view(placement, views) is None else (agent.id,)
         session = _record_failed_turns(

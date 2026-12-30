@@ -592,26 +592,36 @@ def reap_finished(
     as for ``fleet.reap``.
 
     The process table is read once for the pass (:class:`Listing`), by the first candidate
-    that gets that far, not once per candidate (AS2)."""
+    that gets that far, not once per candidate (AS2). Which agents are candidates is read from
+    each tmux server's one answer for all of them (``fleet.one_answer_per_server``, WT1); each
+    candidate's own pane is then asked anew, and that alone decides a stop."""
     from aisquare.services import fleet
 
     settings = _settings()
     if not (asked or settings.auto_stop_finished):
         return []
+    looked: list[tuple[ProjectInfo, FleetAgent, Verdict]] = []
+    with fleet.one_answer_per_server():
+        for project in projects:
+            with store_session() as store:
+                agents = store.fleet_agents(project.id, live_only=True)
+            for agent in agents:
+                if only is not None and not only.has(agent):
+                    continue
+                if _role(agent) in _NEVER or _role(agent) not in settings.auto_stop_roles:
+                    continue
+                with contextlib.suppress(fleet.FleetError):
+                    status = fleet.status_of(agent)
+                    with store_session() as store:
+                        looked.append((project, agent, finished(status, store, settings)))
     out: list[Finished] = []
     listing = Listing()
-    for project in projects:
-        with store_session() as store:
-            agents = store.fleet_agents(project.id, live_only=True)
-        for agent in agents:
-            if only is not None and not only.has(agent):
-                continue
-            if _role(agent) in _NEVER or _role(agent) not in settings.auto_stop_roles:
-                continue
-            with contextlib.suppress(fleet.FleetError):
+    for project, agent, verdict in looked:
+        with contextlib.suppress(fleet.FleetError):
+            if verdict.finished:  # by the one answer for all: asked of its own pane, now
                 verdict = _decide(fleet.status_of(agent), settings, listing)
-                stopped = verdict.finished and not dry_run and _stop(project, verdict)
-                out.append(Finished(verdict, stopped))
+            stopped = verdict.finished and not dry_run and _stop(project, verdict)
+            out.append(Finished(verdict, stopped))
     return out
 
 

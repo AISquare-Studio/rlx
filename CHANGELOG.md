@@ -80,6 +80,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A folder shares a repository's folder trust only as one of its worktrees.** rlx now goes by
   the repository's own list of them. A copied worktree, or one you moved by hand, counts as a
   project of its own until you run `git worktree repair`.
+- **`rlx watch` rests when there is nothing to do.** While rlx's folders stay over their size limit
+  because agents still use what is in them, the watcher counted them all again every few minutes,
+  and that took up to a third of a CPU core all day. It still frees what it may every hour. But a
+  count that took ten minutes is now taken again after about three hours, and files that Tidy has
+  read once are not read again until they change. So when the folders grow while they are over the
+  limit, the manager can be asked to make room up to about three hours later than before. The
+  watcher also asks tmux once a look, not once for each agent. What it finds, whom it wakes and
+  what it frees are as before.
 
 ### For contributors
 

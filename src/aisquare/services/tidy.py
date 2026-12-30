@@ -1799,9 +1799,10 @@ def read_stamp() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _last_pass_at(stamp: dict[str, Any]) -> datetime | None:
+def _last_pass_at(stamp: dict[str, Any], key: str = "last_pass_at") -> datetime | None:
+    """When the last pass began, or with ``key`` ``"ended_at"`` when it ended."""
     try:
-        found = datetime.fromisoformat(str(stamp["last_pass_at"]))
+        found = datetime.fromisoformat(str(stamp[key]))
     except (KeyError, ValueError):
         return None
     return found if found.tzinfo is not None else None
@@ -1846,6 +1847,10 @@ def pass_lock() -> Path | None:
     return found[0] / f"{PASS_LOCK_PREFIX}{uid}.lock"
 
 
+_read_before = cachedir.ReadBefore()
+"""The files this process's passes have found to be no bundles (``cachedir.ReadBefore``)."""
+
+
 def periodic_pass(
     now: datetime | None = None, *, last_attempt: datetime | None = None
 ) -> PassReport | None:
@@ -1878,7 +1883,7 @@ def periodic_pass(
     every = settings.every_minutes
     if every <= 0:
         return None
-    at = now or _now()
+    at, started = now or _now(), time.monotonic()
     if not _due(at, settings, last_attempt):
         return None
     lock = pass_lock()
@@ -1908,7 +1913,9 @@ def periodic_pass(
             early = not is_due(at, every, last_attempt=last_attempt)
             if a_home_move_runs():
                 return None  # never during a move of the home: it stays due (manager #3815)
-            made = plan(now=at, size_kept=False)
+            _read_before.begin()
+            with cachedir.remembering(_read_before):  # the plan alone: a delete reads afresh
+                made = plan(now=at, size_kept=False)
             began = _begin(at, made.roots, stamp)  # OA6: under the lock, one walk at a time
             if began.over:
                 _pytest_runs(at, made, dict(began.sizes))  # A7: only while over the limit
@@ -1928,6 +1935,9 @@ def periodic_pass(
             _write_stamp(
                 {
                     "last_pass_at": at.isoformat(timespec="seconds"),
+                    "ended_at": (at + timedelta(seconds=time.monotonic() - started)).isoformat(
+                        timespec="seconds"
+                    ),
                     **_totals(report),
                     **said,
                     "not_freed_paths": failing,
@@ -2413,6 +2423,12 @@ AUTO_LIMIT_SHARE = 0.10
 """The automatic limit's share of the free space: a tenth (OA6): 5 GB at 50 GB free."""
 COUNT_KEEPS = timedelta(hours=24)
 """How long a full count may stand in for a new one, under :func:`_count_holds`'s rule."""
+COUNT_RESTS = 20
+"""How many times as long as it took a full count rests before the next one, whatever it says
+(:func:`_rests`), up to :data:`COUNT_RESTS_AT_MOST`. One of a second or a minute is taken as often
+as before; one of ten minutes, of 217 GB, every three hours."""
+COUNT_RESTS_AT_MOST = timedelta(hours=3)
+"""The longest a count rests for its cost: what the ask for room (:func:`_ask`) may come late by."""
 
 
 def limit_bytes(setting: float | str, free: int | None) -> int | None:
@@ -2524,6 +2540,14 @@ def _count_holds(last: Count, at: datetime, free: int | None, limit: int) -> boo
     return (last.free - free) * 10 <= limit
 
 
+def _rests(last: Count, at: datetime) -> bool:
+    """Whether ``last`` cost too much to be taken again yet (:data:`COUNT_RESTS`, WT1). Where
+    rlx's folders stay over their limit, because live agents' work is in them, each pass walked
+    all of them again to find that out: 608 s of every 13 minutes."""
+    rest = min(timedelta(seconds=last.seconds * COUNT_RESTS), COUNT_RESTS_AT_MOST)
+    return timedelta(0) <= at - last.at < rest
+
+
 @dataclass(frozen=True)
 class _Began:
     """What a periodic pass knows of rlx's folders as it begins (OA6, :func:`_begin`)."""
@@ -2540,14 +2564,18 @@ class _Began:
     last count holds, :func:`_count_holds`)."""
     sizes: tuple[tuple[Path, int], ...] = ()
     """What each entry of the counted roots took, by that walk (:attr:`_Measured.sizes`)."""
+    rests: bool = False
+    """The last count stands for a new one because of what it cost (:func:`_rests`): over the
+    limit by it, a pass frees all that it would by a new one."""
 
     @property
     def total(self) -> int:
-        return self.walked.bytes if self.walked is not None else 0
+        counted = self.walked if self.walked is not None else self.last if self.rests else None
+        return counted.bytes if counted is not None else 0
 
     @property
     def over(self) -> bool:
-        return self.limit is not None and self.walked is not None and self.total > self.limit
+        return self.limit is not None and self.total > self.limit
 
     @property
     def stop(self) -> int:
@@ -2569,6 +2597,8 @@ def _begin(at: datetime, roots: Roots, stamp: dict[str, Any]) -> _Began:
         limit = limit_bytes(_settings().limit_gb, free)
         if limit is None or (last is not None and _count_holds(last, at, free, limit)):
             return _Began(last, True, free, limit)
+        if last is not None and _rests(last, at):
+            return _Began(last, True, free, limit, rests=True)
         started = time.monotonic()
         trees = _measure(roots.trees, float("inf"))
         temp = _measure((*roots.temp, *roots.runs), float("inf"))  # one total: runs with temp
@@ -2621,6 +2651,8 @@ def _after(
             "free_bytes": free,
             "limit_bytes": limit_bytes(_settings().limit_gb, free),
         }
+        if began.rests and began.last is not None:
+            return {**said, **_while_it_rests(began.last, made, done, began, stamp)}, {}
         if began.walked is None or began.limit is None:
             return said, {}
         ended = max(0, began.total - done.bytes)
@@ -2647,6 +2679,24 @@ def _after(
     except Exception:
         return carried, {}
     return said, report
+
+
+def _while_it_rests(
+    last: Count, made: Plan, done: Report, began: _Began, stamp: dict[str, Any]
+) -> dict[str, Any]:
+    """What a pass under a count that rests (:func:`_rests`) puts in its stamp: that count less
+    what it freed, its free space that much higher, so that the tick's :func:`estimate` goes on
+    from both; and, still over the limit, the last pass's ``over`` and its ask, which nothing
+    new was learned about. Under it, neither: the next time over is a new crossing."""
+    ended = max(0, last.bytes - done.bytes)
+    free = None if last.free is None else last.free + done.bytes
+    said: dict[str, Any] = {"count": replace(last, bytes=ended, free=free).as_json()}
+    if began.limit is not None and ended > began.limit:
+        kept = {key: stamp.get(key) for key in ("over", "ask")}
+        said.update({key: value for key, value in kept.items() if isinstance(value, dict)})
+        if "over" in said:
+            said["over"] = {**said["over"], "ended": ended}
+    return said
 
 
 @dataclass(frozen=True)
@@ -2740,8 +2790,9 @@ STOP_SHARE = 0.8
 and stops there. The next early pass needs the estimate over the limit again, so nothing loops
 around the line."""
 EARLY_FLOOR = timedelta(minutes=10)
-"""The least time between a pass's start and an early pass's: the file-events line's cadence
-(``services.file_events.LOOK_EVERY_S``)."""
+"""The least time between a pass's end and an early pass's start: the file-events line's cadence
+(``services.file_events.LOOK_EVERY_S``). Counted from the start until 0.10.7, it was over before
+a pass of 13 minutes was, and the next one followed at once, all day (WT1)."""
 RISE_BYTES = 10**9
 """After a pass that ended over its limit, how far the estimate must rise above where it left
 rlx's folders before the next early pass: 1 GB, what a receipt needs. No loop, no second line."""
@@ -2765,7 +2816,8 @@ def estimate(count: Count, free: int | None) -> int:
 def _early(at: datetime, settings: TidySettings, last_attempt: datetime | None) -> bool:
     """Whether a pass starts early, before its time (OA6): rlx's folders, by the tick's
     :func:`estimate`, are over their limit. At most once per :data:`EARLY_FLOOR` after a pass
-    began (the stamp's, or the runner's memory of one). After a pass that ended over the limit,
+    ended (the stamp's), or began (the runner's memory of one, and a stamp of 0.10.6's, which
+    does not say when it ended). After a pass that ended over the limit,
     not until the estimate rises :data:`RISE_BYTES` above where it left them. With no full count
     yet (the first pass takes one), after a pass that raised, with no limit, or with a free
     space that cannot be read, never."""
@@ -2773,7 +2825,7 @@ def _early(at: datetime, settings: TidySettings, last_attempt: datetime | None) 
     last = last_count(stamp)
     if last is None or stamp.get("failed"):
         return False  # a pass that raised is tried again on its interval, never early
-    for then in (_last_pass_at(stamp), last_attempt):
+    for then in (_last_pass_at(stamp), _last_pass_at(stamp, "ended_at"), last_attempt):
         if then is not None and then <= at and at - then < EARLY_FLOOR:
             return False
     if settings.limit_gb != "auto" and float(settings.limit_gb) <= 0:
@@ -2785,6 +2837,8 @@ def _early(at: datetime, settings: TidySettings, last_attempt: datetime | None) 
     limit = limit_bytes(settings.limit_gb, free)
     if limit is None:
         return False
+    if _rests(last, at):
+        return False  # an early pass is there to count, and this one costs too much for that
     guess = estimate(last, free)
     return guess > limit and (last.bytes <= limit or guess - last.bytes >= RISE_BYTES)
 
