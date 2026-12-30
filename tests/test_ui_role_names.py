@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.cells import cell_len
 from textual.pilot import Pilot
 from textual.widgets import Button, Input, Select, Static, TabbedContent
 from textual.widgets._select import SelectOverlay
@@ -368,6 +369,40 @@ def test_bossmans_row_tab_and_button_say_its_name_and_its_page_the_role(
 
 
 # --- where the plain name stays ---------------------------------------------------------------
+
+
+LONG = {"bossman": "The Big Boss of Shop", "manager": "Minister of the Shop"}
+WIDE = {"bossman": "\u5e97" * 10, "manager": "\u9577" * 10}
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("size", [(80, 24), (160, 48)], ids=["80x24", "160x48"])
+def test_the_add_button_covers_no_tab_however_long_the_names_are(size: tuple[int, int]) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        view = await open_project(pilot)
+        add = view.query_one("#add-manager", Button)
+        whole = f"{icons.SPAWN_ICON} Add manager"
+        assert (str(add.label), add.tooltip) == (whole, None)
+        picks = [(theme, None) for theme in THEMES] + [(OWN, LONG), (OWN, WIDE), (PLAIN, None)]
+        for theme, own in picks:
+            settings_service.set_names(theme, own)
+            app.post_message(UiSettingsChanged(settings_service.ui_settings()))
+            await still(pilot)
+            tabs = [view.get_tab(name) for name in ("tab-bossman", "tab-board", "tab-settings")]
+            last = max(tab.region.right for tab in tabs) - 1  # the space after its word
+            assert add.region.x >= last, (theme, own, str(add.label))
+            assert add.region.right <= view.region.right, (theme, own, str(add.label))
+            assert add.region.width == cell_len(str(add.label)) + 2, (theme, own)
+            said = shown_names.said("manager")
+            if str(add.label) == f"{icons.SPAWN_ICON} Add {said}":
+                assert add.tooltip is None
+            else:
+                assert size == (80, 24) and theme != PLAIN, (theme, str(add.label))
+                assert add.tooltip == f"Add {said}"
+        assert str(add.label) == whole
+
+    run(go, seats=SEATS, size=size)
 
 
 @pytest.mark.usefixtures("shop")

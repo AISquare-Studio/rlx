@@ -31,6 +31,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, ClassVar, Self
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
@@ -69,6 +70,9 @@ if TYPE_CHECKING:
 
 SPAWN_WORKER = "spawn-manager"
 """Name of the worker that starts the manager; how its result is told apart."""
+
+SHARED_TABS = ("Project board", "Settings")
+"""The tabs after Bossman's, in a project with several managers."""
 
 
 def no_manager_line(project: ProjectInfo, *, exited: FleetAgentStatus | None = None) -> str:
@@ -885,8 +889,6 @@ class ProjectView(TabbedContent):
 
     def _names_changed(self) -> None:
         self.get_tab("tab-manager").label = names.called("manager")
-        for button in self.query("#add-manager").results(Button):
-            names.relabel(button, self._add_words())
         self.show_names()
         self._place_add()
 
@@ -894,10 +896,18 @@ class ProjectView(TabbedContent):
         self._place_add()
 
     def _place_add(self) -> None:
-        """*Add manager* on the tabs' row, at its right."""
-        for button in self.query("#add-manager"):
-            cells = len(str(button.label)) + 2  # type: ignore[attr-defined]
-            button.styles.offset = (max(0, self.size.width - cells), 0)
+        """*Add manager* on the tabs' row, at its right. Names a person picked can be long: there
+        it says less, so that it covers no tab, and its tooltip says the whole."""
+        whole = self._add_words()
+        shorter = (f"{icons.SPAWN_ICON} Add", icons.SPAWN_ICON) if names.drawn().names else ()
+        first = self.bossman_tab.called if self.bossman_tab is not None else ""
+        free = self.size.width - sum(cell_len(tab) + 2 for tab in (first, *SHARED_TABS))
+        fits = (words for words in (whole, *shorter) if cell_len(words) + 2 <= free)
+        words = next(fits, shorter[-1] if shorter else whole)
+        for button in self.query("#add-manager").results(Button):
+            names.relabel(button, words)
+            button.tooltip = None if words == whole else f"Add {names.said('manager')}"
+            button.styles.offset = (max(0, self.size.width - cell_len(words) - 2), 0)
 
     @property
     def home_tab(self) -> str:
@@ -929,7 +939,7 @@ class ProjectView(TabbedContent):
         if many == was:
             return
         self.set_class(many, "-managers")
-        self.get_tab("tab-board").label = "Project board" if many else "Board"
+        self.get_tab("tab-board").label = SHARED_TABS[0] if many else "Board"
         if many:
             if self.bossman_tab is None:
                 self.add_pane(self._bossman_pane(), before="tab-manager")
@@ -943,6 +953,7 @@ class ProjectView(TabbedContent):
                     self.active = "tab-manager"
                 self.bossman_tab = None
                 self.remove_pane("tab-bossman")
+        self._place_add()
 
     @on(Button.Pressed, "#add-manager")
     def _add_manager(self, event: Button.Pressed) -> None:
