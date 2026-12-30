@@ -157,7 +157,8 @@ def test_a_store_that_has_todays_v52_ends_up_as_a_new_one() -> None:
     """A store in use got v52 on 2026-12-24, before its release, so the step is as good as
     released. Its text that day is kept (``fixtures/store_schemas``): that store, opened by this
     build, has the schema of a store this build makes, SQL and all. A change to v52 itself fails
-    here, as no store that has it would ever get the change: it goes in a later step."""
+    here, as no store that has it would ever get the change: a later step brings it, as v55 does
+    the agents' trigger."""
     kept = Path(__file__).parent / "fixtures" / "store_schemas" / "v52_in_use_2026-12-24.sql"
 
     def schema(conn: sqlite3.Connection) -> list[tuple[str, ...]]:
@@ -272,6 +273,133 @@ def test_a_row_that_names_no_manager_gets_the_one_it_goes_on_from(one: ProjectIn
     with store_session() as store:
         row = store.get_fleet_agent(relabelled.id)
     assert row is not None and row.manager == "docs"
+
+
+DOCS, OTHER = "5f0c1a2b-1111-4222-8333-444444444444", "9d8e7f60-1111-4222-8333-444444444444"
+
+
+@pytest.fixture
+def real_ids(one: ProjectInfo) -> ProjectInfo:
+    """The same project once docs has joined, each manager in a session with a real one's id, and
+    a writer of docs."""
+    _add_docs()
+    with store_session() as store:
+        was = next(a.id for a in store.fleet_agents(P) if a.label == "manager")
+        store.end_fleet_agent(was, ended_by="stopped")
+    _row("manager", "manager", session=OTHER, manager="manager")
+    _row("docs", "manager", session=DOCS, manager="docs")
+    _row("writer", session="7a7a7a7a-0001", manager="docs", ended=True)
+    return one
+
+
+@pytest.mark.parametrize(
+    ("spawned_by", "whose"),
+    [
+        (DOCS[:8], "docs"),
+        (OTHER[:8], "manager"),
+        (DOCS[:3], "docs"),
+        ("7a7a7a7a", "docs"),  # an agent of docs that starts another
+        (DOCS, "docs"),
+        ("5f0c1a2c", None),  # no session's
+        ("%", None),  # no pattern: read as it is
+        ("user", None),
+    ],
+)
+def test_a_starter_written_by_the_start_of_its_id_is_the_one_it_means(
+    real_ids: ProjectInfo, spawned_by: str, whose: str | None
+) -> None:
+    """rlx up to 0.10.6 writes who starts an agent as it was given, the eight characters every
+    agent is told to go by. On a project with several managers such an agent was nobody's after
+    the next update: its question woke the wrong manager, and its own one's stop left it."""
+    assert _stored(_row("helper", spawned_by=spawned_by)).manager == whose
+
+
+def test_the_start_of_an_id_that_could_mean_two_managers_means_none(real_ids: ProjectInfo) -> None:
+    """Ids that begin alike are no wonder where they begin with the time, as Codex's do."""
+    _row("early", session="019a2b3c-0001", manager="docs", ended=True)
+    assert _stored(_row("a", spawned_by="019a2b3c")).manager == "docs"
+    _row("early", session="019a2b3c-0002", manager="docs")
+    assert _stored(_row("b", spawned_by="019a2b3c")).manager == "docs", "either is docs'"
+    _row("late", session="019a2b3c-0003", manager="manager")
+    assert _stored(_row("c", spawned_by="019a2b3c")).manager is None, "two managers'"
+    assert _stored(_row("d", spawned_by="019a2b3c-0003")).manager == "manager", "the whole id"
+    _row("stray", session="028b3c4d-0001")
+    _row("own", session="028b3c4d-0002", manager="docs")
+    assert _stored(_row("e", spawned_by="028b3c4d")).manager is None, "or an agent of nobody's"
+
+
+def test_who_starts_an_agent_comes_before_its_label_by_a_short_id_too(
+    real_ids: ProjectInfo,
+) -> None:
+    again = _row("writer", session="ses-new", spawned_by=OTHER[:8])
+    assert _stored(again).manager == "manager"
+
+
+def _stored(agent: FleetAgent) -> FleetAgent:
+    """``agent`` as the store has it, whatever a trigger wrote into it."""
+    with store_session() as store:
+        row = store.get_fleet_agent(agent.id)
+    assert row is not None
+    return row
+
+
+def test_the_update_gives_an_agent_left_with_nobody_to_its_manager() -> None:
+    """A store that has v52 of 2026-12-24 left the agents that 0.10.6 started by a short id with
+    nobody. v55 gives each to its manager, with what it started and what goes on from it; one
+    that nothing tells of stays as it is, as does one whose manager's board is closed."""
+    kept = Path(__file__).parent / "fixtures" / "store_schemas" / "v52_in_use_2026-12-24.sql"
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+
+    def put(label: str, session: str, by: str, role: str = "coder", owner: str = "") -> None:
+        conn.execute(
+            "INSERT INTO fleet_agent (id, project_id, label, role, binary, tmux_socket, pane_id, "
+            "session_id, cwd, worktree, spawned_by, created_at, manager) VALUES "
+            "(?, 'prj', ?, ?, 'claude', 'asq', '%1', ?, '/w', 0, ?, ?, NULLIF(?, ''))",
+            (f"agt-{next(_counter):05d}", label, role, session, by, str(next(_counter)), owner),
+        )
+
+    def whose() -> dict[str, str | None]:
+        return dict(conn.execute("SELECT label, manager FROM fleet_agent").fetchall())
+
+    try:
+        for step in range(51):
+            _run_step(conn, step)
+        conn.executescript(kept.read_text(encoding="utf-8"))
+        conn.execute(
+            "INSERT INTO project (id, name, root, created_at) VALUES ('prj', 'w', '/w', '2026')"
+        )
+        conn.executemany(
+            "INSERT INTO manager_board (project_id, name, board_id, added_at, closed_at) "
+            "VALUES ('prj', ?, 'prj', '2026', ?)",
+            [("manager", None), ("docs", None), ("gone", "2026")],
+        )
+        put("manager", OTHER, "user", "manager", "manager")
+        put("docs", DOCS, "user", "manager", "docs")
+        put("gone", "0b0b0b0b-0001", "user", "manager", "gone")
+        put("helper", "11111111-0001", DOCS[:8])
+        put("helper again", "11111111-0001", "user")  # restarted by a person
+        put("its own", "22222222-0001", "11111111-0001")
+        put("its own by a short id", "33333333-0001", "22222222")
+        put("of the one that has gone", "44444444-0001", "0b0b0b0b")
+        put("a person's", "55555555-0001", "user")
+        put("bossman", "66666666-0001", DOCS[:8], "bossman")
+        put("the other's", "77777777-0001", OTHER)
+        before = whose()
+        conn.execute("PRAGMA user_version = 52")
+        _migrate(conn)
+        after = whose()
+        _run_step(conn, 54)
+        assert whose() == after, "a second time it changes nothing"
+    finally:
+        conn.close()
+
+    given = {"helper", "helper again", "its own", "its own by a short id"}
+    assert {label for label in before if before[label] is None} == given | {
+        "of the one that has gone",
+        "a person's",
+        "bossman",
+    }
+    assert after == before | dict.fromkeys(given, "docs")
 
 
 def test_a_task_that_names_no_manager_is_its_adders_and_a_persons_is_the_projects(
