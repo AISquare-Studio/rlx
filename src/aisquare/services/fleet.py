@@ -21095,10 +21095,15 @@ def restart(
                     replays, starts_in, Path(record.cwd), installed, nothing="nothing was stopped"
                 )
         if model is not None and choice.account is not None:
-            from aisquare.core.agent_adapters import claude_provided
+            from aisquare.core.agent_adapters import claude_provided, kimi_routing
 
-            # As `spawn` asks it: a model the account's provider cannot run.
-            refused = claude_provided.refusal(choice.account, [model])
+            # As `spawn` asks it: a Kimi model on an account that is not Kimi's, and any
+            # model the account's own provider cannot run.
+            refused = (
+                claude_provided.refusal(choice.account, [model])
+                if kimi_routing.runs_on(choice.account, model)
+                else kimi_routing.account_refusal(choice.account, model)
+            )
             if refused is not None:
                 raise FleetError(f"{refused} — nothing was stopped")
         # The replacement's spawn opens its window where no server may listen: from SSH on
