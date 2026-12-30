@@ -4,6 +4,7 @@ agent's hook. What it may do, whose word it passes on, what wakes it, and how it
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from aisquare.core import harness
-from aisquare.core.store import store_session
+from aisquare.core.store import SqliteStore, store_session
 from aisquare.models import BOSSMAN, FleetAgent, ProjectInfo
 from aisquare.services import autostop, bossman, managers, remote_needs
 from aisquare.services import fleet as fleet_service
@@ -158,6 +159,19 @@ def test_what_is_the_managers_it_does_not_do(
     code, said = _as(pair, BOSSMAN, *command)
     assert code != 0, said
     assert {label: row.ended_at for label, row in pair.now().items()} == before
+
+
+def test_a_post_stands_when_its_writers_record_cannot_be_read(pair: Pair) -> None:
+    """Whether the writer is Bossman is asked before each post, and must stop no other's."""
+
+    def unread(*_: object) -> None:
+        raise sqlite3.OperationalError("no such column: worktree")
+
+    me = pair.writer.session_id
+    with pair.monkeypatch.context() as inside:
+        inside.setattr(SqliteStore, "last_fleet_agent_for_session", unread)
+        note = team_service.add_note("chapter 3 is in", session_ref=me)
+    assert (note.text, note.session_id) == ("chapter 3 is in", me)
 
 
 def test_it_stops_a_manager_in_the_turn_its_person_asked_for_it_and_no_later(

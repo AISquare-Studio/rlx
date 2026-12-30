@@ -241,8 +241,9 @@ def bossman_acting(store: ContextStore, session_id: str | None = None) -> FleetA
 
 def refuse_bossman(store: ContextStore, doing: str, session_id: str | None = None) -> None:
     """Refuse (:class:`NotYours`) Bossman what is a manager's to do: it has no agents and no tasks,
-    and passes on what its person wants."""
-    row = bossman_acting(store, session_id)
+    and passes on what its person wants. An agent whose record cannot be read goes on with its
+    task, as before there was a Bossman."""
+    row = _if_read(lambda: bossman_acting(store, session_id), session_id)
     if row is not None:
         raise NotYours(
             f"{doing} is a manager's to do, and you are {BOSSMAN}: pass it to the manager whose "
@@ -857,8 +858,10 @@ def refuse_note(
     """Refuse (:class:`NotYours`) a post by one manager, or its agent, to the agent of another:
     it is asked of its manager. A post to a manager is how they talk. And any of Bossman's own:
     what it writes to a manager says whose word it is, which only a tell of its does
-    (``passed_on``: this is one, for a manager that is busy)."""
-    bossman = None if passed_on else bossman_acting(store, session_id)
+    (``passed_on``: this is one, for a manager that is busy). A post by an agent whose record
+    cannot be read goes on."""
+    own = not passed_on
+    bossman = _if_read(lambda: bossman_acting(store, session_id), session_id) if own else None
     if bossman is not None:
         raise NotYours(
             f"you are {BOSSMAN}, and post nothing on the board: write to the manager itself, which "

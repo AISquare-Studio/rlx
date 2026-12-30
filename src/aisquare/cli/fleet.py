@@ -941,6 +941,7 @@ def switch(
 
 @app.command("tell")
 def tell(
+    ctx: typer.Context,
     label: Annotated[str, typer.Argument(help="Agent label, e.g. coder-auth.")],
     text: Annotated[str | None, typer.Argument(help="What to say.")] = None,
     quote: Annotated[
@@ -959,7 +960,8 @@ def tell(
     from aisquare.services import bossman
 
     if text is None and quote is None:
-        raise typer.BadParameter("say what to tell the agent", param_hint="TEXT")
+        # As `stop` without a label: typer's own words for a required argument.
+        raise USAGE_ERROR("Missing argument 'text'.", ctx)
     target = _project(project)
     _refuse_anothers(target, label, as_session, tells=True)
     try:
