@@ -44,6 +44,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The outcomes report counts a long message that one agent sends another as that agent's**, as it
   does a short one, and no longer as typed by a person.
+- **A restart that rlx refuses leaves the agent running** in more cases: the captain, when its agent
+  can no longer be kept to its own tools, and any agent, when the account cannot run the model you
+  name or rlx cannot write the launch record. It was stopped first and refused then.
 
 ## [0.10.6] - 2026-12-30
 

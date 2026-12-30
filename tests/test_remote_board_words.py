@@ -176,7 +176,7 @@ def _refusals(project: ProjectInfo, monkeypatch: pytest.MonkeyPatch) -> dict[str
     builds: dict[str, Callable[[], object]] = {
         "captain_off": lambda: fleet_service._refuse_the_captain_while_off(captain),
         "captain_replay": lambda: fleet_service._refuse_a_replay_spawn_refuses(
-            project, row, "captain"
+            project, row, "captain", "user"
         ),
         "in_hand_over": lambda: fleet_service._in_hand_over(project, "switch", "coder-1"),
         "paused_by_the_owner": lambda: fleet_service._paused_by_the_owner(project, "coder-1"),
