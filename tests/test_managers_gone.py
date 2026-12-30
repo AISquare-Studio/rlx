@@ -21,6 +21,7 @@ from aisquare.services import managers, remote_needs
 from aisquare.services import team as team_service
 from aisquare.services.needs import agent_needs
 from tests.test_fleet_service import FakeTmux, _two_slots_with_usage
+from tests.test_managers_add import _run
 from tests.test_managers_fleet import (
     Pair,
     _started,
@@ -31,6 +32,7 @@ from tests.test_managers_fleet import (
     repo,
     tmux,
 )
+from tests.test_managers_whose_words import _in_its_window
 from tests.test_managers_wrap_up import _look, _turn_ends, tree, workers
 
 __all__ = ["claude_box", "claude_on_path", "pair", "project", "repo", "tmux", "tree", "workers"]
@@ -402,6 +404,30 @@ def test_the_one_left_of_several_is_still_said_not_to_have_restarted(pair: Pair)
         "manager didn't restart: open it to restart it"
     ]
     assert fleet_service.stop(pair.project, "manager").marked_only
+    assert agent_needs(fleet_service.list_agents(pair.project)) == [] and _cards(pair) == []
+
+
+@pytest.mark.parametrize("by", ["in its window", "by its session"])
+def test_an_agent_does_not_take_back_that_its_manager_did_not_restart(by: str, pair: Pair) -> None:
+    """Back to one manager, an agent may stop it as ever: what its person is asked stays asked."""
+    fleet_service.stop_manager(pair.project, "docs")
+    agent = pair.now()["coder-1"]
+    _not_replaced(pair, "manager", "restart")
+    asked, card = agent_needs(fleet_service.list_agents(pair.project)), _cards(pair)
+    assert [need.kind for need in asked] == ["not_restarted"] and card == [
+        ("manager_down", "manager")
+    ]
+    if by == "in its window":
+        with _in_its_window(agent):
+            code, said = _run(pair.project, pair.monkeypatch, "fleet", "stop", "manager")
+    else:
+        who = ("--as", agent.session_id or "")
+        code, said = _run(pair.project, pair.monkeypatch, "fleet", "stop", "manager", *who)
+    assert code != 0 and "manager" in said
+    assert agent_needs(fleet_service.list_agents(pair.project)) == asked and _cards(pair) == card
+    assert len(_exits(pair, "manager")) == 1
+    code, _ = _run(pair.project, pair.monkeypatch, "fleet", "stop", "manager")
+    assert code == 0, "its person's own does"
     assert agent_needs(fleet_service.list_agents(pair.project)) == [] and _cards(pair) == []
 
 

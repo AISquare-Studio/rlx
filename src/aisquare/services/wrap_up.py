@@ -282,15 +282,21 @@ class Hold(NamedTuple):
 
 
 def left(
-    store: ContextStore, row: FleetAgent, board: ManagerBoard, *, but: Collection[str] = ()
+    store: ContextStore,
+    row: FleetAgent,
+    board: ManagerBoard,
+    *,
+    but: Collection[str] = (),
+    answered: bool = False,
 ) -> Hold | None:
     """What ``board``'s manager, which ``row`` runs, still waits for, by what the store says;
     ``None`` when it has finished. A person's part comes first: nobody else can end that wait.
-    ``but``: its agents, by row, that are not asked about. Its screen and its agents' are
-    looked at after (:func:`_seen_on_screens`)."""
+    ``but``: its agents, by row, that are not asked about. ``answered``: the dialog that its board
+    has it at is over, as its pane shows. Its screen and its agents' are looked at after
+    (:func:`_seen_on_screens`)."""
     ends, paused = _its_agents(store, board)
     agents = [agent for agent in ends if agent.id not in but]
-    if _asks_its_person(store, row, board):
+    if (not answered and _state_now(store, row) == "attention") or _has_asked(store, row, board):
         return Hold(managers.YOUR_ANSWER)
     for agent in agents:
         if _state_now(store, agent) == "attention":
@@ -442,11 +448,8 @@ def unread_answers(store: ContextStore, project_id: str) -> list[tuple[FleetAgen
     return found
 
 
-def _asks_its_person(store: ContextStore, row: FleetAgent, board: ManagerBoard) -> bool:
-    """Whether the manager waits for its person: at a dialog, or on the question its last turn
-    ended with (:func:`arm`)."""
-    if _state_now(store, row) == "attention":
-        return True
+def _has_asked(store: ContextStore, row: FleetAgent, board: ManagerBoard) -> bool:
+    """Whether the question that the manager's last turn ended with (:func:`arm`) is open."""
     turn = _last_turn(store, row)
     return turn is not None and _is_open(store, row, board, turn)
 
@@ -683,15 +686,16 @@ def _read_it(row: FleetAgent, since: datetime | None) -> str | None:
     return tail.last_text
 
 
-def waits_for(store: ContextStore, row: FleetAgent) -> str | None:
+def waits_for(store: ContextStore, row: FleetAgent, *, answered: bool = False) -> str | None:
     """What the manager ``row`` runs waits for before it is ended, as its line says it after
-    "waits for": ``""`` where nothing holds it, and ``None`` where it is not wrapping up."""
+    "waits for": ``""`` where nothing holds it, and ``None`` where it is not wrapping up.
+    ``answered`` as :func:`left` has it."""
     board = _wrapping(store, row, paused=True)
     if board is None:
         return None
     if row.ended_at is not None:
         return "you to resume it"
-    hold = left(store, row, board)
+    hold = left(store, row, board, answered=answered)
     return hold.said if hold is not None else _seen_last(store, row) or ""
 
 
