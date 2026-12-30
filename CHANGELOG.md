@@ -80,6 +80,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A folder shares a repository's folder trust only as one of its worktrees.** rlx now goes by
   the repository's own list of them. A copied worktree, or one you moved by hand, counts as a
   project of its own until you run `git worktree repair`.
+- **A merged task's agents leave the list by themselves.** Its coder, reviewer and tester used to
+  stay as *done* until you asked your manager to clear them. Now the manager closes a merged task
+  with `rlx task done <id> --merged`, and those that have finished go at once, one that still runs
+  when it has. One that another open task needs stays, and so does a worktree with work found
+  nowhere else; the board names both the agents and that work. In the list a finished agent says
+  what it waits for, *done · #12 in review*, or that its task is closed.
 - **`rlx watch` rests when there is nothing to do.** While rlx's folders stay over their size limit
   because agents still use what is in them, the watcher counted them all again every few minutes,
   and that took up to a third of a CPU core all day. It still frees what it may every hour. But a

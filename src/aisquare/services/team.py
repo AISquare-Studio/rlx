@@ -3809,17 +3809,23 @@ def _finish_task(
     session_ref: str | None = None,
     wakes: bool = True,
     cwd: Path | _Nowhere | None = None,
+    merged: bool = False,
 ) -> tuple[TeamTask, _Board, str]:
     """Set the task's status with its event; the board, and the project whose manager the
     write wakes (:func:`_nudge_target`): for a writer with no row the task's own row's, else
     the one whose root holds ``cwd``. Asked before the write, as a closing status retires the
     rows spawned for the task. ``wakes=False``, for a status that wakes nobody (``drop``):
     the board's, with no lookup, as :func:`add_note` does for its quiet kinds (review of
-    #259, round 25, 9/10)."""
+    #259, round 25, 9/10). ``merged`` (AR1): its work is merged, a manager's or a person's word,
+    which marks the agents on it to be retired (``services.retire``)."""
+    from aisquare.services import retire  # lazy: it imports the fleet's services
+
     _DELIVERY.set(None)
     with store_session() as store:
         session = _resolve_session(store, session_ref)
         task = _task_to_change(store, ref, lambda: _caller_board_id(store, session, None), session)
+        if merged:
+            retire.refuse_unless_its_to_say(store, session)
         manager = (
             _nudge_target(store, session.id if session else None, task.project_id, cwd, task=task)
             if wakes
@@ -3840,6 +3846,8 @@ def _finish_task(
             # Rule 3 of the fleet-row section: the rows spawned for this task
             # have nothing left to be told about it.
             store.retire_fleet_assignments(updated.id)
+        if merged:
+            retire.note_merged(store, updated, session.id if session else None)
         text = updated.title if note is None else f"{updated.title} — {note}"
         event = _emit(
             store,
@@ -3848,7 +3856,9 @@ def _finish_task(
             text,
             session_id=session.id if session else None,
             task_id=updated.id,
-            meta=_launch_meta(session),
+            meta={**(_launch_meta(session) or {}), "merged": True}
+            if merged
+            else _launch_meta(session),
         )
         _route_up(store, event)
         board = _board_of(store, updated.project_id)
@@ -3905,14 +3915,16 @@ def finish_task(
     note: str | None = None,
     session_ref: str | None = None,
     cwd: Path | _Nowhere | None = None,
+    merged: bool = False,
 ) -> TeamTask:
     """Mark a task done (``task done``). ``cwd`` is the writer's directory, which picks the
     manager a writer with no row wakes (:func:`_nudge_target`): the phone's is the project's
     root, as for its note, not the directory Remote runs in, and :data:`NOWHERE` when it
-    names no project."""
+    names no project. ``merged``: a manager or a person says its work is merged; its agents are
+    marked, and ``retire.retire_merged_agents`` ends the parked ones (AR1)."""
     _require_enabled()
     task, board, manager = _finish_task(
-        ref, "done", "task_done", note=note, session_ref=session_ref, cwd=cwd
+        ref, "done", "task_done", note=note, session_ref=session_ref, cwd=cwd, merged=merged
     )
     _nudge_manager(manager, reason="task_done", board=board.id)
     _flush_routed()

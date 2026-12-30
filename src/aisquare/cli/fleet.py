@@ -248,7 +248,7 @@ def _agent_line(
     extra = f"  {said}" if said else ""
     if status.done:
         chip = DONE_CHIP
-        rest = (status.detail or "").removeprefix(fleet_service.DONE_CLOSED_DETAIL)
+        rest = (status.detail or "").removeprefix("done")
         extra = f"  {rest.strip(' ·')}" if rest.strip(" ·") else ""
     where = "  (worktree)" if agent.worktree else ""
     # The slot the spawn resolved to (#145), so a row says which limit pool it

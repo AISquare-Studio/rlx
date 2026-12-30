@@ -112,7 +112,7 @@ _SETTLE = 5.0
 OFF = "auto_stop_finished is off"
 """Why :func:`arm` and :func:`check` stop nothing with ``[fleet] auto_stop_finished = false``
 (AS1b)."""
-_VERDICT_KINDS = frozenset({"result", "task_reopened"})
+VERDICT_KINDS = frozenset({"result", "task_reopened"})
 """A checking agent's last word on a task (AS1): its ``result`` (PASS or FAIL), or the ``task
 reopen`` its FAIL sends the task back with."""
 _WAKE_PAGE = 200
@@ -153,6 +153,9 @@ class Verdict:
     """The open tasks it holds (a coder's, in review): what its park keeps (AS1), and whose
     reopen wakes it. Not the task a tester or a reviewer was spawned for: a reopen of that
     is the coder's to answer."""
+    on: str | None = None
+    """The task it finished on, which the list names while it is parked (AR1): its own, or for
+    one with none, the task its result was about."""
 
     @property
     def finished(self) -> bool:
@@ -163,6 +166,11 @@ def _role(agent: FleetAgent) -> str:
     from aisquare.services.team import base_role  # lazy: team imports fleet
 
     return base_role(agent.role)
+
+
+def never_stopped(agent: FleetAgent) -> bool:
+    """Whether auto-stop never ends ``agent``, whatever it is told: a manager, the captain."""
+    return _role(agent) in _NEVER
 
 
 def _called(agent: FleetAgent) -> tuple[str, frozenset[str]]:
@@ -266,15 +274,19 @@ def finished(
         # A claim on a task in review is its handed-off work, parked with it (AS1): any other
         # is work it has not handed off.
         return keep(f"it holds a claim on #{working[0].number} ({working[0].status})")
+    from aisquare.services import retire  # lazy: it imports this module
+
+    # A close takes the task off a running agent's row, which then read as spawned for none: a
+    # coder, which writes no result, was never finished. One closed as merged still counts (AR1).
+    task_id = agent.task_id or (None if held else retire.merged_under(store, agent))
     spawned = (
-        next((task for task in tasks if task.id == agent.task_id), None)
-        if agent.task_id is not None
-        else None
+        next((task for task in tasks if task.id == task_id), None) if task_id is not None else None
     )
-    if agent.task_id is not None and spawned is None:
+    if task_id is not None and spawned is None:
         return keep("the task it was spawned for is still open")
     own = spawned or (held[0] if held else None)
     kept = tuple(task.id for task in held if task.status not in CLOSED_STATUSES)
+    on = own.id if own is not None else None
     if own is not None:
         reason = _handed_off(store, session, agent, own)
         if reason is None:
@@ -288,7 +300,7 @@ def finished(
             session.project_id, session_id=session.id, kind="result", limit=1
         )
         if wrote and wrote[-1].created_at >= agent.created_at:
-            reason = "it posted its result"
+            reason, on = "it posted its result", wrote[-1].task_id
         elif _turned_since_its_wake(store, agent, session):
             # Its result from before the wake stands (AS3): with no task to close, only a new
             # one would ever have freed its seat.
@@ -318,7 +330,7 @@ def finished(
     pool = seat.works if seat is not None else None
     if agent.task_id is None and own is None and _queued(store, session.project_id, role, pool):
         return keep(f"a task is queued that a {role} would take")
-    return Verdict(agent, reason, None, tuple(dict.fromkeys(kept)))
+    return Verdict(agent, reason, None, tuple(dict.fromkeys(kept)), on)
 
 
 def _handed_off(
@@ -326,7 +338,7 @@ def _handed_off(
 ) -> str | None:
     """How the agent handed ``task`` off (AS1), or ``None`` while it has not: the task is
     closed; it is in review and the agent is its coder (it ran ``task review`` and holds it);
-    or the agent's newest line on it is its verdict (:data:`_VERDICT_KINDS`), written since
+    or the agent's newest line on it is its verdict (:data:`VERDICT_KINDS`), written since
     the agent was started."""
     if task.status in CLOSED_STATUSES:
         return f"its task #{task.number} is {task.status}"
@@ -345,7 +357,7 @@ def _handed_off(
     newest = lines[-1] if lines else None
     if (
         newest is not None
-        and newest.kind in _VERDICT_KINDS
+        and newest.kind in VERDICT_KINDS
         and newest.created_at >= agent.created_at
     ):
         return f"it posted its verdict on #{task.number}"
@@ -468,6 +480,7 @@ def _stop(project: ProjectInfo, verdict: Verdict) -> bool:
             actor=ACTOR,
             finished=verdict.reason,
             tasks=verdict.tasks,
+            on=verdict.on,
         )
     except fleet.FleetError:
         return False

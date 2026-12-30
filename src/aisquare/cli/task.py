@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, NoReturn, get_args
 
@@ -30,6 +31,7 @@ from aisquare.core.store import BriefChangedError
 from aisquare.models import TaskStatus, TeamTask
 from aisquare.services import briefs as briefs_service
 from aisquare.services import managers as managers_service
+from aisquare.services import retire as retire_service
 from aisquare.services import store_broker
 from aisquare.services import team as team_service
 from aisquare.services.managers import PROJECT_BOARD
@@ -48,7 +50,15 @@ TaskRef = Annotated[
 ]
 
 
-def _emit_task(task: TeamTask, *, verb: str, contract: bool = False, peek: bool = False) -> None:
+def _emit_task(
+    task: TeamTask,
+    *,
+    verb: str,
+    contract: bool = False,
+    peek: bool = False,
+    retired: retire_service.Retirement | None = None,
+    still_parked: Sequence[str] = (),
+) -> None:
     """Render a task verb line, carrying the write receipt when one exists.
 
     Reads (``task next`` without ``--claim``) leave no delivery behind, so
@@ -58,13 +68,19 @@ def _emit_task(task: TeamTask, *, verb: str, contract: bool = False, peek: bool 
     the task's contract (``detail``), the newest reopen feedback, and the command for the
     full task. The coder used to see the title alone, and the contract was a ``task show``
     nothing named (#74). ``peek`` (``task next``) says a contract exists. ``--json`` is
-    unchanged: it always carried ``detail``.
+    unchanged: it always carried ``detail``. ``retired``, what ``task done --merged`` did with
+    the task's agents (AR1), is a line each, and ``retired`` under ``--json``; ``still_parked``,
+    those a close without it left, is one last line.
     """
     delivery = team_service.last_delivery()
     emit_write_warning(delivery)
     if get_state().json_output:
         payload = task.model_dump(mode="json")
         payload.update(delivery_fields(delivery))
+        if retired is not None:
+            payload["retired"] = retire_service.retirement_payload(retired)
+        if still_parked:
+            payload["still_parked"] = list(still_parked)
         typer.echo(json.dumps(payload))
     else:
         console = stdout_console()
@@ -76,6 +92,11 @@ def _emit_task(task: TeamTask, *, verb: str, contract: bool = False, peek: bool 
             f"{receipt_suffix(delivery)}",
             markup=False,
         )
+        lines = retire_service.retirement_said(retired) if retired is not None else []
+        if still_parked:
+            lines.append(retire_service.still_parked_said(still_parked))
+        for line in lines:
+            console.print(f"  {line}", markup=False)
         if peek and task.detail:
             console.print(f"  has a contract — `{prog.word()} task show {ref}`", markup=False)
         if not contract:
@@ -466,21 +487,37 @@ def reopen(
 def done(
     ref: TaskRef,
     note: Annotated[str | None, typer.Option("--note", help="Result worth sharing.")] = None,
+    merged: Annotated[
+        bool,
+        typer.Option(
+            "--merged",
+            help="Its work is merged and nothing is left to do: its finished agents leave the "
+            "list. A manager's or a person's to say.",
+        ),
+    ] = False,
     as_session: SessionRef = None,
 ) -> None:
     """Mark a task done (optionally sharing the outcome).
 
+    With --merged the task's coder, reviewer and tester are retired: those that have finished at
+    once, one that still runs when it has. One that another open task needs stays. Leave the task
+    open while a review round or a CI fix is still to come.
+
     A task linked to a brief's requirements needs a fresh pass from it for each
     (see `rlx brief --help`); without one, it stays as it is and each one is named."""
     try:
-        task = team_service.finish_task(ref, note=note, session_ref=as_session)
+        task = team_service.finish_task(ref, note=note, session_ref=as_session, merged=merged)
     except briefs_service.TaskNotProven as exc:
         _not_proven(exc)
     except BriefChangedError as exc:
         fail(f"{exc}: run task done again", error="brief_changed", ref=exc.brief_id)
     except STORE_ERRORS as exc:
         _fail_team(exc, ref)
-    _emit_task(task, verb="done")
+    if merged:
+        _emit_task(task, verb="done", retired=retire_service.retire_merged_agents(task))
+    else:
+        parked = retire_service.still_parked(task, as_session)
+        _emit_task(task, verb="done", still_parked=parked)
 
 
 def _not_proven(exc: briefs_service.TaskNotProven) -> NoReturn:

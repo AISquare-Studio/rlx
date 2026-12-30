@@ -846,7 +846,7 @@ DONE_CLOSED_WORDS = (
     "itself. Resume brings it back with its session; Stop ends it, and a reap removes it with "
     "its worktree."
 )
-"""The same, once its task has closed (``fleet.DONE_CLOSED_DETAIL``): nothing wakes it again,
+"""The same, once its task has closed (``FleetAgentStatus.done_closed``): nothing wakes it again,
 and the owner's own Resume still brings it back (``fleet.restart``)."""
 
 
@@ -863,8 +863,7 @@ def pane_words(status: FleetAgentStatus) -> str:
     auto-stop parked once it finished: :data:`DONE_WORDS`, or :data:`DONE_CLOSED_WORDS` once its
     task has closed (AS1)."""
     if status.done:
-        closed = status.detail == fleet_service.DONE_CLOSED_DETAIL
-        return DONE_CLOSED_WORDS if closed else DONE_WORDS
+        return DONE_CLOSED_WORDS if status.done_closed else DONE_WORDS
     if status.state == "paused":
         return PAUSED_WORDS
     if status.held:

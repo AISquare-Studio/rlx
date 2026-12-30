@@ -13123,7 +13123,7 @@ PARKED_SAID = "its claims, worktree and session are kept, and it wakes when told
 """What an auto-stop's ``agent_exited`` says after why it finished (AS1)."""
 AUTO_PARKED = "autostop:parked:"
 """The prefix of the store meta key that marks a row auto-stop parked (AS1), by row id: its
-value is the park's JSON, ``{"at", "reason", "tasks"}``. Read with the row's pause: a row is
+value is the park's JSON, ``{"at", "reason", "tasks", "on"}``. Read with the row's pause: a row is
 auto-parked while it is paused (:func:`_paused_row`) and marked, and the mark of a row that is
 no longer paused (resumed, stopped, reaped) says nothing."""
 AUTO_WOKEN = "autostop-woken:"
@@ -13131,9 +13131,12 @@ AUTO_WOKEN = "autostop-woken:"
 row that replaces one, by row id: the agent had handed its work off before this row
 (``services.autostop.finished``)."""
 DONE_DETAIL = "done · wakes when told"
-"""What ``fleet ls`` and the sidebar say of an auto-parked agent (AS1)."""
-DONE_CLOSED_DETAIL = "done"
-"""What they say of one whose task has closed since: nothing wakes it (:func:`wake_refusal`)."""
+"""What ``fleet ls`` and the sidebar say of an auto-parked agent (AS1) that no task is known for;
+of any other, its task and how that stands (:func:`_done_detail`)."""
+_DONE_WORDS: Mapping[str, str] = {
+    "review": "in review", "blocked": "blocked", "done": "closed", "dropped": "closed"
+}  # fmt: skip
+"""How a parked agent's task stands, for the list; ``open`` for any other."""
 
 
 def auto_parked_key(agent_id: str) -> str:
@@ -13177,6 +13180,33 @@ def _forget_park(store: ContextStore, agent_id: str) -> None:
     """The park mark of ``agent_id`` gone, as its pause ends (a wake, a stop, a reap)."""
     with suppress(sqlite3.Error):
         store.delete_meta(auto_parked_key(agent_id))
+
+
+def _done_detail(store: ContextStore, agent: FleetAgent) -> str:
+    """What the list says of the auto-parked ``agent`` (AR1): the task it waits for and how that
+    stands, ``done · #12 in review``, so a person sees who is still needed. Of several, one that
+    is open; without any, that it wakes when told."""
+    park = auto_parked(store, agent) or {}
+    ids = [agent.task_id, park.get("on"), *(park.get("tasks") or ())]
+    known: dict[str, TeamTask] = {}
+    for task_id in dict.fromkeys(each for each in ids if isinstance(each, str)):
+        with suppress(AmbiguousIdError):
+            if (task := store.get_task(task_id)) is not None and task.number is not None:
+                known[task_id] = task
+    if not known:
+        return DONE_DETAIL
+    tasks = list(known.values())
+    task = next((each for each in tasks if each.status not in CLOSED_STATUSES), tasks[0])
+    return f"done · #{task.number} {_DONE_WORDS.get(task.status, 'open')}"
+
+
+def kept_for(root: Path, tree: Path) -> str | None:
+    """What in the worktree ``tree`` of ``root`` is found nowhere else, for which reap keeps it
+    (:func:`_why_kept`), without reap's advice; ``None`` when nothing is, or there is no tree."""
+    if not tree.is_dir():
+        return None
+    why = _why_kept(root, tree, _default_branch(root))
+    return why.split(" — ")[0] if why is not None else None
 
 
 def wake_refusal(store: ContextStore, agent: FleetAgent) -> str | None:
@@ -13337,10 +13367,10 @@ class _Listing:
     not_restarted: frozenset[str] = frozenset()
     """The ended rows a hand-over stopped and could not replace, by row id
     (:func:`_not_restarted`)."""
-    parked: Mapping[str, str] = field(default_factory=dict)
+    parked: Mapping[str, tuple[str, bool]] = field(default_factory=dict)
     """The paused rows auto-stop parked (AS1, :func:`auto_parked`), by row id, each with what
-    the listing says of it: :data:`DONE_DETAIL`, or :data:`DONE_CLOSED_DETAIL` once its task
-    closed (:func:`_parked_rows`)."""
+    the listing says of it (:func:`_done_detail`), and whether its task closed, so that nothing
+    wakes it (:func:`_parked_rows`)."""
     revive_marks: Mapping[str, revive.Mark] = field(default_factory=dict)
     """Every killed row's revive mark, by row id (``services.revive``, PK1)."""
     revive_held: bool = False
@@ -13584,7 +13614,7 @@ def _pause_holds_revives(store: ContextStore, project: ProjectInfo) -> bool:
         return False
 
 
-def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str, str]:
+def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str, tuple[str, bool]]:
     """The paused heads among ``agents`` that auto-stop parked (AS1), by row id, each with its
     detail (:attr:`_Listing.parked`). One read of the marks, then the parked rows' tasks."""
     paused = _paused_heads(agents)
@@ -13592,7 +13622,10 @@ def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str,
         return {}
     marked = auto_parked_ids(store) & paused.keys()
     return {
-        row_id: DONE_DETAIL if wake_refusal(store, paused[row_id]) is None else DONE_CLOSED_DETAIL
+        row_id: (
+            _done_detail(store, paused[row_id]),
+            wake_refusal(store, paused[row_id]) is not None,
+        )
         for row_id in marked
     }
 
@@ -13687,7 +13720,12 @@ def _statuses(
     ]
     # A paused row auto-stop parked is an agent that finished, waiting to be told (AS1).
     statuses = [
-        status.model_copy(update={"detail": listing.parked[status.agent.id], "done": True})
+        status.model_copy(
+            update=dict(
+                zip(("detail", "done_closed"), listing.parked[status.agent.id], strict=True),
+                done=True,
+            )
+        )
         if status.state == "paused" and status.agent.id in listing.parked
         else status
         for status in statuses
@@ -22523,6 +22561,7 @@ def pause_agent(
     force: bool = False,
     finished: str | None = None,
     tasks: Sequence[str] = (),
+    on: str | None = None,
 ) -> StopReceipt:
     """Pause the RUNNING agent ``label``: ``/exit`` it as :func:`stop` does, and keep the rest.
 
@@ -22552,7 +22591,8 @@ def pause_agent(
 
     ``finished`` is auto-stop's (AS1, ``services.autostop``): why the agent has finished. Its
     stop is this pause, so its claims, label, worktree, account and session wait as a pause's
-    do, marked parked (:func:`auto_parked`, with ``tasks``, the claims it held), which a pause
+    do, marked parked (:func:`auto_parked`, with ``tasks``, the claims it held, and ``on``, the
+    task it finished on, which the list names), which a pause
     the owner asked for is not: a ``fleet tell``, a board note to it or its task reopened wakes
     it (:func:`wake_parked`), and an agent's stop of it is no owner's pause to refuse. Its
     board line is the ``agent_exited`` auto-stop has always written (actor ``auto-stop``,
@@ -22565,7 +22605,7 @@ def pause_agent(
         if finished is not None:
             # Marked before the stop: the row reads paused the moment it ends, and a listing
             # between the two must not read a pause the owner asked for.
-            park = {"at": _now().isoformat(), "reason": finished, "tasks": list(tasks)}
+            park = {"at": _now().isoformat(), "reason": finished, "tasks": list(tasks), "on": on}
             store.set_meta(auto_parked_key(agent.id), json.dumps(park))
         else:
             # Any other pause is no park: a mark an auto-stop that died between its mark and

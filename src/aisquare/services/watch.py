@@ -487,6 +487,10 @@ class Watcher:
                     for done in autostop.reap_finished(autostop.every_project())
                     if done.stopped
                 ]
+            with contextlib.suppress(Exception):  # nor does a merged task's agent leaving (AR1)
+                from aisquare.services import retire
+
+                retire.retire_waiting_agents()
             with contextlib.suppress(Exception):  # nor does a wake (AS1)
                 from aisquare.services import autostop
 

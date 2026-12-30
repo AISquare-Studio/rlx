@@ -2575,9 +2575,12 @@ class FleetAgentStatus(BaseModel):
     again."""
     done: bool = Field(default=False, exclude=True)
     """A ``paused`` row auto-stop parked because its agent had finished (AS1,
-    ``services.fleet.auto_parked``): shown dim, ``✓ done · wakes when told`` (its ``detail``),
+    ``services.fleet.auto_parked``): shown dim, ``✓ done · #12 in review`` (its ``detail``),
     not as a pause the owner asked for. Left out of every dump, as :attr:`handover_failed`
     is: its ``detail`` says it in ``fleet ls --json`` and Remote's payload."""
+    done_closed: bool = Field(default=False, exclude=True)
+    """With :attr:`done`: its task has closed since, so nothing wakes it by itself
+    (``services.fleet.wake_refusal``). Left out of every dump, as above."""
     handover_failed: bool = Field(default=False, exclude=True)
     """A row whose session is at its usage limit, its automatic hand-over failed and no reset
     to resume at (``team.handover_failed``, #104): it puts the needs-you mark on its card. Left
