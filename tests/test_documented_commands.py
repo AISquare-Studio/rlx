@@ -109,6 +109,8 @@ REPO = Path(__file__).resolve().parents[1]
 DOCUMENTED = (
     "README.md",
     "docs/multi-instance.md",
+    # Several managers in one project (MM2): adding one, wrapping up, stopping, the line's setting.
+    "docs/several-managers.md",
     # The rlx service's page (#32): `rlx service start`, `status`, `stop`, `restart` and `run`
     # are what a reader types.
     "docs/service.md",
