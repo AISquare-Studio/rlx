@@ -81,12 +81,19 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    failed import of a folder that held rlx's home left one of 91 GB, nested five levels deep,
    with the home's clones copied in it.
 
+8. **Ended sessions' message folders**: the folder a session of an agent with a message door
+   takes its messages from (``MessageDoor.root``), by the agent's own session id, once no live or
+   paused row's launch record names that session, no running process does, and nothing in it
+   moved for :data:`ENDED_IDLE`. A start that resumes the session makes it anew. With a live
+   row's record, or the processes, that cannot be read, none goes.
+
 **Never touched:** anything outside rlx-owned roots (each project's ``.aisquare-worktrees``,
-the accounts' temp root, the agents' temp root, and those lock names in the system temp
-directories, and the ``pytest-<N>`` names in this user's ``pytest-of-<user>`` there); a
-project's own checkout; ``~/.claude``; a paused agent's anything; nothing else in the system
-temp directories (another user's runs, anything not named as a run, agents' scratch folders
-there). Every delete goes through :func:`_remove`, which refuses a path outside the roots
+the accounts' temp root, the agents' temp root, the session ids' names in the message folders'
+root, and those lock names in the system temp directories, and the ``pytest-<N>`` names in this
+user's ``pytest-of-<user>`` there); a project's own checkout; ``~/.claude``; a paused agent's
+anything; nothing else in the system temp directories (another user's runs, anything not named
+as a run, agents' scratch folders there). Every delete goes through :func:`_remove`, which
+refuses a path outside the roots
 :func:`plan` computed, the roots themselves, and any symlink, whose target is never followed;
 but a worktree, which git alone removes (rule 1 through reap, rule 2 through
 :func:`_free_linked`), once those roots allow its path and it is no link.
@@ -114,7 +121,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from aisquare.core import atomic, cachedir, claude_accounts, locking, paths, process_table, procs
+from aisquare.core import (
+    atomic,
+    cachedir,
+    claude_accounts,
+    launch_seal,
+    locking,
+    paths,
+    process_table,
+    procs,
+)
+from aisquare.core.agent_adapters import registered
 from aisquare.core.config import TidySettings, load_config
 from aisquare.core.store import FLEET_HELD, ContextStore, store_session
 from aisquare.models import FleetAgent, ProjectInfo
@@ -129,6 +146,7 @@ SESSION_DIR = "session dir"
 IDLE_BUILD_CACHE = "idle build cache"
 MIGRATION_LOCK = "migration lock"
 PERSONA_STAGING = "persona staging"
+MESSAGE_FOLDER = "message folder"
 AGENT_TMPDIR = "agent tmpdir"
 PYTEST_RUN = "pytest run"
 RULES = (
@@ -140,6 +158,7 @@ RULES = (
     IDLE_BUILD_CACHE,
     MIGRATION_LOCK,
     PERSONA_STAGING,
+    MESSAGE_FOLDER,
     AGENT_TMPDIR,
     PYTEST_RUN,
 )
@@ -280,6 +299,9 @@ class Roots:
     personas: frozenset[Path] = frozenset()
     """The folders a persona copy is staged in (rule 7, :func:`_staging_folders`): a staging
     folder's name directly in one, that name alone, as :attr:`locks` admits a lock's."""
+    doors: frozenset[Path] = frozenset()
+    """The folders agents keep one message folder a session in (rule 8, ``MessageDoor.root``): a
+    native session id's name directly in one, that name alone."""
     checkouts: frozenset[Path] = frozenset()
     """Every project's own root, forgotten ones included: never deleted, nor anything that
     holds one, nor anything inside one but its ``.aisquare-worktrees``."""
@@ -300,8 +322,9 @@ class Roots:
         here = parent / path.name
         if here in self.trees or here in self.temp or here in self.runs:
             return False
-        if parent in self.personas and STAGING_NAME.fullmatch(path.name):
-            # Rule 7's name alone, and never one in a project's own checkout.
+        staged = parent in self.personas and STAGING_NAME.fullmatch(path.name)
+        if staged or (parent in self.doors and launch_seal.native_id(path.name)):
+            # Rules 7's and 8's names alone, and never one in a project's own checkout.
             return not any(
                 here.is_relative_to(checkout) or checkout.is_relative_to(here)
                 for checkout in self.checkouts
@@ -478,6 +501,7 @@ def plan(*, now: datetime | None = None, size_kept: bool = True, into: Plan | No
                 rows = [row for row in every if row.project_id == project.id]
                 _idle_build_output(store, project, rows, config, at, result)
         _session_trees(store, every, commands, at, result)
+    _ended_message_folders(every, commands, at, result)
     _stale_locks(at, result)
     _left_staging(at, result)
     _agent_tmpdirs(at, result)
@@ -545,6 +569,7 @@ def _roots(projects: Iterable[ProjectInfo], every: Iterable[ProjectInfo]) -> Roo
         temp=real((claude_accounts.tmp_root(), paths.agent_tmp_root())),
         locks=real(_system_temp_dirs()),
         personas=real(_staging_folders()),
+        doors=real(each.message_door.root() for each in registered() if each.message_door),
         checkouts=real(project.root for project in every),
         # Review of #872, MINOR 2: where tidy deletes nothing (native Windows), pytest's runs
         # are not counted either, so no limit is read against a size rlx cannot free there.
@@ -1485,6 +1510,62 @@ def _free_staging(path: Path, roots: Roots) -> Callable[[], str | None]:
     return run
 
 
+# --- 8. ended sessions' message folders -----------------------------------------------------
+
+
+def _ended_message_folders(
+    every: list[FleetAgent], commands: list[str] | None, at: datetime, result: Plan
+) -> None:
+    """Rule 8: each folder in :attr:`Roots.doors` whose session is over (:func:`_unused`)."""
+    held = _sessions_in_use(every)
+    for root in sorted(result.roots.doors):
+        for path in _subdirs(root):
+            if _unused(path, held, commands, at):
+                item = Item(MESSAGE_FOLDER, path, cachedir.allocated_bytes(path))
+                result.add([item], _free_message_folder(path, result.roots))
+
+
+def _sessions_in_use(every: list[FleetAgent]) -> set[str] | None:
+    """The agents' own ids of the sessions live and paused rows run, by their launch records;
+    ``None`` where the record of one with a message door cannot be read."""
+    doored = {each.id for each in registered() if each.message_door is not None}
+    found: set[str] = set()
+    for row in every:
+        if not _held_by([row]):
+            continue
+        record = launch_seal.read(row.id)
+        if isinstance(record, str):
+            if row.agent in doored:
+                return None
+        elif record.session is not None and record.session.native_id:
+            found.add(record.session.native_id)
+    return found
+
+
+def _unused(path: Path, held: set[str] | None, commands: list[str] | None, at: datetime) -> bool:
+    session = launch_seal.native_id(path.name)
+    if session is None or held is None or session in held:
+        return False
+    if _named_running(session, commands) is not False:
+        return False
+    moved = _last_moved(path)
+    return moved is not None and at - moved >= ENDED_IDLE
+
+
+def _free_message_folder(path: Path, roots: Roots) -> Callable[[], str | None]:
+    """Asked again just before (:func:`_unused`)."""
+
+    def run() -> str | None:
+        with store_session() as store:
+            held = _sessions_in_use(_every_row(store))
+        if not _unused(path, held, _command_lines(), _now()):
+            return "skipped: its session is in use again"
+        _remove(path, roots)
+        return None
+
+    return run
+
+
 # --- 5. ended agents' own temp directories (#57) -----------------------------------------
 
 
@@ -2063,6 +2144,7 @@ _RECEIPT_PARTS = (
     ((ENDED_WORKTREE_CACHE, IDLE_BUILD_CACHE), "build cache", "build caches"),
     ((MIGRATION_LOCK,), "lock", "locks"),
     ((PERSONA_STAGING,), "persona copy left behind", "persona copies left behind"),
+    ((MESSAGE_FOLDER,), "message folder", "message folders"),
     ((AGENT_TMPDIR,), "agent temp path", "agent temp paths"),
     ((PYTEST_RUN,), "pytest run", "pytest runs"),
 )
