@@ -778,7 +778,7 @@ class WhatsNew:
             return "a dialog is open"
         if app.screen.query(star_card.StarCorner):
             return "a card asks something"
-        if any(needs.agent_need(status) == needs.WAITING for status in _agents(app)):
+        if any(needs.agent_need(status) in needs.ONLY_WAITING for status in _agents(app)):
             return "an agent waits for an answer"
         if self._pressed_at is not None:
             # Never by the keyboard's place alone: rlx itself may put it in a pane as it starts.

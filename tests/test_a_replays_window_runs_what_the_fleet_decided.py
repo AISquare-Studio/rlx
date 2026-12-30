@@ -176,6 +176,9 @@ def test_fleet_restart_given_a_model_and_an_effort_runs_them_and_so_does_its_nex
     owner's pick (#16). Codex ran neither, and recorded ``model=None, effort=None``."""
     tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent_row = _spawn_with(project, agent, before)
+    config = load_config()
+    config.fleet.prompt_ack_seconds = 0.1  # no agent runs here to take its first message
+    save_config(config)
     pick = model_memory.remembered(agent=agent)
     _the_servers_env_pins(agent, monkeypatch)
     monkeypatch.chdir(project.root)

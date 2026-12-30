@@ -1267,7 +1267,8 @@ def action_paste(
     from aisquare.services.captain import screen as pane_screen
 
     try:
-        with prompt_origin.sent_by(prompt_origin.HUMAN):  # the phone's holder sent it
+        # The phone's holder wrote it, and sent it.
+        with prompt_origin.persons_words(text), prompt_origin.sent_by(prompt_origin.HUMAN):
             told = fleet_service.type_then_enter(
                 server,
                 agent.pane_id,
@@ -1449,9 +1450,10 @@ def action_tell_auto(
         else:
             why = "it has a tool pending, and a prompt for it may have just opened"
         row = snap.status.agent if snap.status is not None else None
-        filed = action_fleet_call(
-            lambda: fleet_service._file_note(target, label, text, None, agent=row)
-        )
+        with prompt_origin.persons_words(text):
+            filed = action_fleet_call(
+                lambda: fleet_service._file_note(target, label, text, None, agent=row)
+            )
         if snap.status is not None and snap.status.agent.session_id is None:
             # The board reaches an agent through its hooks: `no hooks`, and the note waits unread.
             # Interrupt & tell refuses a dialog as this does, so it types once that is answered.
@@ -1472,7 +1474,7 @@ def _human_tell(target: ProjectInfo, label: str, text: str, pin: str | None) -> 
     the server (``core.prompt_origin.sent_by``)."""
     from aisquare.services import fleet as fleet_service
 
-    with prompt_origin.sent_by(prompt_origin.HUMAN):
+    with prompt_origin.persons_words(text), prompt_origin.sent_by(prompt_origin.HUMAN):
         return fleet_service.tell(target, label, text, sender=None, agent_id=pin)
 
 

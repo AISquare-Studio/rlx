@@ -168,6 +168,15 @@ PROJECT_OF: dict[tuple[str, str], str] = {
         "the ones ``--project``, ``--group`` or ``--all`` named"
     ),
     ("cli/fleet.py", "attach"): _TARGET,
+    ("cli/fleet.py", "stop"): _TARGET,
+    ("cli/fleet.py", "show_conversation"): _TARGET,
+    ("services/fleet.py", "_open_board"): _FLEET_OP,
+    ("services/fleet.py", "carry_on"): _FLEET_OP,
+    ("services/fleet.py", "_way_back"): _FLEET_OP,
+    ("services/wrap_up.py", "say_it_was_not_stopped"): "the manager's own row",
+    ("services/managers.py", "split_link"): (
+        "the project whose managers the split is between, whose board names the conversation"
+    ),
     ("services/fresh.py", "start_fresh"): (
         "the project being started fresh, as its plan read it from the store"
     ),
@@ -230,6 +239,7 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ),
     ("services/fleet.py", "switch"): _FLEET_OP,
     ("services/fleet.py", "restart"): _FLEET_OP,
+    ("services/fleet.py", "_already_has_a_manager"): _FLEET_OP,
     ("services/fleet.py", "_say_paused"): _FLEET_OP,
     ("services/fleet.py", "_paused_by_the_owner"): (
         _FLEET_OP + ", or the paused row's project in a bulk plan (``bulk_plan``'s covered)"
@@ -252,6 +262,9 @@ PROJECT_OF: dict[tuple[str, str], str] = {
         "each project whose fleet agents read a hub's board (``ProjectBusyError``, and doctor's "
         "capture-off line of a captured row's board)"
     ),
+    ("services/managers.py", "_pass_it_on"): (
+        "the project of Bossman's own row, whose managers it writes to"
+    ),
     ("services/project.py", "_of"): (
         "the project forget refused, or each project whose fleet agents read its board"
     ),
@@ -265,6 +278,9 @@ PROJECT_OF: dict[tuple[str, str], str] = {
         "``_cycle_project``: the row ``AISQUARE_FLEET_AGENT`` names, any project; with no "
         "row, the board's when no hub is set, else the cwd's own (``directory_project``), "
         "else a ``<project>`` to fill in"
+    ),
+    ("services/team.py", "_several_lines"): (
+        "``_start_pack``'s ``home``, whose manager the reader is: the row's own project"
     ),
 }
 """Where each caller of ``fleet_command`` takes the project it names, by module and enclosing

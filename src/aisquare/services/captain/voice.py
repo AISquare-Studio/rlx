@@ -57,6 +57,7 @@ from math import sqrt
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
+from aisquare.core import prompt_origin
 from aisquare.core.version import DISTRIBUTION
 from aisquare.services import fleet as fleet_service
 from aisquare.services.captain import brain
@@ -499,8 +500,9 @@ def deliver_to_captain(text: str) -> Delivered:
     one) are both a failed delivery the page says; nothing else is expected, and
     anything else is caught by the turn and said as ``internal``.
     """
-    try:
-        reply = brain.say(text)
+    try:  # what the owner said, whatever process this server was started by, as the phone's
+        with prompt_origin.persons_words(text), prompt_origin.sent_by(prompt_origin.HUMAN):
+            reply = brain.say(text)
     except (brain.NoReply, fleet_service.FleetError) as exc:
         raise DeliveryFailed(str(exc)) from exc
     return Delivered(reply.text, typed_at=reply.typed_at)

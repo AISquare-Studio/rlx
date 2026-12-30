@@ -125,12 +125,13 @@ def _codex_agent(
     slot: int | None = None,
 ) -> FleetAgent:
     """``label``'s Codex row and its board session in the store, and the session's events."""
+    role = "manager" if label == "manager" else "coder"
     session = TeamSession(
-        id=f"ses_{label}", project_id=project.id, role="coder", label=label, started_at=born,
+        id=f"ses_{label}", project_id=project.id, role=role, label=label, started_at=born,
         last_seen_at=seen, state=state, limit_resets_at=resets, transcript_path=str(rollout),
     )  # fmt: skip
     row = FleetAgent(
-        id=f"agt_{label}", project_id=project.id, label=label, role="coder", agent="codex",
+        id=f"agt_{label}", project_id=project.id, label=label, role=role, agent="codex",
         binary="codex", pane_id="%1", session_id=session.id, cwd=project.root, created_at=born,
         account_slot=slot,
     )  # fmt: skip

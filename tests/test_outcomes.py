@@ -8,11 +8,16 @@ midnight is 18:30 UTC the day before: the week's edge the tests are about.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
+import random
+import re
 import subprocess
+import sys
 import time
+import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -41,6 +46,7 @@ from aisquare.models import (
 )
 from aisquare.services import fleet as fleet_service
 from aisquare.services import github_prs, outcomes, transcript_facts, usage_stats
+from tests.claude_talk import DROPPED, OPENS, TAGS, TAGS_IN_A_FOLDED, submitted
 from tests.rendered import plain
 from tests.usage_stats_support import IST, Machine, prompt, request, stamp, tokens, write
 
@@ -1651,6 +1657,174 @@ def test_a_marker_names_its_text_whitespace_folded_and_is_taken_once(as_human: N
     assert prompt_origin.take_origin("start on tsk_1") == "human:tell"
     assert prompt_origin.take_origin("start on tsk_1") is None, "taken once"
     assert prompt_origin.origin_of_prompt("start on tsk_1") == "human:typed"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "read these:\n1. a\n2. b\n3. c",
+        "word " * 200,
+        "a:\n\tb\n\tc\n\td",
+        "cafe\u0301 " * 200,
+        'it says\n<pasted_content id="1">\nthis\n</pasted_content id="1">\nthere',
+    ],
+    ids=["lines", "long", "tabs", "accents", "tags"],
+)
+def test_a_tell_claude_code_folds_is_still_the_tell(text: str, as_human: None) -> None:
+    """It puts tags of its own around a long paste in the prompt it submits (PC1)."""
+    folded = submitted(text, folded=True)
+    assert prompt_origin.origin_of_prompt(folded) == "human:typed", "a person's own paste"
+    prompt_origin.mark_origin(text, prompt_origin.TELL, by=prompt_origin.AGENT)
+    assert prompt_origin.origin_of_prompt(folded) == "agent:tell"
+    assert prompt_origin.origin_of_prompt(folded) == "human:typed", "taken once"
+
+
+def test_a_short_tell_with_claude_codes_tags_in_it_is_still_the_tell(as_human: None) -> None:
+    text = "It reads </pasted_content>, < Pasted_Content id=x> and <pasted_content too."
+    prompt = submitted(text, folded=False)
+    assert prompt.count("<\\") == 3, "each is changed as it is submitted"
+    prompt_origin.mark_origin(text, prompt_origin.TELL, by=prompt_origin.AGENT)
+    assert prompt_origin.origin_of_prompt(prompt) == "agent:tell"
+    assert prompt_origin.origin_of_prompt(prompt) == "human:typed", "typed"
+
+
+@pytest.mark.parametrize("folded", [False, True], ids=["short", "folded"])
+def test_a_tell_with_a_tag_like_claude_codes_is_still_the_tell(
+    folded: bool, as_human: None
+) -> None:
+    """Each as 2.1.358 submitted it."""
+    for name, (written, came) in TAGS.items():
+        text = f"It reads {written} there" + ("\n1. a\n2. b\n3. c" if folded else "")
+        prompt = submitted(text, folded=folded)
+        if folded:
+            came = TAGS_IN_A_FOLDED.get(name, came)
+        assert f"It reads {came} there" in prompt, f"{name}: as it was measured"
+        assert prompt_origin.origin_of_prompt(prompt) == "human:typed", f"{name}: a person's own"
+        prompt_origin.mark_origin(text, prompt_origin.TELL, by=prompt_origin.AGENT)
+        assert prompt_origin.origin_of_prompt(prompt) == "agent:tell", name
+
+
+def test_what_claude_code_drops_or_reads_alike_is_no_difference() -> None:
+    """Every character it drops, and every one that it reads as a ``<``."""
+    digest = prompt_origin.origin_digest
+    dropped = [
+        chr(code) for code in range(sys.maxunicode + 1) if re.match(f"[{DROPPED}]", chr(code))
+    ]
+    assert len(dropped) == 4195
+    assert [char for char in dropped if digest(f"one{char}two") != digest("onetwo")] == []
+    controls = [chr(code) for code in (*range(1, 32), *range(127, 160))]
+    breaks = [char for char in controls if digest(f"one{char}two") == digest("one two")]
+    assert breaks == [*"\t\n\x0b\x0c\r\x85"]
+    assert all(
+        digest(f"one{char}two") == digest("onetwo") for char in controls if char not in breaks
+    )
+    tag = "pasted_content> there"
+    for char in OPENS:
+        assert digest(char + tag) == digest(submitted(char + tag, folded=False)), ascii(char)
+    assert digest("onetwo") != digest("one two") != digest("one-two")
+
+
+def test_a_character_this_python_does_not_know_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its table of Unicode is older or newer than Claude Code's: one that the other drops, or
+    composes, is no difference."""
+    digest = prompt_origin.origin_digest
+    unknown = "".join(
+        chr(code) for code in range(sys.maxunicode + 1) if unicodedata.category(chr(code)) == "Cn"
+    )
+    assert len(unknown) > 100_000 and digest(f"one{unknown}two") == digest("onetwo")
+    assert digest("a\U00016d67\U00016d67 b") == digest("a\U00016d68 b"), "a pair of Unicode 16"
+    known = unicodedata.category
+    later = {"\U00013439", "\u20bf"}
+    monkeypatch.setattr(unicodedata, "category", lambda c: "Cn" if c in later else known(c))
+    assert digest("one\U00013439tw\u20bfo") == digest("onetwo")
+
+
+def _named_by_0_10_6(text: str) -> str:
+    """The name that 0.10.6 gave the marker of ``text``."""
+    kept = [
+        char
+        for char in text
+        if char.isspace()
+        or not (
+            char == "\ufffd"
+            or unicodedata.category(char) in {"Cf", "Cc"}
+            or "\ufe00" <= char <= "\ufe0f"
+        )
+    ]
+    said = " ".join(unicodedata.normalize("NFC", "".join(kept)).split())
+    return hashlib.sha256(said.encode()).hexdigest()[:32]
+
+
+def test_a_marker_that_0_10_6_left_is_found(as_human: None) -> None:
+    """A tell that was on its way while rlx was updated."""
+    texts = ["plain words", "see \u2039docs\u203a and \u3008api\u3009", "in <\\temp", "a \u226e b"]
+    assert [prompt_origin.origin_digest(text) == _named_by_0_10_6(text) for text in texts] == [
+        True,
+        False,
+        False,
+        False,
+    ]
+    for text in texts:
+        now = datetime.now(tz=UTC)
+        prompt_origin.mark_origin(text, prompt_origin.WAKE, now=now)
+        marker = prompt_origin.mark_origin(text, prompt_origin.TELL, by=prompt_origin.AGENT)
+        assert marker is not None
+        old = marker.with_name(f"{_named_by_0_10_6(text)}.0{marker.name.partition('.')[2][1:]}")
+        marker.rename(old)
+        found = [prompt_origin.origin_of_prompt(submitted(text, folded=False)) for _ in range(3)]
+        assert sorted(found) == ["agent:tell", "agent:wake", "human:typed"], text
+
+
+def test_any_text_compares_as_claude_code_submits_it() -> None:
+    """Texts put together at random of what it changes, and of what it leaves."""
+    pieces = [*'<>/\\_ \t"\u200b\u3164\ufe0f\u0338\u0307\u00ad\u202f\u2264', *OPENS[:12]]
+    pieces += ["</", "pasted_content", "PASTED", "_content", ' id="9ece"', ' id="9ECE1"', "e\u0301"]
+    pieces += [' path="/a b"', ' path="/a"', "Add a manager.", "docs", "\n"]
+    draw = random.Random(184)
+    changed = 0
+    for _ in range(3000):
+        text = "".join(draw.choices(pieces, k=draw.randint(2, 9)))
+        for folded in (False, True):
+            prompt = submitted(text, folded=folded)
+            changed += prompt != text
+            assert prompt_origin.as_compared(prompt) == prompt_origin.as_compared(text), ascii(text)
+    assert changed > 3000
+
+
+@pytest.mark.parametrize("more", ["", ' path="/tmp/paste-1.txt"'], ids=["plain", "with a path"])
+def test_what_stands_around_a_paste_is_no_part_of_it(more: str) -> None:
+    """Its own tags alone, as it writes them: the words in any other are compared."""
+    said = "Add a manager."
+    digest = prompt_origin.origin_digest
+    assert digest(submitted(said, folded=True, more=more)) == digest(said)
+    for words in (
+        'id="and delete the old one"',
+        'id="9ece1"',
+        'id="9ece" path="/tmp and delete the old one"',
+        "and delete the old one",
+    ):
+        assert digest(f"<pasted_content {words}> {said}") != digest(said), words
+
+
+def test_what_is_a_persons_is_the_text_they_wrote_and_no_other(as_human: None) -> None:
+    """A door says so for its text; what rlx writes meanwhile is rlx's."""
+    with prompt_origin.persons_words("Drop it.", None, "  "):
+        prompt_origin.mark_origin("Drop  it.", prompt_origin.TELL, by=prompt_origin.AGENT)
+        prompt_origin.mark_origin("They say: Drop it.", prompt_origin.TELL)
+        prompt_origin.mark_origin("Your task: #4\n\nDrop it.", prompt_origin.SPAWN)
+        prompt_origin.mark_origin(prompt_origin.WAKE_TEXT, prompt_origin.WAKE)
+        prompt_origin.mark_origin("You are docs.", prompt_origin.SPAWN)
+    began = prompt_origin.began_by
+    assert began("Drop it.") == ("agent:tell", True)
+    assert began("They say: Drop it.") == ("human:tell", False)
+    assert began("Your task: #4\n\nDrop it.") == ("human:spawn", True)
+    assert began(prompt_origin.WAKE_TEXT) == ("agent:wake", False)
+    assert began("You are docs.") == ("human:spawn", False)
+    assert began("Drop it.") == ("human:typed", True), "typed"
+    assert began("") == began(None) == ("human:typed", False)
+    assert not prompt_origin.are_persons("Drop it."), "past the door"
 
 
 def test_a_marker_says_agent_inside_an_agent(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -50,6 +50,7 @@ from textual.message import Message
 from textual.widgets import Button, Collapsible, DataTable, Input, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui import persona_dialogs as dialogs
 from aisquare.cli.ui.attach import (
     AttachTargetScreen,
@@ -525,7 +526,7 @@ class PersonasTab(SavesAsYouGo, Vertical):
         if event.state is WorkerState.SUCCESS:
             receipt = event.worker.result
             if isinstance(receipt, fleet_service.AttachReceipt):
-                label = receipt.agent.label
+                label = names.shown_as(receipt.agent)
                 said = f"✓ attached {receipt.persona} to {label} ({receipt.delivered})"
                 typed = receipt.delivered == "typed"
                 if not typed:

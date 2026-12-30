@@ -42,7 +42,7 @@ from aisquare.cli.ui.whats_new import PlaceLink, WhatsNewNotes, WhatsNewScreen
 from aisquare.cli.ui.whats_new_scene import Scene
 from aisquare.core.config import PowerSaverSettings, load_config, save_config
 from aisquare.core.store import store_session
-from aisquare.services import agent_marks, quit_choices, star, updates
+from aisquare.services import agent_marks, managers, quit_choices, star, updates
 from aisquare.services import whats_new as service
 from aisquare.services.whats_new import Frame, Highlight, News, Notes
 from tests.test_ui_shell import (  # noqa: F401
@@ -412,8 +412,18 @@ def test_it_waits_for_a_card_that_asks_something(
     drive(go)
 
 
-def test_it_waits_while_an_agent_asks_the_person(updated: Path, script: Script) -> None:  # noqa: F811
-    script["prj_a"] = [status("prj_a", "coder-1", "coder", "attention")]
+@pytest.mark.parametrize("who", ["an agent that asks", "a manager that wraps up"])
+def test_it_waits_while_an_agent_asks_the_person(
+    updated: Path,
+    script: Script,  # noqa: F811
+    who: str,
+) -> None:
+    """One of several managers may need its person's answer before it can quit: a question too."""
+    asks = status("prj_a", "coder-1", "coder", "attention")
+    if who == "a manager that wraps up":
+        docs = status("prj_a", "docs", "manager", "waiting")
+        asks = docs.model_copy(update={"wrapping": managers.YOUR_ANSWER})
+    script["prj_a"] = [asks]
 
     async def go(pilot: Pilot[None], app: FleetApp) -> None:
         assert app._whats_new is not None

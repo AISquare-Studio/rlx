@@ -28,6 +28,7 @@ from starlette.responses import Response
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli
+from aisquare.core import prompt_origin
 from aisquare.core.agent_adapters import claude_screen
 from aisquare.core.paths import remote_audit_path
 from aisquare.core.store import store_session
@@ -2125,6 +2126,7 @@ def test_prompt_types_at_an_interrupted_prompt_while_the_row_still_reads_working
     assert pane.sent == [("%7", "paste", text), ("%7", "key", "Enter")]
     assert pane.sockets == ["asq-test"] and fleet.calls == []
     assert phone.audit()[0][1].startswith(f"tell coder-1@{project.id} mode=prompt delivered=yes")
+    assert prompt_origin.began_by(text) == ("human:tell", True), "the words of whoever holds it"
 
 
 @pytest.mark.parametrize("mode", ["prompt", "interrupt"])

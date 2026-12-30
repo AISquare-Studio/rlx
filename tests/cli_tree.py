@@ -72,6 +72,7 @@ def _placeholder(parameter: Any) -> str:
 NEEDED_UNLESS: dict[tuple[str, ...], tuple[str, str]] = {
     ("fleet", "restart"): ("label", "--all"),
     ("fleet", "stop"): ("label", "--all"),
+    ("fleet", "tell"): ("text", "--quote"),
     ("project", "group", "parent"): ("project", "--clear"),
     ("workspace", "group", "parent"): ("project", "--clear"),
 }

@@ -32,6 +32,10 @@ Pool = Literal["user", "project"]
 """Where context lives: the global user pool or the current project pool."""
 
 
+def _is_none(value: object) -> bool:
+    return value is None
+
+
 def _default_binary() -> str:
     from aisquare.core.agent_adapters import default_binary  # lazy: the adapters import us
 
@@ -1774,6 +1778,53 @@ class TeamSession(BaseModel):
     (``services.delivery``)."""
 
 
+PROJECT_BOARD = "@project"
+"""The owner of what is on the board every manager of a project shares (``manager`` of a task or
+an event), where a manager's name stands for its own. No agent can have this label."""
+
+BOSSMAN = "bossman"
+"""The role, and the label, of the one agent who talks to all of a project's managers for the
+person (``services.bossman``). What a person sees it called is ``core.role_names``'s to say."""
+
+
+class ManagerBoard(BaseModel):
+    """One manager of a project that has, or had, several: its board, by its name (MM1).
+
+    A project whose only manager never had another has none of these: a row for it is written
+    when the second is added (``store.open_manager_boards``). All are equal: the order they
+    were added in says nothing."""
+
+    project_id: str
+    name: str
+    """What it is called: its label, and the ``manager`` of its tasks, agents and events."""
+    board_id: str
+    """The team board its agents read: the project's, or a hub's."""
+    work: str | None = None
+    """What it works on, in one line: what a screen shows of it."""
+    brief: str | None = None
+    """All it was told when it was added, in as many words as that took."""
+    added_by: str | None = None
+    """``"user"``, or the session (a manager told to) that added it."""
+    added_at: datetime
+    split_from: str | None = None
+    """The manager it was split off, by name."""
+    split_session: str | None = None
+    """The conversation it was split off, which its brief links to (a board session's id)."""
+    split_end: int | None = None
+    """Where that conversation ended at the split: a place in its transcript, in bytes."""
+    wrapping_since: datetime | None = None
+    """When a person told it to wrap up: to finish what it has, after which rlx stops its
+    agents, closes its board and quits it. ``None`` for any other, and once it has."""
+    wrapping_waits: str | None = None
+    """What it waits for before rlx ends it, as the last look found (``services.wrap_up``): a
+    few words that follow "waits for" (``your answer``, ``coder-2``, ``#14``), the person's own
+    answer before all else. ``None`` when nothing holds it, or it does not wrap up. Kept for a
+    screen that reads the board alone; a list of agents asks anew
+    (``FleetAgentStatus.wrapping``)."""
+    closed_at: datetime | None = None
+    """When its board was closed: nothing was left on it and a person had stopped it."""
+
+
 class TeamTask(BaseModel):
     """A shared task on the orchestrator, idempotent on ``(project_id, key)``."""
 
@@ -1800,6 +1851,10 @@ class TeamTask(BaseModel):
     created_by: str | None = None
     created_at: datetime
     updated_at: datetime
+    manager: str | None = Field(default=None, exclude_if=_is_none)
+    """Whose board it is on, in a project with several managers: a manager's name, or
+    :data:`PROJECT_BOARD`. ``None``: the project has one manager, or nothing says whose it is
+    (``services.managers``). Left out of its JSON then, as on an event and an agent."""
 
 
 class TeamEvent(BaseModel):
@@ -1826,6 +1881,9 @@ class TeamEvent(BaseModel):
     meta: dict[str, object] | None = None
     """Its details, by kind: ``agent_exited`` carries ``status``, ``force``, ``released``
     and ``why``."""
+    manager: str | None = Field(default=None, exclude_if=_is_none)
+    """Whose board it is on (:attr:`TeamTask.manager`): only the managers it is for, and their
+    agents, read it."""
 
     def as_envelope(self) -> DataEnvelope:
         """This event as a capture-pipe envelope (``kind`` namespaced ``team.*``).
@@ -1846,6 +1904,8 @@ class TeamEvent(BaseModel):
             "actor": self.actor,
             "meta": self.meta,
         }
+        if self.manager is not None:
+            payload["manager"] = self.manager
         if self.kind == "signal":
             decoded = _SIGNAL_TEXT.match(self.text)
             if decoded:
@@ -2415,6 +2475,23 @@ class FleetAgent(BaseModel):
     boot_id: str | None = None
     """The boot it was spawned in (``core.tmux.boot_id``): a row from another boot is
     no running agent. ``None`` on rows spawned before 0.8.0, or where none is kept."""
+
+    @property
+    def is_manager(self) -> bool:
+        """Whether it is a manager of its project: by its role, never by its label, which is a
+        name. A numbered seat (``manager2``) is an agent like any other, as it always was."""
+        return self.role == "manager"
+
+    @property
+    def is_bossman(self) -> bool:
+        """Whether it is its project's Bossman, who talks to all its managers for the person
+        (``services.bossman``): by its role, as a manager is one."""
+        return self.role == BOSSMAN
+
+    manager: str | None = Field(default=None, exclude_if=_is_none)
+    """The manager whose agent it is, in a project with several: its name, which is what a
+    manager's own row carries too. ``None`` in a project with one (:attr:`TeamTask.manager`)."""
+
     server_started_at: datetime | None = None
     """When its server started, as it said at spawn (``#{start_time}``, whole seconds):
     the identity of the server its ``pane_id`` names, since every server numbers its
@@ -2477,6 +2554,19 @@ class FleetAgentStatus(BaseModel):
     when it is asked by its socket's name (``tmux -L``), and for a row no record places,
     whose pane is not shown. Carried so the UI's panes and attach line read it off the
     frame."""
+    wrapping: str | None = Field(default=None, exclude=True)
+    """What a manager that wraps up waits for before it quits (MM1, ``services.wrap_up``), in
+    words that follow "waits for"; ``""`` where nothing holds it, ``None`` for any other row.
+    Left out of every dump: ``fleet ls --json`` says it for these rows alone."""
+
+    @property
+    def wrapping_line(self) -> str | None:
+        """What every list says of a manager that wraps up: ``wrapping up, waits for your
+        answer``."""
+        if self.wrapping is None:
+            return None
+        return "wrapping up" + (f", waits for {self.wrapping}" if self.wrapping else "")
+
     held: bool = False
     """The listing held the row as another server's (``services.fleet.ANOTHER_SERVER``): a
     server answers at its socket, and it is not the one the row was started on, which may
@@ -2524,7 +2614,8 @@ class FleetAgentStatus(BaseModel):
     """An ended row a hand-over stopped and whose replacement did not start
     (``fleet.HANDOVER_FAILED``), with nothing since: no newer row holds its label, its task is
     open and no live manager takes it. The live listing keeps it while that holds (an hour at
-    most), so Restart has a row (RA6). Left out of every dump, as above."""
+    most; a day for one of several managers, which no other takes on, or until a person stops it),
+    so Restart has a row (RA6). Left out of every dump, as above."""
     suspended: bool = Field(default=False, exclude=True)
     """A live row whose agent itself is stopped: its pane's first process (``aisquare launch``
     execs it) in ``ps`` state ``T``, and nothing in a pane with no shell continues it

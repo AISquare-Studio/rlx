@@ -156,7 +156,7 @@ import random
 import shlex
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any, ClassVar
@@ -184,6 +184,7 @@ from textual.widgets import (
 )
 from textual.worker import Worker, WorkerState, get_current_worker
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.attach import (
     AttachTargetScreen,
     NewAccountRequested,
@@ -192,6 +193,7 @@ from aisquare.cli.ui.attach import (
     args_hint,
 )
 from aisquare.cli.ui.confirm_button import ConfirmButton
+from aisquare.cli.ui.managers import ManagerSeat, grouped
 from aisquare.cli.ui.persona_dialogs import ImportPersonaScreen
 from aisquare.cli.ui.sidebar import short_path
 from aisquare.cli.ui.views.accounts import agent_mark, marks_shown
@@ -203,7 +205,7 @@ from aisquare.cli.ui.views.app_settings import (
     permission_options,
 )
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import codenames, experimental, harness, personas
+from aisquare.core import codenames, experimental, harness, personas, prompt_origin
 from aisquare.core.agent_adapters import (
     DEFAULT_AGENT,
     adapters,
@@ -217,6 +219,7 @@ from aisquare.core.config import FleetRoleSettings, load_config
 from aisquare.core.personas import Persona
 from aisquare.core.store import store_session
 from aisquare.models import (
+    BOSSMAN,
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
@@ -243,6 +246,8 @@ DEFAULT_WORKER = "spawn-default-account"
 """The worker that reads what a spawn with no account runs on (:func:`read_launch_default`):
 the registry, the config, and through the shared cache the usage a headroom pick reads."""
 
+NO_MANAGER = "@none"
+"""The Manager field's *(none)*: no agent, and so no manager, can have the name."""
 ROLE_AGENT_WORKER = "spawn-role-agent"
 """The worker that asks which agent the role launches on, for the role, the Binary typed and
 the model the form names (:data:`AgentKey`), off the UI thread: the answer reads the config
@@ -401,11 +406,11 @@ class SpawnCompleted(Message):
 
 def role_choices(bound: Iterable[str]) -> list[str]:
     """``(none)``, the fleet's roles in their fixed order, then every other role ``team bind``
-    knows, sorted."""
+    knows, sorted. Not Bossman's, which its tab starts."""
     return [
         NO_ROLE,
         *fleet_service.FLEET_ROLES,
-        *sorted(set(bound) - {NO_ROLE, *fleet_service.FLEET_ROLES}),
+        *sorted(set(bound) - {NO_ROLE, BOSSMAN, *fleet_service.FLEET_ROLES}),
     ]
 
 
@@ -624,7 +629,8 @@ def source_choice(status: FleetAgentStatus) -> str:
         else ""
     )
     task = agent.task_id or "no task"
-    return f"{agent.label} · {status.state} · {agent.role} · {task} · {slot}{off}"
+    called = names.shown_as(agent)
+    return f"{called} · {status.state} · {names.said(agent.role)} · {task} · {slot}{off}"
 
 
 def source_refused(status: FleetAgentStatus) -> str | None:
@@ -639,6 +645,13 @@ def source_refused(status: FleetAgentStatus) -> str | None:
     return None
 
 
+def _spawned(project: ProjectInfo, role: str, kwargs: dict[str, Any]) -> fleet_service.SpawnReceipt:
+    """Run a spawn whose first prompt, if any, the person wrote in the form, there or among
+    the agent's own arguments."""
+    with prompt_origin.persons_words(kwargs.get("prompt"), *kwargs.get("agent_args") or ()):
+        return fleet_service.spawn(project, role, **kwargs)
+
+
 def hand_off(
     project: ProjectInfo, source: str, kwargs: dict[str, Any]
 ) -> fleet_service.SpawnReceipt:
@@ -648,7 +661,8 @@ def hand_off(
     way it started the agent, so the shell attaches a fork or a take-over as it attaches
     any spawn.
     """
-    result = fleet_service.hand_off(project, source, **kwargs)
+    with prompt_origin.persons_words(kwargs.get("prompt")):
+        result = fleet_service.hand_off(project, source, **kwargs)
     return dataclasses.replace(result.started, notes=list(result.notes))
 
 
@@ -732,9 +746,16 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         ]
         | None = read_launch_default,
         role_default: Callable[[Sequence[FleetAgentStatus]], str] | None = None,
+        managers: Mapping[str, Sequence[ManagerSeat]] | None = None,
+        manager: str | None = None,
     ) -> None:
         super().__init__()
         self.project = project
+        self._managers = managers or {}
+        """The managers of each project that has several, by project id: only there does the
+        form ask whose the agent is."""
+        self._manager_asked = manager
+        """The manager the field opens on: the one whose group holds the highlighted row."""
         self._role_reader = role_default if role is None else None
         """What the Role field opens on with no ``role=`` preset, read from the project's
         listing (the sidebar's *Spawn agent*: :func:`default_role`, OA7); ``None``: the preset
@@ -1053,7 +1074,8 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     def _header(self) -> Text:
         text = Text()
-        text.append("Start the captain" if self._captain else "Spawn an agent", style="bold")
+        captain = f"Start {names.the('captain')}"
+        text.append(captain if self._captain else "Spawn an agent", style="bold")
         text.append(f"  {display_name(self.project)}", style="bold cyan")
         if self.project.codename:
             text.append(f" · {self.project.codename}", style="cyan")
@@ -1063,8 +1085,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         if role == NO_ROLE:
             return NO_ROLE_CHOICE
         if role == "manager" and self._manager_live:
-            return Text("manager — one per project, already running", style="dim")
-        return role
+            said = f"{names.beside(role)} — one per project, already running"
+            return Text(said, style="dim")
+        return names.beside(role)
 
     def _persona_options(self) -> list[tuple[str, str]]:
         """``(none)``, the catalogue — and any name a preset or a role default asks for
@@ -1175,6 +1198,16 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                         id="spawn-role",
                     )
                 yield Static(id="spawn-role-note", classes="spawn-note")
+                if any(grouped(seats) for seats in self._managers.values()):
+                    with Horizontal(classes="spawn-row", id="spawn-manager-row") as row:
+                        row.display = self._asks_manager()
+                        yield Label(names.called("manager"))
+                        yield Select(
+                            self._manager_options(),
+                            value=self._manager_first(),
+                            allow_blank=False,
+                            id="spawn-manager",
+                        )
                 if not self._captain:
                     # A hand-off from a teammate (card tsk_01m3ns5a736s). ``(none)`` is
                     # the plain spawn, field for field. Each teammate is its ROW's
@@ -2072,6 +2105,45 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         if project is not None and project.id != self.project.id:
             self._switch_project(project)
 
+    def _seats(self) -> Sequence[ManagerSeat]:
+        """The project's managers when it has several, else none: nothing to ask."""
+        seats = self._managers.get(self.project.id, ())
+        return seats if grouped(seats) and not self._captain else ()
+
+    def _manager_options(self) -> list[tuple[str, str]]:
+        offered = [(names.labelled(seat.name, "manager"), seat.id) for seat in self._seats()]
+        return [*offered, ("(none)", NO_MANAGER)]
+
+    def _manager_first(self) -> str:
+        asked = self._manager_asked
+        return asked if asked and any(asked == seat.id for seat in self._seats()) else NO_MANAGER
+
+    def _offer_managers(self) -> None:
+        """The Manager field for the project the form is on now."""
+        for field in self.query("#spawn-manager").results(Select):
+            field.set_options(self._manager_options())
+            field.value = self._manager_first()
+        self._show_manager_row()
+
+    def _asks_manager(self) -> bool:
+        """Whether the form asks whose agent it is: not for the captain, and not for one that
+        carries on from a teammate, which is that teammate's manager's."""
+        return bool(self._seats()) and not self._captain and self._source is None
+
+    def _show_manager_row(self) -> None:
+        for row in self.query("#spawn-manager-row"):
+            row.display = self._asks_manager()
+
+    @property
+    def chosen_manager(self) -> str | None:
+        """Whose agent this will be; ``None`` for nobody's, and where it is not asked."""
+        if not self._asks_manager():
+            return None
+        for field in self.query("#spawn-manager").results(Select):
+            if isinstance(field.value, str) and field.value != NO_MANAGER:
+                return field.value
+        return None
+
     def _switch_project(self, project: ProjectInfo) -> None:
         """Re-read what hangs on the project, as ``__init__`` read it for the first.
 
@@ -2088,6 +2160,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         self._show_busy(None)  # the hold said was the last project's
         self._manager_live = self._read_manager_live()
         self._offer_roles()  # the manager's prompt: "already running" here, or not
+        self._offer_managers()
         if self._manager_live:
             self.call_after_refresh(self._grey_out_manager)
         self._reset_tasks()
@@ -2299,6 +2372,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             "#spawn-args",
         ):
             self.query_one(selector).disabled = source is not None
+        self._show_manager_row()
         self._lock_other_screens()  # Pick…: the teammate's lock, and a running spawn's
         submit = self.query_one("#spawn-submit", ConfirmButton)
         submit.disarm()  # armed for what the form said before
@@ -2367,16 +2441,17 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             prompt.disabled = False
             self._relabel(self._role)
             submit.label = "Fork"
+            called = names.shown_as(agent)  # nothing of it ends: as *Continue from* says it
             where = (
-                f"its own worktree, cut at {agent.label}'s commit"
+                f"its own worktree, cut at {called}'s commit"
                 if self._git
-                else f"{agent.label}'s folder (not a git repository)"
+                else f"{called}'s folder (not a git repository)"
             )
             note = (
-                f"{agent.label} keeps running. The fork takes a new label, {where}, and no "
+                f"{called} keeps running. The fork takes a new label, {where}, and no "
                 "claims, and resumes its conversation unless Start fresh is checked."
                 if onto is None
-                else f"{agent.label} keeps running. The fork takes a new label, {where}, and "
+                else f"{called} keeps running. The fork takes a new label, {where}, and "
                 f"no claims, and starts{across}."
             )
         task.disabled = True
@@ -2695,7 +2770,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         ):
             persona = None  # the role's default — or no persona where there is no default
         effort = self._effort_value()
+        manager = self.chosen_manager
         return {
+            **({} if manager is None else {"manager": manager}),
             "label": None if self._label_fixed() or label == self._prefill else label,
             "task_id": self._task_value() or None,
             "worktree": worktree,
@@ -2743,7 +2820,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         self.run_worker(
             (lambda: start_captain(kwargs))
             if self._captain
-            else (lambda: fleet_service.spawn(project, role, **kwargs, press=press)),
+            else (lambda: _spawned(project, role, {**kwargs, "press": press})),
             name=SPAWN_WORKER,
             group=SPAWN_WORKER,
             thread=True,

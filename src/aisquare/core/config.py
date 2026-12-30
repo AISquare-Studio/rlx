@@ -42,7 +42,7 @@ from pydantic import (
     model_validator,
 )
 
-from aisquare.core import paths
+from aisquare.core import paths, role_names
 from aisquare.core.atomic import write_replacing
 from aisquare.core.paths import despite_windows_contention
 from aisquare.models import Pool, RedactionLevel
@@ -1517,6 +1517,37 @@ def icon_style_of(value: object) -> str:
     return value if isinstance(value, str) and value in ICON_STYLES else DEFAULT_ICON_STYLE
 
 
+MANAGER_LINES: tuple[str, ...] = ("thin", "bracket", "colour")
+"""``[ui] manager_line``'s values: the line that joins a manager to its agents in the sidebar, in a
+project of several managers (MM2, ``cli.ui.managers.RAILS``), in App settings ▸ Display's order."""
+DEFAULT_MANAGER_LINE = "thin"
+"""The line a fresh home draws, and the one a missing or unknown ``[ui] manager_line`` reads as:
+the thin, faint one, the owner's pick (2026-12-30)."""
+
+
+def manager_line_of(value: object) -> str:
+    """``[ui] manager_line`` as one of :data:`MANAGER_LINES`: anything else is the default, with
+    no error, as :func:`icon_style_of` has it."""
+    return value if isinstance(value, str) and value in MANAGER_LINES else DEFAULT_MANAGER_LINE
+
+
+class OwnNames(BaseModel):
+    """``[ui.own_names]``: what the person calls each role with *Your own* picked (NT1). Each is
+    cleaned as it is read (``core.role_names.clean``); empty, the role keeps its plain name."""
+
+    captain: Annotated[str, BeforeValidator(role_names.clean)] = ""
+    bossman: Annotated[str, BeforeValidator(role_names.clean)] = ""
+    manager: Annotated[str, BeforeValidator(role_names.clean)] = ""
+    coder: Annotated[str, BeforeValidator(role_names.clean)] = ""
+    tester: Annotated[str, BeforeValidator(role_names.clean)] = ""
+    reviewer: Annotated[str, BeforeValidator(role_names.clean)] = ""
+
+
+def own_names_of(value: object) -> object:
+    """``[ui.own_names]`` as a table: anything else there is none, with no error."""
+    return value if isinstance(value, (OwnNames, dict)) else {}
+
+
 class UiSettings(BaseModel):
     """``[ui]`` — how ``asq`` shows things to the person at it: the *User preferences* tab
     of App settings.
@@ -1564,6 +1595,17 @@ class UiSettings(BaseModel):
     Symbols, the default, a colour bar), chosen under Display and drawn at once, as a theme
     is; a value it does not know reads as :data:`DEFAULT_ICON_STYLE`.
 
+    ``manager_line`` (MM2): the line beside each manager's group in the sidebar, one of
+    :data:`MANAGER_LINES`: ``thin``, the default, ``bracket``, whose ends turn to the manager and
+    to its last agent, or ``colour``, a wider bar in each manager's own colour. Chosen under
+    Display beside ``icons`` and drawn at once; a value it does not know reads as
+    :data:`DEFAULT_MANAGER_LINE`. A project with one manager has no such line, whatever it says.
+
+    ``names`` (NT1): what the roles are called, one of ``core.role_names.CHOICES``: ``plain``, the
+    default, a theme, or ``own``, the names in ``own_names``. Dressing alone: the app shows them,
+    and each agent is told in one line what its person may call it. Ids, labels, commands, the
+    board and files keep the plain ones. A value it does not know reads as ``plain``.
+
     Read from the config file alone, like ``[fleet]``: there is no ``AISQUARE_UI_*``
     variable. ``asq`` reads it once at start and again when App settings saves, reloads
     or resets, or a box saves *Don't ask again* — not on every refresh tick. Whether an
@@ -1589,6 +1631,9 @@ class UiSettings(BaseModel):
     show_whats_new: bool = True
     show_power_saver_toggle: bool = True
     icons: Annotated[str, BeforeValidator(icon_style_of)] = DEFAULT_ICON_STYLE
+    manager_line: Annotated[str, BeforeValidator(manager_line_of)] = DEFAULT_MANAGER_LINE
+    names: Annotated[str, BeforeValidator(role_names.theme_of)] = role_names.PLAIN
+    own_names: Annotated[OwnNames, BeforeValidator(own_names_of)] = Field(default_factory=OwnNames)
 
     @property
     def silenced(self) -> bool:
@@ -1785,6 +1830,12 @@ class AppConfig(BaseModel):
     sharing: SharingSettings = Field(default_factory=SharingSettings)
     service: ServiceSettings = Field(default_factory=ServiceSettings)
     power_saver: PowerSaverSettings = Field(default_factory=PowerSaverSettings)
+
+    @property
+    def called(self) -> role_names.RoleNames:
+        """What the roles are called by these settings (``[ui] names``, NT1): the person's own
+        names cleaned, and none that is a role of theirs (``[fleet.roles]``)."""
+        return role_names.names_of(self.ui.names, self.ui.own_names.model_dump(), self.fleet.roles)
 
 
 #: Sections an older build read and this one does not, each with why. An unknown section
@@ -2544,7 +2595,7 @@ def _a_mode_to_keep(written: Path) -> bool:
 _BACKUP_STAMP = "%Y%m%dT%H%M%SZ"
 
 
-def reset_config(path: Path | None = None, *, keep_power_saver: bool = False) -> Path | None:
+def reset_config(path: Path | None = None, *, by_an_agent: bool = False) -> Path | None:
     """Every setting back to its system default: returns where the user's file went, or ``None``.
 
     The file at ``path`` (default: the standard location) moves aside to
@@ -2564,16 +2615,16 @@ def reset_config(path: Path | None = None, *, keep_power_saver: bool = False) ->
     the next ``rlx init`` would add back an item they had turned off (the manager's decision
     on #33). And ``[experimental] remote`` once decided, for the same reason: undecided again,
     a home where Remote was set up would read as on, an off undone behind the person's back
-    (#46). And ``[power_saver]`` as the file holds it, with ``keep_power_saver``: a reset run
-    from a fleet agent's environment leaves the owner's switch and limits alone, as
-    ``rlx power-saver`` and ``config set`` refuse them there (PS1). The new file holds those
-    and ``config_version`` alone.
+    (#46). And, ``by_an_agent``, ``[power_saver]`` and what the person calls their roles (``[ui]
+    names``, NT1) as the file holds them: a reset run from a fleet agent's environment leaves the
+    owner's switch, limits and names alone, as ``rlx power-saver`` and ``config set`` refuse them
+    there (PS1). The new file holds those and ``config_version`` alone.
     """
     target = path or paths.config_path()
     written = Path(os.path.realpath(target))
     if not written.is_file() or not holds_a_setting(target):
         return None
-    kept = _kept_by_a_reset(written, keep_power_saver=keep_power_saver)
+    kept = _kept_by_a_reset(written, by_an_agent=by_an_agent)
     stamp = datetime.now(UTC).strftime(_BACKUP_STAMP)
     backup = target.with_name(f"{target.name}.bak-{stamp}")
     counter = 1
@@ -2602,28 +2653,35 @@ class _KeptExperimental(BaseModel):
 
 class _KeptByAReset(BaseModel):
     """What a reset leaves in ``config.toml``: its version, ``[service]``,
-    ``[experimental] remote`` and, from an agent's environment, ``[power_saver]``, each only
-    when the file held it."""
+    ``[experimental] remote`` and, from an agent's environment, ``[power_saver]`` and
+    :data:`OWNERS_NAMES`, each only when the file held it."""
 
     config_version: int = CONFIG_VERSION
     service: ServiceSettings | None = None
     experimental: _KeptExperimental | None = None
     power_saver: dict[str, Any] | None = None
+    ui: dict[str, Any] | None = None
 
 
-def _kept_by_a_reset(written: Path, *, keep_power_saver: bool = False) -> _KeptByAReset | None:
+OWNERS_NAMES: Final = ("names", "own_names")
+"""``[ui]``'s keys of what the person calls their roles (NT1): theirs alone to set, as other agents
+read them as their person's words."""
+
+
+def _kept_by_a_reset(written: Path, *, by_an_agent: bool = False) -> _KeptByAReset | None:
     """What of the file at ``written`` a reset leaves in place: its ``[service]`` table's
     ``start_at_login`` and its ``[experimental] remote``, when it holds them, read from its
     text when the file does not parse (:func:`salvaged_start_at_login`,
     :func:`salvaged_remote`): the reset rlx recommends for a broken file must not lose an off
-    (tester of #33, round 2). With ``keep_power_saver``, its ``[power_saver]`` table as it
-    holds it, when it parses (one that does not reads as power saver off already). ``None``
-    when it holds none of them."""
+    (tester of #33, round 2). ``by_an_agent``, its ``[power_saver]`` table and its
+    :data:`OWNERS_NAMES` as it holds them, when it parses (one that does not reads as power saver
+    off, and plain names, already). ``None`` when it holds none of them."""
     try:
         raw = despite_windows_contention(written.read_bytes)
     except OSError:
         return None
     saver: dict[str, Any] | None = None
+    names: dict[str, Any] = {}
     try:
         data = _parse_toml(raw)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
@@ -2632,14 +2690,18 @@ def _kept_by_a_reset(written: Path, *, keep_power_saver: bool = False) -> _KeptB
         login = _a_choice(data, "service", "start_at_login")
         remote = _a_choice(data, "experimental", "remote")
         table = data.get("power_saver")
-        if keep_power_saver and isinstance(table, dict) and table:
+        if by_an_agent and isinstance(table, dict) and table:
             saver = table
-    if login is None and remote is None and saver is None:
+        shown = data.get("ui")
+        if by_an_agent and isinstance(shown, dict):
+            names = {key: shown[key] for key in OWNERS_NAMES if key in shown}
+    if login is None and remote is None and saver is None and not names:
         return None
     return _KeptByAReset(
         service=None if login is None else ServiceSettings(start_at_login=login),
         experimental=None if remote is None else _KeptExperimental(remote=remote),
         power_saver=saver,
+        ui=names or None,
     )
 
 
