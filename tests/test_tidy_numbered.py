@@ -27,9 +27,9 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import cachedir, claude_accounts, orchestrator
 from aisquare.core.store import FLEET_HELD, store_session
-from aisquare.models import FleetAgent, ProjectInfo, TeamEvent
+from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamEvent
+from aisquare.services import agent_tmp, tidy
 from aisquare.services import fleet as fleet_service
-from aisquare.services import tidy
 from tests import test_tidy as by_id
 from tests.test_tidy import BOARD, BY_ID, HOUR, aged, numbered, planned, row, rules, tag
 
@@ -201,7 +201,8 @@ def _agent(project: ProjectInfo, session: str, began: timedelta, **how: Any) -> 
     if ended is not None:
         how |= {"ended_at": now - ended, "ended_by": how.get("ended_by", "stopped")}
     how.setdefault("label", "coder-7")
-    return row(project, session, role="coder", created_at=now - began, **how)
+    how = {"role": "coder", "agent": "claude-code", **how}
+    return row(project, session, created_at=now - began, **how)
 
 
 def _left(folder: Path, agent: FleetAgent) -> None:
@@ -239,6 +240,52 @@ def test_the_folder_from_before_a_clear_stays_while_its_agent_goes_on(
         assert between.session_id is not None
         _agent(project, between.session_id, 5 * DAY, label="coder-9", **goes_on)
     assert planned(tmp_path).items == []
+
+
+KEYS = ("a" * agent_tmp.KEY_LENGTH, "b" * agent_tmp.KEY_LENGTH)
+
+
+def _keyed(key: str | None) -> dict[str, Any]:
+    return {"launch_spec": LaunchSpec(binary="claude", tmp_key=key)}
+
+
+@pytest.mark.parametrize(
+    ("later", "stays"),
+    [
+        pytest.param({**_keyed(KEYS[1])}, False, id="another key: another agent"),
+        pytest.param({**_keyed(KEYS[0]), "label": "coder-9"}, True, id="its key, a new label"),
+        pytest.param({**_keyed(None)}, True, id="no key: it may be"),
+        pytest.param({}, True, id="nothing of its launch: it may be"),
+        pytest.param({**_keyed(KEYS[1]), "role": "tester"}, True, id="another role: it may be"),
+        pytest.param({**_keyed(KEYS[1]), "agent": "codex"}, True, id="another program: it may be"),
+        pytest.param({**_keyed(KEYS[1]), "agent": None}, True, id="no program said: it may be"),
+    ],
+)
+def test_a_label_used_again_keeps_a_folder_only_where_it_may_be_the_same_agent(
+    tmp_path: Path, project: ProjectInfo, later: dict[str, Any], stays: bool
+) -> None:
+    """Some coder-1 is nearly always there, and a project's one manager is always "manager": by
+    the label alone the folders of all earlier ones stayed for good (review of #1080)."""
+    folder = _before_a_clear()
+    _left(folder, _agent(project, str(uuid.uuid4()), OLD + DAY, ended=OLD, **_keyed(KEYS[0])))
+    _agent(project, str(uuid.uuid4()), 6 * DAY, **later)
+    assert set(rules(planned(tmp_path))) == (set() if stays else {folder})
+
+
+def test_a_change_of_role_in_between_leaves_it_open_whose_the_label_is(
+    tmp_path: Path, project: ProjectInfo
+) -> None:
+    """A replacement in another role gets a new key: a coder, a tester and a coder again may be
+    one agent, though the two coders' keys differ."""
+    folder = _before_a_clear()
+    _left(folder, _agent(project, str(uuid.uuid4()), OLD + DAY, ended=OLD, **_keyed(KEYS[0])))
+    between = _keyed("c" * agent_tmp.KEY_LENGTH)
+    _agent(project, str(uuid.uuid4()), 7 * DAY, ended=6 * DAY, role="tester", **between)
+    last = _agent(project, str(uuid.uuid4()), 5 * DAY, **_keyed(KEYS[1]))
+    assert planned(tmp_path).items == [], "a coder again: it may be the same one"
+    with store_session() as store:
+        store.mark_fleet_agent_stopped(last.id)
+    assert planned(tmp_path).items == [], "ended just now: a day from there"
 
 
 def test_another_agents_going_on_keeps_nothing(tmp_path: Path, project: ProjectInfo) -> None:
@@ -561,3 +608,20 @@ def test_a_held_numbered_folder_is_named_by_its_agent(tmp_path: Path) -> None:
     label = f"reviewer-ended-{_session(folder)[:8]}"
     assert held.name == f"{label}'s session temp" and held.project == BOARD
     assert "live sessions' work" not in held.why and f"{label} ended" in held.why
+
+
+@pytest.mark.parametrize("state", ["live", "paused"])
+def test_a_folder_kept_for_an_agent_that_goes_on_is_said_to_be(
+    tmp_path: Path, project: ProjectInfo, state: str
+) -> None:
+    """The ask said "coder-7 ended", though it goes on, so nobody learned why it stays."""
+    folder = _before_a_clear()
+    second = str(uuid.uuid4())
+    _left(folder, _agent(project, second, OLD + DAY, ended=7 * DAY))
+    now = datetime.now(UTC)
+    over: dict[str, Any] = {"ended_at": now - DAY, "ended_by": "stopped", "paused_at": now - DAY}
+    _agent(project, second, 6 * DAY, label="coder-8", **({} if state == "live" else over))
+    made = planned(tmp_path)
+    began = tidy._Began(None, False, None, None, None, ((folder.resolve(), 10**9),))
+    [held] = tidy._held(made, tidy.Report(), began)
+    assert (held.name, held.why) == ("coder-8's session temp", f"coder-8 is {state}")

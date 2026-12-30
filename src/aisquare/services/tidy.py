@@ -820,6 +820,30 @@ class _Rows(list[FleetAgent]):
             found.setdefault((row.project_id, row.label), []).append(row)
         return found
 
+    @functools.cached_property
+    def by_key(self) -> dict[str, list[FleetAgent]]:
+        found: dict[str, list[FleetAgent]] = {}
+        for row in self:
+            if (key := _first_spawn_key(row)) is not None:
+                found.setdefault(key, []).append(row)
+        return found
+
+
+def _first_spawn_key(row: FleetAgent) -> str | None:
+    """The key minted at an agent's first spawn, which every replacement of it replays
+    (``LaunchSpec.tmp_key``); ``None`` on a row recorded before there was one."""
+    return row.launch_spec.tmp_key if row.launch_spec is not None else None
+
+
+def _may_be_one_agent(row: FleetAgent, later: FleetAgent) -> bool:
+    """Whether ``later``, under ``row``'s label, may be the same agent (review of #1080). Two
+    keys tell two agents apart, except across a change of role or of agent program, where a
+    replacement gets a new one; and a row that does not say leaves it open."""
+    ours, theirs = _first_spawn_key(row), _first_spawn_key(later)
+    if ours is None or theirs is None or ours == theirs:
+        return True
+    return row.role != later.role or row.agent is None or row.agent != later.agent
+
 
 def _naming(store: ContextStore, session_id: str, every: _Rows) -> list[FleetAgent]:
     """The rows naming ``session_id``: its own, and the row it was before a ``/clear`` or a
@@ -845,16 +869,19 @@ def _carried_on(store: ContextStore, named: list[FleetAgent], every: _Rows) -> l
     """The rows that carry on the agent of ``named``, the rows naming a session (review of
     #1080): what it left its folder to may still be used by. A restart or an account's move that
     resumes makes a new row on the session the last one was on, wherever a ``/clear`` had taken
-    that since. One that starts afresh may leave no tie but the label, which a new agent may have
-    been given too: which it is cannot be told, so it counts. The first that is live or paused is
-    all there is to know."""
+    that since. One that starts afresh has the agent's key, whatever its label. The label alone
+    counts too, where the keys do not tell that it went to another agent
+    (:func:`_may_be_one_agent`): labels are used again, and some ``coder-1``, or a manager, is
+    nearly always there. The first that is live or paused is all there is to know."""
     found = {row.id: row for row in named}
     pending, asked = list(named), set[str]()
     while pending:
         row = pending.pop()
+        named_so = every.by_label.get((row.project_id, row.label), ())
+        same_key = every.by_key.get(_first_spawn_key(row) or "", ())
         more = [
             later
-            for later in every.by_label.get((row.project_id, row.label), ())
+            for later in (*same_key, *(each for each in named_so if _may_be_one_agent(row, each)))
             if later.created_at >= row.created_at
         ]
         if not _held_by(more) and row.session_id is not None and row.session_id not in asked:
@@ -3297,17 +3324,18 @@ def _a_session_folder(entry: Path, accounts: Path | None) -> bool:
 def _session_of(
     store: ContextStore, session_id: str, every: _Rows
 ) -> tuple[FleetAgent | None, str | None]:
-    """The fleet row whose session's temp folder is named ``session_id``: the rows naming it
-    (its own, and the one it was before a ``/clear``, :func:`_naming`), a live one first, then
-    the newest; and the project whose manager is asked about it: that row's, else the board
+    """The fleet row whose session's temp folder is named ``session_id``: of the rows naming it
+    (its own, and the one it was before a ``/clear``, :func:`_naming`) and those that carry its
+    agent on, which is why it stays (:func:`_carried_on`), a live one first, then the newest;
+    and the project whose manager is asked about it: that row's, else the board
     the session itself is on. ``(None, None)``: a session rlx knows nothing of, or a folder
     named by no session id, which is never looked up (the store reads an id's prefix too)."""
     if not _is_session_id(session_id):
         return None, None
-    try:
+    rows: list[FleetAgent] = []
+    with contextlib.suppress(_HeldUnread):
         rows = _naming(store, session_id, every)
-    except _HeldUnread:
-        rows = []
+        rows += _carried_on(store, rows, every)
     row = max(rows, key=lambda each: (each.ended_at is None, each.created_at), default=None)
     if row is not None:
         return row, row.project_id
