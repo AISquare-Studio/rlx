@@ -29,7 +29,7 @@ is how the tests drive it.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import ClassVar, Self
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from rich.text import Text
 from textual import on
@@ -44,7 +44,7 @@ from aisquare.cli.ui import icons
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.manager_dialogs import AddManager, CarryOn
-from aisquare.cli.ui.managers import ManagerSeat, grouped, seat_of
+from aisquare.cli.ui.managers import ManagerSeat, grouped, is_up, seat_of
 from aisquare.cli.ui.sidebar import ALIVE_STATES, agent_name, ordered_agents
 from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
@@ -63,6 +63,9 @@ from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services.claude_accounts import AccountKey
+
+if TYPE_CHECKING:
+    from aisquare.cli.ui.views.bossman import BossmanTab
 
 SPAWN_WORKER = "spawn-manager"
 """Name of the worker that starts the manager; how its result is told apart."""
@@ -205,6 +208,10 @@ class ManagerTab(Vertical):
     """
     )
 
+    HOLDS: ClassVar[str] = fleet_service.MANAGER_LABEL
+    """The label of the agent whose tab this is."""
+    START: ClassVar[str] = "Start manager"
+
     def __init__(
         self,
         project: ProjectInfo,
@@ -252,7 +259,7 @@ class ManagerTab(Vertical):
             # Guarded (``click_guard``): they come up, and move, as an agent or a manager stops,
             # under a pointer that was aimed at its pane.
             yield GuardedButton(
-                "Start manager", id="start-manager", variant="primary", classes=ACTION_BUTTON
+                self.START, id="start-manager", variant="primary", classes=ACTION_BUTTON
             )
             resume = GuardedButton(
                 "▶ Resume agents…", id="resume-manager", variant="primary", classes=ACTION_BUTTON
@@ -280,7 +287,29 @@ class ManagerTab(Vertical):
     def show_frame(self, agents: Sequence[FleetAgentStatus]) -> None:
         """The shell's fresh frame of the project's agents: its manager, or an agent meanwhile."""
         self.agents = agents
-        self.show(manager_status(agents), exited=exited_manager(agents))
+        status, exited = self.its_rows(agents)
+        self.show(status, exited=exited)
+
+    def its_rows(
+        self, agents: Sequence[FleetAgentStatus]
+    ) -> tuple[FleetAgentStatus | None, FleetAgentStatus | None]:
+        """The row of the agent whose tab this is, and its ended one while that is listed."""
+        return manager_status(agents), exited_manager(agents)
+
+    def words_without(self, unavailable: str | None, exited: FleetAgentStatus | None) -> Text:
+        """What the tab says while that agent does not run."""
+        return no_manager_text(self.project, unavailable, exited=exited)
+
+    def its_agent(self) -> FleetAgent | None:
+        """That agent as the fleet service has it (the standalone path)."""
+        return fleet_service.manager_of(self.project)
+
+    def its_paused(self) -> FleetAgentStatus | None:
+        return fleet_service.paused_manager_of(self.project)
+
+    def stands_in(self) -> bool:
+        """Whether another agent has the tab while that one does not run (NM1)."""
+        return True
 
     def show_usage(self, usage: Mapping[AccountKey, float]) -> None:
         """The accounts' session use from the shell's headroom read — never the 2 s tick."""
@@ -330,7 +359,7 @@ class ManagerTab(Vertical):
     def refresh_from_service(self) -> None:
         """Ask the fleet service who the manager is (the standalone path)."""
         try:
-            manager = fleet_service.manager_of(self.project)
+            manager = self.its_agent()
         except fleet_service.FleetError as exc:
             self.show(None, unavailable=str(exc))
             return
@@ -338,7 +367,7 @@ class ManagerTab(Vertical):
             # A paused manager is no "no manager yet": its header says paused, and its button
             # is Resume agents, as a frame shows it (review of the #457 fold, n3).
             try:
-                paused = fleet_service.paused_manager_of(self.project)
+                paused = self.its_paused()
             except Exception:  # the store is briefly unavailable: the next frame says it
                 paused = None
             self.show(None, exited=paused)
@@ -390,12 +419,12 @@ class ManagerTab(Vertical):
         self._show_beside(chosen)
         if status is None:
             header.show_text(
-                no_manager_text(self.project, unavailable, exited=exited)
+                self.words_without(unavailable, exited)
                 if chosen is None
                 else Text(no_manager_line(self.project, exited=exited), style="bold")
             )
             if self._keyboard_in(pane):
-                self._rest_keyboard(fleet_service.MANAGER_LABEL)
+                self._rest_keyboard(self.HOLDS)
             button.display = not paused
             pane.display = False
             if pane.pane_id is not None:
@@ -459,7 +488,7 @@ class ManagerTab(Vertical):
             if isinstance(node, AgentView):
                 return node.status.agent.label if self in node.ancestors else None
             if node is self:
-                return fleet_service.MANAGER_LABEL
+                return self.HOLDS
         return None
 
     def _rest_keyboard(self, whose: str | None) -> None:
@@ -536,6 +565,8 @@ class ManagerTab(Vertical):
         another agent and stayed there.
         """
         view, agents = self.beside, self.agents or ()
+        if not self.stands_in():
+            return None
         if view is None:
             return stand_in(agents)
         shown = view.status.agent
@@ -617,20 +648,23 @@ class ManagerTab(Vertical):
 
     @on(Button.Pressed, "#start-manager")
     def _start_manager(self) -> None:
-        """Spawn the manager off the UI thread; the result arrives as a worker state."""
+        self.start()
+
+    def start(self) -> None:
+        """Spawn the agent off the UI thread; the result arrives as a worker state."""
         self.query_one("#start-manager", Button).disabled = True
         # Measured here, on the UI thread, and handed to the worker: a widget's
         # size is read off the compositor, which is not thread-safe.
         size = self._pane_size()
         # exit_on_error=False: a FleetError is an answer to show, not a crash.
         self.run_worker(
-            lambda: self._spawn_manager(size),
+            lambda: self.spawned(size),
             name=SPAWN_WORKER,
             thread=True,
             exit_on_error=False,
         )
 
-    def _spawn_manager(self, size: tuple[int, int] | None) -> fleet_service.SpawnReceipt:
+    def spawned(self, size: tuple[int, int] | None) -> fleet_service.SpawnReceipt | None:
         # The window is born the size of the pane that is about to show it
         # (#149): Claude Code's diff panel opens by itself past 144 columns, and
         # a window spawned at the old 200x50 default grew one before the pane's
@@ -670,14 +704,14 @@ class ManagerTab(Vertical):
                     )
             self.refresh_from_service()
         elif event.state is WorkerState.ERROR:
-            self.notify(
-                f"could not start the manager: {event.worker.error}",
-                severity="error",
-                timeout=8,
-                markup=False,
-            )
+            self.not_started(event.worker.error)
         if event.state in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
             self.query_one("#start-manager", Button).disabled = False
+
+    def not_started(self, error: BaseException | None) -> None:
+        self.notify(
+            f"could not start the manager: {error}", severity="error", timeout=8, markup=False
+        )
 
 
 class ProjectView(TabbedContent):
@@ -697,6 +731,7 @@ class ProjectView(TabbedContent):
     """
 
     TAB_IDS: ClassVar[tuple[str, ...]] = (
+        "tab-bossman",
         "tab-manager",
         "tab-board",
         "tab-settings",
@@ -711,9 +746,12 @@ class ProjectView(TabbedContent):
         usage: Mapping[AccountKey, float] | None = None,
         named: bool = False,
         seats: Sequence[ManagerSeat] = (),
+        bossman_up: bool = False,
     ) -> None:
-        # Several managers: it opens on the board they share, as it has no Manager tab.
-        super().__init__(id=id, initial="tab-board" if grouped(seats) else "")
+        # Several managers: it opens on Bossman's tab while it runs, else on the board they
+        # share, as it has no Manager tab.
+        several = "tab-bossman" if bossman_up else "tab-board"
+        super().__init__(id=id, initial=several if grouped(seats) else "")
         self.project = project
         self.refresh_seconds = refresh_seconds
         # TabbedContent composes ITSELF from the panes handed to it — this is
@@ -723,7 +761,10 @@ class ProjectView(TabbedContent):
         self.manager_tab = ManagerTab(
             project, escape_key=escape_key, usage=usage, named=named, id="manager-tab"
         )
+        self.bossman_tab: BossmanTab | None = None
+        """The tab of the agent who talks to all the managers, while there are several."""
         panes = (
+            *((self._bossman_pane(),) if grouped(seats) else ()),
             TabPane("Manager", self.manager_tab, id="tab-manager"),
             TabPane(
                 "Board",
@@ -743,6 +784,22 @@ class ProjectView(TabbedContent):
         """The tabs are there to change (``is_mounted`` says so only once ``on_mount`` is over)."""
         self._fleet_paused = False
         """Whether the project's ``fleet-paused`` signal read on in the last frame."""
+
+    def _bossman_pane(self) -> TabPane:
+        """A new first tab, for Bossman: handed what the Manager tab was last handed."""
+        from aisquare.cli.ui.views.bossman import BossmanTab  # lazy: a kind of ManagerTab
+
+        manager = self.manager_tab
+        tab = BossmanTab(
+            self.project,
+            escape_key=manager.escape_key,
+            usage=manager.usage,
+            named=manager.named,
+            id="bossman-tab",
+        )
+        tab.agents = manager.agents
+        self.bossman_tab = tab
+        return TabPane(tab.called, tab, id="tab-bossman")
 
     def refresh_project(self, project: ProjectInfo) -> None:
         """Take the project as the store has it now — renamed from a card or the CLI, say.
@@ -776,8 +833,12 @@ class ProjectView(TabbedContent):
         self._fleet_paused = fleet_paused
         if not self.query(ManagerTab):
             self._pending = self.manager_tab.agents = list(agents)
+            if self.bossman_tab is not None:
+                self.bossman_tab.agents = self._pending
             return
         self.manager_tab.show_frame(list(agents))
+        if self.bossman_tab is not None and self.bossman_tab.is_mounted:
+            self.bossman_tab.show_frame(list(agents))
         for settings in self.query(SettingsView):
             settings.show_agents(agents, fleet_paused=fleet_paused)
         for board in self.query(BoardPanel):
@@ -813,13 +874,23 @@ class ProjectView(TabbedContent):
 
     @property
     def home_tab(self) -> str:
-        """The tab this project's home is: its manager's, or the board several of them share."""
-        return "tab-board" if grouped(self.seats) else "tab-manager"
+        """The tab this project's home is: its manager's; with several, Bossman's while it runs,
+        else the board they share, as to open Bossman's tab is to start it."""
+        if not grouped(self.seats):
+            return "tab-manager"
+        tab = self.bossman_tab
+        return "tab-bossman" if tab is not None and is_up(tab.agents or ()) else "tab-board"
+
+    def show_names(self) -> None:
+        """Write again every role's name the page shows a person (``core.role_names``)."""
+        if self.bossman_tab is not None and self._drawn:
+            self.get_tab("tab-bossman").label = self.bossman_tab.called
+            self.bossman_tab.show_name()
 
     def show_managers(self, seats: Sequence[ManagerSeat]) -> None:
         """The project's managers, from the shell's frame. With two or more the tabs are
-        *Project board* and *Settings*, and *Add manager* stands at the right of their row;
-        with one they are as they always were."""
+        Bossman's, *Project board* and *Settings*, and *Add manager* stands at the right of
+        their row; with one they are as they always were."""
         seats = tuple(seats)
         if seats == self.seats:
             return
@@ -834,11 +905,18 @@ class ProjectView(TabbedContent):
         self.set_class(many, "-managers")
         self.get_tab("tab-board").label = "Project board" if many else "Board"
         if many:
+            if self.bossman_tab is None:
+                self.add_pane(self._bossman_pane(), before="tab-manager")
             if self.active == "tab-manager":
                 self.active = "tab-board"
             self.hide_tab("tab-manager")
         else:
             self.show_tab("tab-manager")
+            if self.bossman_tab is not None:
+                if self.active == "tab-bossman":
+                    self.active = "tab-manager"
+                self.bossman_tab = None
+                self.remove_pane("tab-bossman")
 
     @on(Button.Pressed, "#add-manager")
     def _add_manager(self, event: Button.Pressed) -> None:

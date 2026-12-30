@@ -1782,6 +1782,10 @@ PROJECT_BOARD = "@project"
 """The owner of what is on the board every manager of a project shares (``manager`` of a task or
 an event), where a manager's name stands for its own. No agent can have this label."""
 
+BOSSMAN = "bossman"
+"""The role, and the label, of the one agent who talks to all of a project's managers for the
+person (``services.bossman``). What a person sees it called is ``core.role_names``'s to say."""
+
 
 class ManagerBoard(BaseModel):
     """One manager of a project that has, or had, several: its board, by its name (MM1).
@@ -2477,6 +2481,12 @@ class FleetAgent(BaseModel):
         """Whether it is a manager of its project: by its role, never by its label, which is a
         name. A numbered seat (``manager2``) is an agent like any other, as it always was."""
         return self.role == "manager"
+
+    @property
+    def is_bossman(self) -> bool:
+        """Whether it is its project's Bossman, who talks to all its managers for the person
+        (``services.bossman``): by its role, as a manager is one."""
+        return self.role == BOSSMAN
 
     manager: str | None = Field(default=None, exclude_if=_is_none)
     """The manager whose agent it is, in a project with several: its name, which is what a
