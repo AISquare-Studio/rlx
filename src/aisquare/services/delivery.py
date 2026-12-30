@@ -153,6 +153,12 @@ def _dropped(char: str) -> bool:
     return char.isspace() or unicodedata.category(char) in _UNSEEN
 
 
+def without_controls(text: str) -> str:
+    """``text`` without its control characters but the line breaks and the tab: as it is typed, so
+    that what is typed is what is checked and marked before (C0, DEL and C1 all go)."""
+    return "".join(char for char in text if char in "\n\t\r" or unicodedata.category(char) != "Cc")
+
+
 def paste(
     server: TmuxServer, pane_id: str, text: str, *, agent: str | None, marked: bool = False
 ) -> None:

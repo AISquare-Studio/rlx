@@ -40,6 +40,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`rlx fleet tell --quote`** is how Bossman passes on a person's own words. No other agent can
   use it.
 
+### Fixed
+
+- **The outcomes report counts a long message that one agent sends another as that agent's**, as it
+  does a short one, and no longer as typed by a person.
+
 ## [0.10.6] - 2026-12-30
 
 **After upgrading, restart your agents once** (`Q` in the sidebar, then *Restart agents*): one
