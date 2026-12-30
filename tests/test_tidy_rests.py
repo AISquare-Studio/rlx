@@ -111,8 +111,8 @@ def test_a_dear_count_rests_and_the_ask_about_it_stays(
     for hours in (1, 2):
         assert tidy.periodic_pass(T0 + hours * HOUR) is not None, "the hourly pass goes on"
     stamp = tidy.read_stamp()
-    assert disk.walks == 1 and stamp["ask"] == asked and stamp["over"]["ended"] == 38 * GB
-    assert stamp["count"]["bytes"] == 35 * GB, "as counted, and as large as it is by the estimate"
+    assert disk.walks == 1 and stamp["ask"] == asked and stamp["over"]["ended"] == 35 * GB
+    assert stamp["count"]["bytes"] == 35 * GB, "as counted"
     assert len(_asks()) == 1 and len(nudges) == 1, "no second ask for the same crossing"
     late = tidy.periodic_pass(T0 + 3 * HOUR)  # 20 x 600 s is 3 h 20 min: three hours at most
     assert late is not None and disk.walks == 2 and late.held == 38 * GB
@@ -192,6 +192,43 @@ def test_the_stop_line_under_a_resting_count_is_met_by_what_there_is_now(disk: D
     assert tidy.estimate(_counted(), disk.free["bytes"]) == 18 * GB
 
 
+@asks_here
+def test_what_other_programs_wrote_is_not_said_to_be_rlxs(
+    disk: Disk,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    nudges: list[tuple[str, str | None]],  # noqa: F811
+) -> None:
+    """35 GB counted, then a download of 100 GB: the Doctor said the folders were at 135 GB."""
+    _held_trees(disk, project)
+    _seat_manager(project)
+    assert tidy.periodic_pass(T0) is not None
+    before = tidy.held_said(tidy.size_reading(), T0 + HOUR)
+    _took(600)
+    disk.free["bytes"] -= 100 * GB
+    assert tidy.periodic_pass(T0 + HOUR) is not None and disk.walks == 1
+    assert before is not None and "at 35.0 GB" in before and "was asked" in before
+    assert tidy.held_said(tidy.size_reading(), T0 + HOUR) == before
+
+
+def test_nor_does_it_turn_the_reason_why_no_one_was_asked(disk: Disk) -> None:  # noqa: F811
+    disk.add("coder-1", 30 * GB)
+    assert tidy.periodic_pass(T0) is not None
+    _took(600)
+    stamp = tidy.read_stamp()
+    stamp["over"] = {
+        "limit": 25 * GB,
+        "began": 30 * GB,
+        "ended": 30 * GB,
+        "held_bytes": 15 * GB,
+        "runs_bytes": 15 * GB,
+    }
+    tidy._write_stamp(stamp)
+    disk.free["bytes"] -= 12 * GB
+    assert tidy.periodic_pass(T0 + HOUR) is not None and disk.walks == 1
+    said = tidy.held_said(tidy.size_reading())
+    assert said is not None and "pytest's runs take 15.0 GB of it" in said, said
+
+
 # --- when a rest ends -------------------------------------------------------------------------
 
 
@@ -217,6 +254,27 @@ def test_room_that_was_made_is_seen_by_the_next_hourly_pass(
     stamp = tidy.read_stamp()
     assert disk.walks == 2 and stamp["count"]["bytes"] == 22 * GB
     assert "ask" not in stamp and "over" not in stamp and runs == [], "under it, and known to be"
+
+
+@asks_here
+def test_room_made_after_a_crossing_counted_out_of_turn_is_seen_too(
+    disk: Disk,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    nudges: list[tuple[str, str | None]],  # noqa: F811
+) -> None:
+    """A rest that ended for good reason uses nothing up: the manager was asked, and did it."""
+    disk.add("coder-1", 20 * GB)
+    _row("coder-1", "coder", disk.trees / "coder-1")
+    _seat_manager(project)
+    assert tidy.periodic_pass(T0) is not None
+    _took(600)
+    disk.grow("coder-1", 6 * GB)
+    assert tidy.periodic_pass(T0 + 15 * MINUTE) is not None and disk.walks == 2
+    _took(600)
+    assert len(_asks()) == 1 and not _counted().out_of_turn
+    disk.grow("coder-1", -8 * GB)
+    assert tidy.periodic_pass(T0 + 75 * MINUTE) is not None
+    assert disk.walks == 3 and "ask" not in tidy.read_stamp()
 
 
 @asks_here
