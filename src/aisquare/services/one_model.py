@@ -20,9 +20,12 @@ unsent, a message queued, or work of its own running, nor in a permission mode t
 not bring back. What stood in the way is kept (:class:`_Agent`) and asked again at its next
 turn's end, else after a wait that grows. The first one switched on an account is the trial for
 the rest there (:class:`_Account`): Claude Code does not refuse a model the plan lacks, it runs
-another, so what the first really runs decides. A switch is tried once per choice, model and
-version of the agent's program (:func:`_key`), and one cut off halfway leaves a record
-(:class:`_Switching`) that the next look finds, so no agent stays stopped unsaid.
+another, so what the first really runs decides, by its own record of its replies
+(``AgentModelList.wrote``) and by nothing that a start says. One choice moves an agent onto it
+once, and back once. A new version of the agent's program or a newer model gives one more try,
+each only once and at most one a day (:meth:`_Agent.may_be_tried`), so whatever the names of
+models say, no agent goes round. A switch cut off halfway leaves a record (:class:`_Switching`)
+that the next look finds, so no agent stays stopped unsaid.
 
 The agent's adapter says which models there are and reads what a session reports
 (``AgentAdapter.model_list``); nothing here names an agent.
@@ -44,7 +47,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import locking, paths, transcripts
+from aisquare.core import locking, paths
 from aisquare.core.agent_adapters import adapters, recorded_adapter
 from aisquare.core.agent_adapters.types import AgentAdapter, AgentModelList, NativeChoice
 from aisquare.core.config import OneModelSettings, load_config
@@ -73,6 +76,14 @@ time, up to the second, and no longer than until its next turn ends."""
 BETWEEN_SECONDS = 1.0
 """How long the worker rests between two switches: a quit that waits for the first
 (``quit_choices.SWITCH_ENDS_WITHIN``) asks again each half second, and goes before the next."""
+
+ONE_MORE_TRY = timedelta(days=1)
+"""How long after one more try for the same choice (a new version of the agent's program, a newer
+model) the next may come. It looks at no name: were two programs to answer in turn, or a model to
+be named in two ways, an agent is still restarted no more than this."""
+
+TRIES_KEPT = 20
+"""How many tries of a choice are remembered, the newest ones."""
 
 STILL_STOPPING = timedelta(seconds=60)
 """How long an agent whose switch was cut off may still be on its way out."""
@@ -272,6 +283,11 @@ class _Agent:
     """When a person last named a model or an effort for this agent alone."""
     tried: str | None = None
     """The switch last tried (:func:`_key`)."""
+    tries: tuple[str, ...] = ()
+    """Every switch onto the choice that was tried, or that a start by hand stood for, by its
+    key: none is tried again."""
+    again: datetime | None = None
+    """When a second try of the same choice, or a later one, was last made."""
     failed: str | None = None
     """Why it could not be made; ``None`` for one that was."""
     was: _Was | None = None
@@ -284,8 +300,29 @@ class _Agent:
     left: bool = False
     """It was stopped for the switch ``tried``, and nothing runs in its place."""
     returned: bool = False
-    """It is back on what it was started with: should its account run the choice after all, it
-    is switched like any other."""
+    """It is back on what it was started with. Should its account run the choice after all, that
+    is said, and a person's restart puts it on it."""
+
+    def _of(self, key: str) -> tuple[str, ...]:
+        """The tries of the choice that ``key`` is of."""
+        start = f"{key.partition('|')[0]}|"
+        return tuple(one for one in self.tries if one.startswith(start))
+
+    def may_be_tried(self, key: str, now: datetime) -> bool:
+        """Whether the switch ``key`` onto the choice may be made: the first for its choice, else
+        one that was never made, :data:`ONE_MORE_TRY` after the last such."""
+        before = self._of(key)
+        if not before:
+            return True
+        return key not in before and (self.again is None or now - self.again >= ONE_MORE_TRY)
+
+    def with_try(self, key: str, now: datetime) -> _Agent:
+        """It, with the switch ``key`` onto the choice tried."""
+        before = self._of(key)
+        if key in before:
+            return replace(self, tried=key, tries=before)
+        again = now if before else None
+        return replace(self, tried=key, tries=(*before, key)[-TRIES_KEPT:], again=again)
 
     def was_before(self, key: str) -> _Was | None:
         """:attr:`was` while the switch ``tried`` was one of ``key`` (or what it starts with):
@@ -303,16 +340,21 @@ def _agent(store: ContextStore, row: FleetAgent) -> _Agent:
     data = _object(store.ui_state(_agent_key(row)))
     if data.get("row") != row.id:
         return _Agent(row.id)
+    tries = data.get("tries")
     return _Agent(
         row.id,
-        _when(data.get("named")),
-        _words(data.get("tried")),
-        _words(data.get("failed")),
-        _load_was(data.get("was")),
-        _words(data.get("ended")),
-        _load_put_off(data.get("put_off")),
-        data.get("left") is True,
-        data.get("returned") is True,
+        named=_when(data.get("named")),
+        tried=_words(data.get("tried")),
+        tries=tuple(one for one in tries if isinstance(one, str))
+        if isinstance(tries, list)
+        else (),
+        again=_when(data.get("again")),
+        failed=_words(data.get("failed")),
+        was=_load_was(data.get("was")),
+        ended=_words(data.get("ended")),
+        put_off=_load_put_off(data.get("put_off")),
+        left=data.get("left") is True,
+        returned=data.get("returned") is True,
     )
 
 
@@ -564,9 +606,11 @@ def _tried_by_its_start(store: ContextStore, row: FleetAgent) -> None:
     if look is None or look.state != "started":
         return
     # A try that is noted stays: its key may name a newer model than this start can know of.
-    ours = (kept.tried or "").startswith(look.account)
-    tried, was = (kept.tried, kept.was) if ours else (look.key, None)
-    now = replace(kept, tried=tried, was=was, failed=None, returned=False)
+    if not (kept.tried or "").startswith(look.account):
+        kept_try = kept.with_try(look.key, _now())
+        now = replace(kept_try, was=None, failed=None, returned=False)
+    else:
+        now = replace(kept, failed=None, returned=False)
     if now != kept:
         _keep(store, row, now)
 
@@ -633,6 +677,7 @@ Event = Literal[
     "a later reply of it is by another model",
     "its account turns out not to run the choice",
     "its account turns out to run the choice",
+    "its account, that sent it back, turns out to run the choice",
     "a reply names a newer model",
     "a person names a model for it",
     "the choice changes",
@@ -678,6 +723,7 @@ LEADS_TO: Mapping[State, Mapping[Event, State]] = {
     },
     "cannot": {
         "its account turns out to run the choice": "due",
+        "its account, that sent it back, turns out to run the choice": "failed",
         "a person names a model for it": "named",
         "the choice changes": "due",
     },
@@ -690,11 +736,12 @@ LEADS_TO: Mapping[State, Mapping[Event, State]] = {
     "own": {},
 }
 """What leads from one state to the next (tests/test_one_model_states.py walks it). Whatever is
-not here leaves an agent where it is: another look, another agent's failure. So no agent is
-switched twice for one choice, and none goes ``back`` that was not ``started`` on this one: from
-something else, that is. One that a spawn started on the choice has nothing to go back to, and is
-``cannot`` where the table says ``back``. One that is stopped has no state, but for ``failed`` and
-while it is being switched."""
+not here leaves an agent where it is: another look, another agent's failure. An agent is ``due``
+once for a choice, and once more for a new version of its program or a newer model
+(:meth:`_Agent.may_be_tried` bounds that, whatever those are called). It goes ``back`` at most once
+for each, and only one that was ``started`` on this choice from something else: one that a spawn
+started on it has nothing to go back to, and is ``cannot`` where the table says ``back``. One that
+is stopped has no state, but for ``failed`` and while it is being switched."""
 
 
 @dataclass(frozen=True)
@@ -717,7 +764,9 @@ class _Facts:
     leaves: bool = False
     """It is being stopped for the switch, and its replacement is not there."""
     tried: bool = False
+    """It may not be switched onto the choice again now (:meth:`_Agent.may_be_tried`)."""
     failed: bool = False
+    """Its switch could not be made, or its account sent it back."""
 
 
 def _state(facts: _Facts) -> State:
@@ -828,17 +877,25 @@ def _cannot(
     return found if found.key.startswith(_key_start(held.since)) else None
 
 
-def _reads(store: ContextStore, row: FleetAgent, session: TeamSession | None) -> str | None:
-    """The model ``session`` reports for what ``row`` runs: once a turn of it has ended, since a
-    session that was resumed still shows what it ran before, and not off a turn that a command
-    gave a model of its own."""
+def _reads(
+    store: ContextStore, models: AgentModelList, row: FleetAgent, session: TeamSession | None
+) -> str | None:
+    """The model that ``row``'s agent answered by since it was started, as its own record of its
+    replies says (``AgentModelList.wrote``): once a turn of it has ended, and not off a turn that
+    a command gave a model of its own. Never ``TeamSession.model``: a resumed session still shows
+    what it ran before there, and Kimi Code its home's default."""
     from aisquare.services import model_memory
 
     if session is None or session.state == "working" or session.prompted_at is None:
         return None
     if session.prompted_at < row.created_at or model_memory.by_command(row, store):
         return None
-    return session.model
+    return _wrote(models, row, session)
+
+
+def _wrote(models: AgentModelList, row: FleetAgent, session: TeamSession | None) -> str | None:
+    path = session.transcript_path if session is not None else None
+    return models.wrote(Path(path), row.created_at) if path else None
 
 
 def _asked_for(kind: AgentAdapter, spec: LaunchSpec | None) -> NativeChoice:
@@ -903,7 +960,7 @@ class _Looking:
         slot, spec, kept = _slot(kind, row, session), row.launch_spec, _agent(store, row)
         ran = model_memory.model_running(row, store) if kind.capabilities.model_ladders else None
         gave = _asked_for(kind, spec)
-        reads = _reads(store, row, session)
+        reads = _reads(store, models, row, session)
         before = session.model if session is not None else None
         model = (ran.now.model if ran is not None else None) or reads or gave.model or before
         effort = (ran.now.effort if ran is not None else None) or gave.effort
@@ -936,8 +993,8 @@ class _Looking:
             and models.whole(choice.model, window)
             and _on_effort(kind, models, choice, home, effort, session),
             leaves=left is not None and left.row == row.id,
-            tried=kept.tried == key and not kept.returned,
-            failed=kept.failed is not None,
+            tried=not kept.may_be_tried(key, self.now),
+            failed=kept.failed is not None or kept.returned,
         )
         found = replace(found, state=_state(facts), key=key, account=whole)
         if found.state == "back" and was is not None:
@@ -945,7 +1002,8 @@ class _Looking:
         if found.state == "started" and not facts.asked:
             return replace(found, runs=reads or newer or asked)
         if found.state == "failed":
-            return replace(found, why=kept.failed)
+            sent = f"its account could not run {models.shown(choice.model, (home,))} when it tried"
+            return replace(found, why=kept.failed or sent)
         if found.state != "due" or account is None or account.can is not None:
             return found
         first = account.row or account.leaves
@@ -976,10 +1034,7 @@ class _Looking:
         if row is None or row.ended_at is not None:
             return replace(account, row=None)
         session = self.store.get_session(row.session_id) if row.session_id else None
-        path = session.transcript_path if session is not None else None
-        if not path or not kind.capabilities.model_ladders:
-            return account  # the end of its turn says it
-        wrote = transcripts.latest_model(Path(path), since=row.created_at)
+        wrote = _wrote(models, row, session)
         if wrote is None:
             return account
         told = replace(account, can=models.meets(choice.model, wrote, home))
@@ -1053,8 +1108,10 @@ def turn_ended(session_id: str, *, stopped: bool = True) -> bool:
 def _read(looking: _Looking, found: Look) -> None:
     """Note what ``found``'s session reported at its turn's end."""
     store, kind, models = looking.store, found.kind, found.kind.model_list
-    reads = _reads(store, found.row, found.session)
-    if models is None or reads is None or found.state in ("own", "named"):
+    if models is None or found.state in ("own", "named"):
+        return
+    reads = _reads(store, models, found.row, found.session)
+    if reads is None:
         return
     home = looking.home(kind, found.slot)
     asked = models.asked(found.choice.model, home)
@@ -1342,7 +1399,7 @@ def _finish_the_cut_off() -> bool:
             if row.session_id:
                 store.unmark_handover(row.session_id, "waiting")
             why = "rlx was cut off while it was switching it"
-            _keep(store, row, replace(_agent(store, row), tried=left.key, failed=why))
+            _keep(store, row, replace(_agent(store, row).with_try(left.key, _now()), failed=why))
             _never_tried(store, row)
             _note_switching(store, None)
         return True
@@ -1394,7 +1451,8 @@ def _left_it_stopped(store: ContextStore, row: FleetAgent, key: str, why: str) -
     """``row``'s agent was stopped for the switch ``key`` and nothing runs in its place: the page
     says so, and no other agent of its account is stopped after it until one runs
     (:func:`_never_came_up`)."""
-    _keep(store, row, replace(_agent(store, row), tried=key, failed=why, left=True))
+    kept = _agent(store, row).with_try(key, _now())
+    _keep(store, row, replace(kept, failed=why, left=True))
     found = _asked_with(store, row)
     if found is not None and found[2] is not None:
         kind, slot, account = found
@@ -1470,8 +1528,8 @@ def _switch_one(project: ProjectInfo, found: Look) -> bool:
             was = kept.was_before(f"{found.key.partition('|')[0]}|")
             if was is None or (not back and on_it):
                 was = _Was(began.model, began.effort, found.runs)
-            tried = replace(kept, tried=found.key, failed=None, was=was, returned=False)
-            _keep(store, row, tried)
+            onto = replace(kept, tried=found.key) if back else kept.with_try(found.key, _now())
+            _keep(store, row, replace(onto, failed=None, was=was, returned=False))
             if account is None or account.key != found.account or account.can is None:
                 trial = _Account(found.account, None, row.label, leaves=row.id)
                 _keep_account(store, found.kind, found.slot, trial)
@@ -1599,7 +1657,7 @@ def _say_failed(project: ProjectInfo, found: Look, why: str) -> None:
         if row is None or row.ended_at is not None:
             _left_it_stopped(store, found.row, found.key, why)
         else:
-            _keep(store, row, replace(_agent(store, row), tried=found.key, failed=why))
+            _keep(store, row, replace(_agent(store, row).with_try(found.key, _now()), failed=why))
     ran = found.runs or "the model it had"
     to = ran if found.state == "back" else _said(found.kind, found.choice)
     moved = "put back on" if found.state == "back" else "switched to"

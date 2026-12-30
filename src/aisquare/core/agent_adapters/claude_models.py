@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 
-from aisquare.core import harness, pricing
+from aisquare.core import harness, pricing, transcripts
 from aisquare.core.agent_adapters.types import ModelOffer, NativeChoice
 
 #: The names Claude Code resolves itself, as the list offers them.
@@ -81,6 +82,9 @@ class ClaudeModels:
         if harness.runs_under(asked, runs):
             return True
         return pricing.canonical_model(asked) == pricing.canonical_model(_name(runs))
+
+    def wrote(self, transcript: Path, since: datetime) -> str | None:
+        return transcripts.latest_model(transcript, since=since)
 
     def whole(self, name: str, given: str | None) -> bool:
         window = _SUFFIX.search(name.strip().lower())

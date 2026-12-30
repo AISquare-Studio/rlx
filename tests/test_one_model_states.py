@@ -95,6 +95,18 @@ def _back(fleet: Fleet) -> str:
 
 
 def _cannot(fleet: Fleet) -> str:
+    """One that was never tried: the first agent of its account was, and went back."""
+    first = fleet.spawn(model="sonnet", effort="low").label
+    fleet.turn(first, SONNET)
+    label = _due(fleet)
+    assert fleet.work() == 1
+    fleet.turn(first, HAIKU)
+    assert fleet.work() == 1 and _at(first) == "cannot"
+    return label
+
+
+def _sent_back(fleet: Fleet) -> str:
+    """The one that was tried, and is back on what it had."""
     label = _back(fleet)
     assert fleet.work() == 1
     return label
@@ -207,11 +219,15 @@ EVENTS: dict[one_model.Event, Callable[[Fleet, str], None]] = {
     "a later reply of it is by another model": _turn(SONNET),
     "its account turns out not to run the choice": lambda f, one: _its_account(f, one, False),
     "its account turns out to run the choice": lambda f, one: _its_account(f, one, True),
+    "its account, that sent it back, turns out to run the choice": lambda f, one: _its_account(
+        f, one, True
+    ),
     "a reply names a newer model": _a_newer_one,
     "a person names a model for it": _is_named_a_model,
     "the choice changes": _another_choice,
 }
 
+SENT_BACK: one_model.Event = "its account, that sent it back, turns out to run the choice"
 IN_THE_MIDDLE = ("switching", "that is refused for the moment")
 LINES = [
     (state, event, to)
@@ -225,7 +241,7 @@ LINES = [
 def test_what_leads_from_one_state_to_the_next(
     fleet: Fleet, state: one_model.State, event: one_model.Event, to: one_model.State
 ) -> None:
-    label = STATES[state](fleet)
+    label = (_sent_back if event == SENT_BACK else STATES[state])(fleet)
     assert _at(label) == state
     EVENTS[event](fleet, label)
     assert _at(label) == to
@@ -262,6 +278,21 @@ def test_a_refusal_for_the_moment_leaves_it_to_be_switched(fleet: Fleet) -> None
     state, event = IN_THE_MIDDLE
     assert seen == [state, one_model.LEADS_TO["switching"]["that is refused for the moment"]]
     assert event in one_model.LEADS_TO["switching"]
+
+
+def test_one_that_was_sent_back_is_not_switched_a_second_time(fleet: Fleet) -> None:
+    """Should another agent there run the choice after all, that is said: a person's restart
+    puts this one on it."""
+    label = _sent_back(fleet)
+    _its_account(fleet, label, True)
+    assert fleet.work() == 0
+    assert fleet.line() == (
+        f"{label} could not switch: its account could not run Opus when it tried."
+    )
+    _a_person_starts_it(fleet, label)
+    assert fleet.launched() == ("opus", "high")
+    fleet.turn(label, OPUS)
+    assert _at(label) == "on"
 
 
 @pytest.mark.parametrize("state", ["started", "on", "cannot", "failed", "named", "own"])

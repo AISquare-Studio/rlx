@@ -1137,7 +1137,9 @@ def test_a_kimi_agent_that_waits_is_switched_to_the_one_model_with_its_conversat
         assert turn.model == "k3.2-flash"
         assert task.title in turn.everything, "the same conversation"
         kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after it", back.pane_id)
-        assert one_model.switch_ready() == 0, "once"
+        said = [row.line for row in one_model.read_rows([AGENT]) if row.agent == AGENT]
+        assert said and said[0].startswith("1 agent runs "), said
+        assert one_model.switch_ready() == 0, "once: its journal says that it runs the choice"
         fleet.stop(kit.project, back.label)
         kit.until(
             lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,

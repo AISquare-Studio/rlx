@@ -1972,6 +1972,13 @@ class AgentModelList(Protocol):
         """Whether a session that reports ``runs`` is on ``name``."""
         ...
 
+    def wrote(self, transcript: Path, since: datetime) -> str | None:
+        """The model that wrote the session's newest reply since ``since``, by the agent's own
+        record of it, which :meth:`meets` then reads; ``None`` where none did, or the record
+        does not say. Never what a session was asked for, or what its hooks say at a start:
+        Kimi Code's name its home's default there, whatever the session runs. Never raises."""
+        ...
+
     def whole(self, name: str, given: str | None) -> bool:
         """Whether a launch given the model ``given`` asked for the part of ``name`` that no
         session reports: Claude Code's 1M window (``opus[1m]``), which its replies leave out.

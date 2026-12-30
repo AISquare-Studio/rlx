@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from aisquare.core import regular_files
+from aisquare.core.agent_adapters.transcripts import record_time
 from aisquare.core.agent_adapters.types import ModelOffer, NativeChoice
+from aisquare.core.codex_accounts import _records_from_end
 
 LIST = "models_cache.json"
 #: The choice that is the first of the account's own list, whichever that is.
@@ -57,6 +60,19 @@ def _entry(found: Any, levels: Sequence[str]) -> tuple[int, _Listed] | None:
             found.get("visibility") == "list",
         ),
     )
+
+
+def _answers(record: Mapping[str, Any]) -> bool:
+    """Whether a rollout's ``record`` is a model's: its tokens, or an item of its reply. A turn
+    the service refused leaves none."""
+    if record.get("type") == "token_usage_record":
+        return True
+    item = record.get("payload")
+    if record.get("type") != "response_item" or not isinstance(item, dict):
+        return False
+    if str(item.get("type")).endswith("_output"):
+        return False  # what a tool gave back
+    return item.get("role") in (None, "assistant")
 
 
 class CodexModels:
@@ -129,6 +145,21 @@ class CodexModels:
     def meets(self, name: str, runs: str, home: Path | None) -> bool:
         asked = self.asked(name, home)
         return asked is None or self._canonical(asked) == self._canonical(runs)
+
+    def wrote(self, transcript: Path, since: datetime) -> str | None:
+        """The model of the newest turn that was answered: a rollout names it where the turn
+        opens (``turn_context``), before a word of it is written."""
+        answered = False
+        for record in _records_from_end(transcript):  # the newest first
+            at = record_time(record)
+            if at is not None and at < since:
+                return None
+            context = record.get("payload")
+            if answered and record.get("type") == "turn_context" and isinstance(context, dict):
+                model = context.get("model")
+                return model if isinstance(model, str) and model else None
+            answered = answered or _answers(record)
+        return None
 
     def whole(self, name: str, given: str | None) -> bool:
         return True

@@ -69,6 +69,9 @@ account stay as they are until it runs, or until you change the choice.
 A switch that fails is tried once for each choice, and once more after the coding agent is updated.
 The line names the agent and says why.
 
+One choice restarts an agent at most once each way. A newer model, or an update of the coding agent,
+gives it one more try, at most one a day.
+
 ## Who can change it
 
 Only you. An agent that tries, with `rlx config set` or from an rlx opened in its own window, is

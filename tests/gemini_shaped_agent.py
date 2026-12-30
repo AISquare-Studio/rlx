@@ -809,6 +809,9 @@ class GeminiShapedModels:
     def meets(self, name: str, runs: str, home: Path | None) -> bool:
         return name == runs
 
+    def wrote(self, transcript: Path, since: datetime) -> str | None:
+        return None  # its sessions are read for no model here
+
     def whole(self, name: str, given: str | None) -> bool:
         return True
 

@@ -8,6 +8,7 @@ refreshes them, and refuses to run one that is not there. It has no name for the
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 
 from aisquare.core import regular_files
@@ -71,6 +72,11 @@ class KimiModels:
 
     def meets(self, name: str, runs: str, home: Path | None) -> bool:
         return _tail(name) == _tail(runs)
+
+    def wrote(self, transcript: Path, since: datetime) -> str | None:
+        from aisquare.core.agent_adapters import kimi_usage
+
+        return kimi_usage.latest_model(transcript, since)
 
     def whole(self, name: str, given: str | None) -> bool:
         return True
