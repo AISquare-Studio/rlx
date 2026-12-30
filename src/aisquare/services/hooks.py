@@ -57,7 +57,14 @@ from aisquare.core.injection import (
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.workspace import active_project
 from aisquare.models import ClaudeAccount, FleetAgent, FleetAgentStatus, ProjectInfo, TeamSession
-from aisquare.services import auto_mode, ci_augment, ci_client, model_memory, quiet_compact
+from aisquare.services import (
+    auto_mode,
+    ci_augment,
+    ci_client,
+    managers,
+    model_memory,
+    quiet_compact,
+)
 from aisquare.services import claude_accounts as claude_accounts_service
 from aisquare.services import code as code_service
 from aisquare.services import explainability as explainability_service
@@ -341,7 +348,9 @@ def prompt_submitted(
     source: str = "claude-code",
 ) -> str:
     """Record a submitted prompt; return the team delta to add to context."""
-    retrieved = capture_prompt(prompt, cwd, session_id=session_id, source=source)
+    retrieved = capture_prompt(
+        prompt, cwd, session_id=session_id, source=source, transcript_path=transcript_path
+    )
     if session_id is None:
         return retrieved
     _observe(session_id, agent, native_session_id, transcript_path, account)
@@ -1646,6 +1655,7 @@ def capture_prompt(
     *,
     session_id: str | None = None,
     source: str = "claude-code",
+    transcript_path: str | None = None,
 ) -> str:
     """Record the prompt, consult CI, open this turn's row.
 
@@ -1678,9 +1688,8 @@ def capture_prompt(
     # for this text (taken, so it is never read twice), else Claude Code's own notice of a
     # finished task, else a person typed it, a slash command too (``core.prompt_origin``).
     # Never raises.
-    origin = prompt_origin.origin_of_prompt(
-        prompt, notice=prompt_origin.only_task_notifications(prompt)
-    )
+    start = prompt_origin.began_by(prompt, notice=prompt_origin.only_task_notifications(prompt))
+    origin = start.origin
     # ``capture.enabled``, read once a prompt (#268). Off, the prompt is neither stored nor
     # spooled; the turn row below still opens, without text, and the teammate delta is the
     # caller's, not capture. A config that cannot be read may have said off, so it records
@@ -1705,6 +1714,18 @@ def capture_prompt(
                 team_service.standby_turn_began(
                     store, session_id, by_person=origin.startswith(f"{prompt_origin.HUMAN}:")
                 )
+                own = orchestrator.env_fleet_agent()
+                if own is not None:
+                    # Whether a person wrote it, which its origin does not say (MM1).
+                    managers.prompt_came(
+                        store,
+                        session_id,
+                        began,
+                        agent_id=own,
+                        theirs=start.theirs,
+                        typed=start.origin == prompt_origin.HUMAN_TYPED,
+                        transcript=transcript_path,
+                    )
             project = active_project(store, cwd)
             # Before anything is written, even for an empty prompt: a metric row is
             # written for every turn below, and a row whose project_id has no

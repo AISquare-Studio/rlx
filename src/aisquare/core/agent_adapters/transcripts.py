@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Iterator, Mapping
+import stat
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from rich.cells import split_graphemes
 
@@ -249,6 +250,292 @@ def record_time(record: Mapping[str, Any]) -> datetime | None:
     except ValueError:
         return None
     return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
+
+
+# --- whose a prompt is that reads as typed ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Prompted:
+    """What an agent's transcript says of one prompt whose hook ran
+    (``AgentTranscript.who_typed``)."""
+
+    by_a_person: bool | None
+    """Whether a person typed it, not the agent's own schedule or another session; ``None``
+    where that cannot be told."""
+    opened_a_turn: bool | None = None
+    """Whether it began a turn; ``False`` for one that a running turn took in. ``None``: the
+    transcript does not say."""
+    read_at: datetime | None = None
+    """When the agent read it, as its turn began or as the running one took it in: its hook ran
+    as it was sent, which may be long before. ``None``: the transcript does not say."""
+    waits: bool = False
+    """It was sent into a running turn, and the agent has not read it yet."""
+
+    @property
+    def is_unread(self) -> bool:
+        """It waits, or was taken back before the agent read it."""
+        return self.waits or (self.opened_a_turn is False and self.read_at is None)
+
+
+@dataclass(frozen=True)
+class PromptLine:
+    """One line of a transcript, as its agent's reader reads it for :func:`asked_at`."""
+
+    at: datetime | None
+    does: Literal["begins", "joins", "waits", "leaves", "goes", "fires"] | None = None
+    """What it says of a prompt: that it ``begins`` a turn; ``joins`` the running one, dated as
+    it was sent; ``waits`` for that one; ``leaves`` those that wait, read; ``goes``, taken back
+    unread; or that a schedule of the agent's ``fires`` with it."""
+    text: str | None = None
+    """The prompt's words, by which two lines are known to speak of the same one. ``None``: the
+    line has none, or is too long to read."""
+    by_a_person: bool | None = None
+    waited: bool = False
+    """It ``begins`` a turn after it waited: it is dated then, not as it was sent."""
+    says: bool = False
+    """It holds the field that says who began a turn: this version of the agent writes it."""
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What :func:`asked_at` found."""
+
+    prompted: Prompted | None
+    """Of the prompt itself; ``None`` where no line is it, or two that differ may be."""
+    fired: bool
+    """A schedule had just fired with its words."""
+    says: bool
+    """This version of the agent writes down who began a turn."""
+
+
+_PLACE_BEFORE = 524_288
+_PLACE_AFTER = 8_388_608
+"""Most bytes read before and after the place a prompt is looked for at: a picture pasted into
+one is megabytes on its line, and stands after it."""
+_WAITS_FOR = 67_108_864
+"""Most bytes read after it for one that waits: the running turn writes on until it is read."""
+_A_TURN = 33_554_432
+"""Most bytes read back from the end for one whose place is not known."""
+_BESIDE = 65_536
+"""How far past the prompt another is looked for that may be it as well."""
+_BEFORE = timedelta(seconds=5)
+_AFTER = timedelta(seconds=1)
+"""How far from its hook's time a prompt's line is dated. Claude Code dates it as it is sent,
+0.3 to 0.9 s before its hook looks at the clock, and writes one that has to wait down 0.1 s after
+(1,800 prompts, measured)."""
+_AS_NEAR = timedelta(seconds=1)
+"""Two prompts that are this near to each other are not told apart by a hook's time; and how near
+one must be that stands before its place, where a prompt before it does."""
+_LATER = timedelta(minutes=1)
+_JUST_FIRED = timedelta(minutes=2)
+
+
+@dataclass
+class _Seen:
+    """A prompt, as the lines of a transcript that speak of it say, one after the other."""
+
+    text: str | None
+    sent: datetime | None = None
+    read: datetime | None = None
+    by: bool | None = None
+    opened: bool | None = None
+    waits: bool = False
+    joined: bool = False
+
+    def hooked_at(self) -> list[datetime]:
+        """When its hook may have run: as a person sent it; as the agent read it, of a message
+        that nobody typed."""
+        if self.waits:
+            return [self.sent] if self.sent is not None and self.by is None else []
+        times = (self.sent if self.by is not False else None, self.read if not self.by else None)
+        return [time for time in times if time is not None]
+
+    def said(self) -> Prompted:
+        return Prompted(self.by, self.opened, self.read, self.waits)
+
+    def is_settled(self) -> bool:
+        """Whether the lines after it have no more to say of it."""
+        taken_back = not self.waits and self.read is None
+        return self.opened is True or self.by is not None or taken_back
+
+
+def _same_text(sent: str | None, text: str | None) -> bool:
+    """Whether ``text`` is the prompt that was ``sent``: an agent may write a line of its own
+    around it."""
+    words = " ".join((sent or "").split())
+    return bool(words) and words in " ".join((text or "").split())
+
+
+class _Prompts:
+    """The prompts that a transcript's lines speak of, in the order they came."""
+
+    def __init__(self) -> None:
+        self.seen: list[_Seen] = []
+        self.fired: list[tuple[datetime, str | None]] = []
+        self.newest: datetime | None = None
+        """The date of the newest line, but for those dated as their prompt was sent."""
+
+    def takes(self, line: PromptLine) -> None:
+        at, text, by = line.at, line.text, line.by_a_person
+        if at is None or line.does is None:
+            return
+        if line.does == "joins":
+            left = (one for one in self.seen if one.opened is False and not one.joined)
+            one = next((one for one in left if text is None or _same_text(one.text, text)), None)
+            if one is None:
+                one = _Seen(text, read=max(at, self.newest or at), opened=False)
+                self.seen.append(one)
+            one.sent, one.by, one.joined = at, by, True
+            return
+        self.newest = max(at, self.newest or at)
+        if line.does == "waits":
+            self.seen.append(_Seen(text, sent=at, by=by, waits=True))
+        elif line.does == "fires":
+            self.fired.append((at, text))
+        elif line.does == "begins":
+            one = self._waiting(text)
+            if one is None and line.waited:  # the words are not on both of its lines
+                wait = (one for one in self.seen if one.waits and one.by is None)
+                one = next((one for one in wait if one.text is None or text is None), None)
+            if one is None:
+                one = _Seen(text, sent=None if line.waited else at)
+                self.seen.append(one)
+            one.by, one.opened, one.waits, one.read = by, True, False, at
+            one.text = text or one.text
+        else:
+            gone = [self._waiting(text)] if text else [one for one in self.seen if one.waits]
+            for one in gone:
+                if one is None:
+                    one = _Seen(text)
+                    self.seen.append(one)
+                one.waits, one.opened = False, False
+                one.read = at if line.does == "leaves" else None
+
+    def _waiting(self, text: str | None) -> _Seen | None:
+        return next((one for one in self.seen if one.waits and _same_text(one.text, text)), None)
+
+    def of(self, at: datetime, before: timedelta, after: timedelta) -> list[_Seen]:
+        """The one whose hook ran at ``at``, and any that may be it as well and differ from it
+        in what they say; none where there is none."""
+        near = []
+        for one in self.seen:
+            off = [abs(time - at) for time in one.hooked_at() if -before <= time - at <= after]
+            if off:
+                near.append((min(off), one))
+        if not near:
+            return []
+        least, it = min(near, key=lambda each: each[0])
+        said = (it.by, it.opened, it.waits)
+        others = (one for off, one in near if off - least < _AS_NEAR)
+        return [it, *(one for one in others if (one.by, one.opened, one.waits) != said)]
+
+
+def asked_at(
+    file: Path,
+    size: int | None,
+    at: datetime,
+    read: Callable[[bytes], PromptLine | None],
+    *,
+    before: timedelta = _BEFORE,
+    after: timedelta = _AFTER,
+) -> Asked | None:
+    """Look in the transcript ``file`` for the prompt whose hook ran at ``at``, when the file was
+    ``size`` bytes long (``None``, or a file rewritten since: back from its end). It is known by
+    its time alone, ``before`` that until ``after`` it: nothing of its words is kept. First after
+    that place, where an agent writes a prompt once its hook has passed, and on from there for as
+    long as it waits to be read; then before it. ``read`` knows the agent's lines. Little is read
+    however long the file is. ``None`` where it cannot be read, or holds nothing; only a regular
+    file is opened. Never raises."""
+    try:
+        facts = file.stat()
+        if not stat.S_ISREG(facts.st_mode) or facts.st_size == 0:
+            return None
+        known = size is not None and size <= facts.st_size
+        place = _next_line(file, size if known and size is not None else facts.st_size)
+        found: list[_Seen] = []
+        says = False
+        if known:
+            prompts, says = _walk(file, place, at, read, before, after)
+            found = prompts.of(at, before, after)
+            if found and (len(found) > 1 or found[0].by is not None or found[0].waits):
+                return Asked(found[0].said() if len(found) == 1 else None, False, says)
+        start = _place_before(file, place, at, read, _PLACE_BEFORE if known else _A_TURN)
+        prompts, wrote = _walk(file, start, at, read, before, after)
+        found = found or prompts.of(at, _AS_NEAR if known else before, after)
+    except (OSError, ValueError):
+        return None
+    its = found[0] if len(found) == 1 else None
+    fired = any(
+        at - _JUST_FIRED <= when <= at + after and (its is None or _same_text(text, its.text))
+        for when, text in prompts.fired
+    )
+    return Asked(its.said() if its is not None else None, fired, says or wrote)
+
+
+def _walk(
+    file: Path,
+    start: int,
+    at: datetime,
+    read: Callable[[bytes], PromptLine | None],
+    before: timedelta,
+    after: timedelta,
+) -> tuple[_Prompts, bool]:
+    """What ``file`` says from byte ``start`` on, as far as it speaks of the prompt whose hook
+    ran at ``at``, and whether a line of it says who began a turn."""
+    prompts, says = _Prompts(), False
+    settled: int | None = None
+    waits = False
+    for offset, raw in lines_forward(file, start, budget=_WAITS_FOR):
+        line = read(raw)
+        if line is not None:
+            says = says or line.says
+            prompts.takes(line)
+            found = prompts.of(at, before, after)
+            waits = bool(found) and not (len(found) == 1 and found[0].is_settled())
+            settled = None if waits or not found else settled if settled is not None else offset
+            if not found and prompts.newest is not None and prompts.newest > at + _LATER:
+                break
+        if settled is not None and offset - settled > _BESIDE:
+            break
+        if settled is None and not waits and offset - start > _PLACE_AFTER:
+            break
+    return prompts, says
+
+
+def _place_before(
+    file: Path,
+    place: int,
+    at: datetime,
+    read: Callable[[bytes], PromptLine | None],
+    budget: int,
+) -> int:
+    """Where the first of the lines of ``file`` begins that may speak of a prompt whose hook ran
+    at ``at``, back from byte ``place`` and at most ``budget`` bytes of them."""
+    start = place
+    for offset, raw in lines_backwards(file, place, budget=budget):
+        start, line = offset, read(raw)
+        if line is None or line.at is None or line.does in (None, "joins"):
+            continue
+        if line.at < at - _JUST_FIRED:
+            break
+    return start
+
+
+def _next_line(file: Path, size: int) -> int:
+    """Where the first line begins at or after byte ``size`` of ``file``: one that was half
+    written then is whole now."""
+    if size <= 0:
+        return 0
+    with file.open("rb") as handle:
+        handle.seek(size - 1)
+        position = size - 1
+        while block := handle.read(CHUNK):
+            newline = block.find(b"\n")
+            if newline != -1:
+                return position + newline + 1
+            position += len(block)
+        return position
 
 
 def kept_input(payload: object) -> tuple[Mapping[str, object], bool]:

@@ -44,7 +44,7 @@ import subprocess
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -54,10 +54,10 @@ from aisquare.core import atomic, locking, selfcli
 from aisquare.core import program as prog
 from aisquare.core.config import WatchSettings, load_config
 from aisquare.core.spawn import untraced_env
-from aisquare.core.store import KeptOpen, store_session
+from aisquare.core.store import ContextStore, KeptOpen, store_session
 from aisquare.core.version import __version__, release_name
 from aisquare.models import ProjectInfo
-from aisquare.services import github_prs
+from aisquare.services import github_prs, managers
 
 if TYPE_CHECKING:
     from aisquare.services.tidy import PassReport
@@ -110,6 +110,10 @@ class WatchItem:
     kind: str
     summary: str
     detail: Mapping[str, object] = field(default_factory=dict)
+    branch: str = ""
+    """The branch a pull request is from: whose it is, of several managers (:func:`_whose`)."""
+    held: tuple[str, ...] | None = None
+    """The managers whose spawn a freed hold held (``fleet.Hold.managers``)."""
 
     def as_json(self) -> dict[str, object]:
         return {
@@ -288,6 +292,7 @@ class Watcher:
                                 kind=pr.kind,
                                 summary=pr.summary,
                                 detail={"url": pr.url, "repo": repo, "number": state.number},
+                                branch=state.branch,
                             )
                             for project in projects
                         ]
@@ -364,6 +369,7 @@ class Watcher:
                     "signal": freed.hold.signal,
                     "why": freed.why,
                 },
+                held=freed.hold.managers,
             )
             for freed in fleet_service.freed_holds(now)
         ]
@@ -422,11 +428,11 @@ class Watcher:
                 if for_the_manager(item):  # the rest is the person's: seen, not delivered
                     by_project.setdefault(item.project_id, []).append(item)
             undelivered: set[str] = set()
-            for project_id, found in by_project.items():
+            for project_id, to, found in _lines(by_project, undelivered, notes):
                 try:
                     path = _write_detail(project_id, found, now)
                     report.files[project_id] = path
-                    if _deliver(project_id, found, path):
+                    if _deliver(project_id, found, path, to) and project_id not in report.nudged:
                         report.nudged.append(project_id)
                 except Exception as exc:  # the news waits for the next tick
                     undelivered |= {item.id for item in found}
@@ -590,7 +596,10 @@ def _idle_by_design(agent_id: str | None) -> bool:
     it, no reopen of that act's task (``team.answered_since``). Then it is no stale news for
     the manager: the act woke it already. Answered and still quiet, it is stale again: a note
     to a waiting agent waits for a turn end that never comes, and the manager must hear of it
-    (#145's reopen, F2). Never raises; an agent this cannot place is stale news, as before."""
+    (#145's reopen, F2). Never raises; an agent this cannot place is stale news, as before.
+
+    A manager is always so: with nothing to do it is left alone. Its own quiet was a line to
+    itself, which woke it every half hour to find nothing (owner, MM0, 11)."""
     if agent_id is None:
         return False
     from aisquare.services import fleet as fleet_service
@@ -599,6 +608,8 @@ def _idle_by_design(agent_id: str | None) -> bool:
     try:
         with store_session() as store:
             agent = store.get_fleet_agent(agent_id)
+            if agent is not None and agent.is_manager:
+                return True
             if agent is None or agent.session_id is None:
                 return False
             board = fleet_service.board_of_row(agent)
@@ -637,12 +648,24 @@ def for_the_manager(item: WatchItem) -> bool:
     not (:data:`FOR_THE_PERSON_KINDS`), nor the manager's own turn ending on a question
     (``asked`` about it): that question is to its person, who sees it in asq and on the phone,
     where these items stay."""
-    from aisquare.services import fleet as fleet_service
-
     if item.kind in FOR_THE_PERSON_KINDS:
         return False
     agent = str(item.detail.get("agent") or "").strip().lower()
-    return not (item.kind == "asked" and agent == fleet_service.MANAGER_LABEL)
+    return not (item.kind == "asked" and _names_a_manager(item.project_id, agent))
+
+
+def _names_a_manager(project_id: str, label: str) -> bool:
+    """Whether ``label`` (lower case) is what a manager of the project is called: the reserved
+    label, else that of a live manager row. No store read for the reserved one."""
+    from aisquare.services import fleet as fleet_service
+
+    if label == fleet_service.MANAGER_LABEL:
+        return True
+    try:
+        with store_session() as store:
+            return any(row.label.lower() == label for row in store.fleet_managers(project_id))
+    except Exception:
+        return False
 
 
 def _urgent(item: WatchItem) -> bool:
@@ -663,24 +686,22 @@ def _standby_on_questions(items: Iterable[WatchItem], notes: list[str]) -> None:
     the phone's test) goes into standby, while nothing is in flight on its board
     (``team.standby_on_its_question``, R12): its person is who it waits on, and watch's
     routine lines stop waking it until their next prompt. Never costs the tick."""
-    from aisquare.services import fleet as fleet_service
     from aisquare.services import team as team_service
 
-    asked = {
-        item.project_id
-        for item in items
-        if item.kind == "asked"
-        and str(item.detail.get("agent") or "").strip().lower() == fleet_service.MANAGER_LABEL
-    }
+    asked: dict[str, set[str]] = {}
+    for item in items:
+        if item.kind == "asked":
+            label = str(item.detail.get("agent") or "").strip().lower()
+            asked.setdefault(item.project_id, set()).add(label)
     for project_id in sorted(asked):
         try:
             with store_session() as store:
-                row = store.fleet_agent_by_label(
-                    project_id, fleet_service.MANAGER_LABEL, live_only=True
-                )
-                session = store.get_session(row.session_id) if row and row.session_id else None
-                if session is not None:
-                    team_service.standby_on_its_question(store, session)
+                for row in store.fleet_managers(project_id):
+                    if row.label.lower() not in asked[project_id] or not row.session_id:
+                        continue
+                    session = store.get_session(row.session_id)
+                    if session is not None:
+                        team_service.standby_on_its_question(store, session)
         except Exception as exc:
             notes.append(f"standby of {project_id}'s manager: {type(exc).__name__}: {exc}")
 
@@ -788,19 +809,73 @@ def event_text(items: Sequence[WatchItem], path: Path) -> str:
     return f"watch: {len(items)} new ({said}): {prog.word()} watch show {path}"
 
 
-def _deliver(project_id: str, items: Sequence[WatchItem], path: Path) -> bool:
-    """One ``watch`` event addressed to the project's manager, on the board its row reads,
-    then its guarded nudge. Whether the nudge went."""
+def _lines(
+    by_project: Mapping[str, list[WatchItem]], undelivered: set[str], notes: list[str]
+) -> Iterator[tuple[str, managers.Address | None, list[WatchItem]]]:
+    """Each line one tick writes: its project, whom it is for, and its items. One a project,
+    for its manager (``None``); in a project with several (MM1), one for each manager that has
+    news, and one for what is no one manager's. A project whose managers could not be read
+    goes to ``undelivered``: new again at the next tick."""
+    for project_id, found in by_project.items():
+        lines: dict[object, tuple[managers.Address | None, list[WatchItem]]] = {}
+        try:
+            with store_session() as store:
+                several = len(store.manager_boards(project_id)) > 1
+                for item in found:
+                    to = _whose(store, item) if several else None
+                    lines.setdefault(repr(to), (to, []))[1].append(item)
+        except Exception as exc:
+            undelivered |= {item.id for item in found}
+            notes.append(f"delivery to {project_id} failed: {type(exc).__name__}: {exc}")
+            continue
+        for to, items in lines.values():
+            yield project_id, to, items
+
+
+def _whose(store: ContextStore, item: WatchItem) -> managers.Address:
+    """Which of its project's several managers ``item`` is for: its agent's, a pull request's
+    by the agent on its branch, freed capacity's by whose spawn was held; else all that have
+    work (``managers.no_ones``)."""
+    if item.held is not None:
+        everyone = [board.name for board in store.manager_boards(item.project_id)]
+        return managers.for_some([name for name in item.held if name in everyone] or everyone)
+    label = str(item.detail.get("agent") or "")
+    row = None
+    if label:
+        row = store.fleet_agent_by_label(item.project_id, label, live_only=False)
+    elif item.branch:
+        rows = store.fleet_agents(item.project_id, live_only=False)
+        named = [row for row in rows if row.branch == item.branch]
+        row = max(named, key=lambda row: row.created_at, default=None)
+    if row is not None and row.manager is not None:
+        return managers.for_one(row.manager)
+    return managers.no_ones(store, item.project_id)
+
+
+def _deliver(
+    project_id: str,
+    items: Sequence[WatchItem],
+    path: Path,
+    to: managers.Address | None = None,
+) -> bool:
+    """One ``watch`` event addressed to the project's manager (``to``, of several), on the
+    board its row reads, then its guarded nudge. Whether the nudge went."""
     from aisquare.services import fleet as fleet_service
     from aisquare.services import team as team_service
 
     with store_session() as store:
-        manager = store.fleet_agent_by_label(
-            project_id, fleet_service.MANAGER_LABEL, live_only=True
-        )
+        seated = store.fleet_managers(project_id)
+        opened = store.manager_boards(project_id) if to is not None else []
+    manager = seated[-1] if seated else None
     board = fleet_service.board_of_row(manager) if manager is not None else project_id
+    if opened:
+        board = next((one.board_id for one in opened if to and one.name == to.manager), board)
     team_service.watch_event(
-        board, event_text(items, path), urgent=any(map(_urgent, items)), project_id=project_id
+        board,
+        event_text(items, path),
+        urgent=any(map(_urgent, items)),
+        project_id=project_id,
+        to=to,
     )
     if manager is None:
         return False

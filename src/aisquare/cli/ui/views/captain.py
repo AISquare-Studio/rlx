@@ -58,6 +58,7 @@ from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.views.agent import AgentView
+from aisquare.core import prompt_origin
 from aisquare.models import FleetAgentStatus
 
 _log = logging.getLogger(__name__)
@@ -198,14 +199,18 @@ class MicScreen(ModalScreen[None]):
 def _send_whats_up() -> datetime:
     """Type the quick action through T2's one guarded door; on a worker (it may wait for a
     busy captain, and reads the pane)."""
-    return _send_line(WHAT_IS_UP)
+    from aisquare.services.captain import brain
+
+    return brain.send(WHAT_IS_UP)  # a press, whose words are rlx's
 
 
 def _send_line(text: str) -> datetime:
-    """Type ``text`` through T2's one guarded door, as What's up is typed; on a worker."""
+    """Type ``text``, the owner's line, through T2's one guarded door, as What's up is typed; on
+    a worker."""
     from aisquare.services.captain import brain
 
-    return brain.send(text)
+    with prompt_origin.persons_words(text):
+        return brain.send(text)
 
 
 @dataclass(frozen=True)

@@ -26,7 +26,13 @@ from typing import Annotated, Any, Literal
 import typer
 
 from aisquare.cli.common import fail, resolve_pool
-from aisquare.cli.fleet import ProjectRef, SessionRef, _fail_fleet, _project
+from aisquare.cli.fleet import (
+    ProjectRef,
+    SessionRef,
+    _fail_fleet,
+    _project,
+    _refuse_anothers,
+)
 from aisquare.core import personas as core
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import agents_named
@@ -757,6 +763,7 @@ def attach(
     agent gets it privately, with its next prompt. Kept on its rows, so a /clear or a
     restart briefs it again."""
     target = _project(project)
+    _refuse_anothers(target, to, as_session)
     try:
         receipt = fleet_service.attach_persona(target, to, name, sender=as_session)
     except fleet_service.FleetError as exc:

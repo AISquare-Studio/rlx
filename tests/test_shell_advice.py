@@ -419,6 +419,8 @@ ALLOWED: dict[str, str] = {
     "services/store_broker.py::vet": "agent: the broker's refusal, read by the sandboxed agent",
     "services/team.py::_agent_lists": "agent: the start pack an agent reads",
     "services/team.py::_persona_lines": "agent: the start pack an agent reads",
+    "services/team.py::_several_lines": "agent: the start pack an agent reads",
+    "services/team.py::_shared_lists": "agent: the start pack an agent reads",
     "services/team.py::_question_lists": "agent: the start pack an agent reads",
     "services/team.py::_task_lists": "agent: the start pack an agent reads",
     "services/team.py::_assignment_lines": "agent: the assignment text an agent reads",

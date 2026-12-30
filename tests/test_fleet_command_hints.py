@@ -230,6 +230,7 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ),
     ("services/fleet.py", "switch"): _FLEET_OP,
     ("services/fleet.py", "restart"): _FLEET_OP,
+    ("services/fleet.py", "_already_has_a_manager"): _FLEET_OP,
     ("services/fleet.py", "_say_paused"): _FLEET_OP,
     ("services/fleet.py", "_paused_by_the_owner"): (
         _FLEET_OP + ", or the paused row's project in a bulk plan (``bulk_plan``'s covered)"
@@ -265,6 +266,9 @@ PROJECT_OF: dict[tuple[str, str], str] = {
         "``_cycle_project``: the row ``AISQUARE_FLEET_AGENT`` names, any project; with no "
         "row, the board's when no hub is set, else the cwd's own (``directory_project``), "
         "else a ``<project>`` to fill in"
+    ),
+    ("services/team.py", "_several_lines"): (
+        "``_start_pack``'s ``home``, whose manager the reader is: the row's own project"
     ),
 }
 """Where each caller of ``fleet_command`` takes the project it names, by module and enclosing

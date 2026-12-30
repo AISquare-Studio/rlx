@@ -41,6 +41,18 @@ agent session did, its ``--as`` session included (``services.fleet.spawn``). A t
 agent's own queue takes (``AgentAdapter.queue_args``) leaves its marker as a typed one does,
 one that waits for the turn the queue starts (``services.fleet._queue_message``).
 
+**Whose words it is.** Who sent a prompt is not who wrote it: a person runs a restart, and rlx
+writes the line it types. What only a person's own words may do (``services.managers``: add a
+manager, answer one's question) asks for the words, never for the origin. They are known where
+they come in: each door a person writes at says so for that text (:func:`persons_words`), its
+marker keeps it (``theirs``), and :func:`began_by` says it of the turn. A text that no door
+spoke for is not theirs, whoever ran the command: rlx's own first line, a persona's briefing,
+a press that has rlx write to an agent, an agent's tell. Every text rlx types leaves a marker
+(``services.delivery.paste``), so one with none was typed at the agent's own prompt, or written
+by the agent itself: its schedule's, another session's. Which of the two, its transcript says
+(``AgentTranscript.who_typed``), and it is asked where it matters, never in a hook. The table of
+all the ways in, with whose word each is: ``tests/test_doors_to_an_agent.py``.
+
 Nothing here raises: a marker that cannot be written or read costs the record (the turn reads
 ``human:typed``), never the write or the turn.
 """
@@ -58,6 +70,7 @@ from collections.abc import Iterator
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 from aisquare.core import paths, procs
 
@@ -136,6 +149,7 @@ a recorded prompt.)"""
 
 _FLEET_AGENT_ENV = "AISQUARE_FLEET_AGENT"
 _SENDER: ContextVar[str | None] = ContextVar("prompt_origin_sender", default=None)
+_WORDS: ContextVar[tuple[tuple[str, ...], ...]] = ContextVar("prompt_origin_words", default=())
 _WRITES = itertools.count()
 
 
@@ -195,11 +209,23 @@ def as_kept(text: str) -> str:
     return unicodedata.normalize("NFC", "".join(kept))
 
 
+_PASTED = re.compile(r"</?pasted_content(?: id=\"[^\"\n]*\")?>")
+"""What Claude Code puts around a paste it folds in its input box (three line breaks or more, or
+over 800 characters), in the prompt it submits (PC1)."""
+
+
+def _said(text: str) -> str:
+    """``text`` as two copies of it compare: as Claude Code keeps it (:func:`as_kept`), with
+    nothing around a paste it folded, and its whitespace folded."""
+    return " ".join(as_kept(_PASTED.sub(" ", text)).split())
+
+
 def origin_digest(text: str) -> str:
     """The marker's name for ``text``: whitespace folded, so a paste the input box re-wrapped is
-    the same text, and compared as Claude Code keeps it (:func:`as_kept`), so a tell with an
-    accent macOS spells in two characters is still the tell, not a prompt a person typed."""
-    return hashlib.sha256(" ".join(as_kept(text).split()).encode()).hexdigest()[:32]
+    the same text, and compared as Claude Code keeps it (:func:`_said`), so a tell with an
+    accent macOS spells in two characters, or a long one that it folds, is still the tell, not a
+    prompt a person typed."""
+    return hashlib.sha256(_said(text).encode()).hexdigest()[:32]
 
 
 def origin_sender() -> str:
@@ -241,6 +267,48 @@ def sent_by(by: str) -> Iterator[None]:
         _SENDER.reset(token)
 
 
+@contextlib.contextmanager
+def persons_words(*texts: str | None) -> Iterator[None]:
+    """A person wrote ``texts``, and they come in here: a prompt or a note written inside that is
+    one of them is theirs (:func:`are_persons`), and so is an agent's first message with one of
+    them as a paragraph of its own. Nothing else written inside is."""
+    token = _WORDS.set(tuple(said for text in texts if text and (said := _paragraphs(text))))
+    try:
+        yield
+    finally:
+        _WORDS.reset(token)
+
+
+_BLANK_LINE = re.compile(r"\n[^\S\n]*\n")
+
+
+def _paragraphs(text: str) -> tuple[str, ...]:
+    """The paragraphs of ``text`` with a word in them, each as :func:`_said` compares it."""
+    return tuple(said for part in _BLANK_LINE.split(text) if (said := _said(part)))
+
+
+def are_persons(text: str, *, or_holds: bool = False) -> bool:
+    """Whether ``text`` is what a person wrote (:func:`persons_words`); with ``or_holds``, or has
+    all of it as paragraphs of its own, as an agent's first message has the prompt it was given
+    (a word of it somewhere in another sentence is not it: ``docs``, of ``--add-dir docs``)."""
+    said = _paragraphs(text)
+    return any(
+        " ".join(words) == " ".join(said)
+        or (
+            or_holds
+            and any(said[at : at + len(words)] == words for at in range(len(said) - len(words) + 1))
+        )
+        for words in _WORDS.get()
+    )
+
+
+def now_part_of(words: str, text: str) -> None:
+    """rlx wrote ``words`` into ``text``, a line of its own: where they are a person's, so is that
+    line, for as long as the door they came in by is open (:func:`persons_words`)."""
+    if are_persons(words):
+        _WORDS.set((*_WORDS.get(), _paragraphs(text)))
+
+
 def mark_origin(
     text: str,
     kind: str,
@@ -267,6 +335,8 @@ def mark_origin(
     when = now or _now()
     folder = origin_markers_dir()
     marker: dict[str, object] = {"kind": kind, "by": by, "at": when.isoformat()}
+    if kind not in AGENT_KINDS and are_persons(text, or_holds=kind == SPAWN):
+        marker["theirs"] = True
     if queued:
         marker.update(queued=True, holder=holder)
     try:
@@ -295,8 +365,23 @@ def unmark_origin(marker: Path | None) -> None:
             marker.unlink()
 
 
+class Began(NamedTuple):
+    """How a prompt came to start a turn (:func:`began_by`)."""
+
+    origin: str
+    """Who sent it, and how, as the turn's row records it."""
+    theirs: bool
+    """A person wrote it, or, of an agent's first message, a part of it."""
+
+
 def take_origin(prompt: str | None, *, now: datetime | None = None) -> str | None:
-    """The origin the oldest live marker for ``prompt`` left, that marker gone (claimed by a
+    """The origin of :func:`_take`."""
+    taken = _take(prompt, now)
+    return taken.origin if taken is not None else None
+
+
+def _take(prompt: str | None, now: datetime | None) -> Began | None:
+    """What the oldest live marker for ``prompt`` says of it, that marker gone (claimed by a
     rename, so two prompts never take the same one); ``None`` when there is none. A marker that
     no longer waits (:func:`_waits`: older than :data:`MAX_AGE`, unless a queue still holds its
     text) is removed and passed over."""
@@ -331,7 +416,8 @@ def take_origin(prompt: str | None, *, now: datetime | None = None) -> str | Non
             continue
         if not _waits(data, at, when) or by not in AUTHORS or not kind:
             continue
-        return compose_origin(AGENT if kind in AGENT_KINDS else by, kind)
+        origin = compose_origin(AGENT if kind in AGENT_KINDS else by, kind)
+        return Began(origin, data.get("theirs") is True)
     return None
 
 
@@ -357,22 +443,39 @@ def only_task_notifications(prompt: str | None) -> bool:
     )
 
 
+_ANOTHER_SESSIONS = re.compile(r"\s*<(?:cross-session|agent|teammate)-message[\s>]")
+"""How a prompt begins that Claude Code hands on from another session or agent of its own."""
+
+
+def is_another_ones(prompt: str | None) -> bool:
+    """Whether ``prompt`` is a message that Claude Code hands on from another session, or from
+    an agent of its own."""
+    return prompt is not None and _ANOTHER_SESSIONS.match(prompt) is not None
+
+
 def origin_of_prompt(
     prompt: str | None, *, notice: bool = False, now: datetime | None = None
 ) -> str:
-    """The origin of the turn ``prompt`` starts: its marker's, else ``agent:notice`` for Claude
-    Code's own notice (``notice``, the caller's reading: :func:`only_task_notifications`), else
-    ``agent:wake`` for the fleet's nudge (:func:`is_wake`), else a person typed it."""
-    marked = take_origin(prompt, now=now)
+    """The origin of :func:`began_by`."""
+    return began_by(prompt, notice=notice, now=now).origin
+
+
+def began_by(prompt: str | None, *, notice: bool = False, now: datetime | None = None) -> Began:
+    """How the turn ``prompt`` starts came to be: its marker's word, else ``agent:notice`` for
+    Claude Code's own notice (``notice``, the caller's reading: :func:`only_task_notifications`),
+    else ``agent:wake`` for the fleet's nudge (:func:`is_wake`), else a person typed it: their
+    own words, but for a message that Claude Code hands on from another session."""
+    marked = _take(prompt, now)
     if marked is not None:
         return marked
     if notice:
-        return AGENT_NOTICE
+        return Began(AGENT_NOTICE, False)
     if is_wake(prompt):
         # The fleet's nudge, its marker taken by another wake or gone stale: no person types
         # it, and the report's inference reads it so too.
-        return compose_origin(AGENT, WAKE)
-    return HUMAN_TYPED
+        return Began(compose_origin(AGENT, WAKE), False)
+    said = prompt is not None and bool(prompt.strip())
+    return Began(HUMAN_TYPED, said and not is_another_ones(prompt))
 
 
 def _now() -> datetime:

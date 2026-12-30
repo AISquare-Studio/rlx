@@ -65,6 +65,19 @@ copy: ``cli.global_flags`` and ``cli.fleet`` each reached it, and a change to th
 would have had to find both (review of #266, round 3)."""
 
 
+def refuse_a_persons(project: ProjectInfo, doing: str) -> None:
+    """Refuse one of a project's several managers, or its agent, what changes the project for
+    all of them (``managers.refuse_a_persons``); a person's command is never refused."""
+    from aisquare.core.store import store_session
+    from aisquare.services import managers
+
+    try:
+        with store_session() as store:
+            managers.refuse_a_persons(store, project.id, doing)
+    except managers.NotYours as exc:
+        fail(str(exc), error="another_managers", detail=str(exc))
+
+
 def refuse_conflicting_scope(every: bool, project: str | None) -> None:
     """``--all`` and ``--project`` name different scopes; both at once is refused.
 

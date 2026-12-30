@@ -1267,7 +1267,8 @@ def action_paste(
     from aisquare.services.captain import screen as pane_screen
 
     try:
-        with prompt_origin.sent_by(prompt_origin.HUMAN):  # the phone's holder sent it
+        # The phone's holder wrote it, and sent it.
+        with prompt_origin.persons_words(text), prompt_origin.sent_by(prompt_origin.HUMAN):
             told = fleet_service.type_then_enter(
                 server,
                 agent.pane_id,
@@ -1472,7 +1473,7 @@ def _human_tell(target: ProjectInfo, label: str, text: str, pin: str | None) -> 
     the server (``core.prompt_origin.sent_by``)."""
     from aisquare.services import fleet as fleet_service
 
-    with prompt_origin.sent_by(prompt_origin.HUMAN):
+    with prompt_origin.persons_words(text), prompt_origin.sent_by(prompt_origin.HUMAN):
         return fleet_service.tell(target, label, text, sender=None, agent_id=pin)
 
 

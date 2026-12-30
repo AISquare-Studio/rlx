@@ -44,7 +44,12 @@ from aisquare.core.spawn import (
     tmux_client_env,
     tool_shell_homes,
 )
-from aisquare.core.store import damaged_store_recovery, store_session
+from aisquare.core.store import (
+    SourceWouldUpgrade,
+    damaged_store_recovery,
+    store_recovery,
+    store_session,
+)
 from aisquare.core.stubs import stub
 from aisquare.core.terminal import outer_terminal
 from aisquare.core.version import DISTRIBUTION, PRODUCT_NAME, __version__, release_name
@@ -974,6 +979,14 @@ _TRIGGER_COSTS = {
         "without trigger team_meta_update_time a {meta} a session refreshes keeps the date "
         "it was first written, so the launch-metadata cleanup can drop it while it is in use"
     ),
+    "fleet_agent_manager": (
+        "without trigger fleet_agent_manager an agent an older rlx starts in a project with "
+        "several managers says no manager, so its news wakes all of them"
+    ),
+    "team_task_manager": (
+        "without trigger team_task_manager a task an older rlx adds in a project with several "
+        "managers is on no manager's board, so every manager's agents may take it"
+    ),
 }
 
 
@@ -1001,6 +1014,8 @@ def _check_database() -> DoctorCheck:
         # deleting it, so the bytes survive for a later fix. Shared with the
         # error the CLI prints, so the two cannot drift apart again — a
         # remediation nobody re-runs is how this one rotted.
+        if isinstance(exc, SourceWouldUpgrade):  # nothing is damaged, so nothing to move aside
+            return _fail("database", str(exc), store_recovery(exc))
         return _fail("database", f"context.db is unreadable: {exc}", damaged_store_recovery())
     if missing:
         # Readable is not usable. A store another line stamped 15, opened by a
@@ -2434,15 +2449,17 @@ def _check_dead_managers() -> list[DoctorCheck]:
             restarts = []
             for project in projects:
                 live = store.fleet_agents(project.id, live_only=True)
-                if not live or any(agent.role == "manager" for agent in live):
+                if not live or any(agent.is_manager for agent in live):
                     continue
-                last = store.fleet_agent_by_label(project.id, "manager", live_only=False)
-                if last is not None and last.ended_at is not None:
+                managers = store.fleet_managers(project.id, live_only=False)
+                if managers:
                     headless.append(
                         f"{project.codename or project.root.name or project.id} "
                         f"({len(live)} agent(s) still running)"
                     )
-                    restarts.append(project_service.fleet_command("restart", project, "manager"))
+                    restarts.append(
+                        project_service.fleet_command("restart", project, managers[-1].label)
+                    )
     except Exception:  # the database line reports a broken store
         return []
     if not headless:
