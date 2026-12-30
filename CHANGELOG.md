@@ -31,6 +31,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   question drawn in that place, and rlx types nothing into it: Esc in its pane closes it. An agent
   at such a question or at the form also stays *needs you* for as long as it stands there, not
   only for the first half hour, and its captain leaves the answer to you.
+- **Adopt's list and the tmux page open whatever else runs on your computer.** One program started
+  with characters that are not UTF-8 in its arguments made both fail.
 
 ## [0.10.6] - 2026-12-30
 

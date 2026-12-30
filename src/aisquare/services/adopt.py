@@ -130,14 +130,15 @@ Process = tuple[int, int, str]
 
 
 def _process_args() -> list[Process]:
-    """Every process this user can see; none where ``ps`` cannot run."""
+    """Every process this user can see; none where ``ps`` cannot run. A process may be started
+    with any bytes, so its arguments are read as Python reads a path's, which every one has:
+    never strictly, where one such process ended the whole list."""
     if sys.platform == "win32":
         return []
     try:
         done = subprocess.run(
             ["ps", "-A", "-o", "pid=,ppid=,args="],
             capture_output=True,
-            text=True,
             timeout=PS_TIMEOUT,
             check=False,
         )
@@ -145,7 +146,7 @@ def _process_args() -> list[Process]:
         return []
     listed: list[Process] = []
     for line in done.stdout.splitlines():
-        fields = line.split(None, 2)
+        fields = os.fsdecode(line).split(None, 2)
         if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
             listed.append((int(fields[0]), int(fields[1]), fields[2]))
     return listed

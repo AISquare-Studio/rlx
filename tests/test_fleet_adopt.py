@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -30,7 +31,7 @@ from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.store import SqliteStore, store_session
 from aisquare.models import AdoptableConversation, ClaudeAccount, FleetAgent, ProjectInfo
 from aisquare.services import adopt as adopt_service
-from aisquare.services import agent_events
+from aisquare.services import agent_events, tmux_panes
 from aisquare.services import fleet as fleet_service
 from tests import test_fleet_service as fleet_suite
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
@@ -49,6 +50,9 @@ THREAD = "019a2b3c-4d5e-7f00-8a9b-0c1d2e3f4a5b"
 """A Codex thread id: a UUID (v7), as its rollout's name ends in it."""
 CODEX_NATIVE = "/opt/codex/vendor/aarch64-apple-darwin/codex/codex"
 """The image of Codex's native binary, below its npm wrapper (``node …/bin/codex``)."""
+
+
+real_process_args = adopt_service._process_args
 
 
 @pytest.fixture(autouse=True)
@@ -194,6 +198,39 @@ def test_a_conversation_a_live_claude_holds_is_refused(
     no_processes.clear()
     registry.write_text(json.dumps({"pid": 999_999_999, "sessionId": SESSION}))
     assert adopt_service.adopt(SESSION).agent.session_id == SESSION
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no ps there: none is asked")
+def test_a_process_whose_arguments_are_no_utf8_ends_neither_the_list_nor_the_tmux_page(
+    tmp_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A program may be started with any bytes. ``ps`` hands them on, and one such process ended
+    Adopt's list and the tmux page with a ``UnicodeDecodeError``. It is one process like any
+    other now, and the ones listed with it still say who holds what: a claude whose transcript's
+    own path has such bytes among them, named as Python names that path."""
+    odd = os.fsdecode(b"/work/caf\xe9/" + SESSION.encode() + b".jsonl")
+    ps = tmp_path / "bin" / "ps"
+    ps.parent.mkdir()
+    ps.write_text(
+        "#!/bin/sh\n"
+        f"printf '  4240     1 worker --name caf\\351 \\377\\n"
+        f" 4241  4240 claude --resume /work/caf\\351/{SESSION}.jsonl\\n"
+        f" 4242     1 claude --resume {SESSION}\\n'\n"
+    )
+    ps.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ps.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(adopt_service, "_process_args", real_process_args)
+    _transcript(core.create_account(), SESSION, project.root)
+
+    (listed,) = adopt_service.recent()
+    shown = {each.pid: (each.parent, each.args) for each in tmux_panes.processes()}
+
+    assert (listed.session_id, listed.held_by) == (SESSION, 4242)
+    assert shown == {
+        4240: (1, os.fsdecode(b"worker --name caf\xe9 \xff")),
+        4241: (4240, f"claude --resume {odd}"),
+        4242: (1, f"claude --resume {SESSION}"),
+    }
 
 
 def test_the_adopting_command_and_its_own_shell_and_claude_hold_nothing(tmp_path: Path) -> None:
