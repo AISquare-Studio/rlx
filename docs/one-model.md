@@ -59,7 +59,8 @@ a day. After that, or if the agent does not start, *NEEDS YOU* says that it is s
 *Restart*. Quitting rlx, and stopping, pausing or restarting every agent, waits for the one that is
 switching. So does stopping or pausing just that one: it is stopped as soon as its prompt is there
 again, and stays so. An agent whose project is paused in that moment is paused with the others, and
-so is one that rlx had stopped when it was killed.
+so is one that rlx had stopped when it was killed. Until it is back, its name stays its own: a new
+agent gets another one, and a second manager, Bossman or captain is refused.
 
 ## What wins
 

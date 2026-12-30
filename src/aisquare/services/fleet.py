@@ -3002,6 +3002,27 @@ def next_label(
         return pick(opened)
 
 
+def _refuse_a_seat_that_is_switched(
+    project: ProjectInfo, label: str | None, again: Collection[str | None]
+) -> None:
+    """A manager, Bossman or the captain that a switch to another model stopped, and that is not
+    up again yet, is that still, as a paused one is (:func:`spawn`): under its one ``label`` a
+    new one would be taken for it, and its conversation be left without a word. ``again``: the
+    row that this start is of."""
+    with store_session() as store:
+        switched = one_model.stopped_for_a_switch(store, project.id)
+    if switched is None or switched.label != label or switched.id in again:
+        return
+    raise FleetError(
+        f"{_name(project)}'s {label} is being switched to another model ({switched.id}) — "
+        + prog.shell_advice(
+            f"`{project_service.fleet_command('restart', project, label)}` brings it back now, "
+            f"or `{project_service.fleet_command('stop', project, label)}` ends it for good",
+            app="it comes back by itself; or restart it, or stop it for good",
+        )
+    )
+
+
 def _why_held(
     store: ContextStore,
     project: ProjectInfo,
@@ -7511,6 +7532,10 @@ def spawn(
                 f"the home already has a captain ({captain.id}) — one per home"
                 + prog.shell_advice(f"; `{prog.word()} captain` attaches to it")
             )
+    if not fork and (role in ("manager", BOSSMAN) or experimental.captain_role(role)):
+        _refuse_a_seat_that_is_switched(
+            project, _fixed_label(role, label, manager=manager), (brings_back, replaces)
+        )
     seats = _admission(
         project,
         role,
