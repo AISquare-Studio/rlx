@@ -43,7 +43,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   how agents work, what they write, commands and the board stay as they are. `rlx config set
   ui.names family` does the same. See [What you call your agents](docs/names.md).
 
-## [0.10.6] - 2026-12-24
+## [0.10.6] - 2026-12-30
 
 **After upgrading, restart your agents once** (`Q` in the sidebar, then *Restart agents*): one
 already running keeps the instructions and rules it started with. If your Claude Code settings
