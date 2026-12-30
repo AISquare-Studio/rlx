@@ -16,6 +16,7 @@ from aisquare.models import BOSSMAN, FleetAgent, ProjectInfo
 from aisquare.services import autostop, bossman, managers, remote_needs
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
+from tests.test_fleet_service import _two_slots_with_usage
 from tests.test_managers_add import _run, _starts_at_once
 from tests.test_managers_fleet import (
     Pair,
@@ -31,7 +32,13 @@ from tests.test_managers_fleet import (
 )
 from tests.test_managers_heard import _close_docs
 from tests.test_managers_limits import _as
-from tests.test_managers_whose_words import _folded, _stops, _submits
+from tests.test_managers_whose_words import (
+    _folded,
+    _quit_and_back,
+    _shut_down_and_back,
+    _stops,
+    _submits,
+)
 
 __all__ = [
     "_starts_at_once",
@@ -393,6 +400,30 @@ def test_paused_and_resumed_it_is_the_same_one(
     fleet_service.restart(pair.project, BOSSMAN)
     row = pair.now()[BOSSMAN]
     assert (row.session_id, row.role, row.manager) == (boss.session_id, BOSSMAN, None)
+
+
+@pytest.mark.parametrize("again", [_quit_and_back, _shut_down_and_back])
+def test_it_comes_back_with_rlx_and_nothing_is_said_for_it(
+    again: Callable[[Pair, str, Path], None], pair: Pair, boss: FleetAgent, tmp_path: Path
+) -> None:
+    again(pair, BOSSMAN, tmp_path)
+    row = pair.now()[BOSSMAN]
+    assert row.ended_at is None
+    assert (row.session_id, row.role, row.manager) == (boss.session_id, BOSSMAN, None)
+    with store_session() as store:
+        assert not managers.asked_by_a_person(store, row.session_id), "its person said nothing yet"
+
+
+def test_at_a_limit_it_moves_to_another_account_with_its_conversation(
+    pair: Pair, boss: FleetAgent, tmp_path: Path
+) -> None:
+    _two_slots_with_usage(pair.monkeypatch, work=95, personal=10)
+    _resumable(boss, tmp_path)
+    moved = fleet_service.switch(pair.project, BOSSMAN, reason="session limit").started
+    assert (moved.session_id, moved.role, moved.manager) == (boss.session_id, BOSSMAN, None)
+    assert moved.account_slot != boss.account_slot
+    with store_session() as store:
+        assert not managers.asked_by_a_person(store, moved.session_id)
 
 
 # --- who is on top ----------------------------------------------------------------------------
