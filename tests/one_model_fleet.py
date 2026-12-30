@@ -154,8 +154,16 @@ class Fleet:
 
     def model_command(self, agent: FleetAgent, model: str, shown: str) -> None:
         """A person's ``/model`` in its window, as Claude Code records it."""
-        caveat, command, answer = (str(uuid.uuid4()) for _ in range(3))
         said = f"Set model to `{shown}` and saved as your default for new sessions"
+        self._command(agent, "model", model, said)
+
+    def effort_command(self, agent: FleetAgent, effort: str) -> None:
+        """A person's ``/effort`` there."""
+        said = f"Set effort level to {effort} (saved as your default for new sessions): …"
+        self._command(agent, "effort", effort, said)
+
+    def _command(self, agent: FleetAgent, name: str, args: str, said: str) -> None:
+        caveat, command, answer = (str(uuid.uuid4()) for _ in range(3))
 
         def record(at: str, content: str, **extra: Any) -> dict[str, Any]:
             message = {"role": "user", "content": content}
@@ -167,8 +175,8 @@ class Fleet:
             record(caveat, "<local-command-caveat>The command below…", isMeta=True),
             record(
                 command,
-                "<command-name>/model</command-name>\n<command-message>model</command-message>"
-                f"\n<command-args>{model}</command-args>",
+                f"<command-name>/{name}</command-name>\n<command-message>{name}</command-message>"
+                f"\n<command-args>{args}</command-args>",
                 parentUuid=caveat,
             ),
             record(

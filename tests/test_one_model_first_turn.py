@@ -390,3 +390,34 @@ def test_an_agent_that_a_person_put_on_another_model_says_nothing_of_its_account
     assert "cannot use Fable" in fleet.line(), "that one was asked"
     fleet.later()
     assert fleet.work() == 1 and fleet.launched() == ("opus", "low"), "back on its own"
+
+
+@pytest.mark.parametrize("typed", ["/model", "/effort"])
+def test_what_was_typed_in_its_window_before_a_new_tick_is_read_before_the_tick_counts(
+    fleet: Fleet, typed: str
+) -> None:
+    """No turn had ended since, so rlx took it for one that runs the choice as it is. It stayed on
+    what was typed, and what it answered by was held for its account's answer to the new tick."""
+    fleet.tick("opus", "high")
+    fleet.later()
+    label = fleet.spawn().label
+    agent = fleet.turn(label, OPUS)
+    if typed == "/model":
+        fleet.model_command(agent, "sonnet", "Sonnet 5.6")
+    else:
+        fleet.effort_command(agent, "low")
+    fleet.later(60)
+    fleet.untick()
+    fleet.later()
+    fleet.tick("opus", "high")
+    fleet.later()
+    assert fleet.work() == 0, "whatever was typed there holds it until its next turn has ended"
+    fleet.turn(label, SONNET if typed == "/model" else OPUS)
+    assert "cannot use Opus" not in fleet.line()
+    fleet.later()
+    assert fleet.work() == 1 and fleet.row(label).id != agent.id
+    assert fleet.launched() == ("opus", "high"), "the tick is the later word"
+    fleet.turn(label, OPUS)
+    assert fleet.line() == "1 agent runs Opus 5.6 at high effort."
+    fleet.later()
+    assert fleet.work() == 0

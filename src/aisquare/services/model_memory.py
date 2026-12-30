@@ -447,18 +447,19 @@ def by_command(agent: FleetAgent, store: ContextStore) -> bool:
     return record is not None and record.turn == "command"
 
 
-def names_a_model_since(agent: FleetAgent, store: ContextStore) -> bool:
-    """Whether the owner ran a ``/model`` in ``agent``'s window that no turn's end has read yet
-    (:func:`observe`). Reads only."""
+def named_since(agent: FleetAgent, store: ContextStore) -> frozenset[str]:
+    """What the owner set in ``agent``'s window that no turn's end has read yet
+    (:func:`observe`): ``model``, ``effort``, both or neither. Reads only."""
     record = _record(agent, store)
     if record is None or not record.transcript:
-        return False
+        return frozenset()
     scan = transcripts.commands_since(Path(record.transcript), record.offset, since=record.since)
-    return scan is not None and any(
-        found.setting == "model" and found.value is not None
-        for event in scan.events
+    return frozenset(
+        found.setting
+        for event in (scan.events if scan is not None else ())
         if isinstance(event, transcripts.SettingCommand)
         for found in command_values(event)
+        if found.value is not None
     )
 
 
@@ -523,11 +524,16 @@ def caught_up(agent: FleetAgent, session: TeamSession | None) -> None:
         return
     try:
         with store_session() as store:
-            record = _record(agent, store)
-            if record is not None:
-                _read(store, agent, session, record.transcript, effort=None, turn_end=False)
+            read_window(store, agent, session)
     except Exception:  # a replay is never refused for this
         return
+
+
+def read_window(store: ContextStore, agent: FleetAgent, session: TeamSession) -> None:
+    """:func:`caught_up`, in the caller's own store session, and raising what goes wrong."""
+    record = _record(agent, store)
+    if record is not None:
+        _read(store, agent, session, record.transcript, effort=None, turn_end=False)
 
 
 def _read(

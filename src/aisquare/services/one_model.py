@@ -1428,7 +1428,7 @@ class _Looking:
         if wrote is None:
             return account
         met = _by_the_choice(kind, models, choice, row, wrote, home)
-        if not met and model_memory.names_a_model_since(row, self.store):
+        if not met and "model" in model_memory.named_since(row, self.store):
             return replace(account, row=None)  # its person's word, not its account's
         return _answered(self.store, kind, slot, account, can=met)
 
@@ -1749,6 +1749,8 @@ def _next(store: ContextStore, seen: frozenset[str]) -> Look | None:
     by itself makes it due for that later. Not while it is in its first turn after an earlier
     move: its reply says first whether that took. With the choice off, only one that is still to
     go back (:meth:`_Looking.to_move`)."""
+    from aisquare.services import model_memory
+
     now = _now()
     looking = _Looking(store, now)
     for row in store.live_fleet_agents():
@@ -1763,6 +1765,11 @@ def _next(store: ContextStore, seen: frozenset[str]) -> Look | None:
             continue
         found = looking.to_move(row, kind)
         if found is not None and found.asked and found.moment not in kept.moves:
+            if found.session is not None and model_memory.named_since(row, store):
+                # Its person set something else in its window before this choice, and no turn has
+                # ended since. It is due by the next look, if that is not the choice as well.
+                model_memory.read_window(store, row, found.session)
+                continue
             if kept.unsettled is None or kept.took is False:
                 _had_its_move(store, found)
             continue
