@@ -35,6 +35,8 @@ from tests.test_kimi_cli_accounts import kimi_on_path  # noqa: F401 - fixture, b
 from tests.test_one_model_other_agents import _codex
 
 HAIKU, NEWER = "claude-haiku-5-5", "claude-opus-5-7"
+SHOWN = {"opus": "Opus 5.6", "sonnet": "Sonnet 5.6", "haiku": "Haiku 5.5", "fable": "Fable 5.2"}
+"""What Claude Code calls each in its answer to ``/model``."""
 ASTRA, SOL, OLD_SOL = "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol"
 
 tmux = fleet_suite.tmux
@@ -136,6 +138,13 @@ class Run:
     last: str | None = None
     """What it answered by last."""
     replies: int = 0
+    typed: str | None = None
+    """The model of a person's ``/model`` in its window since."""
+
+    @property
+    def now(self) -> On:
+        """What it runs on: what it was started on, or what was typed since."""
+        return self.typed or self.on[0], self.on[1]
 
 
 class Walk:
@@ -239,7 +248,7 @@ class Walk:
                 self.stops[label, state, self.moment()] += 1
                 if state == "back":
                     self.backs[label, self.onto[label]] += 1
-                    self.goes_back_from[label] = self.runs[label][-1].on
+                    self.goes_back_from[label] = self.runs[label][-1].now
             return stop(project, label, **kwargs)
 
         def ending(*args: Any, **kwargs: Any) -> None:
@@ -361,7 +370,7 @@ class Walk:
             label = self.dice.choice(running)
             doing += [lambda: self.goes_on(label)] * 6 + [lambda: self.turn(label)] * 6
             doing += [lambda: self.exit(label), lambda: self.stop(label), lambda: self.name(label)]
-            doing += [lambda: self.pause(label)]
+            doing += [lambda: self.pause(label), lambda: self.types_a_model(label)]
         if self.runs:
             one = self.dice.choice(sorted(self.runs))
             doing += [lambda: self.start(one)]
@@ -369,7 +378,7 @@ class Walk:
         if moved and self.dice.random() < 0.5:  # where a press or a cut-off does the most
             first = self.dice.choice(moved)
             doing = [*person * 2, self.work, self.disturbed, lambda: self.start(first)]
-            doing += [lambda: self.goes_on(first)] * 9
+            doing += [lambda: self.goes_on(first)] * 9 + [lambda: self.types_a_model(first)] * 2
         self.dice.choice(doing)()
         self.look()
 
@@ -413,6 +422,7 @@ class Walk:
                 del counted[key]
         self.runs[label] = []
         self.named.pop(label, None)
+        self.goes_back_from.pop(label, None)
         self.stays.discard(label)
         self.down.discard(label)
 
@@ -484,7 +494,7 @@ class Walk:
         another."""
         if self.dice.random() < 0.12:
             return self.dice.choice([one for each in self.kind.models.values() for one in each])
-        model = run.on[0]
+        model = run.now[0]
         if model is None or model not in self.able:
             return self.kind.alone
         return self.dice.choice(self.kind.models[model])
@@ -492,11 +502,11 @@ class Walk:
     def _is_judged(self, run: Run, model: str) -> None:
         run.replies += 1
         run.last = model
-        met, choice = model in self.kind.models.get(run.on[0] or "", ()), self.choice()
+        met, choice = model in self.kind.models.get(run.now[0] or "", ()), self.choice()
         run.met = run.met or met or self._is_the_choice(model)
         if self._is_the_choice(model):
             self.proven.add(self.since())
-        elif run.on[0] in (self._named(choice), choice):
+        elif run.now[0] in (self._named(choice), choice):
             self.refuted.add(self.moment())
 
     def _named(self, choice: str | None) -> str | None:
@@ -555,6 +565,19 @@ class Walk:
                 self.own[label], self.named[label] = self._on(row), self.since()
             self.stays.discard(label)
 
+    def types_a_model(self, label: str) -> None:
+        """A person's ``/model`` at its prompt: Claude Code's alone, as rlx reads no other's."""
+        run = self.runs[label][-1]
+        if self.agent != CLAUDE or run.phase not in ("up", "over"):
+            return
+        model = self.dice.choice(self.listed)
+        self.say(f"/model {model} in {label}")
+        self.fleet.model_command(self.live()[label], model, SHOWN[model])
+        run.typed = model
+        self.own[label] = run.now
+        self.named[label] = self.since()
+        self.stays.discard(label)
+
     def work(self) -> None:
         self.say("work")
         self.fleet.workers.clear()
@@ -607,8 +630,8 @@ class Walk:
         line, found = self.page().line, []
         for label in self.live():
             runs = self.runs[label]
-            on = runs[-1].on
-            ran = any(run.met for run in runs if run.on[0] == on[0])
+            on = runs[-1].now
+            ran = any(run.met for run in runs if run.now[0] == on[0])
             ran = ran or self._is_the_choice(runs[-1].last)
             stands = self.choice() in (on[0], "recommended") and self.since() in self.proven
             said = label in self.stays and f"{label} stays on " in line

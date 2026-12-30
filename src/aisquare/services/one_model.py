@@ -860,14 +860,20 @@ def _asked_with(
 
 def _trial_goes_on(store: ContextStore, stopped: str, started: FleetAgent) -> None:
     """Where the agent of the row ``stopped`` is its account's first on the choice, ``started``
-    is it from now on."""
+    is it from now on. Not on a model that its person named for it: what it answers by then says
+    nothing of the choice, and the next agent there is the trial."""
     found = _asked_with(store, started)
     if found is None:
         return
     kind, slot, account = found
-    if account is not None and stopped in (account.row, account.leaves):
+    if account is None or stopped not in (account.row, account.leaves):
+        return
+    named, since = _agent(store, started).named, standing(store, kind).since
+    if account.can is None and named is not None and named >= since:
+        first = replace(account, row=None, label=None, leaves=None)
+    else:
         first = replace(account, row=started.id, label=started.label, leaves=None)
-        _keep_account(store, kind, slot, first)
+    _keep_account(store, kind, slot, first)
 
 
 def named_in_window(store: ContextStore, row: FleetAgent, at: datetime | None) -> bool:
@@ -889,6 +895,8 @@ def named_in_window(store: ContextStore, row: FleetAgent, at: datetime | None) -
         )
 
     _keep(store, row, names)
+    if on:
+        _trial_goes_on(store, row.id, row)
     return on
 
 
@@ -1401,6 +1409,8 @@ class _Looking:
         it has ended: a turn can last hours, and its first words say it. One whose first agent is
         gone without a word is asked again by the next, but not where it could not even start
         (:func:`_never_came_up`): the next would stop as well."""
+        from aisquare.services import model_memory
+
         models = kind.model_list
         if account.can is not None or models is None:
             return account
@@ -1418,6 +1428,8 @@ class _Looking:
         if wrote is None:
             return account
         met = _by_the_choice(kind, models, choice, row, wrote, home)
+        if not met and model_memory.names_a_model_since(row, self.store):
+            return replace(account, row=None)  # its person's word, not its account's
         return _answered(self.store, kind, slot, account, can=met)
 
 

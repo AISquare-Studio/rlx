@@ -361,3 +361,32 @@ def test_one_that_was_started_on_the_choice_has_nothing_to_go_back_to(fleet: Fle
     tried = fleet.turn(label, SONNET)
     assert fleet.work() == 0 and fleet.row(label).id == tried.id
     assert "cannot use Opus" in fleet.line() and "Sonnet 5.6" in fleet.line()
+
+
+@pytest.mark.parametrize("by", ["a restart", "/model", "/model, and it is at work"])
+def test_an_agent_that_a_person_put_on_another_model_says_nothing_of_its_account(
+    fleet: Fleet, by: str
+) -> None:
+    """It was the first of its account on the choice, and had not said a word. By the model that
+    its person then named for it, it answered for the account: one that lacks the choice counted
+    as able to run it, and kept the next agent on what runs in its place; one that has it was
+    said not to."""
+    label, other = _in_its_first_turn(fleet)
+    agent = fleet.row(label)
+    fleet.hook("stop", agent, last_assistant_message="")
+    if by == "a restart":
+        agent = fleet_service.restart(fleet.project, label, model="sonnet", effort="low").started
+    else:
+        fleet.model_command(agent, "sonnet", "Sonnet 5.6")
+    fleet.begin(agent)
+    fleet.reply(agent, SONNET, "Let me look.")
+    if by != "/model, and it is at work":
+        fleet.hook("stop", agent, last_assistant_message="Done.")
+        assert f"{label} keeps Sonnet 5.6: you chose it for that agent." in fleet.line()
+    assert "cannot use Fable" not in fleet.line(), "nobody asked it that"
+    fleet.later()
+    assert fleet.work() == 1 and fleet.row(other).spawned_by == one_model.SPAWNER
+    fleet.turn(other, SONNET)
+    assert "cannot use Fable" in fleet.line(), "that one was asked"
+    fleet.later()
+    assert fleet.work() == 1 and fleet.launched() == ("opus", "low"), "back on its own"
