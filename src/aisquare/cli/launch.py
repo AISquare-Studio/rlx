@@ -54,6 +54,7 @@ from rich.text import Text
 
 from aisquare.cli.common import fail as common_fail
 from aisquare.cli.native_args import NativeForwardingCommand as LaunchCommand
+from aisquare.core import agents as agents_core
 from aisquare.core import claude_accounts as claude_accounts_core
 from aisquare.core import (
     experimental,
@@ -755,6 +756,10 @@ def launch(
             "— install it, pass --command, or change the role's binding",
             error="agent_not_found",
         )
+    # Before a missing account is, which cannot be made here either.
+    elsewhere = agents_core.only_in_wsl(selected.adapter.id)
+    if elsewhere is not None:
+        fail(elsewhere, error="agent_configuration")
     # A role launch is the opt-in for this repo (same contract the hooks use),
     # so make it explicit and visible here rather than a side effect later.
     try:

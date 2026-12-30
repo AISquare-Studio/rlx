@@ -140,6 +140,25 @@ def test_adding_opencode_asks_how_it_signs_in_and_opens_that_sign_in(
     assert button == "+ Add opencode account"
 
 
+@pytest.mark.parametrize("why", [None, "opencode 1.17.20 is too old: rlx drives 2.7.0"])
+def test_adding_one_that_rlx_does_not_start_says_why(
+    machine: list[dict[str, Any]], why: str | None
+) -> None:
+    """It is there, so it is not said to be missing; one that is missing is."""
+    overview = accounts_service.overview()
+    found = overview.installs[AGENT].model_copy(update={"installed": bool(why), "too_old": why})
+
+    async def go(pilot: Pilot[None]) -> str:
+        view = await open_accounts(pilot)
+        await add_account_of(pilot, AGENT)
+        return notice(view)
+
+    installs = {**overview.installs, AGENT: found}
+    said = drive(go, overview=overview.model_copy(update={"installs": installs}))
+    assert said == why if why else said.startswith("opencode is not installed — install it from")
+    assert not machine and not _slots()
+
+
 def test_leaving_the_question_makes_nothing(machine: list[dict[str, Any]]) -> None:
     async def go(pilot: Pilot[None]) -> None:
         await open_accounts(pilot)

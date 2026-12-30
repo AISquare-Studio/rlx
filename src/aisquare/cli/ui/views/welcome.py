@@ -1724,7 +1724,12 @@ class WelcomeView(VerticalScroll):
         title = Text(f"2  {name[:1].upper()}{name[1:]}", style="bold")
         if done:
             title.append("  ✓", style="green")
-        sign_in = claude is not None and claude.found and claude.signed_in is False
+        sign_in = (
+            claude is not None
+            and claude.found
+            and claude.signed_in is False
+            and agent_core.only_in_wsl(claude.agent) is None  # refused there
+        )
         # Folded (Q16) once done, unless it still offers something: a sign-in, or the pick of
         # an agent between those installed. The title line then says how it stands.
         folded = done and not sign_in and claude is not None and not claude.others
@@ -1973,6 +1978,8 @@ class WelcomeView(VerticalScroll):
         name = step_two_name(claude)
         if claude is None or not claude.found:
             missing.append(f"install {name} (step 2)")
+        elif agent_core.only_in_wsl(claude.agent) is not None:
+            missing.append("start rlx inside WSL2 (step 2)")
         elif not claude.connected and claude.other_home:
             # Another rlx home's folder (RB2): step 2 offers this home's own account, no
             # Connect, and step 3 asks for what step 2 offers (N3 of #6402).

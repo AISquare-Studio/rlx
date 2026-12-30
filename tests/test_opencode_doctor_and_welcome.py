@@ -14,9 +14,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from textual.pilot import Pilot
+from typer.testing import CliRunner
 
+from aisquare.cli.app import app
 from aisquare.cli.ui.views.accounts import install_words
-from aisquare.cli.ui.views.welcome import claude_text
+from aisquare.cli.ui.views.welcome import WelcomeView, claude_text
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
 from aisquare.core import experimental, paths
@@ -31,12 +34,14 @@ from aisquare.services import agents as agents_service
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import diagnostics, first_run
 from tests.opencode_account import key, sign_in
+from tests.test_ui_welcome import Host, Machine, card, hosted, visible
 
 AGENT = "opencode"
 PLUGIN = str(opencode_copy.PLUGIN)
 DENY = {"action": "plugin.use", "resource": "*", "effect": "deny"}
 ALLOW = {"action": "plugin.use", "resource": PLUGIN, "effect": "allow"}
 REAL_VERSION = agent_core.hook_binary_version
+REAL_REFRESH = accounts_service._token_refresh_command
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="its agents run in WSL2 there")
 
@@ -233,8 +238,41 @@ def test_on_windows_outside_wsl2_each_place_says_where_it_runs(
     assert install_words(AGENT, accounts_service.install(AGENT)) == (False, why)
     row = diagnostics._joins_at_launch_check(get_adapter(AGENT))
     assert row.status is CheckStatus.ok and row.detail == f"opencode detected; {why}"
+    assert diagnostics._least_version_check(get_adapter(AGENT)) is None, "nor to upgrade it"
     text = claude_text(probe(), platform=sys.platform).plain
     assert why in text and "nothing to connect" not in text and "no account yet" not in text
+
+
+def test_on_windows_a_launch_says_so_before_it_misses_an_account(
+    binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agent_core, "_outside_wsl", lambda: True)
+    done = CliRunner().invoke(app, ["launch", "coder", "--agent", AGENT])
+    assert done.exit_code != 0 and "runs inside WSL2" in done.output.replace("\n", " ")
+    assert "no opencode account" not in done.output and not core.managed_accounts(AGENT)
+
+
+def test_one_that_rlx_does_not_start_is_not_renewed(
+    binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert REAL_REFRESH(AGENT) == [str(binary), *core.kind(AGENT).refresh_args()]
+    monkeypatch.setattr(agent_core, "too_old", lambda *_: "1.17.20 is too old")
+    assert REAL_REFRESH(AGENT) is None
+
+
+def test_on_windows_welcome_offers_no_sign_in_and_waits_for_wsl2(
+    binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[bool, str]:
+        return visible(page, "claude-sign-in"), card(page, "fleet-status")
+
+    state = dataclasses.replace(probe(), binary=str(binary), installed=(AGENT,))
+    offered, waits = hosted(Machine(claude=[state]), go)
+    assert offered and "sign in to opencode (step 2)" in waits
+    monkeypatch.setattr(agent_core, "_outside_wsl", lambda: True)
+    offered, waits = hosted(Machine(claude=[state]), go)
+    assert not offered and "sign in" not in waits
+    assert "Your manager starts once you pick a repo (step 1) and start rlx inside WSL2" in waits
 
 
 def test_a_version_is_asked_with_passing_folders(

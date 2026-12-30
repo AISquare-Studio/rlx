@@ -5579,9 +5579,12 @@ def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
     install's layout (``layout_version``; no process is started, but for an agent whose binary
     can be asked and leave no folder behind: ``version_folders``). An older one warns, with its
     install route to upgrade, as tmux's floor does: AISquare reads its screens, hooks and
-    modes as that release draws and runs them. ``None`` for an agent with no floor or none on
-    PATH (its not-detected row says so)."""
+    modes as that release draws and runs them. ``None`` for an agent with no floor, none on
+    PATH (its not-detected row says so), or one that does not run here at all
+    (``core.agents.only_in_wsl``: its own row does)."""
     least = adapter.capabilities.least_version
+    if agent_core.only_in_wsl(adapter.id) is not None:
+        return None
     found = agent_core.on_path(adapter.id) if least is not None else None
     if least is None or found is None:
         return None

@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ValidationError
 
-from aisquare.core import harness
+from aisquare.core import agents, harness
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.paths import aisquare_home
@@ -300,9 +300,13 @@ def draft_with_manager(
         # environment runs on: on a Kimi Code-backed slot the ladder's model is the slot's
         # Kimi id (an id Kimi does not know falls back, silently, to another model without
         # thinking), and thinking stays on.
+        program = shutil.which(binary) or binary
+        why = agents.too_old(adapter.id, program)
+        if why is not None:
+            raise EngineUnavailable(f"manager engine: {why}")
         try:
             argv = account_provider.on_provider(
-                [shutil.which(binary) or binary, *call], env, routed, agent=adapter.id
+                [program, *call], env, routed, agent=adapter.id
             ).argv
             start = adapter.launch_line(argv, env, home=config_dir)
         except (claude_kimi.ModelRefused, ValueError) as exc:

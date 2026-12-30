@@ -1010,6 +1010,17 @@ def test_the_manager_engine_runs_the_path_path_gives_its_binary(
     assert argv[:2] == [found, "-p"]
 
 
+def test_the_manager_engine_starts_no_agent_that_rlx_does_not(
+    engines: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release too old, or an agent that does not run here at all: as a launch is refused."""
+    monkeypatch.setattr("aisquare.core.agents.too_old", lambda *_: "it is too old")
+    runs = _runs(monkeypatch, _envelope())
+    with pytest.raises(persona_import.EngineUnavailable, match="manager engine: it is too old"):
+        persona_import.draft_with_manager("Some notes.", condense=False)
+    assert runs.calls == []
+
+
 def test_condensing_a_skill_keeps_its_other_frontmatter_and_its_supporting_files(
     engines: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

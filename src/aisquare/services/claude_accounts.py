@@ -3625,14 +3625,15 @@ def _refreshing_usage(
 def _token_refresh_command(agent: str) -> list[str] | None:
     """What :func:`_run_token_refresh` runs on a slot of ``agent``: its binary and the
     arguments its accounts slot declares (``AgentAccounts.refresh_args``, Claude Code's
-    ``core.TOKEN_REFRESH_ARGS``). ``None`` for an agent that declares none (Codex's) or is
-    not installed here: no refresh is tried then, and a stale token answers as it always
-    did. The slot is asked first, so an agent with no refresh looks for no binary."""
+    ``core.TOKEN_REFRESH_ARGS``). ``None`` for an agent that declares none (Codex's), is
+    not installed here or is none that rlx starts (``core.agents.too_old``): no refresh is
+    tried then, and a stale token answers as it always did. The slot is asked first, so an
+    agent with no refresh looks for no binary."""
     args = core.kind(agent).refresh_args()
     if not args:
         return None
     found = install(agent)
-    if not found.installed or found.binary is None:
+    if not found.installed or found.binary is None or found.too_old is not None:
         return None
     return [found.binary, *args]
 

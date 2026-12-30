@@ -93,6 +93,25 @@ def test_a_spawn_is_refused_before_a_window_opens(
     assert [each.agent.ended_at for each in fleet.list_agents(project)] == [None]
 
 
+@pytest.mark.usefixtures("claude_on_path")
+def test_an_agent_that_is_moved_onto_it_is_not_stopped_for_that(
+    binary: Path,
+    tmux: FakeTmux,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+) -> None:
+    to = f"{AGENT}:{_account().slot}"
+    row = fleet.spawn(project, "coder", agent="claude-code", worktree=False).agent
+    started = len(tmux.spawned)
+    for move in (
+        lambda: fleet.switch(project, row.label, to=to),
+        lambda: fleet.restart(project, row.label, to_agent=AGENT, account=to),
+    ):
+        with pytest.raises(fleet.FleetError, match=r"is too old .* nothing was stopped"):
+            move()
+    assert [each.agent.ended_at for each in fleet.list_agents(project)] == [None]
+    assert len(tmux.spawned) == started and tmux.killed == []
+
+
 def test_a_launch_is_refused(binary: Path, tmp_path: Path) -> None:
     slot = _account()
     before = sorted(slot.config_dir.rglob("*"))

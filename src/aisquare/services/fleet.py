@@ -18893,8 +18893,8 @@ def _refuse_a_cross_agent_start(
 ) -> None:
     """Raise now what starting ``record``'s role (or ``role``) fresh on ``onto`` would
     refuse — BEFORE its agent is stopped, as :func:`_refuse_a_replay_that_cannot_start`
-    asks a replay's: the binary the role resolves for that agent and whether it is
-    installed, a sandbox that may
+    asks a replay's: the binary the role resolves for that agent, whether it is
+    installed and a release that rlx starts, a sandbox that may
     write an aisquare its hooks or broker run (under ``home``, the account it starts on),
     its hooks there where its agent's are its home's alone, installed now in a slot aisquare
     made where they are not (:func:`_hooks_installed_first`, its note in ``notes``), a bound
@@ -18916,6 +18916,7 @@ def _refuse_a_cross_agent_start(
             + prog.shell_advice("change the role's binding", app=IN_THE_PRESET)
             + "; nothing was stopped"
         )
+    _refuse_a_release_too_old(selected, nothing=" — nothing was stopped")
     flags: list[str] = []
     if selected.adapter.capabilities.sandboxes_tools or selected.adapter.home_mode is not None:
         flags, _ = permission_flags(selected.adapter, runs_as, label, role_settings(runs_as))

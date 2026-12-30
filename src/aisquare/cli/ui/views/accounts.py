@@ -3121,8 +3121,9 @@ class AccountsView(SavesAsYouGo, Vertical):
     def add_account(self, kind: str, *, near: Region) -> bool:
         """Add an account of ``kind`` (an agent's id, or one of ``account_menus.KEY_KINDS``):
         its sign-in below, its provider's box, or first, under ``near``, which of its ways to
-        sign in; whether any opened. One whose agent is not installed says how to install it, and
-        makes nothing, as a sign-in refused while another is open does."""
+        sign in; whether any opened. One whose agent is not installed says how to install it, one
+        that rlx does not start why, and makes nothing, as a sign-in refused while another is open
+        does."""
         from aisquare.cli.ui.account_menus import ERGO, KEY_KINDS
         from aisquare.core.agent_adapters import claude_provider
 
@@ -3131,9 +3132,12 @@ class AccountsView(SavesAsYouGo, Vertical):
             # A fact to read, not an alarm: the page's own dim ink (AC5 of #6762; K1R of #824,
             # MINOR 4), never a warning's yellow.
             needs = core.AGENT if kind in KEY_KINDS else kind
+            found = self.overview.installs.get(needs) if self.overview is not None else None
             self._notice(
-                f"{core.agent_label(needs)} is not installed — {install_hint(needs)}, then add "
-                "the account again"
+                found.too_old
+                if found is not None and found.installed and found.too_old is not None
+                else f"{core.agent_label(needs)} is not installed — {install_hint(needs)}, then "
+                "add the account again"
             )
             return False
         if kind in KEY_KINDS:
