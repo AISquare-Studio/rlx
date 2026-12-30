@@ -20911,7 +20911,12 @@ def undo_a_cut_off_stop(agent: FleetAgent, state: str) -> None:
             placement.pane.erase(left)
 
 
-def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int:
+A_START_TAKES = timedelta(seconds=30)
+"""How long a start may take from its launch record to its window's place, at the most. One that
+was refused in a process that runs on is not taken for one under way for longer than that."""
+
+
+def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int | None:
     """Close each window a start of ``agent`` left when it was cut off after it opened the
     window and before it wrote the row; how many. For rlx's own quit and restart of every agent
     (``services.quit_choices``) and for a switch to another model that was cut off
@@ -20922,26 +20927,50 @@ def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int:
     A start is cut off when the launch record it wrote before its window, since ``since`` and
     for this project and label, has no row in the store and the process that ran it is gone
     (``launch_seal.starter_gone``). While that process runs the start is under way, a person's
-    *Resume* say, and is left alone: its window closed, its row would name a dead one. Asked
-    before the row is looked for, so a start that ends well in between is not taken for one cut
-    off. Never raises."""
+    *Resume* say, and is left alone: its window closed, its row would name a dead one. It names
+    the same session, so while one is under way beside one that was cut off nothing is closed,
+    and the answer is ``None``: look again. The windows are listed before the starts are read
+    once more, so that each window in the list has its start's record by then. Never raises."""
     closed = 0
     with suppress(sqlite3.Error, TmuxError, OSError):
-        cut_off = [
-            record
-            for record in launch_seal.written_since(since)
-            if (record.project_id, record.label) == (agent.project_id, agent.label)
-            and launch_seal.starter_gone(record)
-        ]
+        cut_off, _ = _starts_without_a_row(agent, since)
         if not cut_off:
             return 0
-        with store_session() as store:
-            cut_off = [one for one in cut_off if store.get_fleet_agent(one.id) is None]
-            live = {row.pane_id for row in store.live_fleet_agents()} if cut_off else set()
-        for pane in _windows_of(cut_off, live) if cut_off else []:
-            pane.kill()
-            closed += 1
+        left = _windows_of(cut_off, _live_panes())
+        _, under_way = _starts_without_a_row(agent, since)
+        fresh = {record.id for record in launch_seal.written_since(_now() - A_START_TAKES)}
+        if any(record.id in fresh for record in under_way):
+            return None
+        theirs = {record.window.pane_id for record in under_way if record.window is not None}
+        theirs |= _live_panes()
+        for pane in left:
+            if pane.pane_id not in theirs:
+                pane.kill()
+                closed += 1
     return closed
+
+
+def _starts_without_a_row(
+    agent: FleetAgent, since: datetime
+) -> tuple[list[launch_seal.LaunchRecord], list[launch_seal.LaunchRecord]]:
+    """The starts of ``agent`` recorded ``since`` that have no row in the store: those that were
+    cut off, and those under way. Whether its process runs is asked before the row is looked
+    for, so a start that ends well in between is not taken for one cut off."""
+    found = [
+        (launch_seal.starter_gone(record), record)
+        for record in launch_seal.written_since(since)
+        if (record.project_id, record.label) == (agent.project_id, agent.label)
+    ]
+    if not found:
+        return [], []
+    with store_session() as store:
+        found = [(gone, one) for gone, one in found if store.get_fleet_agent(one.id) is None]
+    return [one for gone, one in found if gone], [one for gone, one in found if not gone]
+
+
+def _live_panes() -> set[str]:
+    with store_session() as store:
+        return {row.pane_id for row in store.live_fleet_agents()}
 
 
 def starts_under_way(since: datetime, *, by_others: bool = False) -> bool:
@@ -20968,12 +20997,14 @@ def _windows_of(
 ) -> list[PlacedPane]:
     """The windows the ``cut_off`` starts left on today's server: each in an ``asq-`` session,
     the fleet's own (:func:`_swept_sessions`), named with the start's label, its command naming
-    the id of its record or of its session. Never a window in a session a person opened there,
-    nor a row's in ``live``."""
+    the id of its record or of its session, the board's or the agent's own: Kimi Code resumes by
+    its own, which is another. Never a window in a session a person opened there, nor a row's in
+    ``live``."""
     config = settings()
     labels = {record.label for record in cut_off}
     named = {record.id for record in cut_off}
-    named |= {record.session.id for record in cut_off if record.session is not None}
+    sessions = [record.session for record in cut_off if record.session is not None]
+    named |= {name for one in sessions for name in (one.id, one.native_id) if name}
     found: list[PlacedPane] = []
     for address in _shutdown_sockets([], config):
         for session in _swept_sessions(_server_at(address, config), address, config, skip=()):

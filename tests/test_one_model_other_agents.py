@@ -13,12 +13,14 @@ import pytest
 
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.agent_adapters import recorded_adapter, register, unregister
+from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import one_model
 from tests import test_fleet_service as fleet_suite
 from tests.one_model_fleet import OPUS, SONNET, Fleet, fleet_of
+from tests.one_model_turns import Turns
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
 from tests.test_codex_accounts import _sign_in as _codex_sign_in
 from tests.test_ergo_provider import (  # noqa: F401 - `bridge`, a fixture, by name
@@ -196,6 +198,55 @@ def test_kimi_code_starts_on_the_chosen_model_and_is_given_no_effort(
     fleet.spawn(agent="kimi", account=str(account.slot))
     assert _models(_command(fleet.tmux)) == [K28]
     assert "effort" not in " ".join(_command(fleet.tmux))
+
+
+# --- a start that was cut off --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("first_prompt", ["argv", "type"])
+@pytest.mark.parametrize("agent", ["codex", "kimi"])
+def test_the_window_of_a_start_that_was_cut_off_is_told_by_the_agents_own_session(
+    fleet: Fleet,
+    codex_on_path: Path,  # noqa: F811
+    kimi_on_path: Path,  # noqa: F811
+    agent: str,
+    first_prompt: Any,
+) -> None:
+    """rlx was killed between that window and its row. Its command names the session as the agent
+    does, which need not be the board's id for it, and the start itself only by the file of a
+    first message that is not typed: left open, it ran a second copy of the agent, on no list."""
+    config = load_config()
+    config.fleet.first_prompt = first_prompt
+    save_config(config)
+    kimi = agent == "kimi"
+    first, chosen = (K31, K28) if kimi else ("gpt-6.2-astra", "gpt-6.2-sol")
+    account = _account(first, chosen) if kimi else _codex(first, chosen)
+    patch = fleet.monkeypatch  # the panes draw Claude Code's box: the two that read another's
+    patch.setattr(fleet_service, "quiet_prompt_refusal", lambda *args, **kwargs: None)
+    patch.setattr(fleet_service, "loses_its_mode", lambda *args, **kwargs: None)
+    fleet.a_killed_worker_is_gone()
+    fleet.tmux.box_at_once = True
+    turns = Turns(fleet, account, default=first)
+    where: dict[str, Any] = {"agent": agent, "account": str(account.slot)}
+    row = turns.turn(fleet.spawn(**where).label, first)
+    fleet.spawn(**where)  # tmux's server runs on
+    fleet.tick(chosen, None, agent=agent)
+    one_model.read_rows([agent])
+    fleet.later()
+
+    def dies(*args: Any, **kwargs: Any) -> Any:
+        raise KeyboardInterrupt
+
+    with patch.context() as patched:
+        patched.setattr(fleet_service, "_record", dies)
+        patched.setattr(fleet_service, "_unmark_handing_over", lambda session: None)
+        with pytest.raises(KeyboardInterrupt):
+            fleet.work()
+    [stray] = fleet.strays()
+    fleet.work()
+    assert stray in fleet.tmux.killed and fleet.strays() == []
+    back = fleet.row(row.label)
+    assert back.id != row.id and back.session_id == row.session_id, "and it is back, once"
 
 
 # --- a Claude Code account on another company's models -------------------------------------------

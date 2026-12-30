@@ -177,6 +177,9 @@ class Walk:
         """What a person started each agent on."""
         self.named: dict[str, str] = {}
         """The choice that stood as they named a model for it."""
+        self.leaving: set[str] = set()
+        """The rows that a switch began to stop: its mark on the session stays after a kill,
+        until the next start of that session."""
         self.runs: dict[str, list[Run]] = {}
         self.down: set[str] = set()
         """Those that a person stopped or that exited: nothing has to run in their place."""
@@ -243,6 +246,7 @@ class Walk:
 
         def stopping(project: ProjectInfo, label: str, **kwargs: Any) -> Any:
             if self.moving is not None and kwargs.get("handover"):
+                self.leaving.add(self.moving.row.id)
                 if self._now_comes("killed before the stop"):
                     raise Killed
                 state = self.moving.state
@@ -476,7 +480,7 @@ class Walk:
             return
         with store_session() as store:
             session = store.get_session(row.session_id or "")
-        if session is not None and session.state == "switching":
+        if session is not None and session.state == "switching" and row.id in self.leaving:
             return  # its worker was killed as it stopped it: it may be on its way out
         model = self._answers(run)
         if run.phase == "new":
@@ -564,13 +568,18 @@ class Walk:
 
     def name(self, label: str) -> None:
         """A person names a model for this one alone. The choice's own is no other, but for one
-        that has a model of its own already: that start follows the page, as every one does."""
+        that has a model of its own already: that start follows the page, as every one does. And
+        but for an account that has shown it cannot run it: no start follows the page there, so
+        it is on it by that name alone."""
         model = self.dice.choice(self.listed)
         self.say(f"name {model} for {label}")
+        refused = self.moment() in self.refuted
         with contextlib.suppress(fleet_service.FleetError):
             row = fleet_service.restart(self.fleet.project, label, model=model).started
             if model != self.choice() or self.named.get(label) == self.since():
                 self.own[label], self.named[label] = self._on(row), self.since()
+            elif refused:
+                self.own[label] = self._on(row)
             self.stays.discard(label)
 
     def types_a_model(self, label: str) -> None:

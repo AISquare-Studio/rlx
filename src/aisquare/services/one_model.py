@@ -1987,8 +1987,8 @@ def _finish_the_cut_off() -> bool:
         row = store.get_fleet_agent(left.row) if left is not None else None
     if left is None:
         return True
-    if row is not None:
-        fleet.end_cut_off_starts(row, left.at)  # whoever starts it, or has: it runs once
+    if row is not None and fleet.end_cut_off_starts(row, left.at) is None:
+        return False  # its person starts it at this moment: asked again with the next look
     with store_session() as store:
         project = store.get_project(row.project_id) if row is not None else None
         back = _came_back(store, row) if row is not None else None

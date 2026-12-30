@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from aisquare.cli.ui.views.fleet_bulk import picked_plan
+from aisquare.core import launch_seal
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -769,6 +770,43 @@ def test_a_start_that_was_cut_off_before_its_row_leaves_no_second_copy(
     assert _left() is None
     again = [row.session_id for row in _live(fleet) if row.label == agent.label]
     assert again == ([agent.session_id] if runs else [])
+
+
+@pytest.mark.parametrize("found", ["at once", "after more than a day"])
+@pytest.mark.parametrize("before", ["its place is written down", "its row is written"])
+def test_a_look_in_the_middle_of_a_persons_restart_leaves_its_window_alone(
+    fleet: Fleet, before: str, found: str
+) -> None:
+    """Its window names the same conversation as the one that a cut-off start left. A look that
+    closed both, and that brought nothing back itself, left the person's agent a dead window."""
+    fleet.tmux.box_at_once = True
+    fleet.a_killed_worker_is_gone()
+    agent = _due(fleet)
+    fleet.spawn(model="sonnet", effort="low")  # tmux's server runs on
+    _killed_in(fleet, "_record")
+    [stray] = fleet.strays()
+    with store_session() as store:
+        records = launch_seal.written_since(agent.created_at)
+        cut_off = {one.id for one in records if store.get_fleet_agent(one.id) is None}
+    fleet.monkeypatch.setattr(launch_seal, "starter_gone", lambda record: record.id in cut_off)
+    if found == "after more than a day":
+        fleet.later((one_model.CUT_OFF_FOR + timedelta(minutes=1)).total_seconds())
+    where: Any = launch_seal if before == "its place is written down" else fleet_service
+    name = "placed" if where is launch_seal else "_record"
+    real, looked = getattr(where, name), list[int]()
+
+    def after_a_look(*args: Any, **kwargs: Any) -> Any:
+        if not looked:
+            looked.append(fleet.work())
+        return real(*args, **kwargs)
+
+    fleet.monkeypatch.setattr(where, name, after_a_look)
+    started = fleet_service.restart(fleet.project, agent.label).started
+    assert looked == [0] and started.pane_id not in fleet.tmux.killed
+    fleet.work()
+    assert stray in fleet.tmux.killed and fleet.strays() == []
+    assert fleet.row(agent.label).id == started.id and started.pane_id in fleet.tmux.facts
+    assert _left() is None
 
 
 def test_a_rename_does_not_take_the_name_of_one_that_is_on_its_way_back(fleet: Fleet) -> None:
