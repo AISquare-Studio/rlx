@@ -6,6 +6,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
+  the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
+  was so for Kimi and Ergo accounts only. `--force` removes it all the same.
+- **A folder shares a repository's folder trust only as one of its worktrees.** rlx now goes by
+  the repository's own list of them. A copied worktree, or one you moved by hand, counts as a
+  project of its own until you run `git worktree repair`.
+
+### Added
+
+- **opencode agents (experimental, off until you turn it on).** Turn it on in Settings ▸ App
+  settings ▸ Experimental, or with `rlx config set experimental.opencode true`, and rlx runs
+  [opencode](https://opencode.ai) 2.7.0 or newer beside Claude Code and Codex. Its agents run on
+  accounts you add in rlx, never on your own opencode: *Add account* on the Accounts page, or `rlx
+  accounts add --agent opencode`, signs in with an OpenCode account or a provider's key, which
+  opencode keeps and rlx never sees. rlx picks such an account by itself only once you enable it.
+  The Accounts page shows how much of an OpenCode Go limit is used, or what a key's sessions cost.
+  Doctor says which opencode is installed, whether it is new enough, and whether this machine's
+  settings keep rlx out of it. rlx starts nothing on an older opencode, and names the command that
+  upgrades it as it was installed. opencode has no sandbox: its commands run with your rights. A
+  project can bring plugins and MCP servers that opencode would run without asking: rlx starts it
+  without them until you say yes. The app asks you once a project, whichever button starts the
+  agent, and lists each command the project would run and each address it would send a provider's
+  requests to. In a terminal of your own, `rlx accounts trust` asks the same. rlx shows you each
+  yes once, with *Take back* beside it, and Settings lists them all. The
+  [guide](docs/opencode.md) has the rest.
+
 ## [0.10.6] - 2026-12-30
 
 **After upgrading, restart your agents once** (`Q` in the sidebar, then *Restart agents*): one
