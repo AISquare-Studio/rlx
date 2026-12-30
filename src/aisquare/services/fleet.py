@@ -19118,7 +19118,7 @@ def switch(
     _refuse_the_captain_while_off(agent)
     _require_role(record.role)  # `spawn`'s first refusal, before the stop as the task's
     try:
-        _refuse_a_replay_spawn_refuses(project, agent, record.role)
+        _refuse_a_replay_spawn_refuses(project, agent, record.role, spawned_by)
     except FleetError as exc:
         raise FleetError(f"cannot switch {label!r}: {exc}") from exc
     current = _leaving_slot(record, session)
@@ -20254,10 +20254,13 @@ def is_the_captains_row(agent: FleetAgent) -> bool:
     )
 
 
-def _refuse_a_replay_spawn_refuses(project: ProjectInfo, agent: FleetAgent, role: str) -> None:
+def _refuse_a_replay_spawn_refuses(
+    project: ProjectInfo, agent: FleetAgent, role: str, spawned_by: str
+) -> None:
     """Raise now what :func:`spawn` refuses about ``agent``'s label and board — BEFORE it is
     stopped (review of #240, R2-m1). ``role`` is the one the replay starts as: its launch
-    record's (#113), never the row's column.
+    record's (#113), never the row's column. Bossman's too, where one manager is left, or where
+    ``spawned_by`` is another agent (:func:`_refuse_bossman`).
 
     The captain switch can be flipped between a row's start and its restart: off, ``captain``
     is a label and a role like any other, so a coder labelled ``captain`` and a declared
@@ -20277,6 +20280,11 @@ def _refuse_a_replay_spawn_refuses(project: ProjectInfo, agent: FleetAgent, role
             + f"; {agent.label!r} cannot be started again in {_name(project)}, so nothing "
             "was stopped"
         )
+    if role == BOSSMAN:
+        try:
+            _refuse_bossman(project, spawned_by, fork=None, again=True)
+        except FleetError as exc:
+            raise FleetError(f"{exc} — nothing was stopped") from exc
 
 
 def _recorded_launch_args(
@@ -20338,7 +20346,9 @@ def _refuse_a_replay_that_cannot_start(
     installed in, or one the user owns, refused (:func:`_hooks_installed_first`): a switch
     onto a slot with no ``hooks.json`` started an agent blind (SMOKE12 O1 of #113).
     And every other refusal :func:`spawn` gives before a window opens: a bound file it
-    cannot read, and a socket path a running server lost (:func:`_refuse_a_freed_socket`).
+    cannot read, a captain whose agent can no longer be kept to its tools
+    (:func:`_the_captains_tools`), a launch record that cannot be written, and a socket path a
+    running server lost (:func:`_refuse_a_freed_socket`).
     That one was asked only inside the spawn, after the stop had typed ``/exit``: an agent
     whose own server listens at another path was stopped, and its replacement refused,
     which left it down (review of #259, round 2). And a worktree that is gone with no
@@ -20399,6 +20409,12 @@ def _refuse_a_replay_that_cannot_start(
         selected.adapter, starts_in, Path(record.cwd), notes, nothing="nothing was stopped"
     )
     _refuse_an_env_file_it_cannot_read(record.role)
+    if experimental.captain_role(record.role):
+        _the_captains_tools(
+            selected.adapter, account or selected.config_dir, Path(record.cwd), launch_args=()
+        )
+    if (unrecordable := launch_seal.writable()) is not None:
+        raise FleetError(_unrecorded_refusal(unrecordable))
     tree = Path(record.cwd)
     if record.worktree and not tree.exists():
         _where_a_gone_tree_was(project.root, tree, branch, left)
@@ -21006,11 +21022,11 @@ def restart(
             raise FleetError(f"its first message is not typed: {refused} — nothing was stopped")
         if onto is not None:
             if runs_as == record.role:
-                _refuse_a_replay_spawn_refuses(project, agent, record.role)
+                _refuse_a_replay_spawn_refuses(project, agent, record.role, spawned_by)
             else:
                 _refuse_a_take_over_that_would_move(project, agent, runs_as)
         elif runs_as == record.role:
-            _refuse_a_replay_spawn_refuses(project, agent, record.role)
+            _refuse_a_replay_spawn_refuses(project, agent, record.role, spawned_by)
             _refuse_a_replay_that_cannot_start(
                 current,
                 record,
@@ -21078,6 +21094,18 @@ def restart(
                 _hooks_installed_first(
                     replays, starts_in, Path(record.cwd), installed, nothing="nothing was stopped"
                 )
+        if model is not None and choice.account is not None:
+            from aisquare.core.agent_adapters import claude_provided, kimi_routing
+
+            # As `spawn` asks it: a Kimi model on an account that is not Kimi's, and any
+            # model the account's own provider cannot run.
+            refused = (
+                claude_provided.refusal(choice.account, [model])
+                if kimi_routing.runs_on(choice.account, model)
+                else kimi_routing.account_refusal(choice.account, model)
+            )
+            if refused is not None:
+                raise FleetError(f"{refused} — nothing was stopped")
         # The replacement's spawn opens its window where no server may listen: from SSH on
         # macOS it would refuse to start one there for an agent whose login is in the
         # Keychain, or join one an SSH login started, so the restart refuses now, with the
