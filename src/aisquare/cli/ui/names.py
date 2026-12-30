@@ -73,11 +73,12 @@ def labelled(label: str, role: str) -> str:
     return _drawn.labelled(label, role)
 
 
-def relabel(button: Button, words: str) -> None:
-    """``words`` on ``button``, laid out again where they changed: a label alone only repaints."""
-    if str(button.label) != words:
-        button.label = words
-        button.refresh(layout=True)
+def reword(words: str, *buttons: Button) -> None:
+    """``words`` on ``buttons``, laid out again where they changed: a label alone only repaints."""
+    for button in buttons:
+        if str(button.label) != words:
+            button.label = words
+            button.refresh(layout=True)
 
 
 def follow(widget: Widget, paint: Callable[[], object]) -> None:

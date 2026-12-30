@@ -1805,8 +1805,8 @@ class WelcomeView(VerticalScroll):
             and "manager" not in self.busy  # its start is in flight: "Starting …" says so
         )
         start.disabled = not self._ready()
-        names.relabel(start, "Try again" if refused or self.fleet_error else f"Start {called}")
-        names.relabel(self.query_one("#fleet-open", Button), f"Open {called}")
+        names.reword("Try again" if refused or self.fleet_error else f"Start {called}", start)
+        names.reword(f"Open {called}", self.query_one("#fleet-open", Button))
         # A manager that is not running is restarted from its pane, so Open is the next step.
         self.query_one("#fleet-open", Button).display = manager is not None
         self._card("step-fleet", done=up, waiting=waiting, keep_keys=True)

@@ -92,7 +92,7 @@ class BossmanTab(ManagerTab):
         if self.status is not None:
             self.starting, self.refused, self._by_itself = False, None, True
         button = self.query_one("#start-manager", GuardedButton)
-        names.relabel(button, self.start_words())
+        names.reword(self.start_words(), button)
         if self.starting:
             button.display = False
 

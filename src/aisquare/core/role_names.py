@@ -105,7 +105,7 @@ def clean(value: object) -> str:
     return words if any(char.isalnum() for char in words) else ""
 
 
-def _same(one: str, other: str) -> bool:
+def _heard_as(one: str, other: str) -> bool:
     return one.casefold() == other.casefold()
 
 
@@ -123,9 +123,9 @@ def refused(typed: Mapping[str, str]) -> tuple[str, str] | None:
         for other in ROLES:
             if other == role:
                 continue
-            if _same(name, PLAIN_NAMES[other]):
+            if _heard_as(name, PLAIN_NAMES[other]):
                 return role, f"{name} is what the {PLAIN_NAMES[other].lower()} is called."
-            if _same(name, names[other]):
+            if _heard_as(name, names[other]):
                 pair = f"{PLAIN_NAMES[role]} and {PLAIN_NAMES[other]}"
                 return other, f"{pair} cannot both be {name}."
     return None
@@ -138,7 +138,7 @@ def _own(typed: Mapping[str, str]) -> dict[str, str]:
     for role in ROLES:
         name = clean(typed.get(role, ""))
         others = [PLAIN_NAMES[other] for other in ROLES if other != role]
-        if name and not any(_same(name, taken) for taken in (*others, *held.values())):
+        if name and not any(_heard_as(name, taken) for taken in (*others, *held.values())):
             held[role] = name
     return held
 

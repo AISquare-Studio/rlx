@@ -294,7 +294,7 @@ class ManagerTab(Vertical):
 
     def _names_changed(self) -> None:
         start = self.query_one("#start-manager", Button)
-        names.relabel(start, self.start_words())
+        names.reword(self.start_words(), start)
         if self.agents is not None:
             self.show_frame(self.agents)
 
@@ -905,7 +905,7 @@ class ProjectView(TabbedContent):
         fits = (words for words in (whole, *shorter) if cell_len(words) + 2 <= free)
         words = next(fits, shorter[-1] if shorter else whole)
         for button in self.query("#add-manager").results(Button):
-            names.relabel(button, words)
+            names.reword(words, button)
             button.tooltip = None if words == whole else f"Add {names.said('manager')}"
             button.styles.offset = (max(0, self.size.width - cell_len(words) - 2), 0)
 

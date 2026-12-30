@@ -126,7 +126,7 @@ class ViewTabs(Horizontal, can_focus=True):
 
     def _names_changed(self) -> None:
         for key, name in tabs():
-            names.relabel(self.query_one(f"#manager-tab-{key}", ViewTab), name)
+            names.reword(name, self.query_one(f"#manager-tab-{key}", ViewTab))
         self._name_keys()
         self.refresh_bindings()
 
