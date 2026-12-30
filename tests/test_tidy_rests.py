@@ -4,7 +4,10 @@ A watcher used a third of a CPU core all day. Its own looks took 4 %. The rest w
 its thread: 217 GB of live agents' work, over a 50 GB limit that no pass could bring it under, was
 counted anew for ten minutes, and the next pass began three minutes after. Now a pass rests from
 its end, a count rests twenty times as long as it took, and the look for repositories opens only
-the files it has not read. What is freed, and what is never freed, is as before.
+the files it has not read. What is never freed is as before; what may be is freed every hour.
+
+A resting count is an old one. What came and went since is no part of it, and where the free space
+says that a new one could answer differently, it is taken (review of #1079).
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from typing import Any
 import pytest
 
 from aisquare.core import cachedir
+from aisquare.core.config import load_config, save_config
 from aisquare.models import ProjectInfo
 from aisquare.services import tidy
 from tests.test_tidy_over_the_limit import (
@@ -28,6 +32,7 @@ from tests.test_tidy_over_the_limit import (
     Disk,
     _asks,
     _held_trees,
+    _row,
     _seat_manager,
     asks_here,
     disk,  # noqa: F401 — a fixture
@@ -48,6 +53,12 @@ def _took(seconds: float) -> None:
     stamp = tidy.read_stamp()
     stamp["count"]["seconds"] = seconds
     tidy._write_stamp(stamp)
+
+
+def _counted() -> tidy.Count:
+    found = tidy.last_count()
+    assert found is not None
+    return found
 
 
 def _ended(at: Any) -> None:
@@ -100,7 +111,8 @@ def test_a_dear_count_rests_and_the_ask_about_it_stays(
     for hours in (1, 2):
         assert tidy.periodic_pass(T0 + hours * HOUR) is not None, "the hourly pass goes on"
     stamp = tidy.read_stamp()
-    assert disk.walks == 1 and stamp["ask"] == asked and stamp["over"]["ended"] == 35 * GB
+    assert disk.walks == 1 and stamp["ask"] == asked and stamp["over"]["ended"] == 38 * GB
+    assert stamp["count"]["bytes"] == 35 * GB, "as counted, and as large as it is by the estimate"
     assert len(_asks()) == 1 and len(nudges) == 1, "no second ask for the same crossing"
     late = tidy.periodic_pass(T0 + 3 * HOUR)  # 20 x 600 s is 3 h 20 min: three hours at most
     assert late is not None and disk.walks == 2 and late.held == 38 * GB
@@ -108,7 +120,7 @@ def test_a_dear_count_rests_and_the_ask_about_it_stays(
 
 
 @frees_here
-def test_while_a_count_rests_what_ended_is_freed_every_hour_and_comes_off_it(
+def test_while_a_count_rests_what_ended_is_freed_every_hour(
     disk: Disk,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
 ) -> None:
@@ -122,8 +134,136 @@ def test_while_a_count_rests_what_ended_is_freed_every_hour_and_comes_off_it(
     after = tidy.last_count()
     assert before is not None and after is not None and before.free is not None
     assert after.at == before.at and after.seconds == 600, "the same count, resting on"
-    assert after.bytes == before.bytes - 4 * GB
+    assert after.bytes == before.bytes, "what came since was never in it"
     assert tidy.estimate(after, disk.free["bytes"]) == 30 * GB, "4 GB came and went: as it was"
+
+
+@frees_here
+def test_what_a_resting_count_held_comes_off_it_once_freed(disk: Disk) -> None:  # noqa: F811
+    disk.add("coder-1", 22 * GB)
+    disk.add("ended-1", 6 * GB, freeable=True)
+    disk.failing.add("ended-1")
+    assert tidy.periodic_pass(T0) is not None
+    _took(600)
+    disk.failing.clear()
+    disk.grow("coder-1", 1 * GB)
+    assert tidy.periodic_pass(T0 + HOUR) is not None and disk.freed == ["ended-1"]
+    assert disk.walks == 1 and _counted().bytes == 23 * GB
+    assert tidy.estimate(_counted(), disk.free["bytes"]) == 23 * GB, "28 counted, 1 came, 6 went"
+    assert "over" not in tidy.read_stamp(), "under the limit now"
+    disk.grow("coder-1", 1 * GB)
+    assert tidy.estimate(_counted(), disk.free["bytes"]) == 24 * GB, "and what comes next is seen"
+
+
+@asks_here
+def test_what_came_and_was_freed_while_a_count_rests_makes_no_second_ask(
+    disk: Disk,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    nudges: list[tuple[str, str | None]],  # noqa: F811
+) -> None:
+    """11 GB came and went, and came off the 35 GB counted before: 24 GB, under the limit, so the
+    ask was dropped, and the next count asked again three hours after the first."""
+    _held_trees(disk, project)
+    _seat_manager(project)
+    assert tidy.periodic_pass(T0) is not None
+    _took(600)
+    asked = tidy.read_stamp()["ask"]
+    disk.add("ended-1", 11 * GB, freeable=True)
+    assert tidy.periodic_pass(T0 + HOUR) is not None and disk.freed == ["ended-1"]
+    stamp = tidy.read_stamp()
+    assert disk.walks == 1 and stamp["ask"] == asked and stamp["count"]["bytes"] == 35 * GB
+    assert tidy.periodic_pass(T0 + 3 * HOUR) is not None and disk.walks == 2
+    assert len(_asks()) == 1 and len(nudges) == 1, "still the same crossing, within the day"
+
+
+@frees_here
+def test_the_stop_line_under_a_resting_count_is_met_by_what_there_is_now(disk: Disk) -> None:  # noqa: F811
+    """42 GB now, 26 GB of it counted: freed down to the line at 20 GB, not to 26 GB."""
+    disk.add("coder-1", 10 * GB)
+    disk.add("ended-0", 16 * GB, freeable=True)
+    disk.failing.add("ended-0")
+    assert tidy.periodic_pass(T0) is not None
+    _took(600)
+    disk.failing.clear()
+    for name in ("ended-1", "ended-2"):
+        disk.add(name, 8 * GB, freeable=True)
+    assert tidy.periodic_pass(T0 + HOUR) is not None and disk.walks == 1
+    assert disk.freed == ["ended-0", "ended-1"], "18 GB left: under the line, and no further"
+    assert tidy.estimate(_counted(), disk.free["bytes"]) == 18 * GB
+
+
+# --- when a rest ends -------------------------------------------------------------------------
+
+
+@asks_here
+def test_room_that_was_made_is_seen_by_the_next_hourly_pass(
+    disk: Disk,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    nudges: list[tuple[str, str | None]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _held_trees(disk, project)
+    _seat_manager(project)
+    assert tidy.periodic_pass(T0) is not None and "ask" in tidy.read_stamp()
+    _took(600)
+    runs: list[Any] = []
+    monkeypatch.setattr(tidy, "_pytest_runs", lambda at, made, sizes: runs.append(at))
+    disk.grow("coder-1", -5 * GB)
+    assert tidy.periodic_pass(T0 + HOUR) is not None
+    assert disk.walks == 1 and "ask" in tidy.read_stamp(), "30 GB at the least: over all the same"
+    disk.grow("coder-1", -8 * GB)
+    runs.clear()
+    assert tidy.periodic_pass(T0 + 2 * HOUR) is not None
+    stamp = tidy.read_stamp()
+    assert disk.walks == 2 and stamp["count"]["bytes"] == 22 * GB
+    assert "ask" not in stamp and "over" not in stamp and runs == [], "under it, and known to be"
+
+
+@asks_here
+@pytest.mark.parametrize("how", ["they grew", "the limit was set lower"])
+def test_a_first_crossing_is_counted_and_asked_about_as_before(
+    disk: Disk,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    nudges: list[tuple[str, str | None]],  # noqa: F811
+    how: str,
+) -> None:
+    disk.add("coder-1", 20 * GB)
+    _row("coder-1", "coder", disk.trees / "coder-1")
+    _seat_manager(project)
+    assert tidy.periodic_pass(T0) is not None and _asks() == []
+    _took(600)
+    at = T0 + HOUR
+    if how == "they grew":
+        disk.grow("coder-1", 6 * GB)
+        at = T0 + 15 * MINUTE
+        assert tidy.pass_due(at) is True, "early, though the count rests"
+    else:
+        config = load_config()
+        config.tidy.limit_gb = 15.0
+        save_config(config)
+    assert tidy.periodic_pass(at) is not None
+    assert disk.walks == 2 and len(_asks()) == 1
+
+
+@pytest.mark.parametrize("what", ["filled", "emptied"])
+def test_another_programs_files_end_one_rest_and_no_more(
+    disk: Disk,  # noqa: F811
+    what: str,
+) -> None:
+    """The free space is the whole disk's. A count that it ended the rest of, for nothing, rests
+    its three hours, or a busy disk would bring back a count at every pass."""
+    disk.add("coder-1", (20 if what == "filled" else 30) * GB)
+    by = (-8 if what == "filled" else 8) * GB
+    assert tidy.periodic_pass(T0) is not None
+    _took(600)
+    disk.free["bytes"] += by
+    assert tidy.periodic_pass(T0 + HOUR) is not None and disk.walks == 2
+    _took(600)
+    for hours in (2, 3):
+        disk.free["bytes"] += by
+        assert tidy.pass_due(T0 + hours * HOUR - 30 * MINUTE) is False, "nor one early"
+        assert tidy.periodic_pass(T0 + hours * HOUR) is not None and disk.walks == 2, hours
+    assert tidy.periodic_pass(T0 + 4 * HOUR) is not None and disk.walks == 3
 
 
 @frees_here

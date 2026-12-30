@@ -2662,7 +2662,8 @@ COUNT_RESTS = 20
 (:func:`_rests`), up to :data:`COUNT_RESTS_AT_MOST`. One of a second or a minute is taken as often
 as before; one of ten minutes, of 217 GB, every three hours."""
 COUNT_RESTS_AT_MOST = timedelta(hours=3)
-"""The longest a count rests for its cost: what the ask for room (:func:`_ask`) may come late by."""
+"""The longest a count rests for its cost: what a second ask for room (:func:`_ask`) may come late
+by, for work that grows while rlx's folders are over their limit already."""
 
 
 def limit_bytes(setting: float | str, free: int | None) -> int | None:
@@ -2722,6 +2723,10 @@ class Count:
     """The free space when it was taken: the skip rule's baseline (:func:`_count_holds`)."""
     unreadable: tuple[str, ...] = ()
     """Roots that could not be listed: nothing in them was counted."""
+    limit: int | None = None
+    """The limit it was read against, which says whether it found them over it."""
+    out_of_turn: bool = False
+    """Taken while the one before it still rested (:func:`_rest_ends`): it rests in full."""
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -2731,6 +2736,10 @@ class Count:
             "free_bytes": self.free,
             "unreadable": list(self.unreadable),
         }
+
+    def for_stamp(self) -> dict[str, Any]:
+        """:meth:`as_json`, and what only the next pass reads."""
+        return {**self.as_json(), "limit_bytes": self.limit, "out_of_turn": self.out_of_turn}
 
 
 def last_count(stamp: dict[str, Any] | None = None) -> Count | None:
@@ -2750,13 +2759,15 @@ def last_count(stamp: dict[str, Any] | None = None) -> Count | None:
         return None
     if free is not None and type(free) is not int:
         return None
-    unreadable = found.get("unreadable") or []
+    unreadable, limit = found.get("unreadable") or [], found.get("limit_bytes")
     return Count(
         bytes=size,
         at=at,
         seconds=float(seconds),
         free=free,
         unreadable=tuple(str(root) for root in unreadable) if isinstance(unreadable, list) else (),
+        limit=limit if type(limit) is int else None,
+        out_of_turn=found.get("out_of_turn") is True,
     )
 
 
@@ -2782,6 +2793,20 @@ def _rests(last: Count, at: datetime) -> bool:
     return timedelta(0) <= at - last.at < rest
 
 
+def _rest_ends(last: Count, free: int | None, limit: int) -> bool:
+    """Whether a new count could say something else than ``last``, so that its rest is over
+    (review of #1079): by the free space it found them under the limit and they are over it now,
+    a first crossing or a limit set lower; or it found them over it, and enough room was made
+    since to bring them under. Once: the free space is the whole disk's, and one another program
+    fills and empties would else have them counted at every pass again."""
+    if last.out_of_turn:
+        return False
+    if last.limit is None or last.bytes <= last.limit:
+        return estimate(last, free) > limit
+    made = free - last.free if free is not None and last.free is not None else 0
+    return last.bytes - made <= limit
+
+
 @dataclass(frozen=True)
 class _Began:
     """What a periodic pass knows of rlx's folders as it begins (OA6, :func:`_begin`)."""
@@ -2800,12 +2825,13 @@ class _Began:
     """What each entry of the counted roots took, by that walk (:attr:`_Measured.sizes`)."""
     rests: bool = False
     """The last count stands for a new one because of what it cost (:func:`_rests`): over the
-    limit by it, a pass frees all that it would by a new one."""
+    limit by the :func:`estimate` from it, a pass frees all that it would by a new one."""
 
     @property
     def total(self) -> int:
-        counted = self.walked if self.walked is not None else self.last if self.rests else None
-        return counted.bytes if counted is not None else 0
+        if self.walked is not None:
+            return self.walked.bytes
+        return estimate(self.last, self.free) if self.rests and self.last is not None else 0
 
     @property
     def over(self) -> bool:
@@ -2831,7 +2857,8 @@ def _begin(at: datetime, roots: Roots, stamp: dict[str, Any]) -> _Began:
         limit = limit_bytes(_settings().limit_gb, free)
         if limit is None or (last is not None and _count_holds(last, at, free, limit)):
             return _Began(last, True, free, limit)
-        if last is not None and _rests(last, at):
+        resting = last is not None and _rests(last, at)
+        if last is not None and resting and not _rest_ends(last, free, limit):
             return _Began(last, True, free, limit, rests=True)
         started = time.monotonic()
         trees = _measure(roots.trees, float("inf"))
@@ -2842,6 +2869,8 @@ def _begin(at: datetime, roots: Roots, stamp: dict[str, Any]) -> _Began:
             seconds=round(time.monotonic() - started, 1),
             free=free,
             unreadable=tuple(str(root) for root in (*trees.unreadable, *temp.unreadable)),
+            limit=limit,
+            out_of_turn=resting,
         )
     except Exception:
         return _Began(last)
@@ -2873,7 +2902,7 @@ def _after(
     Never raised out of: what fails keeps the last count and the last ask (a count that broke
     is no new crossing), and the pass is not the worse for it.
     """
-    kept: dict[str, Any] = {"count": began.last.as_json()} if began.last is not None else {}
+    kept: dict[str, Any] = {"count": began.last.for_stamp()} if began.last is not None else {}
     asked = stamp.get("ask")
     carried = {**kept, "ask": asked} if isinstance(asked, dict) else kept
     if not began.read:
@@ -2886,11 +2915,11 @@ def _after(
             "limit_bytes": limit_bytes(_settings().limit_gb, free),
         }
         if began.rests and began.last is not None:
-            return {**said, **_while_it_rests(began.last, made, done, began, stamp)}, {}
+            return {**said, **_while_it_rests(began.last, done, began, stamp)}, {}
         if began.walked is None or began.limit is None:
             return said, {}
         ended = max(0, began.total - done.bytes)
-        said["count"] = replace(began.walked, bytes=ended, free=free).as_json()
+        said["count"] = replace(began.walked, bytes=ended, free=free).for_stamp()
         limit = began.limit
         if not DELETES or not (began.over or ended > limit):
             return said, {}
@@ -2916,15 +2945,19 @@ def _after(
 
 
 def _while_it_rests(
-    last: Count, made: Plan, done: Report, began: _Began, stamp: dict[str, Any]
+    last: Count, done: Report, began: _Began, stamp: dict[str, Any]
 ) -> dict[str, Any]:
-    """What a pass under a count that rests (:func:`_rests`) puts in its stamp: that count less
-    what it freed, its free space that much higher, so that the tick's :func:`estimate` goes on
-    from both; and, still over the limit, the last pass's ``over`` and its ask, which nothing
+    """What a pass under a count that rests (:func:`_rests`) puts in its stamp: that count, less
+    what it freed beyond what came since, which that count never held (review of #1079), and its
+    free space that much higher, so that the tick's :func:`estimate` goes on from both; and,
+    still over the limit by that estimate, the last pass's ``over`` and its ask, which nothing
     new was learned about. Under it, neither: the next time over is a new crossing."""
-    ended = max(0, last.bytes - done.bytes)
-    free = None if last.free is None else last.free + done.bytes
-    said: dict[str, Any] = {"count": replace(last, bytes=ended, free=free).as_json()}
+    came = estimate(last, began.free) - last.bytes
+    counted = max(0, done.bytes - came)
+    free = None if last.free is None else last.free + counted
+    count = replace(last, bytes=max(0, last.bytes - counted), free=free)
+    said: dict[str, Any] = {"count": count.for_stamp()}
+    ended = max(0, began.total - done.bytes)
     if began.limit is not None and ended > began.limit:
         kept = {key: stamp.get(key) for key in ("over", "ask")}
         said.update({key: value for key, value in kept.items() if isinstance(value, dict)})
@@ -3052,7 +3085,8 @@ def _early(at: datetime, settings: TidySettings, last_attempt: datetime | None) 
     :func:`estimate`, are over their limit. At most once per :data:`EARLY_FLOOR` after a pass
     ended (the stamp's), or began (the runner's memory of one, and a stamp of 0.10.6's, which
     does not say when it ended). After a pass that ended over the limit,
-    not until the estimate rises :data:`RISE_BYTES` above where it left them. With no full count
+    not until the estimate rises :data:`RISE_BYTES` above where it left them, nor while its count
+    rests (:func:`_rests`), except on a first crossing (:func:`_rest_ends`). With no full count
     yet (the first pass takes one), after a pass that raised, with no limit, or with a free
     space that cannot be read, never."""
     stamp = read_stamp()
@@ -3071,7 +3105,7 @@ def _early(at: datetime, settings: TidySettings, last_attempt: datetime | None) 
     limit = limit_bytes(settings.limit_gb, free)
     if limit is None:
         return False
-    if _rests(last, at):
+    if _rests(last, at) and not _rest_ends(last, free, limit):
         return False  # an early pass is there to count, and this one costs too much for that
     guess = estimate(last, free)
     return guess > limit and (last.bytes <= limit or guess - last.bytes >= RISE_BYTES)
