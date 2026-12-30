@@ -8374,7 +8374,7 @@ def spawn(
                 )
     if joining is not None and joining.board.split_from is not None:
         notes.append(_tell_the_split(project, joining, spawned_by))
-    if several and stored.manager is None:
+    if several and stored.manager is None and not stored.is_bossman:
         notes.append(
             "no manager's: its news wakes every manager of the project that has work"
             + prog.shell_advice("; `--manager <name>` says whose it is")

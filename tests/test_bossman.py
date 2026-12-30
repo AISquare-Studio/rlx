@@ -4,6 +4,7 @@ agent's hook. What it may do, whose word it passes on, what wakes it, and how it
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -164,6 +165,31 @@ def test_it_stops_a_manager_in_the_turn_its_person_asked_for_it_and_no_later(
     code, said = _as(pair, BOSSMAN, "fleet", "stop", "docs", "--now")
     assert code == 0, said
     assert pair.now()["docs"].ended_at is not None
+
+
+@pytest.mark.parametrize("asked", [False, True], ids=["by itself", "its person asked"])
+def test_what_acts_on_the_whole_project_needs_its_persons_word(
+    asked: bool, pair: Pair, boss: FleetAgent
+) -> None:
+    """The guards alone, which answer and act on nothing."""
+    _submits(boss, "Wrap it all up.")
+    if not asked:
+        _stops(boss)
+        _submits(boss, "Look again.", "schedule")
+    pid, session = pair.project.id, boss.session_id
+    with store_session() as store:
+        guards: tuple[Callable[[], None], ...] = (
+            lambda: managers.refuse_whole_project(store, [pid], "stopping", session),
+            lambda: managers.refuse_whole_project(store, None, "shutting down", session),
+            lambda: managers.refuse_a_persons(store, pid, "renaming the project", session),
+            lambda: managers.refuse_agent(store, pid, "docs", session),
+        )
+        for guard in guards:
+            if asked:
+                guard()
+                continue
+            with pytest.raises(managers.NotYours):
+                guard()
 
 
 def test_no_other_agent_stops_it_and_it_is_no_gate(pair: Pair, boss: FleetAgent) -> None:
@@ -329,6 +355,15 @@ def test_what_a_manager_asks_it_is_no_second_row_for_the_person(
 
 
 # --- started again ----------------------------------------------------------------------------
+
+
+def test_the_list_says_nothing_of_whose_it_is(pair: Pair) -> None:
+    """Its news goes to no manager, and none has it: neither its start nor the list says so."""
+    receipt = fleet_service.spawn(pair.project, BOSSMAN, worktree=False)
+    assert not [note for note in receipt.notes if "manager" in note]
+    code, said = _as(pair, "a person", "fleet", "ls")
+    [line] = [each for each in said.splitlines() if BOSSMAN in each]
+    assert code == 0 and "no manager" not in line, line
 
 
 def test_its_start_names_the_managers_and_what_each_works_on(pair: Pair, boss: FleetAgent) -> None:

@@ -331,7 +331,7 @@ def _whose_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> dict[
         return {}
     said = {
         status.agent.id: ""
-        if status.agent.is_manager
+        if status.agent.is_manager or status.agent.is_bossman
         else f"for {status.agent.manager or 'no manager'}"
         for status in agents
     }
