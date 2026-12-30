@@ -14702,7 +14702,7 @@ def _queue_message(
     marker = prompt_origin.mark_origin(
         text, prompt_origin.TELL, queued=True, holder=_queue_holder(pane)
     )
-    if agent.is_bossman:
+    if agent.is_manager or agent.is_bossman:
         with store_session() as store:
             managers.tell_waits(store, agent, text)
     try:
