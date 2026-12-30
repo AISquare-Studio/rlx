@@ -75,6 +75,7 @@ __all__ = [
     "NotYours",
     "Part",
     "Seat",
+    "a_persons",
     "acting",
     "addressed",
     "asked_by_a_person",
@@ -292,10 +293,11 @@ def _refuse_bossmans(
     )
 
 
-Whose = Literal["person", "typed", "other", "others"]
+Whose = Literal["person", "typed", "unsure", "other", "others"]
 """Whose a prompt is, as its hook can tell: a ``person``'s, who wrote it at one of rlx's own doors
 (``core.prompt_origin.persons_words``); ``typed``, with nothing to say who sent it, by a person or
-by the agent itself; or any ``other``'s. ``others``: that one and those since are not kept."""
+by the agent itself; ``unsure``, one that reads as typed and holds what another agent told this
+one (:func:`_tells_came`); or any ``other``'s. ``others``: that one and those since are not kept."""
 
 PROMPTS_KEPT: Final = 24
 """How many of a session's newest prompts are kept (:data:`~aisquare.core.store.PROMPTS`). Once
@@ -354,22 +356,23 @@ def prompt_came(
     an agent that was given one is that one, whatever is known of it: it may have stood behind a
     start dialog for longer than its marker is kept.
 
-    ``words``: the prompt's, of a manager or Bossman: a tell that has come is waited for no
-    longer. They are not kept."""
+    ``words``: the prompt's, of a manager or Bossman, for what it was told (:func:`_tells_came`).
+    They are not kept."""
     try:
         row = store.get_fleet_agent(agent_id)
         if row is None:
             return
-        if _hears_a_person(row) and not typed:
-            tell_is_over(store, session_id, words)
+        unsure = _hears_a_person(row) and _tells_came(store, session_id, words, at, typed=typed)
         if not _matters(store, row):
-            if row.is_manager and theirs and not typed:
-                kept = [*_prompts(store, session_id), Came(at, "person")][-PROMPTS_KEPT:]
+            if unsure or (row.is_manager and theirs and not typed):
+                one = Came(at, "unsure" if unsure else "person")
+                kept = [*_prompts(store, session_id), one][-PROMPTS_KEPT:]
                 store.set_meta(PROMPTS + session_id, _written(kept))
             return
         whose: Whose = "person" if theirs else "other"
         if theirs and typed:
-            whose = "other" if row.first_prompt in ("pending", "unsent") else "typed"
+            first = row.first_prompt in ("pending", "unsent")
+            whose = "other" if first else "unsure" if unsure else "typed"
         before = _prompts(store, session_id)
         if whose == "other" and (not before or before[-1].whose == "others"):
             return
@@ -471,24 +474,23 @@ class Wrote(NamedTuple):
     """What a person wrote to an agent (:func:`what_a_person_wrote`)."""
 
     at: datetime
-    words: str
+    words: str | None
+    """``None``: they cannot be read out of its transcript, as of one with a picture in it."""
 
 
 def what_a_person_wrote(store: ContextStore, session_id: str) -> Iterator[Wrote]:
     """What a person has written at the prompt of ``session_id`` and the agent has read, the
     newest first, as far as is sure and as its transcript has it, of the prompts that are kept
-    (:data:`PROMPTS_KEPT`). One whose words cannot be read is passed over, and so is one that
-    holds what another agent told it (:func:`_is_a_persons`)."""
+    (:data:`PROMPTS_KEPT`)."""
     session = store.get_session(session_id)
     if session is None:
         return
-    told = _tells_waiting(store.get_meta(TOLD + session_id))
     turns = store.turn_metrics(session_id=session_id, limit=_TURNS_READ)
     for came in reversed(_newest(store, session_id, turns)):
         if came.whose not in ("person", "typed"):
             continue
         found = _who_typed(session, came, wait=True)
-        if not found.is_unread and found.words and _is_a_persons(came, found, told):
+        if not found.is_unread and _is_a_persons(came, found):
             yield Wrote(came.at, found.words)
 
 
@@ -499,10 +501,21 @@ class _Tell(NamedTuple):
     long: int
     first: str
     whole: str
+    at: float
+    """When it was about to be typed."""
+    past: bool = False
+    """A prompt has come since that did not hold it."""
 
 
 _A_WORD: Final = re.compile(r"\w+")
+_FOLDED_IN: Final = re.compile(
+    r"<\\?\s*(?:/\s*)?pasted_content(?: id=\"[^\"\n]*\")?>?", re.IGNORECASE
+)
+"""What Claude Code puts around a paste that it folds, and how it writes the same in the paste."""
 _TELLS_KEPT = 24
+_ON_ITS_WAY: Final = 30.0
+"""How many seconds a tell may take to come: the hook of a person's prompt that was sent just before
+it was typed may run after that."""
 
 
 def _digest_of(words: Sequence[str]) -> str:
@@ -510,8 +523,9 @@ def _digest_of(words: Sequence[str]) -> str:
 
 
 def _spoken_words(text: str) -> list[str]:
-    """``text``'s words as two copies of it compare, whatever stands around and between them."""
-    return _A_WORD.findall(prompt_origin.as_kept(text).casefold())
+    """``text``'s words as two copies of it compare, whatever stands around and between them, and
+    whether Claude Code folded it or not."""
+    return _A_WORD.findall(prompt_origin.as_kept(_FOLDED_IN.sub(" ", text)).casefold())
 
 
 def _tells_waiting(kept: str | None) -> list[_Tell]:
@@ -521,25 +535,24 @@ def _tells_waiting(kept: str | None) -> list[_Tell]:
         return []
 
 
-def _holds_a_tell(text: str, told: Sequence[_Tell]) -> bool:
-    """Whether all the words of one of ``told`` stand in ``text``, one after the other."""
+def _tells_in(text: str, told: Sequence[_Tell]) -> list[int]:
+    """Which of ``told`` have all their words in ``text``, one after the other."""
     words = _spoken_words(text)
     firsts = {word: _digest_of([word]) for word in set(words)}
-    return any(
-        firsts[word] == one.first and _digest_of(words[at : at + one.long]) == one.whole
-        for one in told
-        for at, word in enumerate(words)
-    )
+    return [
+        which
+        for which, one in enumerate(told)
+        if any(
+            firsts[word] == one.first and _digest_of(words[at : at + one.long]) == one.whole
+            for at, word in enumerate(words)
+        )
+    ]
 
 
-def _is_a_persons(came: Came, found: Prompted, told: Sequence[_Tell]) -> bool:
+def _is_a_persons(came: Came, found: Prompted) -> bool:
     """Whether a person wrote the prompt ``came``, which its transcript ``found``: at a door of
-    rlx's, or at the agent's own. rlx types there as a person does, and what it types is known
-    by a mark that may be gone, or not fit what was sent: a tell that lay in the input box, with
-    a person's words after it. So none that holds what was ``told`` and has not come is theirs."""
-    if came.whose != "person" and not (came.whose == "typed" and found.by_a_person):
-        return False
-    return not told or (found.words is not None and not _holds_a_tell(found.words, told))
+    rlx's, or at the agent's own."""
+    return came.whose == "person" or (came.whose == "typed" and bool(found.by_a_person))
 
 
 def _hears_a_person(row: FleetAgent) -> bool:
@@ -550,26 +563,58 @@ def _hears_a_person(row: FleetAgent) -> bool:
 def tell_waits(store: ContextStore, row: FleetAgent, text: str) -> None:
     """Another agent's ``text`` is about to be typed at the prompt of ``row``: where that is a
     manager or Bossman, who do some things on a person's word alone, keep it, by its digest, until
-    it has come (:func:`tell_is_over`). A person's own is none
-    (``core.prompt_origin.are_persons``). Never raises: its mark says whose it is as well."""
+    a prompt has come (:func:`_tells_came`) or it was not typed after all (:func:`tell_is_over`).
+    A person's own is none (``core.prompt_origin.are_persons``). Never raises: its mark says whose
+    it is as well."""
     if not _hears_a_person(row) or row.session_id is None or prompt_origin.are_persons(text):
         return
     if words := _spoken_words(text):
-        its = _Tell(len(words), _digest_of(words[:1]), _digest_of(words))
+        its = _Tell(len(words), _digest_of(words[:1]), _digest_of(words), _now().timestamp())
         _retell(store, row.session_id, lambda told: [*told, its][-_TELLS_KEPT:])
 
 
-def tell_is_over(store: ContextStore, session_id: str | None, text: str | None) -> None:
-    """``text`` has come to ``session_id`` as a prompt known not to be a person's, or was not typed
-    after all: what it says is no longer looked for in the others."""
-    whole = _digest_of(_spoken_words(text or ""))
+def tell_is_over(store: ContextStore, session_id: str | None, text: str) -> None:
+    """``text`` was not typed at the prompt of ``session_id`` after all, nor queued there: no
+    prompt is looked through for it."""
+    whole = _digest_of(_spoken_words(text))
 
     def without(told: list[_Tell]) -> list[_Tell]:
-        at = next((at for at, one in enumerate(told) if one.whole == whole), len(told))
-        return [*told[:at], *told[at + 1 :]]
+        its = [which for which, one in enumerate(told) if one.whole == whole][-1:]
+        return [one for which, one in enumerate(told) if which not in its]
 
     if session_id is not None:
         _retell(store, session_id, without)
+
+
+def _tells_came(
+    store: ContextStore, session_id: str, words: str | None, at: datetime, *, typed: bool
+) -> bool:
+    """The prompt ``words`` came to ``session_id`` at ``at``: what it was told until then is waited
+    for no longer. Whether ``words`` read as ``typed`` and hold any of that. rlx types as a person
+    does, and what it types is known by a mark, which may be gone, or not fit what was sent: a
+    tell that lay in the input box, with a person's words after it. Such a prompt is nobody's for
+    sure (``unsure``), and the next one is: this is asked once, here, where the words are at hand.
+    What never lay in the box, a notice or another session's message, ends no wait. Where what it
+    was told cannot be read, it is unsure as well."""
+    said = words or ""
+    if prompt_origin.only_task_notifications(said) or prompt_origin.is_another_ones(said):
+        return False
+    holds = True
+
+    def young(one: _Tell) -> bool:
+        return at.timestamp() - one.at < _ON_ITS_WAY
+
+    def still(told: list[_Tell]) -> list[_Tell]:
+        nonlocal holds
+        waiting = [one for one in told if not one.past or young(one)]
+        found = _tells_in(said, waiting)
+        holds = bool(found)
+        if found:  # what was typed before it has come before it, or never will
+            del waiting[: found[-1 if typed else 0] + 1]
+        return [one._replace(past=True) for one in waiting if young(one)]
+
+    _retell(store, session_id, still)
+    return typed and holds
 
 
 def _retell(
@@ -601,7 +646,6 @@ def person_wrote_since(store: ContextStore, session_id: str | None, since: datet
     session = store.get_session(session_id) if session_id is not None else None
     if session is None:
         return False
-    told = _tells_waiting(store.get_meta(TOLD + session.id))
     for came in reversed(_prompts(store, session.id)):
         if came.whose not in ("person", "typed"):
             continue
@@ -609,7 +653,7 @@ def person_wrote_since(store: ContextStore, session_id: str | None, since: datet
         if found.is_unread:
             continue
         if (found.read_at or came.at) > since:
-            if _is_a_persons(came, found, told):
+            if _is_a_persons(came, found):
                 return True
         elif found.read_at is not None:
             return False  # what was sent before it was read before it
@@ -642,7 +686,7 @@ def may_have_taken_back(store: ContextStore, session_id: str, said: datetime) ->
         or session is None
         or _who_typed(session, came, wait=True).by_a_person is not False
         for came in reversed(_prompts(store, session_id))
-        if came.at > said and came.whose in ("person", "typed")
+        if came.at > said and came.whose in ("person", "typed", "unsure")
     )
 
 
@@ -717,14 +761,13 @@ def persons_message(store: ContextStore, session_id: str) -> datetime | None:
         return None
     turns = store.turn_metrics(session_id=session_id, limit=_TURNS_READ)
     prompts = _newest(store, session_id, turns)
-    told = _tells_waiting(store.get_meta(TOLD + session_id))
     for back, came in enumerate(reversed(prompts), 1):
         if came.whose == "others":
             return None  # any of them may have begun a turn
         found = _who_typed(session, came, wait=True)
         if found.is_unread:
             continue
-        if _is_a_persons(came, found, told):
+        if _is_a_persons(came, found):
             began = {one.at for one in prompts[-back:]}
             return came.at if _runs_since(session, found.read_at or came.at, began, turns) else None
         if found.opened_a_turn is not False:
@@ -760,6 +803,38 @@ def asked_by_a_person(store: ContextStore, session_id: str | None = None) -> boo
     if not _hears_a_person(row) or row.session_id is None:
         return False
     return in_a_persons_turn(store, row.session_id)
+
+
+WRITE_IT_AGAIN: Final = "ask your person to write it again, as plain text"
+"""What helps where rlx cannot tell whether a message is a person's, or read it."""
+
+
+def a_persons(store: ContextStore, why: str, session_id: str | None = None) -> str:
+    """The refusal ``why`` of what only a person decides (:func:`asked_by_a_person`), to who runs
+    the command; and where that is one they may have asked to, and rlx cannot tell whether the
+    message it was sent is theirs, that it cannot and what helps."""
+    row = acting(store, session_id)
+    if row is None or row.session_id is None or not _hears_a_person(row):
+        return why
+    if not _in_doubt(store, row.session_id):
+        return why
+    return (
+        f"{why}. rlx cannot tell whether your person wrote the last message you were sent: "
+        f"{WRITE_IT_AGAIN}"
+    )
+
+
+def _in_doubt(store: ContextStore, session_id: str) -> bool:
+    """Whether the newest message that ``session_id`` has read, notices and what else its turn took
+    in aside, may be a person's, and that cannot be told."""
+    session = store.get_session(session_id)
+    turns = store.turn_metrics(session_id=session_id, limit=_TURNS_READ)
+    for came in reversed(_newest(store, session_id, turns)):
+        found = _who_typed(session, came)
+        if found.is_unread or (came.whose == "other" and found.opened_a_turn is False):
+            continue
+        return came.whose == "unsure" or (came.whose == "typed" and found.by_a_person is None)
+    return False
 
 
 A_PERSONS: Final = (
@@ -821,7 +896,7 @@ def refuse_agent(
     if bossman is not None:
         _refuse_bossmans(store, bossman, project_id, label, session_id)
         if not tells and not asked_by_a_person(store, session_id):
-            raise NotYours(f"that {A_PERSONS_WORD}")
+            raise NotYours(a_persons(store, f"that {A_PERSONS_WORD}", session_id))
         return
     if label == BOSSMAN and not tells:
         row = acting(store, session_id)
@@ -851,7 +926,7 @@ def refuse_restart(
         opened = [board.name for board in store.manager_boards(project_id)]
         if opened and opened != [name_of(agent)]:
             if not asked_by_a_person(store, session_id):
-                raise NotYours(f"{label} {BACK_IS_A_PERSONS}")
+                raise NotYours(a_persons(store, f"{label} {BACK_IS_A_PERSONS}", session_id))
             return
     refuse_agent(store, project_id, label, session_id)
 
@@ -863,7 +938,7 @@ def refuse_a_persons(
     the project for all of them: its name, its pause, how its managers are woken. Bossman, but
     where its person asks for it."""
     if bossman_acting(store, session_id) and not asked_by_a_person(store, session_id):
-        raise NotYours(f"{doing} {A_PERSONS_WORD}")
+        raise NotYours(a_persons(store, f"{doing} {A_PERSONS_WORD}", session_id))
     row = one_of_several(store, session_id)
     if row is None or row.project_id != project_id:
         return
@@ -925,18 +1000,20 @@ def refuse_whole_project(
         return
     touched = [one for one in several if project_ids is None or one in set(project_ids)]
     if touched and (row.project_id not in touched or not row.manager):
-        raise NotYours(
+        why = (
             f"{doing} every agent of a project with several managers is a person's to do, and "
             f"{row.label} is none of its managers' agents"
         )
+        raise NotYours(a_persons(store, why, session_id))
     if row.project_id not in touched:
         return
     others = [one.name for one in store.manager_boards(row.project_id) if one.name != row.manager]
     if others:
-        raise NotYours(
+        why = (
             f"{doing} the whole project is a person's to do: it has other managers "
             f"({', '.join(others)}), and {who(row)} — name each agent of {row.manager!r} instead"
         )
+        raise NotYours(a_persons(store, why, session_id))
 
 
 def not_its_task(

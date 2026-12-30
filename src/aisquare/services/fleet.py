@@ -2250,7 +2250,8 @@ def _which_manager(
             back = known[name].closed_at is not None or (down and not alone)
             asked = owner_asked or not back
             if not asked and not managers.asked_by_a_person(store, _session_of(spawned_by)):
-                raise FleetError(f"{name} {managers.BACK_IS_A_PERSONS}")
+                why = f"{name} {managers.BACK_IS_A_PERSONS}"
+                raise FleetError(managers.a_persons(store, why, _session_of(spawned_by)))
         return name, None
 
 
@@ -2287,7 +2288,7 @@ def _adding(
     if held is not None and (held.ended_at is None or _paused_row(held)):
         raise FleetError(f"an agent is called {name!r} already: give the manager another name")
     if not managers.asked_by_a_person(store, _session_of(spawned_by)):
-        raise FleetError(managers.A_PERSONS)
+        raise FleetError(managers.a_persons(store, managers.A_PERSONS, _session_of(spawned_by)))
     # Those of a project beside it on a shared board go by the same names: not told apart.
     first = max(seated, key=lambda row: (row.ended_at is None, row.created_at))
     session = store.get_session(first.session_id) if first.session_id else None
@@ -2542,20 +2543,24 @@ def _refuse_anothers_task(
     )
 
 
-def _refuse_bossman(project: ProjectInfo, spawned_by: str, *, fork: object) -> None:
+def _refuse_bossman(
+    project: ProjectInfo, spawned_by: str, *, fork: object, again: bool = False
+) -> None:
     """Refuse a Bossman where there is nothing for one to do, a second one, and one an agent
-    starts: it is there for a person who has several managers to talk to."""
+    starts, whether it says so (``--as``) or not: it is there for a person who has several managers
+    to talk to. ``again``: one that ran comes back, as after an update, whoever ran that."""
     if fork:
         raise FleetError(f"a project has one {BOSSMAN}: it is not forked")
     with store_session() as store:
         several = len(store.manager_boards(project.id)) > 1
-        by_an_agent = spawned_by != "user" and managers.acting(store, _session_of(spawned_by))
+        its_own = again and spawned_by == "user"
+        by_an_agent = None if its_own else managers.acting(store, _session_of(spawned_by))
     if not several:
         raise FleetError(
             f"{_name(project)} has one manager, whom you talk to directly: {BOSSMAN} is for "
             "a project with several"
         )
-    if by_an_agent and not by_an_agent.is_bossman:
+    if by_an_agent is not None and not by_an_agent.is_bossman:
         raise FleetError(f"{BOSSMAN} is started by the person who talks to it, not by an agent")
 
 
@@ -6989,7 +6994,7 @@ def spawn(
     elif part is not None:
         raise FleetError(f"only a manager is added for its work: a {role} is given a task")
     if role == BOSSMAN:
-        _refuse_bossman(project, spawned_by, fork=fork)
+        _refuse_bossman(project, spawned_by, fork=fork, again=brings_back is not None)
     # Before anything starts: an agent's spawn may not hand its agent a /model or /effort
     # as its first message (#16, seq 3581). A replay's and a hand-off's open with our own words.
     _refuse_an_agents_opening_command(
@@ -14702,7 +14707,15 @@ def _queue_message(
     marker = prompt_origin.mark_origin(
         text, prompt_origin.TELL, queued=True, holder=_queue_holder(pane)
     )
-    if agent.is_manager or agent.is_bossman:
+    heard = agent.is_manager or agent.is_bossman
+
+    def refused() -> None:
+        prompt_origin.unmark_origin(marker)  # nothing queued: no turn of the tell's to name
+        if heard:
+            with store_session() as store:
+                managers.tell_is_over(store, agent.session_id, text)
+
+    if heard:
         with store_session() as store:
             managers.tell_waits(store, agent, text)
     try:
@@ -14712,10 +14725,10 @@ def _queue_message(
         # paste tmux may still run keeps its own (`delivery.deliver_typed`'s "maybe").
         return f"{adapter.label} could not queue it ({type(exc).__name__}: {exc})"
     except (OSError, subprocess.SubprocessError) as exc:
-        prompt_origin.unmark_origin(marker)
+        refused()
         return f"{adapter.label} could not queue it ({type(exc).__name__}: {exc})"
     if done.returncode != 0:
-        prompt_origin.unmark_origin(marker)  # nothing queued: no turn of the tell's to name
+        refused()
         said = (done.stderr or done.stdout or "").strip().splitlines()
         return f"{adapter.label} could not queue it ({said[-1] if said else done.returncode})"
     return True
@@ -16005,7 +16018,7 @@ def refuse_stop(project: ProjectInfo, label: str, actor: str = "user") -> None:
         if not _ends_as_one_of_several(store.manager_boards(project.id), label):
             return
         if not managers.asked_by_a_person(store, _session_of(actor)):
-            raise FleetError(_A_PERSONS_STOP)
+            raise FleetError(managers.a_persons(store, _A_PERSONS_STOP, _session_of(actor)))
 
 
 def _ends_as_one_of_several(boards: Sequence[ManagerBoard], name: str) -> bool:
@@ -16044,7 +16057,7 @@ def _open_board(
         )
     managers.refuse_agent(store, project.id, name, _session_of(actor))
     if not said and not managers.asked_by_a_person(store, _session_of(actor)):
-        raise FleetError(_A_PERSONS_END)
+        raise FleetError(managers.a_persons(store, _A_PERSONS_END, _session_of(actor)))
     row = store.fleet_agent_by_label(project.id, name, live_only=False)
     if row is None or (row.ended_at is not None and not _paused_row(row)):
         raise FleetError(
@@ -16296,10 +16309,11 @@ def refuse_manager(
         managers.refuse_agent(store, project.id, name, session_ref)
         itself = managers.name_of(managers.acting(store, session_ref)) == name
         if pausing and not itself and not managers.asked_by_a_person(store, session_ref):
-            raise FleetError(
+            why = (
                 "pausing a manager is a person's decision: ask yours, or your manager, which may "
                 "pause its own agents"
             )
+            raise FleetError(managers.a_persons(store, why, session_ref))
 
 
 def agents_left(project: ProjectInfo, label: str) -> tuple[str, ...] | None:

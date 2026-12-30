@@ -22,17 +22,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   what you want: it passes it to the right manager, asks them for you, and brings back what they
   say in one short message. It starts when you first open its tab, so it costs nothing before
   that, and has a row above the managers in the sidebar while it runs. What it passes on says
-  whose word it is: yours in your own words, which rlx looks up in what you wrote to it, with the
-  whole sentence around them, or its own question. It writes no code and has no agents or tasks
-  of its own, and it stops, restarts or adds a manager only in a turn your own message started.
-  A manager's routine news does not wake it, only you and what is addressed to it. You can still
-  talk to any manager yourself, the managers go on without it when you stop it, and a project
-  with one manager looks and works as before. When one manager is left, rlx stops Bossman, and it
-  goes on with the same conversation once there are several again. Its account, permission and
-  persona are in *⚙ Settings ▸ App settings*, below the manager's, while a project has several.
-  If you go back to 0.10.6, a Bossman that runs stays in the list as an agent called `bossman`
-  and still answers you there. 0.10.6 cannot restart it and says "unknown role"; its conversation
-  is kept for when you update again. More in
+  whose word it is: yours in your own words, which rlx looks up in what you wrote to it, or its
+  own question. Your message goes on whole, or the whole paragraph of a long one, with a `…`
+  where something was left out, so that a "don't" is never lost. It writes no code and has no
+  agents or tasks of its own, and it stops, restarts or adds a manager only in a turn your own
+  message started. A manager's routine news does not wake it, only you and what is addressed to
+  it. You can still talk to any manager yourself, the managers go on without it when you stop it,
+  and a project with one manager looks and works as before. When one manager is left, rlx stops
+  Bossman once it is idle, and it goes on with the same conversation once there are several
+  again. Its account, permission and persona are in *⚙ Settings ▸ App settings*, below the
+  manager's, while a project has several. If you go back to 0.10.6, a Bossman that runs stays in
+  the list as an agent called `bossman` and still answers you there. 0.10.6 cannot restart it and
+  says "unknown role"; its conversation is kept for when you update again. More in
   [docs/bossman.md](https://github.com/AISquare-Studio/rlx/blob/main/docs/bossman.md).
 - **`rlx fleet tell --quote`** is how Bossman passes on a person's own words. No other agent can
   use it.

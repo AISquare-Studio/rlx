@@ -8403,8 +8403,8 @@ was (``services.managers.prompt_came``). Nothing of its words."""
 
 TOLD = "told:"
 """The ``team_meta`` key ``told:<session id>``, of a manager's or Bossman's session: what other
-agents had typed at its prompt that has not come to it as a prompt of its own, a JSON list, each
-how many words it has and the digests of the first and of all (``services.managers.tell_waits``)."""
+agents had typed at its prompt since its last prompt came, a JSON list, each how many words it has,
+the digests of the first and of all, and when (``services.managers.tell_waits``)."""
 
 ANSWERED = "answered/{}/{}"
 """The ``team_meta`` key ``answered/<board id>/<name>``: when a manager, or an agent of one, of a

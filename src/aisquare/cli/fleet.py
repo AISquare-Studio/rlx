@@ -2314,7 +2314,7 @@ def adopt(
         fail("name the conversation (a session id or a .jsonl), or --list", error="usage")
     try:
         receipt = adopt_service.adopt(ref, role=role, label=label)
-    except fleet_service.FleetError as exc:
+    except (fleet_service.FleetError, managers_service.NotYours) as exc:
         _fail_fleet(exc)
     if get_state().json_output:
         typer.echo(

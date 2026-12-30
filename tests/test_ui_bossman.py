@@ -165,14 +165,18 @@ def test_opening_the_tab_starts_it_once_and_its_button_starts_one_that_was_stopp
 def test_passing_over_the_tab_starts_nothing(
     starts: list[bool], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(bossman_view, "OPEN_WAIT", 0.3)
+    monkeypatch.setattr(bossman_view, "OPEN_WAIT", 600.0)  # however slow the machine is
 
     async def go(pilot: Pilot[None]) -> None:
         view = await open_project(pilot)
         view.active = "tab-bossman"
         await pilot.pause()
+        tab = view.bossman_tab
+        assert tab is not None and tab._soon is not None, "it is about to start"
         view.active = "tab-settings"
-        await pilot.pause(0.5)
+        await pilot.pause()
+        assert tab._soon is None, "and no longer is"
+        tab._opened()  # as one whose time was up while the tab was left
         assert starts == []
 
     run(go)

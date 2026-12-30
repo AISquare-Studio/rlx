@@ -59,7 +59,7 @@ from aisquare.core.agent_adapters.types import (
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError
 from aisquare.models import AdoptableConversation, ClaudeAccount, ProjectInfo
-from aisquare.services import agent_events
+from aisquare.services import agent_events, managers
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 
@@ -545,7 +545,10 @@ def adopt(
 
     ``press``: a person's press of *Adopt* in rlx's app (``fleet.PersonsPress``, AD1), so auto
     admission reads the machine afresh, says a hold in a person's words (``fleet.BusyHeld``)
-    and starts it over that hold with *Spawn anyway*; ``None`` at a shell (``fleet adopt``)."""
+    and starts it over that hold with *Spawn anyway*; ``None`` at a shell (``fleet adopt``).
+    ``managers.NotYours`` to Bossman, who has no agents."""
+    with store_session() as store:
+        managers.refuse_bossman(store, "adopting an agent")
     accounts = _known()
     found = _find(ref, accounts)
     board_id = found.board_id
