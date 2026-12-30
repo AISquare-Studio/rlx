@@ -22,7 +22,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import agents as agent_core
 from aisquare.core import paths
-from aisquare.core.agent_adapters import codex_config, register, unregister
+from aisquare.core.agent_adapters import codex_config, get_adapter, register, unregister
 from aisquare.core.agent_adapters.codex import TOOL_FEATURES
 from aisquare.core.config import RoleLaunchProfile, load_config, save_config
 from aisquare.core.harness import role_cycle
@@ -535,6 +535,25 @@ def test_a_restart_keeps_the_captain_in_its_brain_folder(
     command = _command(tmux)
     assert _mounted(command) == {"captain": _the_server()}, "confined again, not replayed"
     assert command.count("--strict-mcp-config") == 1 and command.count("--allowedTools") == 1
+
+
+@pytest.mark.needs_captain
+def test_a_captain_that_cannot_be_kept_to_its_tools_any_more_is_not_stopped(
+    tmux: FakeTmux, claude_on_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It was stopped first, and its replacement refused then."""
+    tmux.draws_box = tmux.box_at_once = True
+    first = brain.start().agent
+    home = captain_state.home_project()
+    adapter = type(get_adapter("claude-code"))
+    with monkeypatch.context() as inside:
+        inside.setattr(adapter, "tools_only_args", lambda *_, **__: None)
+        with pytest.raises(fleet_service.FleetError, match=r"cannot restart 'captain': .* tools"):
+            fleet_service.restart(home, "captain")
+    with store_session() as store:
+        row = store.fleet_agent_by_label(home.id, "captain")
+    assert row is not None and row.id == first.id and row.ended_at is None
+    assert fleet_service.restart(home, "captain").replaced.id == first.id, "and it can be since"
 
 
 @pytest.mark.needs_captain
