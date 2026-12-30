@@ -278,8 +278,8 @@ class _Account:
     row: str | None = None
 
 
-def _account(store: ContextStore, kind: AgentAdapter, slot: int | None) -> _Account | None:
-    data = _object(store.ui_state(_ACCOUNT.format(agent=kind.id, slot=slot or 0)))
+def _account(store: ContextStore, kind: AgentAdapter, slot: int) -> _Account | None:
+    data = _object(store.ui_state(_ACCOUNT.format(agent=kind.id, slot=slot)))
     key, can = _words(data.get("key")), data.get("can")
     if key is None:
         return None
@@ -291,10 +291,8 @@ def _account(store: ContextStore, kind: AgentAdapter, slot: int | None) -> _Acco
     )
 
 
-def _keep_account(
-    store: ContextStore, kind: AgentAdapter, slot: int | None, kept: _Account
-) -> None:
-    store.set_ui_state(_ACCOUNT.format(agent=kind.id, slot=slot or 0), json.dumps(asdict(kept)))
+def _keep_account(store: ContextStore, kind: AgentAdapter, slot: int, kept: _Account) -> None:
+    store.set_ui_state(_ACCOUNT.format(agent=kind.id, slot=slot), json.dumps(asdict(kept)))
 
 
 # --- a launch ------------------------------------------------------------------------------------
@@ -366,7 +364,9 @@ def at_launch(
     # before a click that can still be undone.
     choice, since = held.standing(now) if replay else (held.choice, held.since)
     if choice is None:
-        return replace(as_given, named=bool(model or effort) and a_person())
+        # Off, or on for so short that a click can undo it: only then is a naming one to keep.
+        named = held.choice is not None and bool(model or effort) and a_person()
+        return replace(as_given, named=named)
     # One that is the choice's own names nothing: the Spawn dialog sends what it showed.
     asked_model = next((m for m in (model, typed.model) if m and m != choice.model), None)
     asked_effort = next((e for e in (effort, typed.effort) if e and e != choice.effort), None)
@@ -428,7 +428,7 @@ def in_home(
     )
     if routed is not None:
         return None, None
-    slot = account.slot if account is not None else None
+    slot = account.slot if account is not None else _plain(kind)
     refused = not models.can_ask(shared.model, home)
     if not refused:
         with contextlib.suppress(Exception), store_session() as store:
@@ -465,11 +465,10 @@ def named_in_window(store: ContextStore, row: FleetAgent, at: datetime | None) -
     """A person's ``/model`` or ``/effort`` in ``row``'s window, run ``at``: it is that agent's
     alone. Whether the choice is on, where it is no pick for the next agents either."""
     kind = recorded_adapter(row.agent)
-    if kind is None or kind.model_list is None:
+    if kind is None or chosen(kind) is None:
         return False
-    kept = _agent(store, row)
-    _keep(store, row, replace(kept, named=at or _now()))
-    return chosen(kind) is not None
+    _keep(store, row, replace(_agent(store, row), named=at or _now()))
+    return True
 
 
 # --- one running agent against the choice ---------------------------------------------------------
@@ -493,7 +492,7 @@ class Look:
     runs: str | None
     """The model it runs, as its session reports it."""
     effort: str | None = None
-    slot: int | None = None
+    slot: int = 0
     key: str = ""
     account: str = ""
     """Its account's key: what a trial there answers (:class:`_Account`)."""
@@ -502,12 +501,11 @@ class Look:
     """Its account's first agent on the choice has not finished a turn yet: it waits."""
 
 
-def _home(kind: AgentAdapter, slot: int | None) -> Path:
-    """The config dir ``slot``'s agent reads, its plain one for no slot."""
-    if slot is not None:
-        for account in accounts_core.list_accounts():
-            if account.slot == slot and account.agent == kind.id:
-                return accounts_core.agent_config_dir(account)
+def _home(kind: AgentAdapter, slot: int) -> Path:
+    """The config dir ``slot``'s agent reads; its plain one for a slot that is not listed."""
+    for account in accounts_core.list_accounts():
+        if account.slot == slot and account.agent == kind.id:
+            return accounts_core.agent_config_dir(account)
     return kind.config_dir(Path.home(), {})
 
 
@@ -524,13 +522,13 @@ def _homes(kind: AgentAdapter) -> list[Path]:
     return found if plain in found else [*found, plain]
 
 
-def account_name(kind: AgentAdapter, slot: int | None) -> str:
+def account_name(kind: AgentAdapter, slot: int) -> str:
     """What the page calls ``slot``'s account."""
     with contextlib.suppress(Exception):
         for account in accounts_core.list_accounts():
             if account.slot == slot and account.agent == kind.id:
                 return accounts_core.label(account)
-    return f"account {slot}" if slot is not None else f"plain {kind.binary}"
+    return f"account {slot}"
 
 
 def _key_start(since: datetime) -> str:
@@ -543,16 +541,24 @@ def _key(since: datetime, asked: str | None, version: str | None, latest: str | 
     return f"{_key_start(since)}{asked or ''}|{version or ''}|{latest or ''}"
 
 
-def _slot(row: FleetAgent, session: TeamSession | None) -> int | None:
+def _plain(kind: AgentAdapter) -> int:
+    """The slot of ``kind``'s plain home: an agent's row names it, or names none."""
+    return accounts_core.kind(kind.id).plain_slot
+
+
+def _slot(kind: AgentAdapter, row: FleetAgent, session: TeamSession | None) -> int:
+    """The account ``row``'s agent runs on, by slot; its plain one where nothing says."""
     from aisquare.services import claude_accounts
 
-    return claude_accounts.leaving_slot(row.account_slot, session.account if session else None)
+    account = session.account if session is not None else None
+    found = claude_accounts.leaving_slot(row.account_slot, account)
+    return found if found is not None else _plain(kind)
 
 
 def _cannot(store: ContextStore, kind: AgentAdapter, row: FleetAgent, held: Standing) -> bool:
     """Whether ``row``'s account was asked for the choice and could not run it."""
     session = store.get_session(row.session_id) if row.session_id else None
-    found = _account(store, kind, _slot(row, session))
+    found = _account(store, kind, _slot(kind, row, session))
     return found is not None and found.can is False and found.key.startswith(_key_start(held.since))
 
 
@@ -575,16 +581,16 @@ class _Looking:
     def __init__(self, store: ContextStore, now: datetime) -> None:
         self.store, self.now = store, now
         self._standings: dict[str, Standing] = {}
-        self._homes: dict[tuple[str, int | None], Path] = {}
+        self._homes: dict[tuple[str, int], Path] = {}
         self._versions: dict[tuple[str, str], str | None] = {}
-        self._routed: dict[tuple[str, int | None], bool] = {}
+        self._routed: dict[tuple[str, int], bool] = {}
 
     def standing(self, kind: AgentAdapter) -> Standing:
         if kind.id not in self._standings:
             self._standings[kind.id] = standing(self.store, kind, now=self.now)
         return self._standings[kind.id]
 
-    def home(self, kind: AgentAdapter, slot: int | None) -> Path:
+    def home(self, kind: AgentAdapter, slot: int) -> Path:
         if (kind.id, slot) not in self._homes:
             self._homes[kind.id, slot] = _home(kind, slot)
         return self._homes[kind.id, slot]
@@ -596,7 +602,7 @@ class _Looking:
             self._versions[kind.id, binary] = kind.layout_version(found)
         return self._versions[kind.id, binary]
 
-    def routed(self, kind: AgentAdapter, slot: int | None) -> bool:
+    def routed(self, kind: AgentAdapter, slot: int) -> bool:
         from aisquare.services import account_provider
 
         if (kind.id, slot) not in self._routed:
@@ -619,7 +625,7 @@ class _Looking:
             return None
         choice, store = held.choice, self.store
         session = store.get_session(row.session_id) if row.session_id else None
-        slot, spec, kept = _slot(row, session), row.launch_spec, _agent(store, row)
+        slot, spec, kept = _slot(kind, row, session), row.launch_spec, _agent(store, row)
         ran = model_memory.running(row, store) if kind.capabilities.model_ladders else None
         gave = NativeChoice(
             spec.model if spec is not None else None, spec.effort if spec is not None else None
@@ -662,7 +668,7 @@ class _Looking:
         return replace(found, state="due", trial=first is not None and first != row.id)
 
     def _tried(
-        self, kind: AgentAdapter, account: _Account, choice: Choice, home: Path, slot: int | None
+        self, kind: AgentAdapter, account: _Account, choice: Choice, home: Path, slot: int
     ) -> _Account:
         """``account`` with what its first agent's newest reply was written by, while no turn of
         it has ended: a turn can last hours, and its first words say it. One whose first agent is
@@ -765,7 +771,7 @@ def turn_failed(session_id: str, *, error: str | None, message: str | None) -> b
             return False
         if not kind.model_list.refused(error, message):
             return False
-        slot = _slot(row, store.get_session(session_id))
+        slot = _slot(kind, row, store.get_session(session_id))
         account = _account(store, kind, slot)
         if account is None or account.row != row.id or account.can is not None:
             return False
@@ -969,32 +975,37 @@ def _first_line(found: Look) -> str:
 
 
 def _refuse_unless_quiet(found: Look, end: hooks._TurnEnd, *, marked: bool = False) -> None:
-    """Raise :class:`_NotNow` unless ``found``'s agent may be stopped now: it still waits and is
-    still due, it began nothing since ``end`` (``hooks._TurnEnd``) and has no message queued,
-    its last words asked nothing, it left no work running, and its window shows it idle, its
-    box empty and nobody typing. ``marked``: behind the hand-over's mark, which is its state."""
+    """Raise :class:`_NotNow`, saying why, unless ``found``'s agent may be stopped now: it still
+    waits and is still due, it began nothing since ``end`` (``hooks._TurnEnd``) and has no
+    message queued, its last words asked nothing, it left no work running, and its window shows
+    it idle, its box empty and nobody typing. ``marked``: behind the hand-over's mark, which is
+    its state."""
     from aisquare.services import fleet, hooks
 
     with store_session() as store:
         row = store.get_fleet_agent(found.row.id)
         session = store.get_session(row.session_id) if row is not None and row.session_id else None
         if row is None or row.ended_at is not None or session is None:
-            raise _NotNow
+            raise _NotNow("it is no longer running")
         now = _Looking(store, _now()).look(row, found.kind)
         if now is None or now.state != found.state or now.key != found.key or now.trial:
-            raise _NotNow  # unticked, changed, or named for it meanwhile
-        if not marked and (session.state != "waiting" or _held_for(store, now) is not None):
-            raise _NotNow
+            raise _NotNow("the choice, or what it runs, has changed")
+        held = _held_for(store, now)
+        if not marked and session.state != "waiting":
+            raise _NotNow(f"it is {session.state}")
+        if held is not None:
+            raise _NotNow(held)
     reader = found.kind.transcript_reader
     transcript = hooks._transcript_of(session, None)
     if reader is None or transcript is None or end.begun_since(session, reader):
-        raise _NotNow
+        raise _NotNow("it has begun a turn, or a message is queued")
     if (reader.reply_since(transcript, None) or "").rstrip().endswith("?"):
-        raise _NotNow  # a question is open
+        raise _NotNow("it asked a question")
     if hooks._background_work(reader, transcript, row.created_at):
-        raise _NotNow
-    if fleet.quiet_prompt_refusal(row) is not None:
-        raise _NotNow
+        raise _NotNow("work of its own is still running")
+    refusal = fleet.quiet_prompt_refusal(row)
+    if refusal is not None:
+        raise _NotNow(refusal)
 
 
 def _say_failed(project: ProjectInfo, found: Look, why: str) -> None:
@@ -1097,6 +1108,8 @@ def read_rows(signed_in: Sequence[str]) -> tuple[Row, ...]:
     try:
         with store_session() as store:
             looking = _Looking(store, _now())
+            for kind in kinds:
+                looking.standing(kind)  # a change is noted, and its undo runs, from now
             looks = [look for row, kind in looking.rows() if (look := looking.look(row, kind))]
     except Exception:
         looks = []
@@ -1172,7 +1185,7 @@ def said_of(looks: Sequence[Look], models: AgentModelList, homes: Sequence[Path]
         said.append(f"{look.row.label} keeps {what}: you chose it for that agent.")
     if len(of("named")) > 3:
         said.append(f"So do {len(of('named')) - 3} more you chose a model for.")
-    by_slot: dict[int | None, list[Look]] = {}
+    by_slot: dict[int, list[Look]] = {}
     for look in of("cannot", "back"):
         by_slot.setdefault(look.slot, []).append(look)
     for slot, group in by_slot.items():

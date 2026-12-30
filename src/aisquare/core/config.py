@@ -891,8 +891,9 @@ def _carry_snapshot_ignore(data: dict[str, Any]) -> None:
 def _model_settings(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], str]]:
     """Every place a parsed config file names a model, as ``(where, table, key)``: a role's
     ``[fleet.roles.<role>]`` ``extra_args`` and each list of its ``agent_args``, a
-    ``[team.profiles.<role>]`` ``args``, and an ``[agents.models.<agent>]`` ``model``, its
-    roles' too. An argument list is ``table[key]``, as a model is; only what is there."""
+    ``[team.profiles.<role>]`` ``args``, an ``[agents.models.<agent>]`` ``model``, its roles'
+    too, and an ``[agents.one_model.<agent>]`` one. An argument list is ``table[key]``, as a
+    model is; only what is there."""
 
     def tables(parent: Any, *keys: str) -> Iterator[tuple[str, dict[str, Any]]]:
         found = parent
@@ -914,6 +915,8 @@ def _model_settings(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any],
         yield f"agents.models.{agent}.model", table, "model"
         for role, seat in tables(table, "roles"):
             yield f"agents.models.{agent}.roles.{role}.model", seat, "model"
+    for agent, table in tables(data, "agents", "one_model"):
+        yield f"agents.one_model.{agent}.model", table, "model"
 
 
 def _current_value(value: Any) -> Any:
