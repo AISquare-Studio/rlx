@@ -522,6 +522,7 @@ def spawn(
     if work is None and (brief is not None or split_from is not None):
         fail("--brief and --split-from go with --work", error="usage", exit_code=2)
     try:
+        fleet_service.refuse_what_reads_as_signed([prompt, work, brief, *ctx.args], as_session)
         whose = fleet_service.whose_new_agent(target, role, manager, task=task, actor=as_session)
         with _words_of(as_session, prompt, *ctx.args):
             receipt = fleet_service.spawn(
@@ -967,7 +968,7 @@ def tell(
     try:
         said = bossman.passed_on(target, label, text, quote=quote, session_ref=as_session)
         with _words_of(as_session, said):
-            result = fleet_service.tell(target, label, said, sender=as_session)
+            result = fleet_service.tell(target, label, said, sender=as_session, passed_on=True)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:
@@ -1123,6 +1124,10 @@ def _stop_with_its_agents(target: ProjectInfo, label: str, *, actor: str, force:
         raise typer.Exit(code=1)
 
 
+_HEARD = "  it is handed what your person says now"
+"""What Bossman reads of a manager that was told the same before."""
+
+
 @app.command("wrap-up")
 def wrap_up(
     name: Annotated[
@@ -1153,6 +1158,8 @@ def wrap_up(
                 return
             console = stdout_console()
             console.print(f"✓ {name} carries on" if back else f"{name} was not wrapping up")
+            if back.heard:
+                console.print(_HEARD)
             if back.said is not None:
                 console.print(f"  {back.said}", markup=False)
             return
@@ -1176,6 +1183,8 @@ def wrap_up(
         return
     console = stdout_console()
     console.print(f"✓ {name} is wrapping up" + ("" if done.begun else " already"))
+    if done.heard:
+        console.print(_HEARD)
     has = f"{done.tasks} open task{'' if done.tasks == 1 else 's'}"
     has += f", and running: {', '.join(done.agents)}" if done.agents else ", and no agent running"
     if done.begun or done.waits_for is None:

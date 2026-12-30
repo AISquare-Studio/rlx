@@ -1513,6 +1513,15 @@ def _task_to_change(
     return task
 
 
+def _refuse_as_signed(store: ContextStore, session: TeamSession | None, *texts: str | None) -> None:
+    """``managers.refuse_as_signed`` for what a command of ``session``'s writes about a task: its
+    title, its contract, or why it is blocked, open again or done. Each is read by itself: a
+    reason stands on the board behind the title."""
+    for text in texts:
+        if text:
+            managers_service.refuse_as_signed(store, text, session.id if session else None)
+
+
 def _own_task(store: ContextStore, ref: str, board_id: str | Callable[[], str]) -> TeamTask:
     """The task ``ref`` names (:func:`find_task`: a number on ``board_id``, the caller's,
     else an id); for a command a sandboxed agent's broker runs, only one of its launch's
@@ -3251,6 +3260,7 @@ def add_task(
     with store_session() as store:
         session = _resolve_session(store, session_ref)
         managers_service.refuse_bossman(store, "adding a task", session.id if session else None)
+        _refuse_as_signed(store, session, title, detail)
         if project is not None and session is None and brokered():
             session = _delegating_session(store, project)
         board = _board(store, session, cwd, write=True)
@@ -3814,6 +3824,7 @@ def _finish_task(
             if wakes
             else task.project_id
         )
+        _refuse_as_signed(store, session, note)
         if status == "done":
             # The evidence gate (docs/work-briefs.md): a task linked to a requirement needs
             # a fresh pass from it for each, and the check's briefs are compared again in
@@ -3929,6 +3940,7 @@ def reopen_task(ref: str, *, reason: str, session_ref: str | None = None) -> Tea
     with store_session() as store:
         session = _resolve_session(store, session_ref)
         task = _task_to_change(store, ref, lambda: _caller_board_id(store, session, None), session)
+        _refuse_as_signed(store, session, reason)
         manager = _nudge_target(store, session.id if session else None, task.project_id, task=task)
         reopened = managers_service.in_the_open(store, store.reopen_task(task.id))
         event = _emit(
@@ -8569,6 +8581,9 @@ def event_line(
 #: is one command away (``aisquare team show <seq>``), and an injected line is carried by
 #: every later request until compaction.
 SHORT_TEXT = 160
+#: The same of a note that opens with what a person said through Bossman: a "not before" of theirs
+#: is not cut off.
+PERSONS_TEXT = 280
 
 
 def short_line(
@@ -8578,7 +8593,8 @@ def short_line(
     as an agent reads it (P1 WS-2, #279): its seq, who wrote it (``authors``: a session id →
     its label, else its role; ``cli`` for none), the kind, the addressee, the task's board
     number (its id when it has none), and the first line of the text up to
-    :data:`SHORT_TEXT` characters. Anything more is marked, with the command that prints it.
+    :data:`SHORT_TEXT` characters (:data:`PERSONS_TEXT` of a person's words through Bossman).
+    Anything more is marked, with the command that prints it.
     The human board (``rlx board``) keeps full text (:func:`event_line`)."""
     who = authors.get(event.session_id, "?") if event.session_id else "cli"
     target = f" → {event.to_role}" if event.to_role else ""
@@ -8586,8 +8602,9 @@ def short_line(
     task = f" #{number}" if number is not None else (f" {event.task_id}" if event.task_id else "")
     first, _, rest = event.text.strip().partition("\n")
     first = first.rstrip()
-    more = bool(rest.strip()) or len(first) > SHORT_TEXT
-    text = first[:SHORT_TEXT].rstrip() if len(first) > SHORT_TEXT else first
+    most = PERSONS_TEXT if managers_service.opens_with_a_persons(first) else SHORT_TEXT
+    more = bool(rest.strip()) or len(first) > most
+    text = first[:most].rstrip() if len(first) > most else first
     pointer = f" … → {prog.word()} team show {event.seq}" if more else ""
     return f"#{event.seq} {who} {event.kind.replace('task_', '')}{target}{task}: {text}{pointer}"
 
@@ -8650,9 +8667,12 @@ _WAKEUP_REASON_BUDGET = 8_000
 #: the reason shows has to stay legible, because ``_manager_wakeup`` advances the cursor
 #: past all of them.
 _WAKEUP_LINE_BUDGET = 400
+#: The same of a line that opens with what a person said through Bossman: :data:`PERSONS_TEXT`
+#: characters, their words in any script (``bossman.with_its_persons_word``), and the pointer.
+_PERSONS_LINE_BUDGET = 540
 
 
-def _output_cost(text: str) -> int:
+def output_cost(text: str) -> int:
     """What ``text`` costs in the hook's JSON output, escaping included.
 
     Measured rather than assumed: ``cli/hook.py`` prints the decision through
@@ -8676,10 +8696,10 @@ def _clip(text: str, budget: int) -> str:
     pass, and the loop terminates because ``keep`` strictly decreases (at most
     ~log2(budget) passes, each encoding at most ``budget`` characters).
     """
-    if _output_cost(text) <= budget:
+    if output_cost(text) <= budget:
         return text
     keep = budget
-    while keep > 1 and _output_cost(_shorten(text, keep)) > budget:
+    while keep > 1 and output_cost(_shorten(text, keep)) > budget:
         keep //= 2
     return _shorten(text, keep)
 
@@ -8693,7 +8713,7 @@ def _shorten(text: str, keep: int) -> str:
 
 #: What the mark a clip leaves behind costs on its own — the floor for a line's
 #: share, because a line clipped to less than this still costs this.
-_ELLIPSIS_COST = _output_cost("…")
+_ELLIPSIS_COST = output_cost("…")
 
 
 def _render_wakeup(
@@ -8735,12 +8755,12 @@ def _render_wakeup(
         *([more] if truncated else []),
         f"{act} {WAKEUP_CLOSE}",
     ]
-    spent = _output_cost(head) + sum(_output_cost(line) + 2 for line in frame)
+    spent = output_cost(head) + sum(output_cost(line) + 2 for line in frame)
     share = max((_WAKEUP_REASON_BUDGET - spent) // max(len(events), 1) - 4, _ELLIPSIS_COST)
-    per_line = min(_WAKEUP_LINE_BUDGET, share)
-    lines = [
-        head,
-        *(f"- {_clip(short_line(event, authors, numbers), per_line)}" for event in events),
-        *frame,
-    ]
+    lines = [head]
+    for event in events:
+        theirs = managers_service.opens_with_a_persons(event.text.strip())
+        most = _PERSONS_LINE_BUDGET if theirs else _WAKEUP_LINE_BUDGET
+        lines.append(f"- {_clip(short_line(event, authors, numbers), min(most, share))}")
+    lines += frame
     return "\n".join(lines)

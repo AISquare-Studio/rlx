@@ -1028,8 +1028,14 @@ def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
 
 
 def _paste(target: ProjectInfo, label: str, text: str, submit: bool = False) -> Outcome:
+    text = delivery.without_controls(text)
     if not text:
         raise Refused("nothing to paste")
+    try:
+        with store_session() as store:
+            managers.refuse_as_signed(store, text, None)
+    except managers.NotYours as exc:
+        raise Refused(f"{label}: {exc} — nothing pasted") from exc
     agent, _, srv, lines = _ready(target, label, verb="pasted")
     # Never a text to send that starts with `!`, which turns Claude Code's empty box into its
     # shell mode and its Enter runs as a shell command (GS1's review, round 3).

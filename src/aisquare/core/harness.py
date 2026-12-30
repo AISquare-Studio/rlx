@@ -1661,7 +1661,8 @@ def _bossman_cycle(sid: str, fleet: FleetCommand) -> list[str]:
         f'- your person\'s own words: `{tell} <manager> --quote "<their exact words>" --as '
         f'{sid}`, with `"<what you add>"` after the name where it needs more. rlx looks the words '
         "up here, and tells the manager that your person said them, with the whole message they "
-        "are in; of a long one, the whole paragraph: quote from the one that is for that manager.",
+        "are in; of a long one, the paragraph and those around it: quote from the one that is for "
+        "that manager.",
         f'- your own question or wish: `{tell} <manager> "…" --as {sid}`. The manager is told '
         "that it is yours. Never pass off your own idea as your person's word, nor say that they "
         "approved what they did not: an approval counts only in their own words.",
