@@ -47,6 +47,11 @@ def _frame(of: Pair, before: Collection[str] = ()) -> tuple[ManagerSeat, ...]:
     return _seats(of.project.id, boards, fleet_service.list_agents(of.project), before)
 
 
+def _it_ended(pair: Pair) -> dict[str, bool]:
+    """What an open view of docs, by the row it was opened with, is told once that has gone."""
+    return {row: gone.by_itself for row, gone in _over(_read(pair), [pair.docs]).items()}
+
+
 def _gone(of: Pair) -> list[str]:
     """The managers the app's frame calls gone, their agents running on."""
     return [seat.name for seat in _frame(of) if seat.gone]
@@ -258,7 +263,7 @@ def test_one_whose_replacement_did_not_start_has_its_line_for_good(
     assert (pair.docs.id in {row.agent.id for row in rows}) is listed
     assert len(agent_needs(rows)) == listed
     assert _gone(pair) == ["docs"]
-    assert _over(_read(pair), [pair.docs]) == ({} if listed else {pair.docs.id: False})
+    assert _it_ended(pair) == ({} if listed else {pair.docs.id: False})
 
 
 @pytest.mark.parametrize("how", ["restart", "switch"])
@@ -482,7 +487,8 @@ def test_one_that_wrapped_up_and_quit_has_gone_and_comes_back_with_its_board(pai
     assert _over(_read(pair), [pair.docs]) == {}, "it is still listed"
     assert _look(pair.docs) == "wrapped up"
     read = _read(pair)
-    assert _over(read, [pair.docs, pair.manager]) == {pair.docs.id: True}
+    [(row, gone)] = _over(read, [pair.docs, pair.manager]).items()
+    assert (row, gone.by_itself, gone.row.id) == (pair.docs.id, True, pair.docs.id)
     unread = replace(read, notices={pair.project.id: "agents unavailable"})
     assert _over(unread, [pair.docs]) == {}
     fleet_service.restart(pair.project, "docs", agent_id=pair.docs.id)
@@ -499,7 +505,7 @@ def test_one_that_was_stopped_as_it_wrapped_up_has_not_wrapped_up(by: str, pair:
         fleet_service.stop(pair.project, "docs")
     else:
         fleet_service.stop_manager(pair.project, "docs")
-    assert dict(_over(_read(pair), [pair.docs])) == {pair.docs.id: False}
+    assert _it_ended(pair) == {pair.docs.id: False}
 
 
 def test_the_view_of_an_earlier_row_is_told_when_the_later_one_has_ended_too(pair: Pair) -> None:
@@ -509,7 +515,9 @@ def test_the_view_of_an_earlier_row_is_told_when_the_later_one_has_ended_too(pai
     fleet_service.restart(pair.project, "docs", agent_id=pair.docs.id)
     assert not _over(_read(pair), [pair.docs])
     fleet_service.stop_manager(pair.project, "docs", force=True)
-    assert _over(_read(pair), [pair.docs]) == {pair.docs.id: False}, "a stop, this time"
+    assert _it_ended(pair) == {pair.docs.id: False}, "a stop, this time"
+    [gone] = _over(_read(pair), [pair.docs]).values()
+    assert gone.row.id != pair.docs.id and gone.row.label == "docs", "the later one"
 
 
 def test_one_whose_window_was_closed_is_lost_and_is_started_again_by_its_row(pair: Pair) -> None:

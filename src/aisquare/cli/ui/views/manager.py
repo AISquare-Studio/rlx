@@ -41,7 +41,7 @@ from aisquare.cli.ui.managers import (
 )
 from aisquare.cli.ui.ticks import whole
 from aisquare.cli.ui.views.agent import AgentView, InfoLine
-from aisquare.models import FleetAgentStatus, ProjectInfo
+from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services.claude_accounts import AccountKey
 
 SESSION = "session"
@@ -281,22 +281,33 @@ class ManagerView(AgentView):
         self._fit_actions()
 
     def show_over(
-        self, seat: ManagerSeat | None, running: int, *, wrapped: bool = False, now: str | None
+        self,
+        seat: ManagerSeat | None,
+        running: int,
+        *,
+        wrapped: bool = False,
+        now: str | None,
+        last: FleetAgent | None = None,
     ) -> None:
         """The manager's row has left the frame: it has ended, ``wrapped`` up or not, ``running``
         agents of its left; or it is in another row, of the state ``now``. ``seat`` is what the
         frame has of it, if its board is open. That board stays beside it. A project's only
-        manager has its view as any agent has."""
+        manager has its view as any agent has.
+
+        ``last`` is the row it ran in last, where it has ended: it may have been started
+        elsewhere since the view was opened, and that is the row *Start again* starts."""
         if self.seat is None or not whole(self):
             return
         if now is not None and self._busy():
             return  # its own restart: the new row's view takes this one's place
         self.seat, self.wrapped = seat or self.seat, wrapped
-        words = over_words(self.status.agent.label, running, wrapped=wrapped, now=now)
-        if (words, now) == (self.over, self.now):
+        last = last or self.status.agent
+        words = over_words(last.label, running, wrapped=wrapped, now=now)
+        if (words, now, last.id) == (self.over, self.now, self.status.agent.id):
             return
         self.over, self.now = words, now
-        self.refresh_status(self.status.model_copy(update={"state": "exited", "detail": None}))
+        ended = {"agent": last, "state": "exited", "detail": None}
+        self.refresh_status(self.status.model_copy(update=ended))
 
     def _how_it_is(self) -> str:
         """How the manager is, for its board's own line: nothing while it runs."""

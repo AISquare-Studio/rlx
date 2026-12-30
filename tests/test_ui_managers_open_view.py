@@ -1590,6 +1590,88 @@ def test_the_open_view_of_one_that_was_stopped_says_what_runs_on_and_when_it_is_
     run(go)
 
 
+@pytest.mark.parametrize("starts", [1, 3])
+@pytest.mark.parametrize("ends_as", ["gone", "a dead window first", "gone at the end", "unseen"])
+def test_start_again_starts_the_row_it_ran_in_last_and_shows_the_new_one(
+    script: Rows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    starts: int,
+    ends_as: str,
+) -> None:
+    """Stopped, started from somewhere else, ``starts`` times, and stopped again, its page open
+    all the while, also where no frame saw it run. Pinned to the row the page was opened with,
+    *Start again* was refused: "docs is another agent now". It starts the last one, and the page
+    gives way to the new row's, as after any restart."""
+    script[PID] = two()
+    in_store(two())
+    docs = next(row for row in two() if row.agent.label == "docs")
+    others = [row for row in two() if row.agent.label != "docs"]
+    last: list[FleetAgentStatus] = [docs]
+    down = [False]
+    monkeypatch.setattr(managers, "has_gone", lambda _project, name: name == "docs" and down[0])
+    monkeypatch.setattr(
+        managers, "gone_row", lambda _p, name: last[0].agent if name == "docs" and down[0] else None
+    )
+    asked: list[str | None] = []
+
+    def as_row(row_id: str, **now: object) -> FleetAgentStatus:
+        agent = docs.agent.model_copy(update={"id": row_id})
+        return docs.model_copy(update={"agent": agent, **now})
+
+    def restart(project: Any, label: str, **kw: Any) -> fleet_service.RestartReceipt:
+        asked.append(kw.get("agent_id"))
+        new = as_row("agt_by_the_page")
+        script[PID] = [new, *others]
+        down[0] = False
+        return fleet_service.RestartReceipt(
+            replaced=last[0].agent,
+            started=new.agent,
+            resumed=True,
+            was_running=False,
+            tmux_session="asq-shop",
+        )
+
+    monkeypatch.setattr(fleet_service, "restart", restart)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert isinstance(view, ManagerView)
+
+        async def stopped() -> None:
+            if ends_as == "a dead window first":
+                dead = last[0].model_copy(update={"state": "exited"})
+                script[PID] = [dead, *others]
+                await frame(pilot)
+            script[PID], down[0] = others, True
+            await frame(pilot)
+            assert shown_buttons(view) == ["Manager", "Board", "Start again"]
+
+        await stopped()
+        for number in range(1, starts + 1):
+            last[0], down[0] = as_row(f"agt_elsewhere_{number}"), False
+            script[PID] = [last[0], *others]
+            if ends_as != "unseen":
+                await frame(pilot)
+                assert shown_buttons(view) == ["Manager", "Board"]
+            if ends_as != "gone at the end" or number == starts:
+                await stopped()  # else restarted there, and seen in one row after the other
+        assert app.current_view() is view, "the page stays, and is the one that asks"
+        view.query_one("#agent-restart", Button).press()
+        await until(pilot, lambda: bool(asked) or len(app.screen_stack) == 2)
+        if not asked:
+            await pilot.press("enter")
+        await until(pilot, lambda: bool(asked))
+        await settle(app)
+        await until(pilot, lambda: app.current_view() is not view)
+        assert asked == [f"agt_elsewhere_{starts}"]
+        shown = app.current_view()
+        assert isinstance(shown, ManagerView) and shown.status.agent.id == "agt_by_the_page"
+        assert {"Pause", "Stop"} <= set(shown_buttons(shown))
+
+    run(go)
+
+
 def test_one_whose_dead_window_is_still_listed_is_offered_its_restart_and_its_board(
     script: Rows,  # noqa: F811
 ) -> None:
