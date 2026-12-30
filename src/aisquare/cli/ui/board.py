@@ -1449,7 +1449,7 @@ class BoardPanel(Vertical):
         self.refresh_data()
         self.set_interval(self.interval, self._tick)
         # Before the blocks below draw again: they say these names.
-        names.follow(self, lambda: self._name_sessions(list(self._sessions.values())))
+        names.follow(self, self._name_sessions_again)
         # Doing's and done's icons are worked out from the theme (BF11): drawn again as it
         # changes, as a person browses themes, not at the next tick.
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self._rework())
@@ -2329,6 +2329,9 @@ class BoardPanel(Vertical):
         cells = board_names.BOARD_NAME_CELLS
         labels = self._fleet_labels
         self._rename(board_names.board_names(sessions, labels, cells=cells, called=names.labelled))
+
+    def _name_sessions_again(self) -> None:
+        self._name_sessions(list(self._sessions.values()))
 
     def _rename(self, names: dict[str, str]) -> None:
         """Take this refresh's names (#140), and redraw each feed line whose author's name moved:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
+from weakref import WeakMethod, ref
 
 from aisquare.core.role_names import RoleNames
 
@@ -104,15 +105,25 @@ def reword(words: str, *buttons: Button) -> None:
 
 
 def follow(widget: Widget, paint: Callable[[], object]) -> None:
-    """Run ``paint`` whenever the names change, while ``widget`` is mounted. They change by the
-    theme's signal, as the marks do (``FleetApp.icons_switched``); a theme or a set of marks alone
-    runs nothing here: a tab given its own label again draws its underline anew."""
+    """Run ``paint``, a method of ``widget``'s, whenever the names change, while it is mounted.
+    They change by the theme's signal, as the marks do (``FleetApp.icons_switched``); a theme or a
+    set of marks alone runs nothing here: a tab given its own label again draws its underline anew.
+
+    It holds neither: Textual lets go of a subscriber that was removed only when the signal is next
+    sent, so an agent's page, and all its pane had drawn, stayed until the next theme (#43)."""
     seen = drawn()
+    follower, painting = ref(widget), WeakMethod(paint)
 
-    def changed(_theme: object) -> None:
+    def changed() -> None:
         nonlocal seen
-        if seen is not drawn():
+        repaint = painting()
+        if repaint is not None and seen is not drawn():
             seen = drawn()
-            paint()
+            repaint()
 
-    widget.app.theme_changed_signal.subscribe(widget, changed)
+    def sent(_theme: object) -> None:
+        # In the widget's own turn, as Textual does for one it holds.
+        if (mounted := follower()) is not None:
+            mounted.call_next(changed)
+
+    widget.app.theme_changed_signal.subscribe(widget, sent, immediate=True)

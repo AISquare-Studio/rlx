@@ -7,12 +7,14 @@ What agents, commands and files read of it (one line, and nothing) is in ``test_
 from __future__ import annotations
 
 import ast
+import gc
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from weakref import ref
 
 import pytest
 from rich.cells import cell_len
@@ -1095,3 +1097,50 @@ def test_a_role_is_picked_and_set_by_its_name_with_the_role_beside_it() -> None:
     assert seen["box"] == "Grandma (captain)"
     assert "Kid (coder)" in seen["roles"] and "Baby (tester)" in seen["roles"]
     assert "coder" in seen["values"] and "Kid" not in seen["values"]
+
+
+class _Follower(Static):
+    """Counts how often the names it follows were changed."""
+
+    def on_mount(self) -> None:
+        self.painted: list[str] = []
+        shown_names.follow(self, self._note)
+
+    def _note(self) -> None:
+        self.painted.append(shown_names.called("coder"))
+
+
+def test_a_page_that_follows_the_names_is_let_go_of_when_it_is_removed(tmp_path: Path) -> None:
+    """Textual's signal keeps a removed subscriber until it is next sent: a page of an agent that
+    was stopped, and all its pane had drawn, stayed in memory until somebody changed the theme."""
+    seed(tmp_path, (PID, "shop", None))
+    seen: dict[str, Any] = {}
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        stays, goes = _Follower(), _Follower()
+        await app.screen.mount(stays, goes)
+        settings_service.set_names("family")
+        app.post_message(UiSettingsChanged(load_config().ui))
+        await settle(app)
+        seen["went"] = goes.painted
+        await goes.remove()
+        # The screen keeps the list of what it shows until it is asked for it again.
+        assert goes not in app.screen.displayed_children
+        gone = ref(goes)
+        del goes
+        for _ in range(100):
+            gc.collect()
+            if gone() is None:
+                break
+            await pilot.pause(0.02)
+        seen["gone"] = gone() is None
+        settings_service.set_names("sizes")
+        app.post_message(UiSettingsChanged(load_config().ui))
+        await settle(app)
+        seen["stayed"] = stays.painted
+
+    run(go)
+    assert seen["gone"], "the signal still holds it"
+    assert seen["went"] == ["Kid"], "it followed while it was there"
+    assert seen["stayed"] == ["Kid", "M"], "the other one goes on"
