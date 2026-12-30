@@ -2647,12 +2647,32 @@ def release_of(name: str, binary: str) -> str | None:
     return _ASKED[key]
 
 
+def _outside_wsl() -> bool:
+    """Whether this is Windows itself, and not a WSL2 of it (which is Linux)."""
+    return sys.platform == "win32"
+
+
+def only_in_wsl(name: str) -> str | None:
+    """What is said of agent ``name`` on Windows outside WSL2, for one that runs only inside
+    (``capabilities.wsl_on_windows``); ``None`` for any other, and anywhere else."""
+    adapter = get_adapter(name)
+    if not adapter.capabilities.wsl_on_windows or not _outside_wsl():
+        return None
+    return (
+        f"on Windows {adapter.label} runs inside WSL2, not outside it: "
+        "install rlx there and start it from there"
+    )
+
+
 def too_old(name: str, binary: str) -> str | None:
     """Why agent ``name`` is not started from its program at ``binary``: a release older than
     the oldest AISquare drives, of an agent that is refused then
     (``capabilities.refuses_older``). It says the version found, the oldest that works and how
-    to upgrade. ``None``: it may start, an unknown version and a wrapper of another name
-    included."""
+    to upgrade. Any release where the agent does not run at all (:func:`only_in_wsl`).
+    ``None``: it may start, an unknown version and a wrapper of another name included."""
+    elsewhere = only_in_wsl(name)
+    if elsewhere is not None:
+        return elsewhere
     adapter = get_adapter(name)
     least = adapter.capabilities.least_version
     if not adapter.capabilities.refuses_older or adapter_for_binary(binary) is not adapter:

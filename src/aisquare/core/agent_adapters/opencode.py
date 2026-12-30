@@ -178,6 +178,7 @@ class OpencodeAdapter:
         runs_others_models=True,
         least_version=LEAST_VERSION,
         refuses_older=True,  # opencode 1 has other settings, plugins and sessions
+        wsl_on_windows=True,
         version_folders=("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"),
         session_end_closes_turn=True,
         resumes_at_its_prompt=True,

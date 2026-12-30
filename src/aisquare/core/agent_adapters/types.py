@@ -541,6 +541,9 @@ class AgentCapabilities:
     """No launch, spawn or sign-in starts a release older than :attr:`least_version`
     (``core.agents.too_old``): opencode's, whose version 1 is another program under the same
     name. Off, an older one is only warned about (Kimi Code's)."""
+    wsl_on_windows: bool = False
+    """On Windows it runs inside WSL2 alone: outside it, no launch, spawn or sign-in starts one
+    (``core.agents.too_old``). opencode's: what rlx holds it to is by POSIX paths and locks."""
     version_folders: tuple[str, ...] = ()
     """The variables naming the folders its binary makes when it is only asked its version
     (opencode's ``XDG_*``), where the user has none: it is asked with a passing folder in each,

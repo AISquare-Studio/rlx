@@ -90,7 +90,8 @@ class Hand:
             until = time.monotonic() + 3  # a second one may choose in the list the first opened
             while time.monotonic() < until and left():
                 time.sleep(0.1)
-            if "Connect an integration" in self.screen():  # it asks for one instead
+            # It asks for one instead. Its notice of that stays for three seconds more.
+            if opencode_screen.unhooked_dialog(self.screen().splitlines()):
                 self.keys("Escape")
                 time.sleep(0.5)
             return not left()

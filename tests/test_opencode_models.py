@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +75,8 @@ def test_the_list_is_read_as_opencode_said_it(tmp_path: Path) -> None:
         Listed(ID, "GLM-5.4", ("low", "high"), "high"),
         Listed("opencode-go/qwen/4-max", "Qwen 4 Max"),
     )
-    assert (tmp_path / opencode_models.FILE).stat().st_mode & 0o077 == 0
+    if sys.platform != "win32":  # which has no such bits
+        assert (tmp_path / opencode_models.FILE).stat().st_mode & 0o077 == 0
 
 
 @needs_node

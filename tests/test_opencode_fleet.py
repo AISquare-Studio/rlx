@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import sys
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -44,6 +45,8 @@ from tests import fakebin
 from tests.test_fleet_service import FakeClock, FakeTmux
 from tests.test_opencode_screen import rows as recorded
 from tests.test_opencode_transcript import _open, _write
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="its agents run in WSL2 there")
 
 FIRST, SECOND = (f"ses_{n}b3c1f62-7a51-4c62-9f0a-3b0f3c1d2e4f" for n in (0, 1))
 

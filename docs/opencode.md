@@ -201,4 +201,5 @@ folder. None of these touches your own opencode.
 ## Not there yet
 
 - Sessions you start yourself in opencode are not on the board.
-- On Windows, agents run inside WSL2, as every agent of rlx's does.
+- On Windows, opencode runs inside WSL2, as the fleet does. Outside it, rlx starts no opencode and
+  signs in to none, and says so.

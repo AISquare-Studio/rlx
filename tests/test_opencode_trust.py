@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,8 @@ from aisquare.core.agent_adapters import get_adapter, opencode_copy, opencode_la
 from aisquare.core.claude_sharing import SharingError, trust_scope, worktree_scope
 from aisquare.models import ClaudeAccount
 from aisquare.services import claude_accounts
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="its agents run in WSL2 there")
 
 
 def _repo(at: Path) -> Path:
@@ -594,7 +597,6 @@ def test_a_person_is_told_how_many_command_files_rlx_did_not_read(
     ]
 
 
-@pytest.mark.skipif("sys.platform == 'win32'", reason="needs a link")
 def test_a_link_to_a_big_folder_does_not_hold_the_question_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

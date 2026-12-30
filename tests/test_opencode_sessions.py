@@ -11,6 +11,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -31,6 +32,8 @@ from aisquare.core.agent_adapters import (
 )
 from aisquare.core.agent_adapters.opencode_sessions import NotCopied
 from tests.test_opencode_transcript import MODEL, T0, _journal, _open, _page, _step, _tail, _write
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="its agents run in WSL2 there")
 
 EXPORTS = Path(__file__).parent / "fixtures" / "opencode" / "2.7.0" / "exports"
 OLD, NEW = "ses_talked", "ses_0b3c1f62-7a51-4c62-9f0a-3b0f3c1d2e4f"

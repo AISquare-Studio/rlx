@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from aisquare.cli.ui.views.accounts import install_words
 from aisquare.cli.ui.views.welcome import claude_text
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
@@ -221,6 +222,19 @@ def test_welcome_is_done_with_a_signed_in_account(binary: Path) -> None:
     state = probe()
     assert (state.needs_account, state.signed_in, state.ready) == (False, True, True)
     assert state.account_slot == slot.slot and state.problem is None
+
+
+def test_on_windows_outside_wsl2_each_place_says_where_it_runs(
+    binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agent_core, "_outside_wsl", lambda: True)
+    why = agent_core.only_in_wsl(AGENT)
+    assert why is not None and agent_core.only_in_wsl("codex") is None
+    assert install_words(AGENT, accounts_service.install(AGENT)) == (False, why)
+    row = diagnostics._joins_at_launch_check(get_adapter(AGENT))
+    assert row.status is CheckStatus.ok and row.detail == f"opencode detected; {why}"
+    text = claude_text(probe(), platform=sys.platform).plain
+    assert why in text and "nothing to connect" not in text and "no account yet" not in text
 
 
 def test_a_version_is_asked_with_passing_folders(

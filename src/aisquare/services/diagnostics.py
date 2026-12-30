@@ -5618,6 +5618,9 @@ def _joins_at_launch_check(adapter: AgentAdapter) -> DoctorCheck:
     is here, and whether this machine lets rlx's part come along with a launch."""
     if agent_core.on_path(adapter.id) is None:
         return _ok(adapter.id, f"{adapter.label} not detected on this machine")
+    elsewhere = agent_core.only_in_wsl(adapter.id)
+    if elsewhere is not None:
+        return _ok(adapter.id, f"{adapter.label} detected; {elsewhere}")
     switch = agent_core.hooks_switch(adapter.id)
     if switch is not None:
         return _warn(

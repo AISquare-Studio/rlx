@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from aisquare.cli.ui import spawn
+from aisquare.core import agents, experimental
 from aisquare.core import claude_accounts as core
-from aisquare.core import experimental
 from aisquare.core.agent_adapters import (
     kimi_routing,
     model_owner,
@@ -214,6 +215,8 @@ def test_turned_on_it_runs_another_agents_model_only_where_it_is_named(
 @pytest.mark.parametrize("default", ["kimi", "codex", "claude-code", "opencode", None])
 def test_a_default_agent_a_person_set_comes_before_its_claim(
     default: str | None,
+    claude_on_path: Path,  # noqa: F811
+    codex_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -262,6 +265,18 @@ def test_each_agent_remembers_the_model_it_ran_beside_it(monkeypatch: pytest.Mon
         model_memory.remember(model=model, agent=agent)
         picked = model_memory.remembered(agent=agent).model
         assert picked == (model if kept else None), (agent, model)
+
+
+def test_on_windows_nothing_of_it_starts_outside_wsl2(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where a spawn, a restart, a launch and a sign-in ask (``core.agents.too_old``)."""
+    monkeypatch.setattr(agents, "_outside_wsl", lambda: True)
+    why = agents.too_old("opencode", "opencode")
+    assert why is not None and "runs inside WSL2" in why
+    assert agents.too_old("opencode", "a-wrapper-of-it") == why
+    assert agents.too_old("codex", "codex") is None
+    monkeypatch.setattr(shutil, "which", lambda name: f"/bin/{name}")
+    with pytest.raises(accounts_service.AgentTooOld, match="runs inside WSL2"):
+        accounts_service.startable("opencode")
 
 
 def test_the_persons_own_opencode_is_never_started_on(tmp_path: Path) -> None:

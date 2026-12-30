@@ -27,7 +27,6 @@ from textual.worker import Worker
 
 from aisquare.cli.ui.adopt_picker import ADOPT_VIA, AdoptFlow
 from aisquare.cli.ui.busy_hold import BusyHoldScreen
-from aisquare.cli.ui.terminal import PANE_GONE
 from aisquare.cli.ui.views.agent import RESTART_VIA, AgentView
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import adopt as adopt_service
@@ -170,7 +169,7 @@ def test_a_restart_of_an_agent_that_is_already_back_is_news_not_an_error(
     about_it = [
         n
         for n in agent_actions.POSTED
-        if "coder-auth" in str(n.message) and PANE_GONE not in str(n.message)
+        if "coder-auth" in str(n.message) and not str(n.message).startswith("coder-auth: (")
     ]
     assert [(str(n.message), n.severity) for n in about_it] == [(said, "information")]
 

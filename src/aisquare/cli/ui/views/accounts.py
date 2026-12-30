@@ -101,6 +101,7 @@ from aisquare.cli.ui.save_model import UNDO_BINDING, SavesAsYouGo
 from aisquare.cli.ui.terminal import InPlaceField, TerminalPane
 from aisquare.cli.ui.theme import OutlinedCheckbox
 from aisquare.cli.ui.ticks import while_running
+from aisquare.core import agents as agent_core
 from aisquare.core import browser, paths
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import claude_provider, get_adapter, mark_of, stage_mark_of
@@ -1308,6 +1309,9 @@ def install_words(agent: str, found: ClaudeInstall | None) -> tuple[bool, str]:
     its section's title said it before #106."""
     if found is None or not found.installed:
         return False, f"not installed · {install_hint(agent)}"
+    elsewhere = agent_core.only_in_wsl(agent)
+    if elsewhere is not None:
+        return False, elsewhere
     if found.too_old is not None:  # as a sign-in there is refused
         adapter = get_adapter(agent)
         least = adapter.capabilities.least_version

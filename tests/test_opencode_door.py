@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -13,6 +14,8 @@ import pytest
 
 from aisquare.core.agent_adapters import opencode_door, opencode_sessions
 from aisquare.core.agent_adapters.types import DoorPlace, Waiting
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="its agents run in WSL2 there")
 
 SESSION = "ses_0b3c1f62-7a51-4c62-9f0a-3b0f3c1d2e4f"
 PLACE = DoorPlace("agt_1", SESSION, None)
@@ -229,7 +232,6 @@ def test_the_next_launch_has_a_new_key_and_none_of_the_old_messages(
     assert _in(folder) == ["key"]
 
 
-@pytest.mark.skipif("sys.platform == 'win32'", reason="POSIX permission bits")
 def test_only_the_user_reads_the_door(door: tuple[Path, str]) -> None:
     folder, _ = door
     assert folder.stat().st_mode & 0o777 == 0o700

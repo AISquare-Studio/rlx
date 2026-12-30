@@ -12,7 +12,10 @@ import pytest
 
 from tests.opencode_node import in_node, needs_node
 
-pytestmark = needs_node
+pytestmark = [
+    needs_node,
+    pytest.mark.skipif(sys.platform == "win32", reason="its agents run in WSL2 there"),
+]
 
 _RUN = """
 const { openGuard } = await import(process.argv[1])

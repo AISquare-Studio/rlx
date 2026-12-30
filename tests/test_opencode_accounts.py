@@ -546,6 +546,7 @@ def test_a_yes_to_a_project_is_the_accounts_and_outlives_what_rewrites_its_setti
     assert let_start()
 
 
+@pytest.mark.skipif("sys.platform == 'win32'", reason="its agents run in WSL2 there")
 def test_a_yes_taken_back_leaves_nothing_of_the_project_in_any_accounts_policies(
     slot: ClaudeAccount, person: None, tmp_path: Path
 ) -> None:

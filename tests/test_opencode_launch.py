@@ -26,6 +26,8 @@ from aisquare.core.agent_adapters.opencode_trust import Started
 from aisquare.core.agent_adapters.types import PermissionIntent
 from tests.opencode_account import key, sign_in
 
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="its agents run in WSL2 there")
+
 SESSION = "ses_0b3c1f62-7a51-4c62-9f0a-3b0f3c1d2e4f"
 
 
@@ -327,7 +329,6 @@ def _launch_that_holds(account: Path) -> subprocess.Popen[str]:
     )
 
 
-@pytest.mark.skipif("sys.platform == 'win32'", reason="a launch becomes opencode on POSIX alone")
 def test_a_copy_goes_once_no_opencode_uses_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -377,7 +378,6 @@ with opencode_copy.changing(Path(sys.argv[1])) as folder:
 """
 
 
-@pytest.mark.skipif("sys.platform == 'win32'", reason="a launch becomes opencode on POSIX alone")
 def test_launches_at_once_keep_each_their_line_and_wait_for_none_that_died(tmp_path: Path) -> None:
     """As where a manager starts four agents. Each is of another rlx, so each has a line of its
     own to lose; and one before them dies in the middle of its change."""
@@ -422,7 +422,6 @@ def test_launches_at_once_keep_each_their_line_and_wait_for_none_that_died(tmp_p
             each.communicate(timeout=30)
 
 
-@pytest.mark.skipif("sys.platform == 'win32'", reason="POSIX permission bits, and locks")
 def test_a_folder_in_use_that_no_rlx_wrote_is_left_and_not_allowed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -463,7 +462,6 @@ def test_a_folder_in_use_that_no_rlx_wrote_is_left_and_not_allowed(
             each.chmod(0o700)
 
 
-@pytest.mark.skipif("sys.platform == 'win32'", reason="needs a link")
 def test_an_account_by_another_name_has_its_plugin_by_the_same_one(tmp_path: Path) -> None:
     """opencode compares the path in a policy as it is written."""
     account = tmp_path / "account"
@@ -474,7 +472,6 @@ def test_an_account_by_another_name_has_its_plugin_by_the_same_one(tmp_path: Pat
     assert _allowed(account) == [str(copy)]
 
 
-@pytest.mark.skipif("sys.platform == 'win32'", reason="needs a link")
 def test_a_copy_is_as_rlx_wrote_it_at_each_launch(tmp_path: Path) -> None:
     """No link leads out of it, either: what one names may change after the look at it."""
     copy = _plugin(_finish(tmp_path)[2])
@@ -492,7 +489,6 @@ def test_a_copy_is_as_rlx_wrote_it_at_each_launch(tmp_path: Path) -> None:
     assert held == {each.name: each.read_bytes() for each in opencode_copy.PLUGIN.glob("*.js")}
 
 
-@pytest.mark.skipif("sys.platform == 'win32'", reason="needs a link")
 def test_what_somebody_puts_beside_the_plugin_is_neither_allowed_nor_kept(tmp_path: Path) -> None:
     account = tmp_path / "account"
     folder = account / opencode_copy.FOLDER
@@ -520,7 +516,6 @@ def test_no_project_gets_a_plugin_of_its_own_into_rlxs_folder(tmp_path: Path) ->
     assert _allowed(account) == [str(copy), other]
 
 
-@pytest.mark.skipif("sys.platform == 'win32'", reason="POSIX permission bits, and links")
 def test_the_folder_of_the_plugin_is_the_users_alone(tmp_path: Path) -> None:
     account, elsewhere = tmp_path / "account", tmp_path / "elsewhere"
     account.mkdir()

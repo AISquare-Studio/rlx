@@ -36,7 +36,7 @@ from aisquare.models import (
 )
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import iam
-from tests import fakebin
+from tests import fakebin, rendered
 from tests.opencode_account import EMAIL, account, key, sign_in
 from tests.test_ui_accounts import (  # noqa: F401 — `no_real_tmux` is an autouse fixture
     add_account_of,
@@ -296,6 +296,7 @@ def stub_opencode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return script
 
 
+@pytest.mark.skipif("sys.platform == 'win32'", reason="its agents run in WSL2 there")
 @pytest.mark.parametrize(
     ("given", "asked", "who"),
     [
@@ -333,16 +334,16 @@ def test_the_help_has_opencode_and_its_provider_only_while_it_is_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def said() -> str:
-        return CliRunner().invoke(app, ["accounts", "add", "--help"]).output
+        shown = CliRunner().invoke(app, ["accounts", "add", "--help"]).output
+        return rendered.plain(shown.replace("│", " "))
 
     assert "--provider" in said()
-    assert "claude-code (the default) or codex or opencode" in " ".join(
-        said().replace("│", " ").split()
-    )
+    assert "claude-code (the default) or codex or opencode" in said()
     monkeypatch.setenv(experimental.OPENCODE.env, "0")
     assert "--provider" not in said() and "opencode" not in said()
 
 
+@pytest.mark.skipif("sys.platform == 'win32'", reason="its agents run in WSL2 there")
 def test_an_account_opened_by_hand_may_use_what_it_is_signed_in_to(
     stub_opencode: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

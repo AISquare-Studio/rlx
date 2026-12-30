@@ -94,6 +94,7 @@ from aisquare.cli.ui.sidebar import AccountsSelected, AgentSelected, short_path
 from aisquare.cli.ui.theme import MARK_STYLE, MarkStatic
 from aisquare.cli.ui.ticks import while_running
 from aisquare.cli.ui.views.onboard import render_verdict
+from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import login_session
 from aisquare.core.agent_adapters import adapters, get_adapter, stage_mark_of
@@ -377,6 +378,11 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
     shown = name if claude.native else claude.wanted
     text.append(f"{shown} {claude.version}" if claude.version else shown)
     text.append(f" · {claude.binary}", style="dim")
+    elsewhere = agent_core.only_in_wsl(claude.agent)
+    if elsewhere is not None:
+        text.append("\n· ", style="yellow")
+        text.append(elsewhere)
+        return text
     adapter = get_adapter(claude.agent)
     if older_than_least(adapter.capabilities, claude.version):
         # The doctor's `<agent>-version` row, in asq's words: its page, no command (R13).
