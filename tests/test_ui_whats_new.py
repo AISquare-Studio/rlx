@@ -22,7 +22,7 @@ from textual.app import App
 from textual.color import Color
 from textual.pilot import Pilot
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, Input, Static, Switch
 from textual.widgets._toast import Toast
 
 from aisquare.cli.ui import icons, quit_menu, star_card, whats_new, whats_new_scene
@@ -38,10 +38,9 @@ from aisquare.cli.ui.views.settings_hub import SettingsHubView
 from aisquare.cli.ui.views.your_week import YourWeekView
 from aisquare.cli.ui.whats_new import PlaceLink, WhatsNewNotes, WhatsNewScreen
 from aisquare.cli.ui.whats_new_scene import Scene
-from aisquare.core.config import PowerSaverSettings
+from aisquare.core.config import PowerSaverSettings, load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.services import agent_marks, quit_choices, star, updates
-from aisquare.services import settings as settings_service
 from aisquare.services import whats_new as service
 from aisquare.services.whats_new import Frame, Highlight, News, Notes
 from tests.test_ui_shell import (  # noqa: F401
@@ -757,7 +756,9 @@ def test_the_command_palette_has_it_while_there_are_notes(updated: Path) -> None
 
 
 def test_switched_off_it_never_opens_by_itself_and_settings_still_shows_it(updated: Path) -> None:
-    settings_service.set_display_choice("show_whats_new", False)
+    config = load_config()
+    config.ui.show_whats_new = False
+    save_config(config)
 
     async def go(pilot: Pilot[None], app: FleetApp) -> None:
         await stays_away(app, pilot)
@@ -768,18 +769,16 @@ def test_switched_off_it_never_opens_by_itself_and_settings_still_shows_it(updat
     assert seen() is None
 
 
-def test_the_switch_is_under_display_and_is_saved_as_it_is_ticked(updated: Path) -> None:
+def test_the_switch_is_beside_the_release_check_and_is_saved_as_it_is_turned(updated: Path) -> None:
     async def go(pilot: Pilot[None], app: FleetApp) -> bool:
-        whats_new.highlight_places()["display"].open(app)
+        whats_new.highlight_places()["preferences"].open(app)
         await settle_until(app, lambda: isinstance(app.current_view(), AppSettingsView))
         await settle_page(app)
-        switch: Any = app.query_one("#ui-show-whats-new")
+        switch = app.query_one("#ui-show-whats-new", Switch)
         assert switch.value is True
         switch.value = False
         await settle_page(app)
         return app.ui_shown.show_whats_new
-
-    from aisquare.core.config import load_config
 
     assert drive(go, whats_new=False) is False
     assert load_config().ui.show_whats_new is False

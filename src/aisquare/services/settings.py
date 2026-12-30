@@ -204,7 +204,6 @@ DISPLAY_KEYS = (
     "always_show_project_path",
     "ask_for_star",
     "offer_your_week",
-    "show_whats_new",
     "show_power_saver_toggle",
 )
 """The ``[ui]`` switches App settings' Display tab saves as each is toggled."""

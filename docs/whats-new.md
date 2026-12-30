@@ -21,7 +21,7 @@ notes opens nothing.
 - ***Restart agents…*** shows while an agent runs that was started before the update. It is the one
   under `Q`, and asks first.
 - **See it again:** ⚙ Settings ▸ *What's new*, or *What's new* in the command palette (`F1`).
-- **Turn it off:** App settings ▸ Display ▸ *Show what's new after an update*
+- **Turn it off:** App settings ▸ User preferences ▸ *Show what's new after an update*
   (`[ui] show_whats_new`). Settings still shows it when you ask.
 
 It is part of rlx: nothing is fetched and nothing is sent.
