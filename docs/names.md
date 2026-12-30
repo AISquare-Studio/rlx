@@ -40,7 +40,8 @@ $ rlx fleet tell "Kid 1" "run the tests again"
 no live agent 'Kid 1' in shop: that is coder-1
 ```
 
-If some agent's own label is what you call another one, only that agent has the name. If you call
+If some agent's own label is what you call another one, only that agent has the name, in the app
+and in what the agents are told. If you call
 managers *Api* and one manager is named `api`, the other one's row says *manager*.
 
 ## What changes, and what does not
@@ -50,7 +51,7 @@ managers *Api* and one manager is named `api`, the other one's row says *manager
 - **An agent may answer to its name** when you speak with it, `coder-1` to *Kid 1*. It is told so in
   one line as it starts. One that is already running is told with your next message, or with the next thing it is
   sent, and is not woken for it. A manager, Bossman and the captain are told the other names too,
-  and that the names are for you alone: to other agents they say the role.
+  and that the names are for you alone: to other agents they say the role or the label.
 - **The captain knows who you mean.** "Stop Big Sis" stops the manager, as "Stop the manager" does,
   and "Stop Kid 1" stops `coder-1`.
 - **Nothing else changes.** How an agent works, and what it writes in files, commits, notes and

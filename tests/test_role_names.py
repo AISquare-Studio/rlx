@@ -421,13 +421,13 @@ def test_a_role_that_leads_is_told_the_names_are_only_for_the_person(
     role: str, names: RoleNames
 ) -> None:
     """The owner's rule in one line: a name is for the person, and to other agents, and in all that
-    is written down, the role is said. "Them" is not in it: after a list of agents it could be
-    read as the agents."""
+    is written down, the role is said, or the label where it is about one of several. "Them" is
+    not in it: after a list of agents it could be read as the agents."""
     line = agent_line(role, names)
     _who, rule = line.split(". Use the name", 1)
     assert rule.removeprefix("s") == (
-        " only when you speak with that person. With other agents, and in commands, tasks, notes, "
-        "files and commits, say the role. Nothing else changes in how you work or write."
+        " only with that person. With other agents, and in commands, tasks, notes, files and "
+        "commits, say the role or the label. Nothing else changes in how you work or write."
     )
     assert " them" not in line and line.startswith("Your person may call ")
     said, numbered = names.names.get("coder"), re.findall(r"\((\S+)-1 \"([^\"]+) 1\"\)", line)
@@ -449,6 +449,29 @@ def test_an_agent_is_told_the_name_its_own_row_says(theme: str) -> None:
         for label in (*given[role], f"{role}-cart", ""):
             line = agent_line(role, names, label)
             assert team_service._lines_size([line]) <= team_service._NAMES_ROOM, line
+
+
+def test_a_name_that_is_some_agents_own_label_is_that_agents_in_what_is_told_too() -> None:
+    """As on the rows (:meth:`RoleNames.among`): told that a coder is *Kid* beside an agent called
+    ``kid``, or that ``coder-1`` is *Kid 1* beside ``kid-1``, a manager stops the wrong one."""
+    family = names_of("family")
+    beside = family.among(["manager", "coder-1", "kid-1"])
+    line = agent_line("manager", beside, "manager")
+    assert 'a coder "Kid", a tester "Baby"' in line and "Kid 1" not in line
+    assert '"Kid 1"' not in agent_line("coder", beside, "coder-1"), "its row says coder-1"
+    assert 'you "Kid 2"' in agent_line("coder", beside, "coder-2")
+
+    beside = family.among(["manager", "coder-1", "kid"])
+    line = agent_line("bossman", beside, "bossman")
+    assert 'coder-1 "Kid 1", a tester "Baby"' in line and '"Kid"' not in line
+    assert agent_line("coder", beside, "coder-cart") == "", "it has no name now"
+    assert 'you "Kid"' in agent_line("coder", beside, "kid"), "the one that has it"
+    assert 'you "Kid 1"' in agent_line("coder", beside, "coder-1")
+
+    school = names_of("school").among(["student", "docs"])
+    assert '"Student"' not in agent_line("bossman", school, "bossman")
+    for role in ROLES:
+        assert agent_line(role, family.among(["coder-1", "docs"])) == agent_line(role, family)
 
 
 def _same_but_one_line(plain: str, themed: str, line: str) -> None:
@@ -566,6 +589,40 @@ def test_a_numbered_agent_hears_its_number_from_its_start_and_after_a_rename_its
         assert store.relabel_fleet_agent(row.id, "coder-1", "coder-cart") is not None
     assert _prompt(work).count('may call you "Kid".') == 1
     assert "may call you" not in _prompt(work)
+
+
+def test_after_a_clear_a_numbered_agent_still_hears_its_number_and_beside_its_label_none(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """A ``/clear`` begins a new session in the same window: the line is asked for once the row has
+    moved to it, not before, when it was a session of no label. An agent started meanwhile that is
+    itself called ``kid-1`` has the name, on the rows and here."""
+    _team(work)
+    settings_service.set_names("family")
+
+    def agent(label: str, pane: str) -> FleetAgent:
+        return FleetAgent(
+            id=new_agent_id(), project_id=team_project(work).id, label=label,
+            role="coder", pane_id=pane, cwd=work, created_at=datetime.now(tz=UTC),
+        )  # fmt: skip
+
+    row = agent("coder-1", "%90")
+    with store_session() as store:
+        store.upsert_fleet_agent(row)
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, row.id)
+    assert 'may call you "Kid 1".' in _start(monkeypatch, work, "coder")
+    monkeypatch.setenv("AISQUARE_ROLE", "coder")
+    # It runs in the row's own pane, which a test has none of.
+    monkeypatch.setattr(team_service, "_pane_holds", lambda *_a: True)
+    after = "bbbb2222-0000-0000-0000-000000000000"
+    payload = json.dumps({"cwd": str(work), "session_id": after, "source": "clear"})
+    cleared = CliRunner().invoke(cli, ["hook", "session-start"], input=payload)
+    assert cleared.exit_code == 0 and 'may call you "Kid 1".' in cleared.stdout
+    assert "may call you" not in team_service.hook_prompt_heartbeat(after, work)
+    with store_session() as store:
+        store.upsert_fleet_agent(agent("kid-1", "%91"))
+    told = team_service.hook_prompt_heartbeat(after, work)
+    assert 'may call you "Kid".' in told and "Kid 1" not in told
 
 
 def test_a_start_that_said_it_is_not_followed_by_the_same_line(
@@ -864,3 +921,7 @@ def test_the_longest_name_wins_and_a_label_or_a_project_over_a_name_as_long() ->
     assert in_role_words("stop kid 1, not the kid", own, ["kid-1"]) == "stop kid 1, not the coder"
     assert in_role_words("останови миру и Мира", own) == "останови миру и manager"
     assert in_role_words("stop kid", own, ["kid"]) == "stop kid"
+    sizes = names_of("sizes")  # a letter is a name there, but not of a time or a number
+    for said in ("stop it at 5 p.m.", "stop it at 5 P.M., please", "wait 1.5.m"):
+        assert in_role_words(said, sizes) == said
+    assert in_role_words("Done. M, stop L.", sizes) == "Done. coder, stop manager."

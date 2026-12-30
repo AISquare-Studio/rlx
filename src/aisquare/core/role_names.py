@@ -319,8 +319,8 @@ _ONLY_A_NAME: Final = (
 )
 
 _ONLY_WITH_THEM: Final = (
-    "only when you speak with that person. With other agents, and in commands, tasks, notes, files "
-    "and commits, say the role. Nothing else changes in how you work or write."
+    "only with that person. With other agents, and in commands, tasks, notes, files and commits, "
+    "say the role or the label. Nothing else changes in how you work or write."
 )
 """What one of :data:`LEADS` is told: it speaks with other agents all day, and writes to them."""
 
@@ -342,19 +342,27 @@ _ANOTHER: Final[Mapping[str, str]] = {
 def agent_line(role: str, names: RoleNames, label: str = "") -> str:
     """The one line an agent of ``role`` is told of ``names``, or ``""`` where there is nothing to
     tell: what its person may call it, and, for one of :data:`LEADS`, the others. ``label`` is the
-    agent's own: ``coder-1`` hears *Kid 1*, which its row says."""
+    agent's own: ``coder-1`` hears *Kid 1*, which its row says. A name another agent has for its
+    label (:meth:`RoleNames.among`) is that agent's, here as on the rows, and is left out."""
     if role not in ROLES:
         return ""
+
+    def free(name: str) -> bool:
+        return _sound(name) not in names.taken
+
     shown = names.labelled(label, role)
     mine = names.names.get(role, "") if shown == label else shown
-    told = [f'you "{mine}"'] if mine else []
+    told = [f'you "{mine}"'] if mine and (free(mine) or _heard_as(mine, label)) else []
     others = [other for other in ROLES if other in names.names and other != role]
     numbered = next((other for other in others if other not in LEADS), "")
     for other in others if role in LEADS else ():
         name = names.names[other]
-        told.append(f'{_ANOTHER[other]} "{name}"')
-        if other == numbered:  # what a row says of one of several, which they will too
-            told[-1] += f' ({other}-1 "{name} 1")'
+        said = [f'{_ANOTHER[other]} "{name}"'] if free(name) else []
+        if other == numbered and free(f"{name} 1"):
+            # What a row says of one of several, which they will too.
+            one = f'{other}-1 "{name} 1"'
+            said = [f"{said[0]} ({one})"] if said else [one]
+        told += said
     if not told:
         return ""
     use = f"Use the name{'s' if len(told) > 1 else ''} {_ONLY_WITH_THEM}"
@@ -393,7 +401,7 @@ def in_role_words(text: str, names: RoleNames, others: Iterable[str] = ()) -> st
     The longest name wins: in Corporate the *Senior Manager* is Bossman, never the manager. One of
     ``others``, an agent's label or a project's name, is that agent or project and no role where it
     is as long, and *Kid 1* is ``coder-1`` where that is one of them. A name tied to more, as in
-    *kid-cart*, or the *s* of *it's*, is none."""
+    *kid-cart*, the *s* of *it's* or the *m* of *5 p.m.*, is none."""
     others = set(others)
     line = unicodedata.normalize("NFC", text)
     said = _words(line)
@@ -404,7 +412,7 @@ def in_role_words(text: str, names: RoleNames, others: Iterable[str] = ()) -> st
 
     def whole(first: int, past: int) -> bool:
         return (
-            between(first) not in ("-", "_", "'", "\u2019")
+            between(first) not in ("-", "_", "'", "\u2019", ".")
             and between(past) not in ("-", "_")
             and all(set(between(at)) <= {*MARKS, " ", "\u2019"} for at in range(first + 1, past))
         )

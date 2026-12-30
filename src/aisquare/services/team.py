@@ -4459,14 +4459,14 @@ def hook_session_start(
             return collision
         if known is not None:
             store.delete_meta(_unbriefed(session.id))
-        named_as = _names_line(store, session) or ""
-        reserve += _names_over(named_as)
         if experimental.captain_role(base_role(session.role)):
             # Bound like every fleet row (rule 1 of the fleet-row section), or a
             # `/clear` left the row on the ended id and `say` waited on a session that
             # would never answer. The captain has no task, so there is nothing to brief.
             _assignment(store, session.id, project.id, named=named)
             _settle_owed_persona(store, session)  # this start briefs the persona itself
+            named_as = _names_line(store, session) or ""
+            reserve += _names_over(named_as)
             # The captain's own briefing (T2, 13121): it has no shell, so no `aisquare
             # task …` protocol lines, and the home board's captain_action lines are the
             # OWNER's audit, not the captain's context.
@@ -4482,6 +4482,8 @@ def hook_session_start(
         if known is None and source in (None, "startup"):
             session = _behind_notes_to_its_row(store, session)
         _settle_owed_persona(store, session)  # this start briefs the persona itself
+        named_as = _names_line(store, session) or ""
+        reserve += _names_over(named_as)
         fleet = _cycle_project(store, project, cwd, session.id, named=named)
         if session.role == BOSSMAN:
             room = START_CAP - reserve - hook_size(collision)
@@ -4573,12 +4575,15 @@ def _names_digest(line: str) -> str:
 def _names_line(store: ContextStore, session: TeamSession) -> str | None:
     """What ``session`` is told of the names its person picked, ``""`` in the plain ones, and
     ``None`` where the settings could not be read. With the label of the row it is recorded on,
-    which its person reads the name of (*Kid 1*). NEVER raises: it is part of every start."""
+    which its person reads the name of (*Kid 1*): asked after :func:`_assignment`, which moves the
+    row onto this session. And beside every live agent's label, as the app's rows are, so that
+    both say the same name. NEVER raises: it is part of every start."""
     try:
         picked = load_config().called
         if not picked.names:
             return ""
         label = board_name(session, fleet_labels(store, [session]))
+        picked = picked.among(agent.label for agent in store.live_fleet_agents())
         return role_names.agent_line(base_role(session.role), picked, label)
     except Exception:
         _log.debug("could not read what session %s is called", session.id, exc_info=True)
