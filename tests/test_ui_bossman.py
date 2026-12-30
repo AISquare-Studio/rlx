@@ -3,6 +3,7 @@ and nothing of it anywhere else."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -196,6 +197,28 @@ def test_its_name_on_screen_comes_from_one_place(
         assert tabs(view)[0] == "Chief"
         assert "Chief" in text_of(row_of(app, BOSSMAN))
         assert row_of(app, BOSSMAN).status.agent.label == BOSSMAN, "its label stays"
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_paused_one_is_said_to_be_paused_and_not_started(
+    script: Script,
+    starts: list[bool],
+) -> None:
+    row = owned(BOSSMAN, BOSSMAN, None, "paused", minute=9)
+    at = row.agent.created_at + timedelta(minutes=1)
+    left = row.agent.model_copy(update={"ended_at": at, "paused_at": at})
+    script[PID] = [*two(), row.model_copy(update={"agent": left})]
+
+    async def go(pilot: Pilot[None]) -> None:
+        view = await open_project(pilot)
+        await opened(pilot, view)
+        assert view.bossman_tab is not None
+        words = " ".join(str(each.render()) for each in view.bossman_tab.query(Static))
+        assert "Bossman is paused." in words
+        assert starts == []
+        assert not view.bossman_tab.query_one("#start-manager", GuardedButton).display
 
     run(go)
 

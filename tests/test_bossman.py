@@ -327,6 +327,11 @@ def test_an_answer_that_came_in_its_turn_wakes_it_after(pair: Pair, boss: FleetA
     with store_session() as store:
         found = bossman.unread_by_bossman(store, pair.project.id)
     assert found is not None and found[1].text == "Tuesday holds."
+    assert boss.session_id is not None
+    ended = team_service.hook_stop(boss.session_id, pair.project.root)
+    assert ended is not None and "Tuesday holds." in ended.reason, "it goes on with the answer"
+    _tick(pair)
+    assert pair.nudged() == [], "and is not woken for what it has read"
 
 
 def test_it_is_told_what_is_for_it_alone(pair: Pair, boss: FleetAgent) -> None:
