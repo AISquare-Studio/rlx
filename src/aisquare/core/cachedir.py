@@ -258,6 +258,19 @@ def _a_file_may_be_a_repository(files: list[os.DirEntry[str]]) -> bool:
     return False
 
 
+def bundles_in(files: list[os.DirEntry[str]]) -> list[str]:
+    """Which of a folder's regular ``files`` are git bundles (:func:`is_bundle`), by path; none
+    is opened again under :func:`remembering`, where none was one."""
+    known = _READ_BEFORE.get() if files else None
+    key = known.key(files) if known is not None else None
+    if known is not None and key is not None and known.knows(key):
+        return []
+    read = {entry.path: _bundle_or_unread(entry.path) for entry in files}
+    if known is not None and key is not None and all(said is False for said in read.values()):
+        known.add(key)
+    return [path for path, said in read.items() if said]
+
+
 def holds_repository(path: Path, *, below_only: bool = False) -> bool:
     """Whether a git repository of any kind is at or anywhere under ``path``: a ``.git`` (a
     clone's directory, a worktree's or a submodule's file, ``.GIT`` on a case-insensitive disk),

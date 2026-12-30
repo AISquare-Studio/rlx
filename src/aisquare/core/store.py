@@ -2032,6 +2032,7 @@ class ContextStore(Protocol):
     def board_sessions(self, project_id: str, ids: Collection[str]) -> list[TeamSession]: ...
     def session_name_rows(self, project_id: str, ids: Collection[str]) -> list[SessionNameRow]: ...
     def session_ids_called(self, project_id: str, names: Collection[str]) -> set[str]: ...
+    def every_session_id(self) -> set[str]: ...
     def update_session(
         self,
         session_id: str,
@@ -4023,6 +4024,26 @@ class SqliteStore:
             )
             for row in rows
         ]
+
+    def every_session_id(self) -> set[str]:
+        """Every session id this home knows, of every project, a purged one's fleet rows too:
+        the boards' sessions, the fleet rows' own (:data:`FLEET_SESSION` too), and those a row
+        held before a ``/clear`` (:data:`FLEET_HELD`). For whoever has only what follows from
+        an id, and must know that it follows from one alone (``services.tidy``, DK1)."""
+        rows = self._conn.execute(
+            "SELECT id FROM team_session "
+            "UNION SELECT session_id FROM fleet_agent WHERE session_id IS NOT NULL "
+            "UNION SELECT substr(key, ?) FROM team_meta WHERE key >= ? AND key < ? "
+            "UNION SELECT value FROM team_meta WHERE key >= ? AND key < ?",
+            (
+                len(FLEET_HELD) + 1,
+                FLEET_HELD,
+                _just_past(FLEET_HELD),
+                FLEET_SESSION,
+                _just_past(FLEET_SESSION),
+            ),
+        ).fetchall()
+        return {str(row[0]) for row in rows}
 
     def session_ids_called(self, project_id: str, names: Collection[str]) -> set[str]:
         """Every session of the project a board could call by one of ``names``, and maybe a
@@ -8461,6 +8482,9 @@ _CHECKING_KEPT = 8
 """How many of a session's :data:`CHECKING` tasks are kept: one is its own, and a pool tester
 goes through a few in a session."""
 
+FLEET_SESSION = "fleet-session:"
+"""The key prefix a fleet row's launch binds its session under, by the row's id, where the row's
+own column does not say it."""
 FLEET_HELD = "fleet-held:"
 """The ``team_meta`` key ``fleet-held:<session id>``: the id of the fleet row that session was
 before the row moved to another (a ``/clear``, a hand-over:
