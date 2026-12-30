@@ -21,6 +21,7 @@ from aisquare.services import fleet as fleet_service
 from aisquare.services import hooks as hooks_service
 from aisquare.services import managers, model_memory, one_model, revive
 from aisquare.services import team as team_service
+from aisquare.services.captain import brain
 from tests import captain_screens
 from tests import test_fleet_service as fleet_suite
 from tests.captain_screens import INPUT_BOX
@@ -394,6 +395,19 @@ def test_every_role_is_switched_managers_too(fleet: Fleet, role: str) -> None:
     fleet.later()
     assert fleet.work() == 1 and fleet.launched() == ("opus", "high")
     assert fleet.row(label).role == role
+
+
+@pytest.mark.needs_captain
+def test_the_captain_is_switched_too_and_stays_the_captain(fleet: Fleet) -> None:
+    first = brain.start().agent
+    fleet.turn(first.label, SONNET)
+    fleet.tick("opus", "high")
+    fleet.later()
+    assert fleet.work() == 1
+    now = fleet.row(first.label)
+    assert now.id != first.id and now.session_id == first.session_id
+    assert now.cwd == brain.brain_dir() and fleet.launched() == ("opus", "high")
+    assert "--strict-mcp-config" in _command(fleet.tmux), "confined as before"
 
 
 # --- an account without the model ----------------------------------------------------------------

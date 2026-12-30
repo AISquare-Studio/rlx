@@ -120,6 +120,21 @@ none (with `prefer`'s default or that switch on), and the account when no usage 
 limit, an agent resumes on one picked the same way, unless the limit lifts within 15 minutes.
 When its agent's accounts are all full, it can start fresh on another agent's, with a brief.
 
+### One model for every agent
+
+Tick *One model for every agent* on the Accounts page, and pick a model and an effort. Every
+agent then runs them, in every project, managers and the captain included; each kind of coding
+agent you have an account for has its own row. Agents already running switch one at a time, when
+their turn has ended and they wait at an empty prompt, and keep their conversation. The first 10
+seconds switch nothing: `Ctrl+Z` takes a wrong click back.
+
+- *Opus (latest)* is whatever your Claude Code calls `opus`, so it moves on when Claude Code
+  does. Pick an exact version, or *Another model…* to type one, to stay on it.
+- For one agent alone, name a model in the Spawn dialog, with `rlx fleet spawn --model` or
+  `rlx fleet restart --model`, or with `/model` in its window. It keeps that until you change
+  the choice for all.
+- Unticked, each role uses its own model again, and no running agent changes.
+
 ### Run Claude Code on your Kimi Code subscription
 
 A Kimi account is a Claude Code account whose model is Kimi's (K3.1 Pro). Its agents work

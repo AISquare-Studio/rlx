@@ -11,6 +11,8 @@ config dir of its own, a throwaway tmux server, no account, network or model spe
 - ``fleet pause`` and ``fleet resume``: the agent exits through its own ``/exit`` (its
   ``SessionEnd``), and comes back under its label resuming the same conversation.
 - ``fleet restart`` of a running agent: the same, one agent.
+- one model for every agent (UM1): an agent that waits is restarted onto ``opus`` with its
+  conversation, and what that name means is what its Claude Code then asks for.
 - ``fleet stop`` and ``fleet reap``: the agent exits, its row ends ``stopped``, and nothing
   live is left.
 """
@@ -28,7 +30,7 @@ from typer.testing import CliRunner, Result
 from aisquare.cli.app import app
 from aisquare.core import agents
 from aisquare.core.agent_adapters import claude_screen, get_adapter
-from aisquare.services import fleet, team
+from aisquare.services import fleet, one_model, settings, team
 from tests.test_claude_native import (  # noqa: F401 - `native` and `native_options` are fixtures
     AGENT,
     Native,
@@ -352,3 +354,40 @@ def test_real_claude_code_is_told_a_word_wider_than_its_input_box(
     told = asq_json(native, "fleet", "tell", row.label, told_text)
     assert told["typed"] == "yes", told
     assert told_text in native.heard("/notes.md now").said
+
+
+@options()
+def test_real_claude_code_that_waits_is_switched_to_the_latest_opus_with_its_conversation(
+    native: Native,  # noqa: F811
+) -> None:
+    """One model for every agent (UM1). Which Opus ``opus`` is, the Claude Code that starts
+    says: rlx passes the name, and reads the version off what the agent then runs."""
+    first = native.spawn(prompt="before the switch", model="claude-sonnet-4-5").agent
+    assert native.heard("before the switch").model == "claude-sonnet-4-5"
+    native.until(lambda: native.state(first.session_id) == "waiting", 30, "idle", first.pane_id)
+    settings.set_one_model(AGENT, on=True, model="opus", effort="high")
+    [row] = one_model.read_rows([AGENT])
+    assert row.line == "1 agent switches when its turn ends."
+    assert one_model.switch_ready() == 0, "a click can still be undone"
+    assert native.row(first.label).id == first.id
+
+    def switched() -> bool:
+        one_model.switch_ready()  # else its own idle notice's worker was first
+        return bool(native.row(first.label).id != first.id)
+
+    native.until(switched, 60, "the switch", first.pane_id)
+    back = native.row(first.label)
+    assert back.session_id == first.session_id
+    args = " ".join(native.agent_argv(back.pane_id))
+    assert "--model opus" in args and "--effort high" in args, args
+    turn = native.heard("the one model chosen for every agent")
+    assert turn.model.startswith("claude-opus-"), turn.model
+    assert "before the switch" in turn.everything, "the same conversation"
+    native.until(lambda: native.state(back.session_id) == "waiting", 30, "idle", back.pane_id)
+
+    def said() -> bool:
+        [now] = one_model.read_rows([AGENT])
+        return now.line.startswith("1 agent runs Opus ") and "at high effort" in now.line
+
+    native.until(said, 30, "the line under the tick", back.pane_id)
+    assert one_model.switch_ready() == 0, "once"
