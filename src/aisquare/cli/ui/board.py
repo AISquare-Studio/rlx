@@ -123,7 +123,7 @@ from aisquare.cli.ui.theme import (
     text_on,
     theme_tones,
 )
-from aisquare.cli.ui.ticks import while_running
+from aisquare.cli.ui.ticks import while_running, whole
 from aisquare.cli.ui.wrapped import ConversationScreen, WrappedLine
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
@@ -1679,7 +1679,7 @@ class BoardPanel(Vertical):
         since the board was built, or run again."""
         talked = not self._no_one_to_talk_to()
         self.manager, self.session_beside = manager, session_beside
-        if self._no_one_to_talk_to() is not talked or not self.is_mounted:
+        if self._no_one_to_talk_to() is not talked or not whole(self):
             return  # the words stand, or are drawn as it is built
         self._refresh_tasks(self._all_tasks)
         self._show_lane()
@@ -1823,6 +1823,11 @@ class BoardPanel(Vertical):
             self._labels = event.worker.result
             if self.is_mounted:
                 self._paint_team()
+
+    def _refit_team(self) -> None:
+        """The team block again once the screen is drawn, unless the panel has gone by then."""
+        if whole(self):
+            self._paint_team()
 
     def _role_styles(self) -> dict[str, str]:
         """Each role's ink where a Rich text names an agent (the team block, select mode, the
@@ -1980,7 +1985,7 @@ class BoardPanel(Vertical):
         """Silence mode (OA2) turned on or off: every needs-you mark the panel draws again,
         from what it holds (the team block, the lane, the Stream, select mode's frozen
         feed). No read, and no bell."""
-        if not self.is_mounted:
+        if not whole(self):
             return
         self._paint_team()
         self._update_needs()
@@ -2006,7 +2011,7 @@ class BoardPanel(Vertical):
         self._draw_agents()
 
     def _draw_agents(self) -> None:
-        if self.is_mounted and self.is_on_screen:
+        if whole(self) and self.is_on_screen:
             if self._sessions:  # before the first read there is no team to draw yet
                 self._paint_team()
             self._update_needs()
@@ -2534,7 +2539,7 @@ class BoardPanel(Vertical):
         row a line (B1 #4), so the top line is the one at the scroll offset. Asked on every
         scroll, and once laid out after the lines change under a view that did not move (a
         filter, the cap letting the oldest go)."""
-        if not self.is_mounted:
+        if not whole(self):
             return
         feed = self.query_one("#feed", OptionList)
         index = int(feed.scroll_y)
@@ -2561,7 +2566,7 @@ class BoardPanel(Vertical):
         Out of sight (Work has the column, or the reader is open) the feed's sizes are the
         last ones laid out, not what it will show: the count waits until the Stream shows
         again (:meth:`_apply_layout`, :meth:`on_resize`)."""
-        if not self.unseen or self._stream_out_of_sight():
+        if not self.unseen or not whole(self) or self._stream_out_of_sight():
             return
         feed = self.query_one("#feed", OptionList)
         below = max(0, math.ceil(feed.max_scroll_y - feed.scroll_y))
@@ -3135,7 +3140,7 @@ class BoardPanel(Vertical):
             self._fit(event.size.width, event.size.height)
             self.call_after_refresh(self._recount_unseen)  # a taller feed may show them now
             if self.managers:
-                self.call_after_refresh(self._paint_team)  # fitted to the block's own width
+                self.call_after_refresh(self._refit_team)  # fitted to the block's own width
 
     def _fit(self, width: int, height: int) -> None:
         """Write the column's and the detail pane's ceilings from the panel's size.

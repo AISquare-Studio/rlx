@@ -214,10 +214,16 @@ def _proc_ancestors(pid: int) -> list[str]:
 def _ask(argv: list[str]) -> str | None:
     """What ``argv`` prints, or ``None`` when it cannot run, fails, or outlasts
     :data:`ASK_TIMEOUT`. Neither ``tmux show-environment`` nor ``ps`` forks a child that
-    keeps a pipe open, so their output is read."""
+    keeps a pipe open, so their output is read. One process named in bytes that are no text
+    is one odd name in ``ps``'s list: read strictly, it hid every ancestor of this one."""
     try:
         done = subprocess.run(
-            argv, capture_output=True, text=True, timeout=ASK_TIMEOUT, check=False
+            argv,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=ASK_TIMEOUT,
+            check=False,
         )
     except Exception:
         return None

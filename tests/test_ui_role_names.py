@@ -73,6 +73,7 @@ from aisquare.cli.ui.views.fleet_bulk import (
     not_started_said,
     row_text,
 )
+from aisquare.cli.ui.views.manager import ManagerView
 from aisquare.cli.ui.views.project import ProjectView, no_manager_text
 from aisquare.cli.ui.views.settings_captain import CaptainToggle
 from aisquare.cli.ui.views.tmux_page import shown_name, stop_question
@@ -93,9 +94,9 @@ from aisquare.models import (
 )
 from aisquare.services import bossman as bossman_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import managers, tmux_panes
 from aisquare.services import needs as needs_model
 from aisquare.services import settings as settings_service
-from aisquare.services import tmux_panes
 from aisquare.services.captain import state as captain_state
 from aisquare.services.first_run import FleetStep
 from aisquare.services.fleet import Leaves
@@ -1238,6 +1239,38 @@ def test_the_line_over_a_managers_board_follows_the_names(
 
     run(go, seats=(ManagerSeat("manager", "manager", "the web shop"), *SEATS[:1]))
     assert said == ["manager's board", "Big Sis's board", "Teacher's board", "manager's board"]
+
+
+def test_the_page_of_a_manager_that_ended_says_its_name_and_has_the_row_it_ran_in_last(
+    tmp_path: Path,
+    script: dict[str, list[FleetAgentStatus]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Started again somewhere else and stopped there, its page open all the while: the line says
+    the name of the theme, and *Start again* has that last row."""
+    seed(tmp_path, (PID, "shop", None))
+    docs = owned("docs", "manager", "docs", "waiting", 1)
+    first = owned("manager", "manager", "manager", "waiting", 0)
+    script[PID] = [first, docs]
+    last = [first.agent]
+    monkeypatch.setattr(managers, "gone_row", lambda _project, _name: last[0])
+    settings_service.set_names("family")
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.post_message(AgentSelected(PID, first.agent.id))
+        await settle(app)
+        page = app.current_view()
+        assert isinstance(page, ManagerView)
+        script[PID] = [docs]
+        for row_id in (first.agent.id, "agt_elsewhere"):
+            last[0] = first.agent.model_copy(update={"id": row_id})
+            app.refresh_data()
+            await settle(app)
+            assert page.pane.placeholder.startswith("Big Sis "), page.pane.placeholder
+            assert page.status.agent.id == row_id
+
+    run(go, seats=(ManagerSeat("manager", "manager", "the web shop"), *SEATS[:1]))
 
 
 def _reached(start: object) -> list[object]:

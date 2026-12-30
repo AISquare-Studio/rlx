@@ -168,7 +168,9 @@ def input_held(
     message, the owner's draft in an external editor all read as a menu, and a stop killed the
     window with the draft in it (round 6's review). Its stop and the
     captain's Enter ask so: a plain stop never kills a window it cannot read. Remote's send-keys
-    with ``dialog_guard`` and its prompt ask with ``no_box``.
+    with ``dialog_guard`` and its prompt ask with ``no_box``. A question of its own right above
+    the box (``QUESTION_REFUSED``) is one of the dialogs, named and held as they are; but its box
+    is drawn, and a draft there is held as any draft is.
 
     Asked only of an agent whose screen says where typed words go
     (``AgentScreen.unsafe_on_screen``, Claude Code's), whose box reader tells a draft from a
@@ -176,17 +178,17 @@ def input_held(
     its composer, so a Codex screen reads none here and is left to its dialog readers: its stop
     presses its dismiss key or kills, as measured (``fleet._exit_withheld``). One this install
     does not know reads none either."""
-    from aisquare.core.claude_screen import NO_BOX_REFUSED
+    from aisquare.core.claude_screen import NO_BOX_REFUSED, QUESTION_REFUSED
 
     screen = _screen(agent)
     if screen is None or screen.unsafe_on_screen is None:
         return None
     unsafe = screen.unsafe_on_screen(lines)
-    if unsafe is not None and (no_box or unsafe != NO_BOX_REFUSED):
+    if unsafe is not None and (no_box or unsafe not in (NO_BOX_REFUSED, QUESTION_REFUSED)):
         return unsafe
     if unsafe is not None and unnamed_no_box and dialog_named(agent, lines) is None:
         return unsafe
-    read = screen.input_on_screen if unsafe is None else None
+    read = screen.input_on_screen if unsafe in (None, QUESTION_REFUSED) else None
     if not draft or read is None or not (read(lines) or "").strip():
         return None
     shown = screen.shown_on_screen
@@ -269,6 +271,19 @@ def unhooked_dialog(agent: FleetAgent, lines: Sequence[str]) -> str | None:
     screen = _screen(agent)
     read = screen.unhooked_dialog if screen is not None else None
     return read(strip_escapes(lines)) if read is not None else None
+
+
+def only_the_owner_answers(agent: FleetAgent, lines: Sequence[str]) -> bool:
+    """Whether ``agent``'s pane shows a question its program put up by itself whose answer the
+    captain never gives, whatever the key: Claude Code's auto-mode setup, whose Yes has it read
+    the owner's sessions and shell history, and any question it draws right above its input box
+    (``claude_screen.question_above``), of which rlx knows no more than that it is one."""
+    from aisquare.core.claude_screen import QUESTION_REFUSED, TEACH_AUTO_MODE_SAID
+
+    return (
+        input_unsafe(agent, lines) == QUESTION_REFUSED
+        or unhooked_dialog(agent, lines) == TEACH_AUTO_MODE_SAID
+    )
 
 
 def picker_showing(agent: FleetAgent, lines: Sequence[str]) -> bool:

@@ -24,6 +24,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -2642,6 +2643,36 @@ def test_press_enter_refuses_claude_codes_shell_mode(
     pane.screen = list(shots.INPUT_BOX)
     ok(actions.press("alpha", "coder-1", "enter"))
     assert pane.keys == [("Escape",), ("Enter",)]
+
+
+@pytest.mark.parametrize(
+    "screen",
+    [
+        shots.TEACH_AUTO_MODE_ASKED,
+        shots.TEACH_AUTO_MODE,
+        shots.QUESTION_IN_OTHER_WORDS,
+        shots.teach_question(typed="the person's words"),
+    ],
+    ids=["asked", "form", "another question", "asked over a draft"],
+)
+def test_the_captain_never_answers_a_question_claude_code_put_up_by_itself(
+    alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet, screen: list[str]
+) -> None:
+    """Claude Code's auto-mode setup, its first question or its form, and any question over its
+    input box: its answer is the owner's (Yes reads their sessions). No key that answers it is
+    pressed, *yes* and *no* find no prompt, nothing is pasted; Esc, which closes it, goes."""
+    pane = fleet_rec.panes["%1"]
+    pane.screen = list(screen)
+    for key in ("enter", "1", "2", "9", "y", "n", "space"):
+        message = refused(partial(actions.press, "alpha", "coder-1", key))
+        assert "its answer is the owner's: nothing pressed" in message, message
+    for answer in ("yes", "no"):
+        message = refused(partial(actions.press, "alpha", "coder-1", answer))
+        assert "no prompt is showing" in message, message
+    assert "nothing pasted" in refused(lambda: actions.paste("alpha", "coder-1", "hello"))
+    assert pane.keys == []
+    ok(actions.press("alpha", "coder-1", "esc"))
+    assert pane.keys == [("Escape",)]
 
 
 @pytest.mark.parametrize("key", sorted(_TALL))

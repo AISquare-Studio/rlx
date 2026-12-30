@@ -50,6 +50,7 @@ from aisquare.cli.ui.sidebar import ALIVE_STATES, agent_name, ordered_agents
 from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
 from aisquare.cli.ui.theme import ACTION_BUTTON, ACTION_BUTTON_CSS
+from aisquare.cli.ui.ticks import whole
 from aisquare.cli.ui.views.agent import (
     AgentRestarted,
     AgentView,
@@ -348,7 +349,7 @@ class ManagerTab(Vertical):
 
     def _paint_manager(self) -> None:
         """Repaint the header for the manager on show — the no-manager text is left as it is."""
-        if self.status is not None and self.is_mounted:
+        if self.status is not None and whole(self):
             self._paint_line(self.status)
 
     def _paint_line(self, status: FleetAgentStatus) -> None:
@@ -366,6 +367,8 @@ class ManagerTab(Vertical):
 
     def show_silence(self) -> None:
         """Silence mode (OA2) turned on or off: the header's mark again."""
+        if not whole(self):
+            return
         self.query_one("#manager-header", InfoLine).show_silence()
         if self.beside is not None:
             self.beside.show_silence()
@@ -630,7 +633,9 @@ class ManagerTab(Vertical):
     def _remove_left(self) -> None:
         """Remove the views no longer shown, hidden first, and removed after a refresh, so a
         pane ends a mouse gesture it was in (``TerminalPane.on_hide``). One that is
-        :meth:`_kept` goes at a later frame."""
+        :meth:`_kept` goes at a later frame. With the tab gone, they went with it."""
+        if not whole(self):
+            return
         going = [view for view in self._left if not self._kept(view)]
         self._left = [view for view in self._left if view not in going]
         for view in going:

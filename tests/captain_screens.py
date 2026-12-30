@@ -10,6 +10,7 @@ agree on every screen here.
 
 from __future__ import annotations
 
+import textwrap
 from pathlib import Path
 
 MARK = "\u276f"
@@ -149,47 +150,198 @@ def pane(*transcript: str, box: bool = True) -> list[str]:
 TEACH_AUTO_MODE = [
     "● Read 4 files; the review starts with the diff.",
     "",
-    REAL_RULE,
-    " Teach auto mode about your environment?",
+    "✻ Churned for 49s · done 7:27 AM",
+    "▔" * 120,
+    "  Teach auto mode about your environment?",
     "",
-    " Claude Code reads this project, your recent Claude sessions, and optionally your shell",
-    " history and other repositories. Claude analyzes this data and customizes auto mode to make",
-    " better decisions.",
+    "  Claude Code reads this project, your recent Claude sessions, and optionally your shell"
+    " history and other",
+    "  repositories. Claude analyzes this data and customizes auto mode to make better decisions.",
     "",
-    "   How you use Claude here       Mixed",
-    f" {MARK} Also scan shell history       on",
-    "   Also scan your other repos    off",
+    "    How you use Claude here     Mixed",
+    f"  {MARK} Also scan shell history     on",
+    "    Also scan your other repos  off",
     "",
-    "   Continue",
+    "    Continue",
+    "",
+    "  ↑/↓ to navigate · space to toggle · esc to cancel",
 ]
-"""RECONSTRUCTED, not captured (RA9; the manager on #7438: no capture of it exists): Claude
-Code's auto-mode setup, the form #6420's reviewer was held at, its shell-history scan on. Its
-words are Claude Code 2.1.335's own, read off the installed bundle: the title, the paragraph,
-``How you use Claude here`` (Work, Open source, Hobby, Mixed), the toggles ``Also scan shell
-history`` (on by default, and focused: ``confirmFocus`` 1) and ``Also scan your other repos``,
-and ``Continue``. Drawn in the permission dialogs' frame (``color: "permission"``), as
-:data:`REAL_CHOOSER` is, under the transcript: a rule, then the form. How it draws a toggle and
-its footer are not known, so this screen has no footer and the reader keys on the title and the
-``Continue`` row (:data:`TEACH_AUTO_MODE_60`, and with a footer, :data:`TEACH_AUTO_MODE_FOOTED`)."""
+"""Claude Code's auto-mode setup, its form, captured from a fleet pane (2.1.358, 120 columns;
+the reply over it replaced): what #6420's reviewer was held at, its shell-history scan on. It
+draws the form in its input box's place, under a panel's edge. The person gets to it by the
+Yes of :data:`TEACH_AUTO_MODE_ASKED`, or it comes by itself."""
 TEACH_AUTO_MODE_60 = [
-    REAL_RULE[:60],
-    " Teach auto mode about your environment?",
+    "▔" * 60,
+    "  Teach auto mode about your environment?",
     "",
-    " Claude Code reads this project, your recent Claude",
-    " sessions, and optionally your shell history and other",
-    " repositories. Claude analyzes this data and customizes",
-    " auto mode to make better decisions.",
+    "  Claude Code reads this project, your recent Claude",
+    "  sessions, and optionally your shell history and other",
+    "  repositories. Claude analyzes this data and customizes",
+    "  auto mode to make better decisions.",
     "",
-    "   How you use Claude here       Mixed",
-    f" {MARK} Also scan shell history       on",
-    "   Also scan your other repos    off",
+    "    How you use Claude here     Mixed",
+    "    Also scan shell history     on",
+    "    Also scan your other repos  off",
     "",
-    f" {MARK} Continue",
+    f"  {MARK} Continue",
+    "",
+    "  ↑/↓ to navigate · space to toggle · esc to cancel",
 ]
-""":data:`TEACH_AUTO_MODE` (RECONSTRUCTED) on a 60-column pane, its paragraph wrapped onto four
-rows and ``Continue`` highlighted as it is once the arrows reach it."""
-TEACH_AUTO_MODE_FOOTED = [*TEACH_AUTO_MODE, "", " Enter to continue · Esc to cancel"]
-""":data:`TEACH_AUTO_MODE` (RECONSTRUCTED) with a footer in the frame's usual words."""
+""":data:`TEACH_AUTO_MODE` as a 60-column pane wraps it (not captured), ``Continue`` highlighted
+as it is once the arrows reach it."""
+TEACH_AUTO_MODE_30 = [
+    "▔" * 30,
+    "  Teach auto mode about your",
+    "  environment?",
+    "",
+    "  Claude Code reads this",
+    "  project, your recent Claude",
+    "  sessions, and optionally",
+    "  your shell history and other",
+    "  repositories. Claude",
+    "  analyzes this data and",
+    "  customizes auto mode to make",
+    "  better decisions.",
+    "",
+    "    How you use Claude here",
+    f"  {MARK} Also scan shell history",
+    "    Also scan your other repos",
+    "",
+    "    Continue",
+    "",
+    "  ↑/↓ to navigate · space to",
+    "  toggle · esc to cancel",
+]
+"""The same at 30 columns (not captured), its title on two rows."""
+TEACH_AUTO_MODE_FOOTLESS = TEACH_AUTO_MODE[:-2]
+""":data:`TEACH_AUTO_MODE` with its key hints out of the pane (2.1.327 cuts a panel's footer on a
+short one)."""
+
+
+def teach_question(width: int = 120, *, chosen: int = 1, typed: str = "") -> list[str]:
+    """The question Claude Code 2.1.358 puts up before :data:`TEACH_AUTO_MODE`, right above its
+    input box, the box as ever under it (its Yes marked, or the ``chosen`` one; ``typed`` in the
+    box). At 120 columns it is a real capture (:data:`TEACH_AUTO_MODE_ASKED`); narrower, its
+    rows are wrapped here as Ink wraps them, between words, each under its own first one."""
+
+    def rows(text: str, indent: int) -> list[str]:
+        return textwrap.wrap(
+            text, width, initial_indent=" " * indent, subsequent_indent=" " * indent
+        )
+
+    def option(number: int, text: str) -> list[str]:
+        first, *more = rows(f"{number}. {text}", 4)
+        lead = f"  {MARK} " if number == chosen else "    "
+        return [lead + first[4:], *(f"   {row}" for row in more)]
+
+    name = " coder-1 ─"
+    return [
+        "─" * width,
+        *rows("Teach auto mode about your environment?", 2),
+        "",
+        *rows("Auto mode works better when it knows your environment. Takes about a minute.", 2),
+        "",
+        *option(1, "Yes"),
+        *option(2, "Not now"),
+        *option(3, "Don't show again"),
+        "",
+        *rows("enter to confirm · esc to cancel", 2),
+        "─" * (width - len(name)) + name,
+        f"{MARK}\xa0{typed}",
+        "─" * width,
+        "  ⏵⏵ auto mode on · 2 shells · ↓ to manage"[:width],
+    ]
+
+
+TEACH_AUTO_MODE_ASKED = [
+    "● Those ten are between other agents, none for me.",
+    "",
+    "─" * 120,
+    "  Teach auto mode about your environment?",
+    "",
+    "  Auto mode works better when it knows your environment. Takes about a minute.",
+    "",
+    f"  {MARK} 1. Yes",
+    "    2. Not now",
+    "    3. Don't show again",
+    "",
+    "  enter to confirm · esc to cancel",
+    f"{'─' * 110} coder-1 ─",
+    f"{MARK}\xa0",
+    "─" * 120,
+    "  ⏵⏵ auto mode on · 2 shells · ↓ to manage",
+]
+"""Captured from a fleet pane (2.1.358, 120 columns; the reply over it, the agent's name and the
+mode row's pull request replaced): the question that comes before the form. Its input box is
+drawn under it, empty, so the pane read as an agent at its prompt; a tell's Enter answered Yes,
+and the tell was lost."""
+QUESTION_IN_OTHER_WORDS = [
+    "● Done.",
+    "",
+    "▔" * 80,
+    "  Use the new look?",
+    "",
+    f"  {MARK} Try it",
+    "    Keep the old one",
+    "",
+    "  enter to select · esc to dismiss",
+    *INPUT_BOX,
+]
+"""MADE UP: another question over a live input box, its options not numbered, its keys in other
+words, under a panel's edge."""
+QUESTION_SHOWN_IN_A_REPLY = [
+    "● coder-2 stands at this, and its box is under it:",
+    "",
+    *(f"  {row}" for row in TEACH_AUTO_MODE_ASKED[2:12]),
+    "",
+    *INPUT_BOX,
+]
+"""A reply that shows the whole question, its rule too, as Claude Code draws a reply: under its
+bullet, every row after it indented, and a blank row between it and the box."""
+QUESTION_IN_THE_PERSONS_MESSAGE = [
+    f"{MARK} what is this:",
+    *(f"  {row}" for row in TEACH_AUTO_MODE_ASKED[2:12]),
+    "",
+    "  see above",
+    "",
+    *INPUT_BOX,
+]
+"""The same in a message the person sent, which stands in the transcript under the mark."""
+REPLY_FILLING_A_SHORT_PANE = QUESTION_SHOWN_IN_A_REPLY[5:]
+""":data:`QUESTION_SHOWN_IN_A_REPLY` in a pane too short for its bullet: nothing of the
+transcript's first column is in sight."""
+REPLY_UNDER_THE_EFFORT_ROW = [
+    *QUESTION_SHOWN_IN_A_REPLY[5 : -len(INPUT_BOX) - 1],
+    f"{'◉ xhigh · /effort':>60}",
+    *INPUT_BOX,
+]
+"""The same with Claude Code's effort row in the blank row's place, as it draws it."""
+ONE_MARKED_ROW_UNDER_A_RULE = [
+    "● Done.",
+    "",
+    "─" * 60,
+    f"  {MARK} run the tests next",
+    "",
+    "  esc to clear",
+    *INPUT_BOX,
+]
+"""MADE UP: one marked row with a key under it, right above the box: nothing to choose between."""
+A_LIST_WITHOUT_KEYS_UNDER_A_RULE = [
+    "● Done.",
+    "",
+    "─" * 60,
+    f"  {MARK} main",
+    "    coder-2",
+    "",
+    *INPUT_BOX,
+]
+"""MADE UP: a list right above the box that names no key: nothing asks for an answer."""
+REPLY_OVER_A_NOTICE = [
+    *QUESTION_SHOWN_IN_A_REPLY[5 : -len(INPUT_BOX)],
+    f"{'◉ xhigh · /effort':>60}",
+    *INPUT_BOX,
+]
+"""The same with the blank row and then the notice (MADE UP: no capture has both)."""
 TEACH_AUTO_MODE_QUOTED = pane(
     "● reviewer-final is held at Claude Code's 'Teach auto mode about your environment?' form.",
     "  Its rows: How you use Claude here, Also scan shell history, Also scan your other repos,",

@@ -1017,7 +1017,8 @@ _RAIL_INKS: dict[tuple[str, int | None, bool], str] = {}
 
 def rail_ink(theme: Theme, index: int | None = None, *, lit: bool = False) -> str:
     """A rail's ink under ``theme``: the text's colour, faint; ``index``, the manager's place
-    among its project's, its own soft colour instead. ``lit``: its manager is selected, and the
+    among its project's, its own soft colour instead, or its own of the terminal's colours under
+    a theme of those (:data:`ANSI_ROLE_TONES`). ``lit``: its manager is selected, and the
     rail takes the band's accent. Worked out once per theme name, as :func:`role_inks` is:
     every row of every frame asks."""
     key = (theme.name, index, lit)
@@ -1029,7 +1030,10 @@ def rail_ink(theme: Theme, index: int | None = None, *, lit: bool = False) -> st
 
 def _rail_ink(theme: Theme, index: int | None, *, lit: bool) -> str:
     if theme.ansi:
-        return "bright_black"
+        # Each manager's own of the terminal's colours, whole: nothing can be mixed from them.
+        if index is None:
+            return "bright_black"
+        return rich_ink(ANSI_ROLE_TONES[RAIL_TONES[index % len(RAIL_TONES)]])
     if lit:
         return band_accent_colour(theme)
     colours = theme.to_color_system().generate()

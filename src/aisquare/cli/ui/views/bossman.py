@@ -23,6 +23,7 @@ from aisquare.cli.ui import names
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.managers import bossman_rows
 from aisquare.cli.ui.terminal import TerminalPane
+from aisquare.cli.ui.ticks import whole
 from aisquare.cli.ui.views.agent import AgentView
 from aisquare.cli.ui.views.project import SPAWN_WORKER, ManagerTab
 from aisquare.models import BOSSMAN, FleetAgent, FleetAgentStatus, ProjectInfo
@@ -71,7 +72,7 @@ class BossmanView(AgentView):
         last = last or self.status.agent
         if (how, last.id) == (self.left, self.status.agent.id):
             return
-        if not self.is_mounted or self._busy():
+        if not whole(self) or self._busy():
             return  # its own restart: the new row's view takes this one's place
         self.left = how
         now = {"agent": last, "state": "exited", "detail": None}
@@ -85,7 +86,7 @@ class BossmanView(AgentView):
         if status.state != "exited":
             self.left = None
         super().refresh_status(status)
-        if self.left and self.is_mounted:
+        if self.left and whole(self):
             self.pane.placeholder = words_once_left(self.left)
             self.pane.refresh()
 

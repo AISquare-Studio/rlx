@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.color import Color, ColorType
 from textual.pilot import Pilot
+from textual.theme import BUILTIN_THEMES
 from textual.widget import Widget
 from textual.widgets import Select, Static, TabbedContent
 from textual.widgets._select import SelectOverlay
@@ -23,7 +25,7 @@ from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.managers import RAIL_CELLS, RAIL_NAMES, RAILS, ManagerSeat, RailPart
 from aisquare.cli.ui.sidebar import AgentRow, AppSettingsSelected
-from aisquare.cli.ui.theme import rail_ink
+from aisquare.cli.ui.theme import RAIL_TONES, rail_ink
 from aisquare.cli.ui.views.app_settings import DISPLAY_TAB, LINE_CHOICE, LINE_LABEL
 from aisquare.core import config as config_mod
 from aisquare.core import paths
@@ -294,6 +296,60 @@ def test_a_project_with_one_manager_looks_the_same_with_every_line(
         settings_service.set_manager_line(line)
         run(go, seats=seats)
     assert len(drawn[0]) == 6 and drawn[0] == drawn[1] == drawn[2]
+
+
+TERMINALS = ("ansi-dark", "ansi-light")
+"""The themes of the terminal's own colours, which no one can mix a softer one from."""
+
+
+@pytest.mark.parametrize("name", TERMINALS)
+def test_under_the_terminals_own_colours_each_manager_has_one_of_them(name: str) -> None:
+    """They were all the faint line's grey there. The other two lines are that grey still."""
+    theme = BUILTIN_THEMES[name]
+    assert theme.ansi and theme.dark is (name == "ansi-dark")
+    own = [Color.parse(rail_ink(theme, index)) for index in range(len(RAIL_TONES))]
+    assert len({ink.number for ink in own}) == len(own) == 5, own
+    grey = Color.parse(rail_ink(theme))
+    assert {ink.type for ink in own} == {ColorType.STANDARD}, "the terminal paints each"
+    grounds = {Color.parse(ground).number for ground in ("black", "white", "bright_white")}
+    assert not {ink.number for ink in own} & {grey.number, *grounds}, "none is lost on a ground"
+    assert rail_ink(theme, 5) == rail_ink(theme, 0), "a sixth manager begins them again"
+    assert rail_ink(theme) == rail_ink(theme, lit=True) == "bright_black"
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("name", TERMINALS)
+def test_the_sidebar_draws_them_so(name: str) -> None:
+    """In the cells of each group's rows, whether its manager is selected or not."""
+    seen: dict[str, list[set[object]]] = {}
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.theme = name
+        for line in ("thin", "colour"):
+            app.sidebar.show_display(usage=True, marks=True, live_count=True, manager_line=line)
+            for selected in ("stray", "docs"):
+                app.sidebar.select(row_of(app, selected).selection_key)
+                await settle(app)
+                await pilot.pause()
+                mark = RAILS[line]["end"].strip()
+                inks = [
+                    {
+                        segment.style.color
+                        for segment in row_of(app, label).render_line(0)
+                        if mark in segment.text and segment.style is not None
+                    }
+                    for label in ("tester-links", "coder-routes")
+                ]
+                seen[f"{line}, {selected} selected"] = [set(ink) for ink in inks]
+
+    run(go)
+    assert all(len(ink) == 1 for inks in seen.values() for ink in inks), seen
+    for selected in ("stray", "docs"):
+        docs, api = seen[f"colour, {selected} selected"]
+        assert docs != api, (selected, docs)
+        thin, other = seen[f"thin, {selected} selected"]
+        assert thin == other and thin not in (docs, api), (selected, thin)
 
 
 @pytest.mark.usefixtures("shop")

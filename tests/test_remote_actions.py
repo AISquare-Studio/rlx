@@ -3497,6 +3497,31 @@ def test_send_keys_with_the_dialog_guard_types_nothing_into_the_account_prompt(
     assert pane.sent == [("%7", "literal", "carry on"), ("%7", "key", "Enter")]
 
 
+@pytest.mark.parametrize("width", [120, 40])
+def test_send_keys_with_the_dialog_guard_types_nothing_at_a_question_over_the_input_box(
+    width: int, phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo
+) -> None:
+    """Claude Code's question right above its box, the box empty and as ever under it (seen live
+    on 2.1.358): the phone's Send and its keys would answer it. Refused, as at the form."""
+    _row(project)
+    needs.state = "waiting"
+    up: dict[str, set[str]] = {}
+    for what, rows in {
+        "asked": captain_screens.teach_question(width),
+        "form": captain_screens.TEACH_AUTO_MODE,
+    }.items():
+        pane.screens["%7"] = rows
+        for body in ({"text": "carry on", "enter": True}, {"keys": ["Enter"]}):
+            refused = phone.post("send-keys", agent=LABEL, **body, dialog_guard=True)
+            assert refused.status_code == 409 and refused.json()["error"] == "dialog_open"
+            up.setdefault(what, set()).add(refused.json()["message"])
+    assert up["asked"] == up["form"] and len(up["form"]) == 1, up
+    assert pane.sent == []
+    # Come up between the guard's two looks, it is said as what it is, no box to clear.
+    late = remote_actions.action_held_sentence(LABEL, claude_screen.QUESTION_REFUSED)
+    assert "asks a question right above its input box" in late and "clear" not in late, late
+
+
 _SHELL_BOX = [
     captain_screens.TOP_RULE,
     "\x1b[38;5;211m!\xa0\x1b[39mecho owners unsent command",

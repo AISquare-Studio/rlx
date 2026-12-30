@@ -62,6 +62,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window changed its width a lot or rlx was started again.
 - **The outcomes report counts a long message that one agent sends another as that agent's**, as it
   does a short one, and no longer as typed by a person.
+- **rlx no longer closes with an error when a page goes at a bad moment.** It could, when an
+  agent's or a manager's page went just after the window was resized, when Help or the Spawn
+  dialog was closed as it opened, or when an agent stopped while the question of a *Restart*
+  picked in its menu was still up. That restart now runs.
+- **A question Claude Code draws above its input box is no longer answered by what rlx types.**
+  Before its form to teach auto mode about your environment, Claude Code 2.1.358 asks whether you
+  want to, with its input box still drawn below: `rlx fleet ls` said *waiting*, and the Enter of a
+  tell said Yes to it, the tell lost. The agent now reads *needs you* there, and at any other
+  question drawn in that place, and rlx types nothing into it: Esc in its pane closes it. An agent
+  at such a question or at the form also stays *needs you* for as long as it stands there, not
+  only for the first half hour, and its captain leaves the answer to you.
+- **Adopt's list and the tmux page open whatever else runs on your computer.** One program started
+  with characters that are not UTF-8 in its arguments made both fail. On a Mac, while such a
+  program ran, *Tidy* also cleaned up after no ended session, and a copy made under `sudo` over
+  SSH went to that Mac's own clipboard.
+- **A folder shares a repository's folder trust only as one of its worktrees.** rlx now goes by
+  the repository's own list of them. A copied worktree, or one you moved by hand, counts as a
+  project of its own until you run `git worktree repair`.
 
 ### For contributors
 

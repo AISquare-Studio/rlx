@@ -25,6 +25,7 @@ from textual.widgets import (
     DataTable,
     Footer,
     Input,
+    OptionList,
     RadioButton,
     Select,
     Static,
@@ -32,6 +33,7 @@ from textual.widgets import (
 )
 from textual.widgets._footer import FooterKey
 
+from aisquare.cli.ui.agent_menu import AgentMenu
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel, TeamBlock, ended_words
 from aisquare.cli.ui.manager_dialogs import (
@@ -1588,6 +1590,88 @@ def test_the_open_view_of_one_that_was_stopped_says_what_runs_on_and_when_it_is_
     run(go)
 
 
+@pytest.mark.parametrize("starts", [1, 3])
+@pytest.mark.parametrize("ends_as", ["gone", "a dead window first", "gone at the end", "unseen"])
+def test_start_again_starts_the_row_it_ran_in_last_and_shows_the_new_one(
+    script: Rows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    starts: int,
+    ends_as: str,
+) -> None:
+    """Stopped, started from somewhere else, ``starts`` times, and stopped again, its page open
+    all the while, also where no frame saw it run. Pinned to the row the page was opened with,
+    *Start again* was refused: "docs is another agent now". It starts the last one, and the page
+    gives way to the new row's, as after any restart."""
+    script[PID] = two()
+    in_store(two())
+    docs = next(row for row in two() if row.agent.label == "docs")
+    others = [row for row in two() if row.agent.label != "docs"]
+    last: list[FleetAgentStatus] = [docs]
+    down = [False]
+    monkeypatch.setattr(managers, "has_gone", lambda _project, name: name == "docs" and down[0])
+    monkeypatch.setattr(
+        managers, "gone_row", lambda _p, name: last[0].agent if name == "docs" and down[0] else None
+    )
+    asked: list[str | None] = []
+
+    def as_row(row_id: str, **now: object) -> FleetAgentStatus:
+        agent = docs.agent.model_copy(update={"id": row_id})
+        return docs.model_copy(update={"agent": agent, **now})
+
+    def restart(project: Any, label: str, **kw: Any) -> fleet_service.RestartReceipt:
+        asked.append(kw.get("agent_id"))
+        new = as_row("agt_by_the_page")
+        script[PID] = [new, *others]
+        down[0] = False
+        return fleet_service.RestartReceipt(
+            replaced=last[0].agent,
+            started=new.agent,
+            resumed=True,
+            was_running=False,
+            tmux_session="asq-shop",
+        )
+
+    monkeypatch.setattr(fleet_service, "restart", restart)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert isinstance(view, ManagerView)
+
+        async def stopped() -> None:
+            if ends_as == "a dead window first":
+                dead = last[0].model_copy(update={"state": "exited"})
+                script[PID] = [dead, *others]
+                await frame(pilot)
+            script[PID], down[0] = others, True
+            await frame(pilot)
+            assert shown_buttons(view) == ["Manager", "Board", "Start again"]
+
+        await stopped()
+        for number in range(1, starts + 1):
+            last[0], down[0] = as_row(f"agt_elsewhere_{number}"), False
+            script[PID] = [last[0], *others]
+            if ends_as != "unseen":
+                await frame(pilot)
+                assert shown_buttons(view) == ["Manager", "Board"]
+            if ends_as != "gone at the end" or number == starts:
+                await stopped()  # else restarted there, and seen in one row after the other
+        assert app.current_view() is view, "the page stays, and is the one that asks"
+        view.query_one("#agent-restart", Button).press()
+        await until(pilot, lambda: bool(asked) or len(app.screen_stack) == 2)
+        if not asked:
+            await pilot.press("enter")
+        await until(pilot, lambda: bool(asked))
+        await settle(app)
+        await until(pilot, lambda: app.current_view() is not view)
+        assert asked == [f"agt_elsewhere_{starts}"]
+        shown = app.current_view()
+        assert isinstance(shown, ManagerView) and shown.status.agent.id == "agt_by_the_page"
+        assert {"Pause", "Stop"} <= set(shown_buttons(shown))
+
+    run(go)
+
+
 def test_one_whose_dead_window_is_still_listed_is_offered_its_restart_and_its_board(
     script: Rows,  # noqa: F811
 ) -> None:
@@ -2443,6 +2527,96 @@ def test_one_that_ended_with_no_agent_left_is_removed_from_its_line(
         assert "s Start again  m Board" in manager_lines(app)["docs"][1]
 
     run(go, size=size)
+
+
+def _entries(app: FleetApp) -> list[str]:
+    menu = app.screen
+    assert isinstance(menu, AgentMenu), type(menu).__name__
+    options = menu.query_one(OptionList)
+    return [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
+
+
+async def _row_menu(pilot: Pilot[None], label: str) -> list[str]:
+    """The entries of the menu on ``label``'s row, opened by the right button."""
+    app = fleet_app(pilot)
+    await pilot.click(row_of(app, label), button=3)
+    await until(pilot, lambda: isinstance(app.screen, AgentMenu))
+    await settle(app)
+    return _entries(app)
+
+
+@pytest.mark.parametrize("how", ["not restarted", "crashed"])
+@pytest.mark.parametrize("size", [(160, 48), (80, 24)])
+def test_the_menu_of_its_row_says_remove_as_the_question_it_opens_does(
+    script: Rows,  # noqa: F811
+    stops: list[tuple[str, Any]],
+    how: str,
+    size: tuple[int, int],
+) -> None:
+    row = ended_row(how)
+    script[PID] = [row, *(each for each in two() if each.agent.manager == "api")]
+    in_store(script[PID])
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        entries = await _row_menu(pilot, "docs")
+        assert "■ Remove" in entries and not any("Stop" in entry for entry in entries), entries
+        options = app.screen.query_one(OptionList)
+        options.highlighted = entries.index("■ Remove")
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, StopAgentScreen))
+        await pilot.pause()
+        assert str(app.screen.query_one("#stop-confirm", Button).label) == "Remove"
+        assert stops == [], "it asks first"
+        await pilot.click("#stop-confirm")
+        await until(pilot, lambda: bool(stops) and not isinstance(app.screen, StopAgentScreen))
+        assert stops == [("docs", row.agent.id)]
+
+    run(go, size=size)
+
+
+def test_the_menu_says_stop_wherever_something_is_left_to_stop(
+    script: Rows,  # noqa: F811
+) -> None:
+    """One that has ended while an agent of its runs is asked about as *Stop now*; one that
+    runs, one that is paused and an agent that has exited are stopped as ever."""
+    seen: dict[str, list[str]] = {}
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        others = [each for each in two() if each.agent.label not in ("docs", "coder-routes")]
+        exited = owned("coder-routes", "coder", "api", "exited", minute=2)
+        for name, row in (
+            ("ended, an agent runs on", ended_row("crashed")),
+            ("running", two()[0]),
+            ("paused", owned("docs", "manager", "docs", "paused")),
+        ):
+            script[PID] = [row, exited, *others]
+            in_store(script[PID])
+            await frame(pilot)
+            seen[name] = await _row_menu(pilot, "docs")
+            await pilot.press("escape")
+            await settle(app)
+        seen["an exited agent"] = await _row_menu(pilot, "coder-routes")
+
+    run(go)
+    assert len(seen) == 4
+    for name, entries in seen.items():
+        assert "■ Stop" in entries and "■ Remove" not in entries, (name, entries)
+
+
+def test_the_menu_of_a_manager_that_never_had_another_beside_it_says_stop_once_it_has_exited(
+    script: Rows,  # noqa: F811
+) -> None:
+    script[PID] = [owned("manager", "manager", None, "exited")]
+    seen: list[str] = []
+
+    async def go(pilot: Pilot[None]) -> None:
+        await frame(pilot)
+        seen.extend(await _row_menu(pilot, "manager"))
+
+    run(go, seats=())
+    assert "■ Stop" in seen and "■ Remove" not in seen
 
 
 @pytest.mark.parametrize("whose", ["an agent", "a manager that never had another beside it"])
