@@ -1572,6 +1572,12 @@ def active_ping_lock_path() -> Path:
     return _in_layout(("run", "locks", "active-ping.lock"), ("active-ping.lock",))
 
 
+def one_model_lock_path() -> Path:
+    """The lock whatever switches agents to the one model holds, one agent at a time
+    (``services.one_model``)."""
+    return _in_layout(("run", "locks", "one-model.lock"), ("one-model.lock",))
+
+
 def quit_choices_lock_path() -> Path:
     """The lock one stop, restart or return of every agent at a time holds
     (``services.quit_choices``)."""
@@ -1612,6 +1618,7 @@ MOVES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("usage-share.lock", ("run", "locks", "usage-share.lock")),
     ("active-ping.lock", ("run", "locks", "active-ping.lock")),
     ("quit-choices.lock", ("run", "locks", "quit-choices.lock")),
+    ("one-model.lock", ("run", "locks", "one-model.lock")),
     ("remote.json", ("remote", "remote.json")),
     ("remote-audit.log", ("remote", "audit.log")),
     ("remote-dist", ("remote", "dist")),

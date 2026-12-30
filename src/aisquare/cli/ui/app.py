@@ -305,6 +305,7 @@ from aisquare.services import (
     first_run_mark,
     install_route,
     net_back,
+    one_model,
     project_groups,
     revive,
     service_host,
@@ -1007,6 +1008,8 @@ def _read_fleet(
             fleet_service.send_deferred_nudges(owed)
             if tend:  # a project with several managers (MM1)
                 fleet_service.tend_managers()
+            if one_model.tick_due():  # agents that wait already, for the one model (UM1)
+                one_model.switch_waiting()
     return _FleetRead(
         capturing,
         projects,
@@ -7182,6 +7185,7 @@ def _waited_reads() -> dict[str, str]:
         attach,
         board,
         fresh,
+        one_model_block,
         persona_dialogs,
         quit_menu,
         remote_workers,
@@ -7229,6 +7233,7 @@ def _waited_reads() -> dict[str, str]:
         accounts.CREDITS_WORKER: "the workspaces' credits",
         accounts.SESSIONS_WORKER: "the sessions on this machine",
         accounts.AUTO_USAGE_WORKER: "automatic usage management's line",
+        one_model_block.ROWS_WORKER: "the one model for every agent",
         accounts.ADOPT_LIST_WORKER: "the conversations to adopt",
         accounts.LOGIN_OPEN_WORKER: "a Claude log-in's stored login",
         accounts.LOGIN_POLL_WORKER: "a Claude sign-in's check",

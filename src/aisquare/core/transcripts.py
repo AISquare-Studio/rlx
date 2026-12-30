@@ -137,10 +137,13 @@ def latest_in_tail(
         window *= 4
 
 
-def latest_model(path: Path, *, tail_bytes: int = _TAIL_BYTES) -> str | None:
+def latest_model(
+    path: Path, *, tail_bytes: int = _TAIL_BYTES, since: datetime | None = None
+) -> str | None:
     """The model the session's LAST reply came from (``message.model`` of its last
     ``assistant`` entry in the tail), which a ``/model`` since the launch has changed.
-    ``None`` when the tail holds none, or the file cannot be read.
+    ``None`` when the tail holds none, or the file cannot be read. ``since``: only a reply
+    stamped then or later, for a session that was resumed.
 
     One bounded read of the tail, never grown: at a Stop hook the turn's last reply is
     already on disk, followed only by the hook's own summary lines. Claude Code's synthetic
@@ -151,11 +154,47 @@ def latest_model(path: Path, *, tail_bytes: int = _TAIL_BYTES) -> str | None:
     for entry in tail_entries(path, tail_bytes):
         if entry.get("type") != "assistant" or entry.get("isSidechain") is True:
             continue
+        if _written_before(entry, since):
+            continue
         message = entry.get("message")
         model = message.get("model") if isinstance(message, dict) else None
         if isinstance(model, str) and model and model != _SYNTHETIC_MODEL:
             latest = model
     return latest
+
+
+def latest_mode(path: Path, *, tail_bytes: int = _TAIL_BYTES) -> str | None:
+    """The permission mode the transcript names last (``permissionMode``, on each prompt and on
+    a record of its own), as ``--permission-mode`` spells it; ``None`` where its tail names
+    none."""
+    found: str | None = None
+    for entry in tail_entries(path, tail_bytes):
+        found = _mode_of(entry) or found
+    return found
+
+
+def first_mode(path: Path, since: datetime) -> str | None:
+    """The permission mode of the first prompt stamped ``since`` or later: what a window
+    started then began in, by its own reading."""
+    try:
+        with path.open("rb") as handle:
+            for line in handle:
+                if b'"permissionMode"' not in line:
+                    continue
+                for entry in _entries([line]):
+                    at, mode = _written_at(entry), _mode_of(entry)
+                    if mode is not None and at is not None and at >= since:
+                        return mode
+    except OSError:
+        return None
+    return None
+
+
+def _mode_of(entry: dict[str, Any]) -> str | None:
+    mode = entry.get("permissionMode")
+    if not isinstance(mode, str) or not mode or entry.get("isSidechain") is True:
+        return None
+    return mode
 
 
 # --- the owner's /model and /effort, as Claude Code records them (#16) ------------------
@@ -222,6 +261,8 @@ class SettingCommand:
     """The Claude Code version that recorded it, for a reader that cannot read the answer."""
     via: str | None = None
     """The command that set it when not the setting's own: ``config`` (seq 3828 (2))."""
+    at: datetime | None = dataclasses.field(default=None, compare=False)
+    """When Claude Code recorded the answer."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -317,16 +358,20 @@ class _Frames:
 def _written_before(entry: dict[str, Any], since: datetime | None) -> bool:
     """Whether ``entry`` is stamped before ``since`` (``"timestamp"``, as Claude Code writes
     it: ``2026-10-26T22:45:21.475Z``). A record with no stamp to read is not."""
+    written = _written_at(entry) if since is not None else None
+    return since is not None and written is not None and written < since
+
+
+def _written_at(entry: dict[str, Any]) -> datetime | None:
+    """When ``entry`` is stamped as written, ``None`` for a record with no stamp to read."""
     stamp = entry.get("timestamp")
-    if since is None or not isinstance(stamp, str):
-        return False
+    if not isinstance(stamp, str):
+        return None
     try:
         written = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     except ValueError:
-        return False
-    if written.tzinfo is None:
-        written = written.replace(tzinfo=UTC)
-    return written < since
+        return None
+    return written if written.tzinfo is not None else written.replace(tzinfo=UTC)
 
 
 def _frame_step(
@@ -387,14 +432,15 @@ def _frame_step(
             if not settings:
                 return None  # a theme, a toggle: no setting of ours
             lines = "\n".join(line for line, _ in settings)
-            return SettingCommand(settings[0][1], "", lines, version, via=_SETS_TOO)
+            at = _written_at(entry)
+            return SettingCommand(settings[0][1], "", lines, version, via=_SETS_TOO, at=at)
         if command is None or command[0] not in SETTINGS:
             # A setting's answer no `/model` or `/effort` frame owns: a renamed tag or a
             # renamed command (`/models`, seq 3797 (4)), said once per record.
             if not settings or not said.startswith(settings[0][0]) or parent in frames.said:
                 return None
             return UnframedCommand(settings[0][1], version)
-        return SettingCommand(command[0], command[1], said, version)
+        return SettingCommand(command[0], command[1], said, version, at=_written_at(entry))
     if system:
         return None
     stripped = text.strip()

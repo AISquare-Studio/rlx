@@ -32,6 +32,7 @@ Measured on 2.9.0 with the native suite's loopback model (``tests/fixtures/kimi_
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -49,9 +50,11 @@ from aisquare.core.agent_adapters.kimi_transcript import (
     TRANSCRIPT,
     event,
     human_prompt,
+    parse,
     stamped,
     typed,
 )
+from aisquare.core.agent_adapters.transcripts import lines_backwards, record_time
 from aisquare.core.agent_adapters.types import TurnsScan, UsageScan
 from aisquare.core.agent_adapters.usage_tally import (
     Tally,
@@ -332,3 +335,28 @@ def compacted_since(file: Path, since: datetime) -> bool:
         if reached or window >= size:
             return False
         window *= 4
+
+
+_NEWEST_REQUEST_BYTES = 8 * 1024 * 1024
+"""How far back from a journal's end its newest request is looked for."""
+
+
+def latest_model(file: Path, since: datetime) -> str | None:
+    """The model that answered the session's newest request since ``since``, by the name its
+    config calls it (``kimi-code/k3.1-pro``, what ``--model`` takes too): the one place Kimi Code
+    says what a session runs, on disk before its ``Stop`` hook is called (2.9.0,
+    ``agentExternalHooksService.runStop``). Its ``SessionStart`` names its home's default.
+    ``None`` for no request since, or a journal that cannot be read."""
+    with suppress(OSError):
+        for _, raw in lines_backwards(file, file.stat().st_size, budget=_NEWEST_REQUEST_BYTES):
+            record = parse(raw)
+            if record is None:
+                continue
+            at = record_time(record)
+            if at is not None and at < since:
+                return None
+            if record.get("type") != USAGE or record.get("usageScope") != TURN_SCOPE:
+                continue
+            if record.get("agentId", MAIN) == MAIN and isinstance(record.get("model"), str):
+                return str(record["model"]).strip() or None
+    return None

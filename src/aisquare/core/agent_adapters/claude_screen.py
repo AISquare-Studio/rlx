@@ -699,6 +699,14 @@ def _box_bounds(rows: Sequence[str], first: re.Pattern[str] = INPUT_LINE) -> tup
     return None
 
 
+def under_the_box(lines: Sequence[str]) -> list[str]:
+    """The rows under Claude Code's input box, escapes stripped: its mode row, and a status
+    line's. Empty with no box drawn."""
+    rows = tail(lines)
+    bounds = _box_bounds(rows)
+    return rows[bounds[1] + 1 :] if bounds is not None else []
+
+
 def background_tasks(lines: Sequence[str]) -> list[str] | None:
     """What Claude Code's footer counts of its background work (:data:`BACKGROUND_WORK`), as it
     says it (``["1 shell"]``); ``[]`` for none; ``None`` when no input box is drawn, under
