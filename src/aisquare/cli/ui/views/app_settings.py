@@ -1919,29 +1919,22 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
 
     def _compose_display(self) -> ComposeResult:
         yield Section(*self.DISPLAY_SECTION)
-        label = Label(ICONS_LABEL)
-        label.tooltip = ICONS_TIP
-        yield SettingRow(
-            label, IconStyleSelect(self.ui.icons, id=ICONS_CHOICE), wide=True, id="ui-icons-row"
+        # How the app looks, packed as one list like the switches below it: with a blank line
+        # between each, the last two switches fell off an 80x24 tab.
+        yield RowGroup(*self._display_looks(), id="display-looks")
+        # One line each, the box carrying its words, packed as one list: all of them fit an
+        # 80x24 tab.
+        yield RowGroup(*self._display_choices(), id="display-choices")
+
+    def _display_looks(self) -> list[SettingRow]:
+        icons_label, line_label, names_label = (
+            Label(ICONS_LABEL),
+            Label(LINE_LABEL),
+            Label(NAMES_LABEL),
         )
-        label = Label(LINE_LABEL)
-        label.tooltip = LINE_TIP
-        yield SettingRow(
-            label,
-            ManagerLineSelect(self.ui.manager_line, id=LINE_CHOICE),
-            wide=True,
-            id="ui-manager-line-row",
-        )
-        label = Label(NAMES_LABEL)
-        label.tooltip = NAMES_TIP
-        own = self.ui.own_names.model_dump()
-        yield SettingRow(
-            label,
-            NamesSelect(self.ui.names, own, id=NAMES_CHOICE),
-            help=NAMES_TIP,
-            wide=True,
-            id="ui-names-row",
-        )
+        icons_label.tooltip = ICONS_TIP
+        line_label.tooltip = LINE_TIP
+        names_label.tooltip = NAMES_TIP
         own_row = SettingRow(
             "Your own names",
             Button("Change…", id=OWN_NAMES_BUTTON),
@@ -1950,10 +1943,28 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             id="ui-own-names-row",
         )
         own_row.display = self.ui.names == role_names.OWN
-        yield own_row
-        # One line each, the box carrying its words, packed as one list: all of them fit an
-        # 80x24 tab.
-        yield RowGroup(*self._display_choices(), id="display-choices")
+        return [
+            SettingRow(
+                icons_label,
+                IconStyleSelect(self.ui.icons, id=ICONS_CHOICE),
+                wide=True,
+                id="ui-icons-row",
+            ),
+            SettingRow(
+                line_label,
+                ManagerLineSelect(self.ui.manager_line, id=LINE_CHOICE),
+                wide=True,
+                id="ui-manager-line-row",
+            ),
+            SettingRow(
+                names_label,
+                NamesSelect(self.ui.names, self.ui.own_names.model_dump(), id=NAMES_CHOICE),
+                help=NAMES_TIP,
+                wide=True,
+                id="ui-names-row",
+            ),
+            own_row,
+        ]
 
     def _display_choices(self) -> list[SettingRow]:
         rows: list[SettingRow] = []

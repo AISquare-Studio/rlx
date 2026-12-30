@@ -4192,7 +4192,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         if not seats and not any(status.agent.is_manager for status in listed):
             # Its first has the whole project: the Spawn dialog, which opens on that role.
-            self.notify("start the project's first manager, then add another", timeout=6)
+            first = names.said("manager")
+            self.notify(f"start the project's first {first}, then add another", timeout=6)
             self.post_message(SpawnAgent(project.id))
             return
 
