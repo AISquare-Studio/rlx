@@ -47,6 +47,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stay as they are. `rlx config set ui.names family` does the same. See [What you call your
   agents](docs/names.md).
 
+### Fixed
+
+- **rlx no longer grows with each page you open.** The keys in the footer are drawn anew with every
+  page, and each one drawn before stayed in memory: about a third of a megabyte a page, until the
+  window changed its width a lot or rlx was started again.
+
 ## [0.10.6] - 2026-12-30
 
 **After upgrading, restart your agents once** (`Q` in the sidebar, then *Restart agents*): one

@@ -1189,6 +1189,21 @@ class ShellFooter(Footer):
         helps = [key for key in self.query_children(FooterKey) if key.action == "help"]
         if helps and self.children and self.children[0] is not helps[0]:
             self.move_child(helps[0], before=0)
+        self._let_go_of_old_keys()
+
+    def _let_go_of_old_keys(self) -> None:
+        """Free the keys of the composes before this one.
+
+        Each key follows the footer's ``compact``, and Textual (8.2.8) looks through a value's
+        followers for closed ones only as that value changes: here, as the window crosses
+        :data:`NARROW_BELOW`. A window left alone kept every key it had ever drawn, about 15 and
+        a third of a megabyte for each page opened. The list is Textual's own: where a version
+        has none, or another kind, the footer draws as before (and
+        ``tests/test_the_footer_lets_go_of_its_keys.py`` fails)."""
+        with contextlib.suppress(Exception):
+            followers = getattr(self, "__watchers")["compact"]
+            if isinstance(followers, list):
+                followers[:] = [each for each in followers if not each[0]._closing]
 
 
 class HelpScreen(ModalScreen[None]):
