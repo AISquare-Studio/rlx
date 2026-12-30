@@ -116,8 +116,9 @@ class Place(NamedTuple):
 
 
 def manager_id_of(agent: FleetAgent) -> str | None:
-    """Whose agent it is (a manager's own row names itself); ``None`` where nothing says."""
-    return agent.manager
+    """Whose agent it is (a manager's own row names itself); ``None`` where nothing says, and for
+    Bossman, who is nobody's whatever its record says."""
+    return None if agent.is_bossman else agent.manager
 
 
 def running_of(rows: Iterable[FleetAgentStatus], name: str) -> int:
@@ -256,7 +257,8 @@ def arranged(
 ) -> list[Place]:
     """``statuses`` (in the card's order) by manager: Bossman, then each manager and its own
     agents, before the next one, in ``seats``' order; the agents of no manager last. Of a
-    ``folded`` manager's group its own row alone is shown."""
+    ``folded`` manager's group its own row alone is shown. Each agent once, whatever its record
+    says of its manager: two rows of one agent cannot be drawn."""
     if not grouped(seats):
         return [Place(status, None, None) for status in statuses]
     shut = set(folded)

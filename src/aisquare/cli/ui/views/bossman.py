@@ -3,8 +3,10 @@
 It is the Manager tab (:class:`~aisquare.cli.ui.views.project.ManagerTab`) for another agent, so
 what its pane does with a key, a paste or a click, and where the keyboard goes as the agent
 comes and goes, has one path. What differs is how it starts: opening the tab starts it, as
-nothing is spent on it before, and a page says meanwhile what it is for. One that its person
-stopped is not started by a look at its tab; a button starts it.
+nothing is spent on it before, and a page says meanwhile what it is for. To open it is to click
+it, or to press Enter on it (:meth:`BossmanTab.open`): the arrow keys show each tab they pass
+over, and start nothing. One that its person stopped is not started by a look at its tab; a
+button starts it.
 """
 
 from __future__ import annotations
@@ -13,7 +15,6 @@ from collections.abc import Sequence
 from typing import Any, ClassVar
 
 from rich.text import Text
-from textual.timer import Timer
 
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.managers import bossman_rows
@@ -22,9 +23,11 @@ from aisquare.core import role_names
 from aisquare.models import BOSSMAN, FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import bossman as bossman_service
 
-OPEN_WAIT = 0.6
-"""Seconds the tab is shown before it starts its agent: the arrow keys that pass over it on
-their way to the next tab start nothing."""
+
+def _how_it_ended(agent: FleetAgent) -> str:
+    if agent.ended_by == "stopped":
+        return "is stopped"
+    return "exited" + (f" ({agent.exit_status})" if agent.exit_status is not None else "")
 
 
 class BossmanTab(ManagerTab):
@@ -37,7 +40,6 @@ class BossmanTab(ManagerTab):
         self.starting = False
         self.refused: str | None = None
         """Why it could not be started; its button asks again."""
-        self._soon: Timer | None = None
         self._by_itself = True
         """Whether opening the tab may start it: not again once it was asked to, until it has
         run, so that one refused, or stopped by its person, waits for its button."""
@@ -70,6 +72,8 @@ class BossmanTab(ManagerTab):
                 f"of {project}."
             )
             return text
+        if exited is not None and not self.starting:
+            text.append(f"{name} {_how_it_ended(exited.agent)}. Its conversation is kept.\n\n")
         text.append(f"{name} talks to all of {project}'s managers for you.\n", style="bold")
         text.append(
             "Say here what you want. It passes it to the right manager, asks them for you, and "
@@ -95,22 +99,20 @@ class BossmanTab(ManagerTab):
         """Draw the tab again, in the words its agent is called by now."""
         self.show_frame(self.agents or ())
 
-    def on_show(self) -> None:
-        """The tab was opened: its agent starts, where it does not run."""
-        if self._soon is None and self._by_itself:
-            self._soon = self.set_timer(OPEN_WAIT, self._opened)
+    def open(self) -> None:
+        """Its person opened the tab, by a click or Enter: its agent starts, where it does not
+        run."""
+        if self.status is not None or self.starting or not self._by_itself:
+            return
+        _live, ended = self.its_rows(self.agents or ())
+        if ended is None or ended.state != "paused":
+            self._begin(opened=True)
 
-    def on_hide(self) -> None:
-        if self._soon is not None:
-            self._soon.stop()
-            self._soon = None
-
-    def _opened(self) -> None:
-        self._soon = None
-        if self.status is None and not self.starting and self._in_view:
-            _live, ended = self.its_rows(self.agents or ())
-            if ended is None or ended.state != "paused":
-                self._begin(opened=True)
+    def enter(self) -> None:
+        """Enter on its tab opens it, but not the Enter of a sentence that its person was typing
+        to it as it ended: the keyboard rests on the tabs then (``_rest_keyboard``)."""
+        if self._waits_for is None:
+            self.open()
 
     def start(self) -> None:
         self._begin(opened=False)

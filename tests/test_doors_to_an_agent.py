@@ -85,10 +85,10 @@ RLX_TYPES: dict[str, Door] = {
     "services/fleet.py::_stop_row": Door(RLXS, "the agent's exit command"),
     "services/tmux_panes.py::adopt": Door(RLXS, "the agent's exit command"),
     "services/fleet.py::attach_persona": Door(RLXS, "a persona's briefing"),
-    "services/fleet.py::wrap_up": Door(RLXS, "what a manager told to wrap up does"),
-    "services/fleet.py::carry_on": Door(RLXS, "that it carries on"),
+    "services/fleet.py::_tell_for_a_person": Door(
+        RLXS, "what a manager is told to do: to wrap up, to carry on, to give a part away"
+    ),
     "services/wrap_up.py::say_it_was_not_stopped": Door(RLXS, "that it was not stopped"),
-    "services/fleet.py::_tell_the_split": Door(RLXS, "the question for a part of its work"),
     "services/fleet.py::_codename_changed": Door(RLXS, "a new name"),
     "services/power_saver.py::_note_to_manager": Door(RLXS, "what the power saver did"),
     "services/explainability_ops.py::put_back_project_key": Door(RLXS, "a key put back"),

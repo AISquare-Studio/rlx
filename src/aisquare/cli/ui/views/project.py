@@ -32,12 +32,12 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, ClassVar, Self
 
 from rich.text import Text
-from textual import on
+from textual import events, on
 from textual.app import ComposeResult
 from textual.containers import Container, Vertical
 from textual.geometry import Region
 from textual.widget import Widget
-from textual.widgets import Button, TabbedContent, TabPane, Tabs
+from textual.widgets import Button, Tab, TabbedContent, TabPane, Tabs
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import icons
@@ -768,6 +768,8 @@ class ProjectView(TabbedContent):
         )
         self.bossman_tab: BossmanTab | None = None
         """The tab of the agent who talks to all the managers, while there are several."""
+        self._pressed_on: tuple[Widget, Tab] | None = None
+        """Where a mouse button went down on the tabs' row."""
         panes = (
             *((self._bossman_pane(),) if grouped(seats) else ()),
             TabPane("Manager", self.manager_tab, id="tab-manager"),
@@ -922,6 +924,37 @@ class ProjectView(TabbedContent):
                     self.active = "tab-manager"
                 self.bossman_tab = None
                 self.remove_pane("tab-bossman")
+
+    def _tab_at(self, event: events.MouseEvent) -> tuple[Widget, Tab] | None:
+        """The tab ``event`` is on, by its name or by the line under it, and which of the two."""
+        at = event.screen_offset
+        for tab in self.query(Tabs).first().query(Tab):
+            if tab.region.contains(at.x, at.y) or tab.region.contains(at.x, at.y - 1):
+                return self.screen.get_widget_at(*at)[0], tab
+        return None
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        self._pressed_on = self._tab_at(event) if self.bossman_tab is not None else None
+
+    def on_mouse_up(self, event: events.MouseUp) -> None:
+        """A click on Bossman's tab opens it, as Enter on it does (:meth:`on_key`), and it starts
+        by that. The arrow keys show it on their way to the next one, and start nothing."""
+        pressed, self._pressed_on = self._pressed_on, None
+        bossman = self._whose_tab(pressed[1]) if pressed is not None else None
+        if bossman is not None and pressed == self._tab_at(event):
+            bossman.open()
+
+    def on_key(self, event: events.Key) -> None:
+        row = self.query(Tabs).first() if event.key == "enter" else None
+        if row is not None and self.screen.focused is row:
+            bossman = self._whose_tab(row.active_tab)
+            if bossman is not None:
+                bossman.enter()
+
+    def _whose_tab(self, tab: Tab | None) -> BossmanTab | None:
+        """Bossman's, where ``tab`` is its."""
+        its = tab is not None and (tab.id or "").endswith("tab-bossman")
+        return self.bossman_tab if its else None
 
     @on(Button.Pressed, "#add-manager")
     def _add_manager(self, event: Button.Pressed) -> None:

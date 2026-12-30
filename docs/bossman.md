@@ -11,11 +11,14 @@ code, and has no agents and no tasks of its own.
 
 ## When it runs
 
-- It starts when you first open its tab. Nothing is spent on it before.
+- It starts when you first open its tab: click it, or come to it with the arrow keys and press
+  Enter. The arrow keys alone only show the tab. Nothing is spent on Bossman before.
 - Stop it like any agent. Opening its tab does not start it again then; *Start Bossman* does.
 - When one manager is left, the *Manager* tab is back and rlx stops Bossman, once it is idle and
   nothing is asked or half typed there. Its conversation is kept, and goes on when you open the
   tab with several managers again.
+- When it has ended, its tab says how, and opening the tab again brings it back with its
+  conversation.
 - It restarts, pauses, moves to another account at a limit, and comes back with rlx as a manager
   does. Its row in *⚙ Settings ▸ App settings* is there while a project has several managers.
 
@@ -52,7 +55,12 @@ Words you did not write are refused. So is a message that rlx cannot read, as on
 in it, or cannot tell from what another agent told Bossman. The refusal says so, and Bossman asks
 you to write it again as plain text.
 
-It stops, restarts or adds a manager only in a turn that a message of yours started.
+It stops, restarts or adds a manager only in a turn that a message of yours started. A manager
+that it tells to [wrap up](several-managers.md), to carry on, or that a part of its work goes to a
+new manager, reads your message with that, if it is a short one that rlx can read. A manager that
+could not be told is not wrapping up.
+
+No other agent can write to a manager as if it passed on your words, in a message or on the board.
 
 ## What wakes it
 

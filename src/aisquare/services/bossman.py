@@ -45,6 +45,7 @@ __all__ = [
     "start_bossman",
     "unread_by_bossman",
     "wake_bossmen",
+    "with_its_persons_word",
 ]
 
 RESTS: Final = "bossman-rests:"
@@ -201,11 +202,6 @@ def wake_bossmen(project_ids: Iterable[str]) -> int:
 
 # --- whose word it is ---------------------------------------------------------------------------
 
-_PERSONS: Final = f"Your person, through {BOSSMAN}"
-_PASTED_BY: Final = f"Pasted by your person, through {BOSSMAN}"
-_OWN: Final = f"{BOSSMAN} asks, not your person"
-_SIGNED: Final = tuple(text.lower() for text in (_PERSONS, _PASTED_BY, _OWN))
-
 SHORT: Final = 1000
 """How many characters a message of its person's has at the most that is always passed on whole."""
 
@@ -237,7 +233,7 @@ def passed_on(
         if row is None:
             _refuse_as_another(store, text, quote, session_ref)
             return text or ""
-        if _reads_as_signed(text or ""):
+        if managers.reads_as_signed(text or ""):
             raise fleet_service.FleetError(
                 "rlx itself says whose word it is: write yours alone, and pass on your person's "
                 "with --quote"
@@ -247,7 +243,9 @@ def passed_on(
     lines = [said] if said is not None else []
     more = (text or "").strip()
     if more:
-        lines.append(f"{BOSSMAN} adds: {more}" if said is not None else f"{_OWN}: {more}")
+        lines.append(
+            f"{BOSSMAN} adds: {more}" if said is not None else f"{managers.ITS_OWN}: {more}"
+        )
     if not lines:
         raise fleet_service.FleetError("say what to tell the manager")
     whose = f" --as {team_service.short_id(seat.session_id)}" if seat and seat.session_id else ""
@@ -264,14 +262,28 @@ def _refuse_as_another(
         )
     if not text:
         raise fleet_service.FleetError("say what to tell the agent")
-    if _reads_as_signed(text) and managers.acting(store, session_ref) is not None:
-        raise fleet_service.FleetError(f"only {BOSSMAN} passes on what a person said: write as you")
+    try:
+        managers.refuse_as_signed(store, text, session_ref)
+    except managers.NotYours as exc:
+        raise fleet_service.FleetError(str(exc)) from exc
 
 
-def _reads_as_signed(text: str) -> bool:
-    """Whether a line of ``text`` begins as those do by which rlx says whose word it is."""
-    lines = (" ".join(line.split()) for line in prompt_origin.as_kept(text).splitlines())
-    return any(re.sub(r"^\W+", "", line).lower().startswith(_SIGNED) for line in lines)
+def with_its_persons_word(store: ContextStore, text: str, session_id: str | None) -> str | None:
+    """``text``, which rlx writes to a manager for a command that a person decides and Bossman,
+    ``session_id``, ran for its person; with it, that person's own words where rlx has them: the
+    message its turn answers, whole, if it is short (:data:`SHORT`). ``None`` where another ran
+    it."""
+    row = managers.bossman_acting(store, session_id)
+    if row is None:
+        return None
+    asked = managers.persons_message(store, row.session_id or "")
+    wrote = next(managers.what_a_person_wrote(store, row.session_id or ""), None)
+    if asked is not None and wrote is not None and wrote.at >= asked and wrote.words is not None:
+        every = _paragraphs(prompt_origin.HARNESS_BLOCK.sub(" ", wrote.words))
+        typed = [at for at, one in enumerate(every) if not one.pasted]
+        if typed and sum(len(every[at].text) for at in typed) <= SHORT:
+            return f"{text}\n{_quoted(managers.PERSONS_THROUGH, _lines_of(every, typed))}"
+    return f"{text}\nYour person decided this, through {BOSSMAN}."
 
 
 def _persons_word(store: ContextStore, row: FleetAgent, quote: str) -> str:
@@ -294,10 +306,8 @@ def _persons_word(store: ContextStore, row: FleetAgent, quote: str) -> str:
             pasted, lines = found
             now = asked is not None and wrote.at >= asked
             when = "" if now else f" ({event_time.stamp(wrote.at)})"
-            head = f"{_PASTED_BY if pasted else _PERSONS}{when}:"
-            if len(lines) == 1:
-                return f'{head} "{lines[0].strip()}"'
-            return "\n".join([head, *(f"> {line}".rstrip() for line in lines)])
+            head = managers.PASTED_THROUGH if pasted else managers.PERSONS_THROUGH
+            return _quoted(f"{head}{when}", lines)
     why = (
         "those words are in none of the last messages that are surely your person's: quote them as "
         "they wrote them, or leave --quote out and say it as your own"
@@ -309,6 +319,12 @@ def _persons_word(store: ContextStore, row: FleetAgent, quote: str) -> str:
         )
         raise fleet_service.FleetError(why)
     raise fleet_service.FleetError(managers.a_persons(store, why, session_id))
+
+
+def _quoted(head: str, lines: Sequence[str]) -> str:
+    if len(lines) == 1:
+        return f'{head}: "{lines[0].strip()}"'
+    return "\n".join([f"{head}:", *(f"> {line}".rstrip() for line in lines)])
 
 
 def _quote_folded(text: str) -> str:
@@ -392,11 +408,15 @@ def _with_what_belongs(words: str, wanted: str) -> tuple[bool, list[str]] | None
         after = [at for at in typed if at > max(hit)]
         hit |= {*before[-1:], *after[:1]}
     whole = sum(len(every[at].text) for at in having) <= SHORT
-    kept = set(having) if whole else _spread(every, having, hit)
+    return pasted, _lines_of(every, set(having) if whole else _spread(every, having, hit))
+
+
+def _lines_of(every: Sequence[_Paragraph], kept: Collection[int]) -> list[str]:
+    """The lines of the paragraphs ``kept``, with … where one was left out."""
     lines: list[str] = []
     for at, one in enumerate(every):
         if at in kept:
             lines += [""] * (at - 1 in kept) + one.text.split("\n")
         elif not lines or lines[-1] != _LEFT_OUT:
             lines.append(_LEFT_OUT)
-    return pasted, lines
+    return lines

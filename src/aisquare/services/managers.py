@@ -1044,19 +1044,40 @@ def refuse_task(store: ContextStore, task: TeamTask, session_id: str | None) -> 
     raise _refusal(row, owner, f"task #{task.number}" if task.number else f"task {task.id}")
 
 
+PERSONS_THROUGH: Final = f"Your person, through {BOSSMAN}"
+PASTED_THROUGH: Final = f"Pasted by your person, through {BOSSMAN}"
+ITS_OWN: Final = f"{BOSSMAN} asks, not your person"
+_SIGNED: Final = tuple(text.lower() for text in (PERSONS_THROUGH, PASTED_THROUGH, ITS_OWN))
+"""How what Bossman passes on begins: rlx says there whose word it is (``services.bossman``)."""
+
+
+def reads_as_signed(text: str) -> bool:
+    """Whether a line of ``text`` begins as those do by which rlx says whose word it is."""
+    lines = (" ".join(line.split()) for line in prompt_origin.as_kept(text).splitlines())
+    return any(re.sub(r"^\W+", "", line).lower().startswith(_SIGNED) for line in lines)
+
+
+def refuse_as_signed(store: ContextStore, text: str, session_id: str | None) -> None:
+    """Refuse (:class:`NotYours`) an agent ``text`` that reads as what Bossman passes on: who gets
+    it would take it for a person's word. A person writes what they like."""
+    if reads_as_signed(text) and acting(store, session_id) is not None:
+        raise NotYours(f"only {BOSSMAN} passes on what a person said: write as you")
+
+
 def refuse_note(
     store: ContextStore,
     board_id: str,
     to_role: str | None,
     session_id: str | None,
     *,
+    text: str = "",
     passed_on: bool = False,
 ) -> None:
     """Refuse (:class:`NotYours`) a post by one manager, or its agent, to the agent of another:
     it is asked of its manager. A post to a manager is how they talk. And any of Bossman's own:
     what it writes to a manager says whose word it is, which only a tell of its does
-    (``passed_on``: this is one, for a manager that is busy). A post by an agent whose record
-    cannot be read goes on."""
+    (``passed_on``: this is one, for a manager that is busy); nor may another's ``text`` read as
+    that. A post by an agent whose record cannot be read goes on."""
     own = not passed_on
     bossman = _if_read(lambda: bossman_acting(store, session_id), session_id) if own else None
     if bossman is not None:
@@ -1064,6 +1085,8 @@ def refuse_note(
             f"you are {BOSSMAN}, and post nothing on the board: write to the manager itself, which "
             "is then told whose word it is" + _pass_it_on(store, bossman)
         )
+    if own:
+        refuse_as_signed(store, text, session_id)
     to = _word(to_role)
     opened = {board.name for board in store.board_managers(board_id)}
     if not to or not opened:
