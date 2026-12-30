@@ -2026,6 +2026,7 @@ def unread_file_events(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(file_events, "_sample", lambda: None)
     monkeypatch.setattr(file_events_service, "_last_said", None)
+    monkeypatch.setattr(file_events_service, "_closing", False)
     monkeypatch.setattr(power_saver, "_file_events_read", None)
     monkeypatch.setattr(file_events_service, "_ask_macos", never_asked)
     monkeypatch.setattr(leftovers, "_listing", lambda: None)

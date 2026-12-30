@@ -2366,6 +2366,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def on_mount(self) -> None:
         feature_use.record("tui.launch")
+        file_events_service.may_ask()
         restore_theme(self)
         self._theme_restored = True
         self.watch(self.content, "current", self._content_switched, init=False)

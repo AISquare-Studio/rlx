@@ -6,7 +6,8 @@ restarts (``core.file_events``). rlx said so on the Doctor's page, which has to 
 once a day on a board: said at 1.2 GB in the early morning, the line was still the only one nine
 hours later, at 51 GB. So the app says it where the person looks: one row under *⚙ Settings*, from
 1 GB until the memory is back, with the size as it is now, and one toast as it first appears and
-at each doubling after it (``services.file_events.doublings``), as the board is told.
+at each doubling after it (``services.file_events.doublings``), as the board is told. A size that
+cannot be read changes nothing: the last one stands.
 
 The size is read off the UI thread, at the housekeeping tick (``FleetApp._housekeeping``), every
 :data:`LOOK_EVERY_SECONDS`: one ``ps`` and one ``top``, on macOS alone. Pressing the row asks for
@@ -109,12 +110,14 @@ class FreeMemory:
             return True
         result = event.worker.result if event.state is WorkerState.SUCCESS else None
         if event.worker.name == LOOK_WORKER:
-            if not self._asking:  # a press since then has the row's word
-                self._show(result if isinstance(result, int) else None)
+            # A press since then has the row's word, and a size that could not be read (`ps` and
+            # `top` have 5 seconds each) says nothing: the row stays as it is.
+            if not self._asking and isinstance(result, int):
+                self._show(result)
             return True
         self._asking = False
         freed = result if isinstance(result, Freed) else Freed(False, "it could not be asked")
-        self._show(None if freed.ok else self._held, announce=False)
+        self._show(0 if freed.ok else self._held or 0, announce=False)
         self._look_at = 0.0 if freed.ok else self._look_at  # the next tick reads what it holds now
         self._app.notify(
             freed.said if freed.ok else f"The memory was not freed: {freed.said}",
@@ -124,14 +127,15 @@ class FreeMemory:
         )
         return True
 
-    def _show(self, held: int | None, *, announce: bool = True) -> None:
+    def _show(self, held: int, *, announce: bool = True) -> None:
         from aisquare.services import file_events
 
         heavy = held if file_events_core.heavy(held) else None
         self._held = heavy
         self._app.sidebar.show_free_memory(heavy)
-        if heavy is None:
+        if self._said and file_events.given_back(held, self._said):
             self._said = 0
+        if heavy is None:
             return
         reached = file_events.doublings(heavy)
         if announce and reached > self._said:

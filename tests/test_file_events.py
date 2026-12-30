@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -38,8 +39,15 @@ from aisquare.core import file_events, load, memory, paths, spawn
 from aisquare.core.agent_adapters import adapters
 from aisquare.core.config import PowerSaverSettings, WatchSettings
 from aisquare.core.store import store_session
-from aisquare.models import CheckStatus, ProjectInfo, TeamSession
-from aisquare.services import diagnostics, onboarding, power_saver
+from aisquare.models import (
+    CheckStatus,
+    FleetAgent,
+    ManagerBoard,
+    ProjectInfo,
+    TeamEvent,
+    TeamSession,
+)
+from aisquare.services import diagnostics, onboarding, power_saver, remote_needs
 from aisquare.services import file_events as file_events_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
@@ -464,6 +472,69 @@ def test_an_app_that_quits_closes_the_dialog_it_asked_for(
     file_events_service.stop_asking()  # none up: nothing to end
 
 
+@posix_only
+@pytest.mark.parametrize("moment", ["while the size is read", "as the dialog starts"])
+def test_a_quit_right_after_the_press_leaves_no_dialog(
+    moment: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The size is read before macOS is asked, up to ten seconds: a quit in that time found no
+    dialog to close, and it came up once rlx was gone, the terminal blank behind it."""
+    for name in (spawn.LAUNCH_AGENT_ENV, *_tool_shell_marks()):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(file_events_service, "_ask_macos", REAL_ASK)
+    program = _stand_in(tmp_path / "osascript", "exec sleep 60\n")
+    monkeypatch.setattr(file_events_service, "_OSASCRIPT", program)
+    started: list[subprocess.Popen[str]] = []
+    real = subprocess.Popen
+
+    def read() -> int:
+        if moment == "while the size is read":
+            file_events_service.stop_asking()
+        return 5 * GB
+
+    def start(*args: Any, **kwargs: Any) -> subprocess.Popen[str]:
+        started.append(real(*args, **kwargs))
+        if moment == "as the dialog starts":
+            file_events_service.stop_asking()  # before the line that keeps it
+        return started[-1]
+
+    monkeypatch.setattr(file_events, "footprint_bytes", read)
+    monkeypatch.setattr(subprocess, "Popen", start)
+    monkeypatch.setattr(file_events_service, "ANSWER_WITHIN_S", 10.0)
+    assert file_events_service.free_if_heavy() == (False, "rlx closed, so nothing changed")
+    assert len(started) == (moment == "as the dialog starts")
+    assert all(each.returncode == -signal.SIGKILL for each in started)
+    file_events_service.may_ask()  # the next app of this process asks again
+    assert file_events_service._closing is False
+
+
+def test_macos_asks_one_question_at_a_time(
+    asked: Callable[..., list[int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sidebar's row and the Doctor's button each ask on a thread of their own."""
+    calls = asked()
+    up, answered = threading.Event(), threading.Event()
+
+    def ask() -> tuple[int, str]:
+        calls.append(1)
+        up.set()
+        answered.wait(20)
+        return 0, ""
+
+    monkeypatch.setattr(file_events_service, "_ask_macos", ask)
+    first: list[str | None] = []
+    waiting = threading.Thread(target=lambda: first.append(file_events_service.free()))
+    waiting.start()
+    assert up.wait(20)
+    second = file_events_service.free()
+    answered.set()
+    waiting.join(20)
+    assert second == "macOS is asking already, in the dialog that is up" and calls == [1]
+    assert first == [None]
+    assert file_events_service.free() is None and calls == [1, 1], "and then it asks again"
+
+
 @pytest.mark.parametrize(
     ("answer", "why"),
     [
@@ -602,7 +673,7 @@ def boards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
 
 def _notes(board: str) -> list[Any]:
     with store_session() as store:
-        return [e for e in store.recent_events(board, limit=50) if e.kind == "note"]
+        return [e for e in store.recent_events(board, limit=50) if e.kind == "watch"]
 
 
 def test_from_1_gb_one_line_to_the_busiest_boards_manager_in_rlxs_words(
@@ -632,6 +703,142 @@ def test_from_1_gb_one_line_to_the_busiest_boards_manager_in_rlxs_words(
     assert team_service.wake_class(note, manager) == "wake", "its manager hears of it"
     stamp = json.loads(file_events_service.stamp_path().read_text())
     assert stamp == {"said_at": T0.isoformat(), "bytes": mib_for(GB * 23 // 2) * MIB}
+
+
+def _seat(
+    label: str, *, board: str = BOARD_B, manager: str | None = None, ended: bool = False
+) -> str:
+    """A manager's row and session on ``board``, in project B; its session's id."""
+    session = f"ses-{label}"
+    with store_session() as store:
+        store.upsert_session(
+            TeamSession(
+                id=session, project_id=board, role="manager", started_at=T0, last_seen_at=T0
+            )
+        )
+        store.upsert_fleet_agent(
+            FleetAgent(
+                id=f"agt_{label}",
+                project_id=BOARD_B,
+                board=board,
+                label=label,
+                role="manager",
+                binary="claude",
+                tmux_socket="asq",
+                pane_id=f"%{len(label)}",
+                session_id=session,
+                cwd=Path("/w"),
+                spawned_by="user",
+                created_at=T0,
+                ended_at=T0 if ended else None,
+                manager=manager,
+            )
+        )
+    return session
+
+
+@pytest.fixture
+def nudged(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None]]:
+    """Each wake asked for: the project and the board."""
+    sent: list[tuple[str, str | None]] = []
+
+    def nudge(project_id: str, *, reason: str, board: str | None = None) -> bool:
+        sent.append((project_id, board))
+        return True
+
+    monkeypatch.setattr(fleet_service, "nudge_manager", nudge)
+    return sent
+
+
+@pytest.mark.parametrize("down", [(), ("manager",), ("manager", "docs", "web")])
+def test_of_several_managers_the_first_that_runs_is_told_and_no_other(
+    down: tuple[str, ...],
+    mac: Callable[[int | None], list[int]],
+    boards: dict[str, int],
+    nudged: list[tuple[str, str | None]],
+) -> None:
+    names = ("manager", "docs", "web")
+    with store_session() as store:
+        for n, name in enumerate(names[1:], 1):
+            first, added = (
+                ManagerBoard(
+                    project_id=BOARD_B,
+                    board_id=BOARD_B,
+                    name=each,
+                    added_at=T0 + timedelta(seconds=at),
+                )
+                for each, at in ((names[0], 0), (name, n))
+            )
+            store.open_manager_boards(first if n == 1 else None, added)
+    for name in names:
+        _seat(name, manager=name, ended=name in down)
+    mac(5 * GB)
+    assert file_events_service.after_tick(T0) is not None
+    [line] = _notes(BOARD_B)
+    told = next((name for name in names if name not in down), names[0])
+    assert (line.to_role, line.manager) == ("manager", told)
+    with store_session() as store:
+        reads = {
+            name: line.seq
+            in {e.seq for e in store.recent_events(BOARD_B, limit=50, managers=(name,))}
+            for name in names
+        }
+    assert reads == {name: name == told for name in names}
+    assert nudged == [(BOARD_B, BOARD_B)]
+
+
+def test_a_manager_on_a_shared_board_is_told_on_the_board_it_reads(
+    mac: Callable[[int | None], list[int]],
+    boards: dict[str, int],
+    nudged: list[tuple[str, str | None]],
+) -> None:
+    _seat("manager", board=BOARD_A)
+    mac(5 * GB)
+    assert file_events_service.after_tick(T0) is not None
+    assert _notes(BOARD_B) == []
+    [line] = _notes(BOARD_A)
+    assert line.meta["manager_project"] == BOARD_B, "and is for its fleet's manager alone"
+    assert nudged == [(BOARD_B, BOARD_A)]
+
+
+def test_the_line_leaves_the_managers_open_question_to_the_person(
+    mac: Callable[[int | None], list[int]],
+    boards: dict[str, int],
+    nudged: list[tuple[str, str | None]],
+) -> None:
+    """A note with no session addressed to the manager is the person's reply to it: written as
+    one, the line took the manager's open question off the phone and the app."""
+    session = _seat("manager")
+
+    def asked() -> list[str]:
+        with store_session() as store:
+            project = store.get_project(BOARD_B)
+            assert project is not None
+            found = remote_needs.needs_from_board(
+                store.recent_events(BOARD_B, limit=50),
+                store.team_sessions(BOARD_B),
+                store.fleet_agents(BOARD_B),
+                project=project,
+                now=T0 + timedelta(minutes=1),
+            )
+        return [item.kind for item in found]
+
+    with store_session() as store:
+        store.add_team_event(
+            TeamEvent(
+                id="evt_asks",
+                project_id=BOARD_B,
+                session_id=session,
+                kind="question",
+                text="ship it?",
+                created_at=T0,
+            )
+        )
+    before = asked()
+    assert before == ["board_question"]
+    mac(5 * GB)
+    assert file_events_service.after_tick(T0) is not None
+    assert asked() == before
 
 
 def test_under_1_gb_or_with_no_live_agent_it_says_nothing(
@@ -675,6 +882,19 @@ def test_a_size_that_wavers_around_a_doubling_is_said_once(
 ) -> None:
     around = [4 * GB, 4 * GB - 50 * MIB, 4 * GB + 50 * MIB, 4 * GB - 50 * MIB, 4 * GB]
     assert _said_at(around, mac, every=timedelta(minutes=10)) == [4 * GB]
+
+
+def test_a_size_that_wavers_around_1_gb_is_said_once_until_half_of_it_is_back(
+    mac: Callable[[int | None], list[int]], boards: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    around = [GB, 900 * MIB, GB, 520 * MIB, GB + MIB]
+    assert _said_at(around, mac, every=timedelta(minutes=10)) == [GB]
+    monkeypatch.setattr(file_events_service, "_last_said", None)  # nor does a new watcher
+    assert _said_at(around, mac, every=timedelta(minutes=10)) == []
+    assert _said_at([500 * MIB, GB], mac, every=timedelta(minutes=10)) == [GB]
+    # From 2 GB on, under 1 GB is a restart between two looks, whatever it took since.
+    grown = [2 * GB, 900 * MIB, GB + MIB]
+    assert _said_at(grown, mac, every=timedelta(minutes=10)) == [2 * GB, GB + MIB]
 
 
 def test_once_the_memory_is_back_the_next_growth_is_said_from_1_gb(

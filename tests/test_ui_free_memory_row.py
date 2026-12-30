@@ -124,6 +124,72 @@ def test_a_toast_says_it_at_1_gb_and_at_each_doubling(mac: Mac) -> None:
 
 
 @pytest.mark.usefixtures("no_real_tmux", "script")
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_size_that_cannot_be_read_leaves_the_row_and_what_was_said(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    """``ps`` and ``top`` have 5 seconds each, which a Mac with its swap full can miss."""
+
+    def unread() -> int | None:
+        if raises:
+            raise OSError("no more processes")
+        return None
+
+    async def go(pilot: Pilot[None], app: FleetApp) -> tuple[str | None, int, int]:
+        mac.held = 12 * GB
+        await _tick(app)
+        with monkeypatch.context() as short:
+            short.setattr(file_events, "footprint_bytes", unread)
+            await _tick(app)
+        row = app.query_one(FreeMemoryRow)
+        there = shown(row) if row.display else None
+        await _tick(app)
+        said = sum("memory it does not need" in each for each in _toasts(app))
+        app.query_one(FreeMemoryRow).activate()
+        await settle_until(app, lambda: not row.display, timeout=5)
+        return there, said, mac.asked
+
+    assert _drive(go) == ("⚠ Free 12 GB of memory", 1, 1)
+
+
+@pytest.mark.usefixtures("no_real_tmux", "script")
+def test_a_size_that_wavers_around_1_gb_is_one_toast(mac: Mac) -> None:
+    async def go(pilot: Pilot[None], app: FleetApp) -> list[int]:
+        counts = []
+        for held in (GB, 900 * MIB, GB, 500 * MIB, GB, 2 * GB, 900 * MIB, GB):
+            mac.held = held
+            await _tick(app)
+            counts.append(sum("memory it does not need" in said for said in _toasts(app)))
+        return counts
+
+    assert _drive(go) == [1, 1, 1, 1, 2, 3, 3, 4]
+
+
+@pytest.mark.usefixtures("no_real_tmux", "script")
+def test_the_row_pressed_while_the_doctors_dialog_is_up_asks_nothing_more(mac: Mac) -> None:
+    async def go(pilot: Pilot[None], app: FleetApp) -> tuple[int, str, list[str]]:
+        mac.held = 12 * GB
+        await _tick(app)
+        mac.dialog.clear()
+        doctors = threading.Thread(target=file_events_service.free)
+        doctors.start()
+        await settle_until(app, lambda: mac.asked == 1, timeout=5)
+        row = app.query_one(FreeMemoryRow)
+        row.activate()
+        await settle_page(app)
+        seen = mac.asked, shown(row), _toasts(app)
+        mac.dialog.set()
+        doctors.join(20)
+        return seen
+
+    asked, row, toasts = _drive(go)
+    assert (asked, row) == (1, "⚠ Free 12 GB of memory")
+    assert toasts[-1] == (
+        "The memory was not freed: macOS is asking already, in the dialog that is up"
+    )
+
+
+@pytest.mark.usefixtures("no_real_tmux", "script")
 @pytest.mark.parametrize("size", [(80, 24), (140, 40)])
 def test_it_sits_under_settings_whole_in_the_sidebar(mac: Mac, size: tuple[int, int]) -> None:
     async def go(pilot: Pilot[None], app: FleetApp) -> tuple[int, int, int, int]:
@@ -220,6 +286,16 @@ def test_quitting_with_the_dialog_up_closes_it_and_an_update_does_not_wait_for_i
         return app._holding_the_quit()
 
     assert _drive(go) == [] and closed == [1]
+
+
+@pytest.mark.usefixtures("no_real_tmux", "script")
+def test_an_app_that_starts_may_ask_though_one_quit_before_it(mac: Mac) -> None:
+    file_events_service.stop_asking()  # the app this process ran before
+
+    async def go(pilot: Pilot[None], app: FleetApp) -> bool:
+        return file_events_service._closing
+
+    assert _drive(go) is False
 
 
 @pytest.mark.usefixtures("no_real_tmux", "script")
