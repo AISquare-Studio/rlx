@@ -195,6 +195,9 @@ class Walk:
         self.proven: set[str] = set()
         """The choices, by since when each stands, that an agent there answered by; and those, by
         the last try of them, that one which was started on it did not."""
+        self.unticked: tuple[str | None, str, str] | None = None
+        """The choice that was unticked last, its since and its moment: chosen again within the ten
+        seconds of an undo it was never away, nor what was said meanwhile."""
         self.pointless: list[str] = []
         """Those that were stopped to go back and came up as they had been."""
         self.taken: list[str] = []
@@ -348,6 +351,9 @@ class Walk:
 
     def look(self) -> None:
         self._is_seen()
+        for label in self.live():  # it need not say again what it had said before the choice
+            run = self.runs[label][-1]
+            run.met = run.met or self._is_the_choice(run.last)
         for row in self.live().values():
             if self.runs[row.label][-1].phase in ("up", "over"):
                 one_model.turn_ended(row.session_id or "", stopped=False)
@@ -450,6 +456,7 @@ class Walk:
         if held is None or not held.on:
             return
         self.say("untick")
+        self.unticked = held.model, self.since(), self.moment()
         settings.set_one_model(self.agent, on=False, model=held.model or "", effort=held.effort)
         self.page()
         self.time()
@@ -516,10 +523,13 @@ class Walk:
         run.last = model
         met, choice = model in self.kind.models.get(run.now[0] or "", ()), self.choice()
         run.met = run.met or met or self._is_the_choice(model)
-        if self._is_the_choice(model):
-            self.proven.add(self.since())
+        since, moment = self.since(), self.moment()
+        if choice is None and self.unticked is not None:  # it may be taken back in a moment
+            choice, since, moment = self.unticked
+        if model in self.kind.models.get(self._named(choice) or "", ()):
+            self.proven.add(since)
         elif run.now[0] in (self._named(choice), choice):
-            self.refuted.add(self.moment())
+            self.refuted.add(moment)
 
     def _named(self, choice: str | None) -> str | None:
         return self.first if choice == "recommended" else choice

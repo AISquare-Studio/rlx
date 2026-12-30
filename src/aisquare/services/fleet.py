@@ -20952,13 +20952,13 @@ def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int | None:
         cut_off, _ = _starts_without_a_row(agent, since)
         if not cut_off:
             return 0
-        left = _windows_of(cut_off, _live_panes())
+        left = _windows_of(cut_off, _panes_of_live_rows())
         _, under_way = _starts_without_a_row(agent, since)
         fresh = {record.id for record in launch_seal.written_since(_now() - A_START_TAKES)}
         if any(record.id in fresh for record in under_way):
             return None
         theirs = {record.window.pane_id for record in under_way if record.window is not None}
-        theirs |= _live_panes()
+        theirs |= _panes_of_live_rows()
         for pane in left:
             if pane.pane_id not in theirs:
                 pane.kill()
@@ -20984,7 +20984,7 @@ def _starts_without_a_row(
     return [one for gone, one in found if gone], [one for gone, one in found if not gone]
 
 
-def _live_panes() -> set[str]:
+def _panes_of_live_rows() -> set[str]:
     with store_session() as store:
         return {row.pane_id for row in store.live_fleet_agents()}
 
