@@ -979,10 +979,6 @@ _TRIGGER_COSTS = {
         "without trigger team_meta_update_time a {meta} a session refreshes keeps the date "
         "it was first written, so the launch-metadata cleanup can drop it while it is in use"
     ),
-    "fleet_agent_manager": (
-        "without trigger fleet_agent_manager an agent an older rlx starts in a project with "
-        "several managers says no manager, so its news wakes all of them"
-    ),
     "team_task_manager": (
         "without trigger team_task_manager a task an older rlx adds in a project with several "
         "managers is on no manager's board, so every manager's agents may take it"
@@ -990,6 +986,10 @@ _TRIGGER_COSTS = {
     "fleet_agent_bossman": (
         "without trigger fleet_agent_bossman the agent that talks to every manager can be "
         "written down as one manager's, whose wrap-up then waits for it"
+    ),
+    "fleet_agent_owner": (
+        "without trigger fleet_agent_owner an agent an older rlx starts in a project with "
+        "several managers says no manager, so its news wakes all of them"
     ),
 }
 

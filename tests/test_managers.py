@@ -148,7 +148,7 @@ def test_the_step_is_v52_only_adds_and_is_idempotent() -> None:
         triggers = {
             name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
         }
-        assert {"fleet_agent_manager", "team_task_manager"} <= triggers
+        assert "team_task_manager" in triggers
     finally:
         conn.close()
 
@@ -157,8 +157,8 @@ def test_a_store_that_has_todays_v52_ends_up_as_a_new_one() -> None:
     """A store in use got v52 on 2026-12-24, before its release, so the step is as good as
     released. Its text that day is kept (``fixtures/store_schemas``): that store, opened by this
     build, has the schema of a store this build makes, SQL and all. A change to v52 itself fails
-    here, as no store that has it would ever get the change: a later step brings it, as v55 does
-    the agents' trigger."""
+    here, as no store that has it would ever get the change: a later step brings it, as v55 has
+    another trigger for the agents in the place of v52's."""
     kept = Path(__file__).parent / "fixtures" / "store_schemas" / "v52_in_use_2026-12-24.sql"
 
     def schema(conn: sqlite3.Connection) -> list[tuple[str, ...]]:
@@ -343,10 +343,12 @@ def _stored(agent: FleetAgent) -> FleetAgent:
     return row
 
 
-def test_the_update_gives_an_agent_left_with_nobody_to_its_manager() -> None:
+@pytest.mark.parametrize("stamped", [52, SCHEMA_VERSION], ids=["v52", "anothers-v55"])
+def test_the_update_gives_an_agent_left_with_nobody_to_its_manager(stamped: int) -> None:
     """A store that has v52 of 2026-12-24 left the agents that 0.10.6 started by a short id with
     nobody. v55 gives each to its manager, with what it started and what goes on from it; one
-    that nothing tells of stays as it is, as does one whose manager's board is closed."""
+    that nothing tells of stays as it is, as does one whose manager's board is closed. So does a
+    store that another branch's step of that number has stamped."""
     kept = Path(__file__).parent / "fixtures" / "store_schemas" / "v52_in_use_2026-12-24.sql"
     conn = sqlite3.connect(":memory:", isolation_level=None)
 
@@ -385,8 +387,11 @@ def test_the_update_gives_an_agent_left_with_nobody_to_its_manager() -> None:
         put("bossman", "66666666-0001", DOCS[:8], "bossman")
         put("the other's", "77777777-0001", OTHER)
         before = whose()
-        conn.execute("PRAGMA user_version = 52")
+        conn.execute(f"PRAGMA user_version = {stamped}")
         _migrate(conn)
+        after = whose()
+        put("new", "88888888-0001", DOCS[:8])
+        assert whose() == after | {"new": "docs"}, "and the next one is its manager's at once"
         after = whose()
         _run_step(conn, 54)
         assert whose() == after, "a second time it changes nothing"
@@ -399,7 +404,7 @@ def test_the_update_gives_an_agent_left_with_nobody_to_its_manager() -> None:
         "a person's",
         "bossman",
     }
-    assert after == before | dict.fromkeys(given, "docs")
+    assert after == before | dict.fromkeys(given | {"new"}, "docs")
 
 
 def test_a_task_that_names_no_manager_is_its_adders_and_a_persons_is_the_projects(
