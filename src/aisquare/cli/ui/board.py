@@ -319,8 +319,8 @@ EMPTY_TASKS = "No open tasks. The manager writes them when you give it a goal on
 
 def empty_tasks() -> str:
     """:data:`EMPTY_TASKS`, by the names the person picked (NT1)."""
-    manager, tab = names.said("manager"), names.called("manager")
-    return f"No open tasks. The {manager} writes them when you give it a goal on the {tab} tab."
+    tab = names.called("manager")
+    return f"No open tasks. The manager writes them when you give it a goal on the {tab} tab."
 
 
 EMPTY_TASKS_ALONE = (
@@ -329,10 +329,8 @@ EMPTY_TASKS_ALONE = (
 )
 """:data:`EMPTY_TASKS` in ``board -w``, which has no Manager tab of its own (B1 #8)."""
 
-
-def empty_tasks_shared() -> str:
-    """:data:`EMPTY_TASKS` on the board several managers share."""
-    return f"No open tasks here. Each {names.said('manager')}'s own are on its board."
+EMPTY_TASKS_SHARED = "No open tasks here. Each manager's own are on its board."
+""":data:`EMPTY_TASKS` on the board several managers share."""
 
 
 EMPTY_TASKS_STOPPED = "No open tasks."
@@ -420,8 +418,8 @@ NOTHING_NEEDS_YOU = "nothing needs you — the manager is working; talk to it on
 
 def nothing_needs_you() -> str:
     """:data:`NOTHING_NEEDS_YOU`, by the names the person picked (NT1)."""
-    manager, tab = names.said("manager"), names.called("manager")
-    return f"nothing needs you — the {manager} is working; talk to it on the {tab} tab"
+    tab = names.called("manager")
+    return f"nothing needs you — the manager is working; talk to it on the {tab} tab"
 
 
 NOTHING_NEEDS_YOU_ALONE = (
@@ -465,16 +463,6 @@ WHAT_TO_DO_HERE: tuple[tuple[str, str], ...] = (
 )
 """What a human does on the board (#286), as the help screens list it. A question to the owner
 is read on the Stream, not the lane (RA7)."""
-
-
-def what_to_do_here() -> tuple[tuple[str, str], ...]:
-    """:data:`WHAT_TO_DO_HERE`, by the names the person picked (NT1)."""
-    waits, talk = WHAT_TO_DO_HERE[2][0], WHAT_TO_DO_HERE[3][0]
-    return (
-        *WHAT_TO_DO_HERE[:2],
-        (waits, f"waits for {names.a('reviewer')} agent, or for you on the PR"),
-        (talk, f"nothing here is typed into — you talk to the {names.said('manager')}"),
-    )
 
 
 WHAT_TO_DO_ALONE: tuple[tuple[str, str], ...] = (
@@ -844,7 +832,7 @@ def board_help(*, standalone: bool = False, mark_style: str = NEEDS_YOU_FALLBACK
         text.append(f"  {key:<11}", style="bold cyan")
         text.append(f" {what}\n")
     text.append("\n  what to do here\n", style="bold")
-    for key, what in WHAT_TO_DO_ALONE if standalone else what_to_do_here():
+    for key, what in WHAT_TO_DO_ALONE if standalone else WHAT_TO_DO_HERE:
         if key.startswith(needs_model.MARK):  # the dot in its own ink, never bold
             text.append("  ")
             text.append(needs_model.MARK, style=mark_style)
@@ -1467,8 +1455,7 @@ class BoardPanel(Vertical):
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self._recolour())
 
     def _title_team(self) -> None:
-        several = "managers" if names.said("manager") == "manager" else names.called("manager")
-        title = several if self.managers else "team"
+        title = "managers" if self.managers else "team"
         self.query_one("#sessions", Static).border_title = title
 
     def _rework(self) -> None:
@@ -2118,7 +2105,7 @@ class BoardPanel(Vertical):
             # The empty state: where tasks come from, wrapped to the room the table has.
             empty = EMPTY_TASKS_ALONE if self.standalone else empty_tasks()
             if self.managers:
-                empty = empty_tasks_shared()
+                empty = EMPTY_TASKS_SHARED
             elif self._no_one_to_talk_to():
                 empty = EMPTY_TASKS_STOPPED
             width = self._title_room(table, rows) or len(empty)

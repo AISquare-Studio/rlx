@@ -23,9 +23,9 @@ have the same one. *Change…*, on the row under *Names*, opens the form again.
 
 ## What changes, and what does not
 
-- **The app says the name** where it calls a role by its name: tabs, buttons such as *Add Big Sis*,
-  rows and lines. An agent with a name of its own, such as `coder-cart`, keeps it. Icons do not
-  change.
+- **The app says the name** in rows, tabs, titles and buttons, such as *Add Big Sis*. In a sentence
+  it keeps the plain word. An agent with a name of its own, such as `coder-cart`, keeps it. Icons do
+  not change.
 - **An agent may answer to its name** when you speak with it. It is told so in one line as it
   starts. One that is already running is told with your next message, or with the next thing it is
   sent, and is not woken for it. A manager and the captain are told the other names too.

@@ -3079,6 +3079,7 @@ class StartCaptain(ActionRow):
 
     def __init__(self) -> None:
         super().__init__(id="captain-empty")
+        self.tooltip = "No captain running — click to start one"
         self.selection_key = START_CAPTAIN_KEY
         self._name_it()
 
@@ -3086,9 +3087,7 @@ class StartCaptain(ActionRow):
         names.follow(self, self._name_it)
 
     def _name_it(self) -> None:
-        captain = names.said("captain")
-        self.update(action_text("▶", f"Start {captain}"))
-        self.tooltip = f"No {captain} running — click to start one"
+        self.update(action_text("▶", f"Start {names.said('captain')}"))
 
     def message(self) -> Message:
         return CaptainRequested()
@@ -3493,7 +3492,7 @@ def fleet_title_tooltip(live_total: int) -> str | None:
         return None
     return (
         f"{live_total} agent{'' if live_total == 1 else 's'} live across every project, "
-        f"the {names.said('captain')} excluded"
+        "the captain excluded"
     )
 
 

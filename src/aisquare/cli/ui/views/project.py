@@ -74,13 +74,11 @@ def no_manager_line(project: ProjectInfo, *, exited: FleetAgentStatus | None = N
     where what to do about it is the button beside it."""
     name = project.root.name or project.id
     if exited is None:
-        return f"{name} has no {names.said('manager')} yet"
+        return f"{name} has no manager yet"
     if exited.state == "paused":
-        return f"{name}'s {names.said('manager')} is paused"
+        return f"{name}'s manager is paused"
     status = exited.agent.exit_status
-    return f"{name}'s {names.said('manager')} exited" + (
-        f" ({status})" if status is not None else ""
-    )
+    return f"{name}'s manager exited" + (f" ({status})" if status is not None else "")
 
 
 def no_manager_text(
@@ -110,9 +108,8 @@ def no_manager_text(
         )
     else:
         text.append(
-            "Start one to task this project in prose: it plans, spawns "
-            f"{names.many('coder', 'tester', 'reviewer')} on the board, and reports back when the "
-            "goal is met.",
+            "Start one to task this project in prose: it plans, spawns coders, testers and "
+            "reviewers on the board, and reports back when the goal is met.",
         )
     if unavailable:
         text.append(f"\nfleet unavailable: {unavailable}", style="bold red")
@@ -671,8 +668,7 @@ class ManagerTab(Vertical):
                 # Named as the Spawn dialog's toast names it (app.py's ``spawn_finished``): no
                 # agent id, tmux session or pane id, which are nobody's words but tmux's (Q2;
                 # finding 5 of #4295: with the Manager tab as home, this is the toast most see).
-                shown = names.labelled(receipt.agent.label, receipt.agent.role)
-                named = agent_name(shown, self.project)
+                named = agent_name(receipt.agent.label, self.project)
                 self.notify(f"✓ spawned {named}", timeout=6, markup=False)
                 for note in receipt.notes:
                     done = note in receipt.shared

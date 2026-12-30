@@ -1073,7 +1073,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     def _header(self) -> Text:
         text = Text()
-        captain = f"Start the {names.said('captain')}"
+        captain = f"Start {names.the('captain')}"
         text.append(captain if self._captain else "Spawn an agent", style="bold")
         text.append(f"  {display_name(self.project)}", style="bold cyan")
         if self.project.codename:
@@ -1391,7 +1391,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                         yield Label("Extra agent args")
                         yield Input(
                             placeholder=(
-                                f"the {names.said('captain')}'s own: its server and no other tool"
+                                "the captain's own: its server and no other tool"
                                 if self._captain
                                 else args_hint(DEFAULT_AGENT)
                             ),

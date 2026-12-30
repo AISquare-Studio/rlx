@@ -1277,11 +1277,7 @@ class HelpScreen(ModalScreen[None]):
             # Arranging the sidebar (#140): every one of these has a CLI twin.
             ("shift+↑ ↓", "move the highlighted row one place"),
             ("g p space", "group · pin · fold the highlighted row"),
-            (
-                "b",
-                f"on {names.a('manager')}'s row: its board, in a project with several "
-                + names.many("manager"),
-            ),
+            ("b", "on a manager's row: its board, in a project with several managers"),
             (
                 "← →",
                 "on its view's tabs, which Tab from the sidebar goes to: "
@@ -1295,7 +1291,7 @@ class HelpScreen(ModalScreen[None]):
             (
                 "F2 dblclick",
                 "on an agent's row, rename the agent (its label and tmux window); not the "
-                f"{names.said('manager')}'s or the {names.said('captain')}'s",
+                "manager's or the captain's",
             ),
             (
                 ". ⋯ r-click",
@@ -4192,8 +4188,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         if not seats and not any(status.agent.is_manager for status in listed):
             # Its first has the whole project: the Spawn dialog, which opens on that role.
-            first = names.said("manager")
-            self.notify(f"start the project's first {first}, then add another", timeout=6)
+            self.notify("start the project's first manager, then add another", timeout=6)
             self.post_message(SpawnAgent(project.id))
             return
 

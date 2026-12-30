@@ -55,9 +55,10 @@ def a(role: str) -> str:
     return _drawn.a(role)
 
 
-def many(*roles: str) -> str:
-    """More than one of each of ``roles`` in a sentence: ``coders and testers``."""
-    return _drawn.many(*roles)
+def the(role: str) -> str:
+    """``role`` on a button that says *the*: ``the manager``, and a picked name alone, as the
+    name it is: *Open Big Sis*."""
+    return _drawn.said(role) if _drawn.names.get(role) else f"the {role}"
 
 
 def beside(role: str, plain: str | None = None) -> str:

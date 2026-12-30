@@ -167,19 +167,6 @@ class RoleNames:
         vowel = name[0] in "AEFHILMNORSX" if spelt else name[0].lower() in "aeiou"
         return f"{'an' if vowel else 'a'} {name}"
 
-    def many(self, *roles: str) -> str:
-        """More than one of each of ``roles``: ``coders, testers and reviewers``, or ``Kid, Baby and
-        Auntie agents``, as a name a person picked has no plural rlx could know."""
-        named = [self.names.get(role) for role in roles]
-        if all(named):
-            return f"{listed([name for name in named if name])} agents"
-        return listed(
-            [
-                f"{name} agents" if name else f"{role}s"
-                for role, name in zip(roles, named, strict=True)
-            ]
-        )
-
     def beside(self, role: str) -> str:
         """``role``'s name with the role beside it, where a pick or a setting is by role: ``Kid
         (coder)``; the role alone where it has its plain name."""

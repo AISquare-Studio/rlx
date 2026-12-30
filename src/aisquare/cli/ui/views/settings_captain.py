@@ -186,8 +186,6 @@ class CaptainToggle(RowGroup):
         box.label = names.beside("captain", "Captain")
         box.refresh(layout=True)
         self.query_one("#captain-toggle-row", SettingRow).help = about()
-        said = f"{names.said('captain')}'s agent"
-        self.query_one("#captain-agent-label", Label).update(said)
 
     def _compose_agent(self) -> ComposeResult:
         from aisquare.cli.ui.views.app_settings import agent_options
@@ -200,7 +198,7 @@ class CaptainToggle(RowGroup):
         # One line, a compact select under the box: App settings opens on the box and the first
         # of how launches pick, whole, at 80x24 (#41).
         yield SettingRow(
-            Label(f"{names.said('captain')}'s agent", id="captain-agent-label"),
+            Label("captain's agent", id="captain-agent-label"),
             Select(agent_options(current), value=current, allow_blank=False, id="captain-agent"),
             nested=True,
         )
@@ -236,10 +234,7 @@ class CaptainToggle(RowGroup):
         page = page_of(self)
         if page is not None:
             back = not event.value
-            page.kept(
-                f"the {names.said('captain')}: {'on' if event.value else 'off'}",
-                lambda: self._switch(back),
-            )
+            page.kept(f"the captain: {'on' if event.value else 'off'}", lambda: self._switch(back))
 
     def _switch(self, on: bool) -> bool:
         """Save the captain ``on`` (or off), shown on the box, and tell the shell; said, and the
@@ -272,7 +267,7 @@ class CaptainToggle(RowGroup):
             self._agent = value
             page = page_of(self)
             if page is not None:
-                page.kept(f"the {names.said('captain')}'s agent", lambda: self._put_agent(before))
+                page.kept("the captain's agent", lambda: self._put_agent(before))
 
     def _put_agent(self, agent: str) -> bool:
         """Undo of a pick: the captain's agent the file held before, shown and saved; whether

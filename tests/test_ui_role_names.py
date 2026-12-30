@@ -19,7 +19,7 @@ from textual.widgets._select import SelectOverlay
 from aisquare.cli.ui import icons
 from aisquare.cli.ui import names as shown_names
 from aisquare.cli.ui.app import FleetApp
-from aisquare.cli.ui.board import BoardPanel
+from aisquare.cli.ui.board import BoardPanel, empty_tasks, nothing_needs_you
 from aisquare.cli.ui.manager_dialogs import AddManagerScreen, StopManagerScreen
 from aisquare.cli.ui.names_dialog import OwnNamesScreen
 from aisquare.cli.ui.sidebar import (
@@ -38,11 +38,12 @@ from aisquare.cli.ui.views.app_settings import (
     THEME_TITLES,
     UiSettingsChanged,
 )
+from aisquare.cli.ui.views.project import no_manager_text
 from aisquare.cli.ui.views.settings_captain import CaptainToggle
 from aisquare.core import experimental, paths
 from aisquare.core.config import load_config
 from aisquare.core.role_names import CHOICES, OWN, PLAIN, ROLES, THEMES, RoleNames, names_of
-from aisquare.models import FleetAgentStatus
+from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import settings as settings_service
 from aisquare.services.captain import state as captain_state
 from aisquare.services.fleet import Leaves
@@ -154,7 +155,9 @@ def test_the_sidebar_names_the_roles_and_leaves_each_agents_own_name(theme: str)
 
 
 @pytest.mark.usefixtures("shop")
-def test_the_tabs_the_buttons_and_the_lines_say_the_name() -> None:
+def test_the_tabs_the_buttons_and_the_rows_say_the_name_and_a_sentence_the_role() -> None:
+    """A name stands where it is a name. In a sentence, and in a title over several, the plain word
+    stays (the manager's ruling, 22230)."""
     seen: dict[str, str] = {}
 
     async def go(pilot: Pilot[None]) -> None:
@@ -172,13 +175,34 @@ def test_the_tabs_the_buttons_and_the_lines_say_the_name() -> None:
 
     settings_service.set_names("family")
     run(go)
-    assert "Add Big Sis" in seen["board"] and "Each Big Sis's" in seen["board"]
-    assert "─ Big Sis ─" in seen["board"].replace("  ", " "), "the managers' block"
-    assert "Grandma" in seen["board"]
-    assert "Add a Big Sis to shop" in seen["add"] and "what this Big Sis should" in seen["add"]
+    assert "Add Big Sis" in seen["board"] and "Grandma" in seen["board"]
+    assert "Each manager's own are on its board" in seen["board"]
+    assert "─ managers ─" in seen["board"].replace("  ", " "), "the block's title, over several"
+    assert "Add a Big Sis to shop" in seen["add"] and "what this manager should" in seen["add"]
     assert seen["manager"].count("Big Sis") >= 3, "its row, its tab and its header"
-    for page in seen.values():
-        assert "anager" not in page and "aptain" not in page, page
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_sentence_says_a_name_only_as_the_label_of_the_tab_or_button_it_points_to() -> None:
+    seen: dict[str, str] = {}
+
+    async def go(pilot: Pilot[None]) -> None:
+        await welcome_page(pilot)
+        seen["welcome"] = "\n".join(await still(pilot))
+        await captain_page(pilot)
+        seen["captain"] = "\n".join(await still(pilot))
+
+    settings_service.set_names("family")
+    run(go)
+    assert "Every project, its manager and the agents" in seen["welcome"]
+    assert "3  Big Sis" in seen["welcome"], "the step's title"
+    assert "Message the captain" in seen["captain"]
+    assert nothing_needs_you().endswith("the manager is working; talk to it on the Big Sis tab")
+    assert "The manager writes them" in empty_tasks() and "on the Big Sis tab" in empty_tasks()
+    shop = ProjectInfo(id=PID, root=Path("/shop"))
+    ended = owned("manager", "manager", None, "exited")
+    said = no_manager_text(shop, None, exited=ended).plain
+    assert "shop's manager exited" in said and "Start Big Sis begins a new session" in said
 
 
 async def project_page(pilot: Pilot[None]) -> None:
