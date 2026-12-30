@@ -688,6 +688,7 @@ class ManagerTab(Vertical):
             return
         if event.state is WorkerState.SUCCESS:
             receipt = event.worker.result
+            self.asked_to_start(receipt)
             if isinstance(receipt, fleet_service.SpawnReceipt):
                 # Named as the Spawn dialog's toast names it (app.py's ``spawn_finished``): no
                 # agent id, tmux session or pane id, which are nobody's words but tmux's (Q2;
@@ -707,6 +708,9 @@ class ManagerTab(Vertical):
             self.not_started(event.worker.error)
         if event.state in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
             self.query_one("#start-manager", Button).disabled = False
+
+    def asked_to_start(self, receipt: object) -> None:
+        """What came of :meth:`start`, which no error ended."""
 
     def not_started(self, error: BaseException | None) -> None:
         self.notify(

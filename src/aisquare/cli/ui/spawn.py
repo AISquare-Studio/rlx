@@ -218,6 +218,7 @@ from aisquare.core.config import FleetRoleSettings, load_config
 from aisquare.core.personas import Persona
 from aisquare.core.store import store_session
 from aisquare.models import (
+    BOSSMAN,
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
@@ -404,11 +405,11 @@ class SpawnCompleted(Message):
 
 def role_choices(bound: Iterable[str]) -> list[str]:
     """``(none)``, the fleet's roles in their fixed order, then every other role ``team bind``
-    knows, sorted."""
+    knows, sorted. Not Bossman's, which its tab starts."""
     return [
         NO_ROLE,
         *fleet_service.FLEET_ROLES,
-        *sorted(set(bound) - {NO_ROLE, *fleet_service.FLEET_ROLES}),
+        *sorted(set(bound) - {NO_ROLE, BOSSMAN, *fleet_service.FLEET_ROLES}),
     ]
 
 

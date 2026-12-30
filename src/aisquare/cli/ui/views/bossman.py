@@ -126,6 +126,10 @@ class BossmanTab(ManagerTab):
             exit_on_error=False,
         )
 
+    def asked_to_start(self, receipt: object) -> None:
+        if receipt is None:  # one its person stopped: its button starts it
+            self.starting = False
+
     def not_started(self, error: BaseException | None) -> None:
         self.starting, self.refused = False, str(error)
         self.show_frame(self.agents or ())

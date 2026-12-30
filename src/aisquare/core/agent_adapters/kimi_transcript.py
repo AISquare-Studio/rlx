@@ -519,7 +519,7 @@ class KimiTranscript:
         its = asked.prompted if asked is not None else None
         if its is None:
             return Prompted(True)
-        return Prompted(its.by_a_person is not False, its.opened_a_turn)
+        return Prompted(its.by_a_person is not False, its.opened_a_turn, words=its.words)
 
     def turns(self, file: Path, state: str | None, day_of: Callable[[str], str]) -> TurnsScan:
         from aisquare.core.agent_adapters import kimi_usage

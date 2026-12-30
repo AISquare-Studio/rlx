@@ -56,7 +56,14 @@ from aisquare.core.injection import (
 )
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.workspace import active_project
-from aisquare.models import ClaudeAccount, FleetAgent, FleetAgentStatus, ProjectInfo, TeamSession
+from aisquare.models import (
+    BOSSMAN,
+    ClaudeAccount,
+    FleetAgent,
+    FleetAgentStatus,
+    ProjectInfo,
+    TeamSession,
+)
 from aisquare.services import (
     auto_mode,
     ci_augment,
@@ -1014,11 +1021,11 @@ _sleep = time.sleep
 """The settle's wait (:data:`BEFORE_LIMIT_SETTLE_SECONDS`), a name of its own for a test to
 replace."""
 
-_NOT_MOVED_EARLY = frozenset({team_service.MANAGER_ROLE, team_service.CAPTAIN_ROLE})
+_NOT_MOVED_EARLY = frozenset({team_service.MANAGER_ROLE, BOSSMAN, team_service.CAPTAIN_ROLE})
 """The roles ``before_limit`` leaves alone. The manager runs the fleet's loop — woken by board
 writes, its Stop often kept going — and a move resumes it on another account between two of
-its decisions, for no limit hit; the captain is the owner's own. A limit still moves either
-(``on_limit``)."""
+its decisions, for no limit hit; Bossman and the captain are who the person talks to. A limit
+still moves any of them (``on_limit``)."""
 
 _WARNED_KEY = "before-limit-warned:{project}:{label}"
 """The ``ui_state`` row saying ``before_limit = "warn"`` has named this crossing of the line for a
