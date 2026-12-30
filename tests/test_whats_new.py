@@ -205,7 +205,7 @@ def test_notes_at_every_limit_can_ship() -> None:
 
 
 def test_a_name_at_its_longest_fits_beside_every_link() -> None:
-    every = {**look.places(), **look.keys()}
+    every = {**look.highlight_places(), **look.highlight_keys()}
     longest = max(len(look.link_words(place)) for place in every.values())
     assert look.NAME_AT_MOST + look.LINK_GAP + longest <= look.INNER
 
@@ -272,9 +272,9 @@ def ship(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]
 def _open_rlx() -> News | None:
     """A start of rlx, as the app makes it: the release recorded, then what is due; shown."""
     updates.restart_after_update(False)
-    news = whats_new.due()
+    news = whats_new.news_due()
     if news is not None:
-        assert whats_new.claim(news)
+        assert whats_new.claim_news(news)
     return news
 
 
@@ -309,7 +309,7 @@ def test_not_while_welcome_asks_its_first_question(ship: Callable[..., None]) ->
     updates.restart_after_update(False)
     with store_session() as store:
         store.set_ui_state(first_run_mark.KEY, first_run_mark.PENDING)
-    assert whats_new.due() is None
+    assert whats_new.news_due() is None
 
 
 def test_a_release_without_notes_shows_nothing_and_is_no_error(ship: Callable[..., None]) -> None:
@@ -368,7 +368,8 @@ def test_notes_for_a_release_still_to_come_wait_for_it(ship: Callable[..., None]
     ship("0.10.5")
     _open_rlx()
     ship("0.10.6", "0.10.7")
-    assert (_open_rlx(), whats_new.again(), whats_new.available()) == (None, None, [])
+    assert (_open_rlx(), whats_new.news_again()) == (None, None)
+    assert whats_new.releases_with_notes() == []
 
 
 def test_versions_are_compared_as_versions(ship: Callable[..., None]) -> None:
@@ -388,7 +389,7 @@ def test_a_file_that_does_not_read_is_passed_over(
     ship("0.10.6", "0.10.5", "0.10.6")
     (whats_new.FOLDER / "0.10.6.toml").write_text("title = ", encoding="utf-8")
     (whats_new.FOLDER / "README.toml").write_text("not notes", encoding="utf-8")
-    assert _title(whats_new.again()) == "Title of 0.10.5"
+    assert _title(whats_new.news_again()) == "Title of 0.10.5"
     assert _title(_open_rlx()) == "Title of 0.10.5"
 
 
@@ -401,10 +402,10 @@ def test_a_store_that_does_not_open_shows_nothing(
         raise OSError("locked")
 
     monkeypatch.setattr(whats_new, "store_session", locked)
-    assert whats_new.due() is None
-    assert whats_new.claim(News(_notes())) is False
+    assert whats_new.news_due() is None
+    assert whats_new.claim_news(News(_notes())) is False
     whats_new.give_back(News(_notes()))
-    assert _title(whats_new.again()) == "Title of 0.10.6", "asked for by hand, it still opens"
+    assert _title(whats_new.news_again()) == "Title of 0.10.6", "asked for by hand, it still opens"
 
 
 def test_nothing_asks_the_network(
@@ -435,14 +436,14 @@ def test_of_windows_opened_together_one_shows_them(
     updates.restart_after_update(False)
     with store_session() as store:
         store.replace_ui_state(whats_new.SEEN_KEY, None, seen)
-    found = [whats_new.due() for _ in range(4)]
+    found = [whats_new.news_due() for _ in range(4)]
     together = threading.Barrier(4)
     won: list[bool] = []
 
     def window(news: News | None) -> None:
         assert news is not None
         together.wait(10)
-        won.append(whats_new.claim(news))
+        won.append(whats_new.claim_news(news))
 
     threads = [threading.Thread(target=window, args=(news,)) for news in found]
     for thread in threads:
@@ -460,11 +461,11 @@ def test_notes_given_back_are_due_again(ship: Callable[..., None], seen: str | N
     updates.restart_after_update(False)
     with store_session() as store:
         store.replace_ui_state(whats_new.SEEN_KEY, None, seen)
-    news = whats_new.due()
-    assert news is not None and whats_new.claim(news)
-    assert whats_new.due() is None
+    news = whats_new.news_due()
+    assert news is not None and whats_new.claim_news(news)
+    assert whats_new.news_due() is None
     whats_new.give_back(news)
-    assert whats_new.due() == news
+    assert whats_new.news_due() == news
 
 
 # --- the release before -----------------------------------------------------------------------

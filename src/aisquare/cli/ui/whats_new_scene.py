@@ -116,7 +116,7 @@ def _ink_of(char: str) -> str:
     return INK_OF.get(char, "text")
 
 
-def cells(row: str) -> Iterator[Cell]:
+def scene_cells(row: str) -> Iterator[Cell]:
     """``row``'s characters, each with the name of its ink."""
     at = 0
     for named in MARKUP.finditer(row):
@@ -126,12 +126,12 @@ def cells(row: str) -> Iterator[Cell]:
     yield from ((char, _ink_of(char)) for char in row[at:])
 
 
-def drawn(frame: Frame, colours: Mapping[str, str]) -> Content:
+def frame_content(frame: Frame, colours: Mapping[str, str]) -> Content:
     """``frame`` in ``colours`` (:func:`inks`), :data:`WIDTH` by :data:`ROWS`."""
     rows = []
     for row in [*frame.rows, *[""] * (ROWS - len(frame.rows))]:
         parts: list[tuple[str, str]] = []
-        for char, name in cells(row):
+        for char, name in scene_cells(row):
             ink = colours[name]
             role = ROLE_OF.get(char)
             if role is not None and name == _ink_of(char):
@@ -151,7 +151,8 @@ def problems(frames: Sequence[Frame]) -> list[str]:
     found = []
     if len(frames) > MOST_FRAMES:
         found.append(f"{len(frames)} frames: {MOST_FRAMES} at most")
-    moving = sum(frame.seconds for frame in frames[:-1])
+    # Rounded: added up on Python 3.11, frames of 10/23 come to a hair over 10.
+    moving = round(sum(frame.seconds for frame in frames[:-1]), 3)
     if moving > LONGEST:
         found.append(f"it takes {moving:.1f} seconds: {LONGEST:g} at most")
     for at, frame in enumerate(frames, 1):
@@ -161,7 +162,7 @@ def problems(frames: Sequence[Frame]) -> list[str]:
             found.append(f"frame {at} has {len(frame.rows)} rows: {ROWS} at most")
         for number, row in enumerate(frame.rows, 1):
             where = f"frame {at}, row {number}"
-            line = list(cells(row))
+            line = list(scene_cells(row))
             unknown = sorted({name for _, name in line} - set(names()))
             if unknown:
                 found.append(f"{where}: no colour {', '.join(unknown)} ({', '.join(names())})")
@@ -184,7 +185,7 @@ def _blinks(frames: Sequence[Frame]) -> list[str]:
     def whole(frame: Frame) -> list[Cell]:
         found: list[Cell] = []
         for row in [*frame.rows, *[""] * (ROWS - len(frame.rows))]:
-            line = [(char, "" if char == " " else name) for char, name in cells(row)]
+            line = [(char, "" if char == " " else name) for char, name in scene_cells(row)]
             found += line + [(" ", "")] * (WIDTH - len(line))
         return found
 
@@ -246,7 +247,7 @@ class Scene(Static):
         self.visible = bool(frames)
         if frames:
             self.at = len(frames) - 1 if at_rest(self.app) else 0
-            self.paint()
+            self.paint_scene()
             self._wait()
 
     def stop(self) -> None:
@@ -262,10 +263,10 @@ class Scene(Static):
 
     def _step(self) -> None:
         self.at += 1
-        self.update(drawn(self.frames[self.at], self._inks))
+        self.update(frame_content(self.frames[self.at], self._inks))
         self._wait()
 
-    def paint(self) -> None:
+    def paint_scene(self) -> None:
         """The frame that shows, in the theme's colours now."""
         if not self.frames:
             return
@@ -273,4 +274,4 @@ class Scene(Static):
         self.styles.border = ("round", self._inks["line"])
         self.styles.border_title_color = Color.parse(self._inks["accent"])
         self.styles.border_title_background = "transparent"
-        self.update(drawn(self.frames[self.at], self._inks))
+        self.update(frame_content(self.frames[self.at], self._inks))

@@ -40,7 +40,7 @@ from aisquare.cli.ui.whats_new import PlaceLink, WhatsNewNotes, WhatsNewScreen
 from aisquare.cli.ui.whats_new_scene import Scene
 from aisquare.core.config import PowerSaverSettings
 from aisquare.core.store import store_session
-from aisquare.services import quit_choices, star, updates
+from aisquare.services import agent_marks, quit_choices, star, updates
 from aisquare.services import settings as settings_service
 from aisquare.services import whats_new as service
 from aisquare.services.whats_new import Frame, Highlight, News, Notes
@@ -75,7 +75,7 @@ def updated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     with store_session() as store:
         store.set_ui_state(updates.STARTED_KEY, "0.10.5")
     monkeypatch.setattr(star, "_terminal", lambda: None)
-    monkeypatch.setattr(quit_choices, "people_only_line", lambda *_args: None)
+    monkeypatch.setattr(agent_marks, "agent_marks_in", lambda *_args: ())
     monkeypatch.setattr(quit_choices, "no_restart_line", lambda: None)
     monkeypatch.setattr(whats_new, "LOOK_EVERY", 0.02)
     monkeypatch.setattr(whats_new, "KEYS_AFTER", 0.01)
@@ -203,7 +203,7 @@ def test_a_release_without_notes_starts_as_ever(
     """No engine, no worker, no read of the store: the folder's list of names is all it costs."""
     (updated / "0.10.6.toml").unlink()
     looked: list[str] = []
-    monkeypatch.setattr(service, "due", lambda: looked.append("due"))
+    monkeypatch.setattr(service, "news_due", lambda: looked.append("due"))
 
     async def go(pilot: Pilot[None], app: FleetApp) -> None:
         await stays_away(app, pilot)
@@ -258,7 +258,7 @@ def test_where_no_person_sits_it_opens_nothing_and_stays_due(
     if where == "no terminal":
         monkeypatch.setattr(star, "_terminal", lambda: "not a terminal")
     else:
-        monkeypatch.setattr(quit_choices, "people_only_line", lambda *_args: "for people")
+        monkeypatch.setattr(agent_marks, "agent_marks_in", lambda *_args: ("AN_AGENT",))
 
     async def go(pilot: Pilot[None], app: FleetApp) -> None:
         await stays_away(app, pilot)
@@ -280,7 +280,7 @@ async def _free_again(pilot: Pilot[None], app: FleetApp, free: Callable[[], obje
     engine = app._whats_new
     assert engine is not None
     await settle_until(app, lambda: engine._news is not None)
-    assert engine.held_by() is not None
+    assert engine.gives_way_to() is not None
     await stays_away(app, pilot)
     assert seen() is None, "not shown, so not on record"
     free()
@@ -300,6 +300,7 @@ def test_it_waits_for_another_dialog_to_close(
     monkeypatch.setattr(whats_new.WhatsNew, "app_opened", with_a_question)
 
     async def go(pilot: Pilot[None], app: FleetApp) -> None:
+        assert isinstance(app.screen, Question), "the question keeps the screen"
         await _free_again(pilot, app, app.pop_screen)
 
     drive(go)
@@ -322,7 +323,7 @@ def test_it_waits_for_a_card_that_asks_something(
     async def go(pilot: Pilot[None], app: FleetApp) -> None:
         await settle_until(app, lambda: bool(app.screen.query(StarCard)))
         assert app._whats_new is not None
-        assert app._whats_new.held_by() == "a card asks something"
+        assert app._whats_new.gives_way_to() == "a card asks something"
         await _free_again(pilot, app, app.screen.query_one(StarCard).card_not_now)
 
     drive(go)
@@ -333,7 +334,7 @@ def test_it_waits_while_an_agent_asks_the_person(updated: Path, script: Script) 
 
     async def go(pilot: Pilot[None], app: FleetApp) -> None:
         assert app._whats_new is not None
-        assert app._whats_new.held_by() == "an agent waits for an answer"
+        assert app._whats_new.gives_way_to() == "an agent waits for an answer"
 
         def answered() -> None:
             script["prj_a"] = [status("prj_a", "coder-1", "coder", "working")]
@@ -367,7 +368,7 @@ def test_it_never_opens_over_a_field_the_person_types_in(
         assert app._whats_new is not None
         await settle_until(app, lambda: app._whats_new._news is not None)  # type: ignore[union-attr]
         await pilot.press("h", "i")
-        assert app._whats_new.held_by() == "the person types there"
+        assert app._whats_new.gives_way_to() == "the person types there"
         await _free_again(pilot, app, lambda: app.screen.set_focus(None))
         assert app.screen_stack[0].query_one("#typed-in", Input).value == "hi"
 
@@ -391,7 +392,7 @@ def test_it_waits_a_moment_after_a_key_or_a_paste(
     async def go(pilot: Pilot[None], app: FleetApp) -> None:
         assert app._whats_new is not None
         await settle_until(app, lambda: app._whats_new._news is not None)  # type: ignore[union-attr]
-        assert app._whats_new.held_by() == "a key was just pressed"
+        assert app._whats_new.gives_way_to() == "a key was just pressed"
         await _free_again(pilot, app, lambda: monkeypatch.setattr(whats_new, "QUIET", 0.0))
 
     drive(go)
@@ -405,7 +406,7 @@ def test_it_never_opens_by_itself_where_it_does_not_fit_whole(
 
     async def go(pilot: Pilot[None], app: FleetApp) -> None:
         assert app._whats_new is not None
-        assert app._whats_new.held_by() == "the window is too small"
+        assert app._whats_new.gives_way_to() == "the window is too small"
         await stays_away(app, pilot)
 
     drive(go, size=size)
@@ -417,7 +418,7 @@ def test_held_too_long_it_leaves_this_run_alone_and_the_next_start_tries_again(
 ) -> None:
     monkeypatch.setattr(whats_new, "WAITS_AT_MOST", 0.1)
     held = "something"
-    monkeypatch.setattr(whats_new.WhatsNew, "held_by", lambda _engine: held)
+    monkeypatch.setattr(whats_new.WhatsNew, "gives_way_to", lambda _engine: held)
 
     async def go(pilot: Pilot[None], app: FleetApp) -> None:
         nonlocal held
@@ -440,7 +441,7 @@ def test_what_comes_up_as_it_is_written_down_goes_first_and_the_notes_stay_due(
     updated: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The claim is a write off the UI thread: a dialog that opens meanwhile is not covered."""
-    was = service.claim
+    was = service.claim_news
     app_now: list[FleetApp] = []
 
     def claim(news: News) -> bool:
@@ -450,7 +451,7 @@ def test_what_comes_up_as_it_is_written_down_goes_first_and_the_notes_stay_due(
             app_now[0].call_from_thread(app_now[0].push_screen, Question())
         return ours
 
-    monkeypatch.setattr(service, "claim", claim)
+    monkeypatch.setattr(service, "claim_news", claim)
     monkeypatch.setattr(whats_new.WhatsNew, "person_is_here", lambda engine: None)
     opened_was = whats_new.WhatsNew.app_opened
 
@@ -486,10 +487,10 @@ def test_rlx_quit_while_it_waits_or_as_it_is_written_down_leaves_it_due(updated:
     engine, news = drive(go, size=(80, 15))
     assert not engine.app.screen_stack
     engine._look()
-    assert engine.held_by() == "rlx is closing"
-    engine._claim(news)
+    assert engine.gives_way_to() == "rlx is closing"
+    engine._claim_and_show(news)
     assert seen() is None and not engine.shown
-    assert service.due() is not None
+    assert service.news_due() is not None
 
 
 def test_a_key_already_on_its_way_does_not_close_it(
@@ -529,7 +530,8 @@ def test_every_place_and_key_a_highlight_can_name_opens_something(
 
     async def go(pilot: Pilot[None], app: FleetApp) -> dict[str, bool]:
         moved: dict[str, bool] = {}
-        for name, place in list({**whats_new.places(), **whats_new.keys()}.items())[part::4]:
+        every = {**whats_new.highlight_places(), **whats_new.highlight_keys()}
+        for name, place in list(every.items())[part::4]:
             assert place.there(app), name
             # Home and Welcome are left first: Settings is neither.
             app.sidebar.focus()
@@ -768,7 +770,7 @@ def test_switched_off_it_never_opens_by_itself_and_settings_still_shows_it(updat
 
 def test_the_switch_is_under_display_and_is_saved_as_it_is_ticked(updated: Path) -> None:
     async def go(pilot: Pilot[None], app: FleetApp) -> bool:
-        whats_new.places()["display"].open(app)
+        whats_new.highlight_places()["display"].open(app)
         await settle_until(app, lambda: isinstance(app.current_view(), AppSettingsView))
         await settle_page(app)
         switch: Any = app.query_one("#ui-show-whats-new")
@@ -966,7 +968,7 @@ def test_a_scene_is_drawn_in_every_theme_and_in_the_person_s_own_icons(updated: 
             app.theme = name
             colours = whats_new_scene.inks(app)
             assert set(colours) == set(whats_new_scene.names())
-            whats_new_scene.drawn(frame, colours).render_segments(app.screen.visual_style)
+            whats_new_scene.frame_content(frame, colours).render_segments(app.screen.visual_style)
             ground = Color.parse(star_card.star_card_inks(app.current_theme).ground)
             if app.current_theme.ansi:
                 continue
@@ -987,7 +989,8 @@ def test_a_role_s_mark_is_the_icon_the_person_chose(monkeypatch: pytest.MonkeyPa
     frame = Frame((" ✦ manager ▶", " [good]✓[/] merged"), 1)
 
     def rows() -> list[str]:
-        return [row.rstrip() for row in str(whats_new_scene.drawn(frame, colours)).split("\n")][:2]
+        shown = str(whats_new_scene.frame_content(frame, colours)).split("\n")
+        return [row.rstrip() for row in shown][:2]
 
     monkeypatch.setattr(icons, "ROLE_ICON", icons.SETS["C"].roles)
     assert rows() == [" ✦ manager ▶", " ✓ merged"]

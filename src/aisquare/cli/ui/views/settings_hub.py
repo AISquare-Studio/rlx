@@ -109,7 +109,7 @@ def links() -> tuple[tuple[str, str, str], ...]:
     built as this module is imported: the Accounts line (:func:`accounts_about`) names every
     agent that has accounts here, which asks an experimental agent's switch, and the AISquare
     sign-in only while the app shows it. *What's new* comes last, and only in a release that has
-    notes (``services.whats_new.available``)."""
+    notes (``services.whats_new.releases_with_notes``)."""
     listed = (
         (
             "app-settings",
@@ -146,15 +146,15 @@ def links() -> tuple[tuple[str, str, str], ...]:
         ),
         ("doctor", "Doctor", "the checks — they run when the page opens"),
     )
-    if not whats_new_service.available():
+    if not whats_new_service.releases_with_notes():
         return listed
     return (*listed, (WHATS_NEW, "What's new", "what the last update brought, shown again"))
 
 
 def open_link(app: App[Any], stem: str, post: Callable[[Message], object] | None = None) -> bool:
     """Open what the link ``stem`` opens, from here or anywhere (*What's new* points at them,
-    ``cli.ui.whats_new.places``); whether there is one. ``post`` posts the message the app routes:
-    the app's own ``post_message`` when not given."""
+    ``cli.ui.whats_new.highlight_places``); whether there is one. ``post`` posts the message the
+    app routes: the app's own ``post_message`` when not given."""
     if stem == "remote":  # the one Remote page, as R opens it (Q17)
         from aisquare.cli.ui.views.remote import open_remote_page  # loaded: Remote is on
 

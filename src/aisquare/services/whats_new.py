@@ -5,7 +5,8 @@ and one to five highlights, each with a small scene that acts it out where it ha
 (docs/whats-new.md says how to write them). A release without a file is a normal release: nothing
 opens, and nothing is read but the folder's list of names. Nothing here asks the network.
 
-**When notes are due** (:func:`due`). The home remembers two things in the store's ``ui_state``:
+**When notes are due** (:func:`news_due`). The home remembers two things in the store's
+``ui_state``:
 the release that ran before this one, and since when this one does (``updates.BEFORE_KEY``,
 written by the first start after an update), and the release that last showed its notes
 (:data:`SEEN_KEY`). Notes are due when a file's version is newer than the last one shown (or, when
@@ -15,9 +16,10 @@ none ever was, than the release before) and no newer than the one that runs. So:
 - going back to an older release shows nothing, and coming forward again shows nothing twice;
 - someone who skipped releases gets the newest notes, and the titles of the ones in between.
 
-**Once per person and release** (:func:`claim`): the window that shows them first writes down that
-it does, in one compare-and-set, so of two rlx windows opened together one shows them. Should
-something come up in that moment, it gives them back (:func:`give_back`): not shown, not on record.
+**Once per person and release** (:func:`claim_news`): the window that shows them first writes
+down that it does, in one compare-and-set, so of two rlx windows opened together one shows them.
+Should something come up in that moment, it gives them back (:func:`give_back`): not shown, not on
+record.
 """
 
 from __future__ import annotations
@@ -97,7 +99,7 @@ class News:
     updated_at: datetime | None = None
     """When this release first ran here: an agent started before then runs as the last one did."""
     seen: str | None = None
-    """What :data:`SEEN_KEY` held as they were found, for :func:`claim`."""
+    """What :data:`SEEN_KEY` held as they were found, for :func:`claim_news`."""
 
 
 # --- the files ------------------------------------------------------------------------------
@@ -115,7 +117,7 @@ def versions(folder: Path | None = None) -> list[str]:
     return [name for _, name in sorted(keyed, reverse=True)]
 
 
-def available(folder: Path | None = None) -> list[str]:
+def releases_with_notes(folder: Path | None = None) -> list[str]:
     """The releases with notes that the one running has, newest first: never one still to come."""
     return [
         version
@@ -224,10 +226,10 @@ def _words(where: str, data: Mapping[str, Any], field: str) -> str:
 # --- when they are due ----------------------------------------------------------------------
 
 
-def due() -> News | None:
+def news_due() -> News | None:
     """The notes this home has yet to be shown, or ``None``. Reads the store, so off the UI
     thread. Never raises: whatever cannot be read shows nothing."""
-    have = available()
+    have = releases_with_notes()
     if not have:
         return None
     try:
@@ -254,9 +256,10 @@ def due() -> News | None:
     )
 
 
-def again() -> News | None:
+def news_again() -> News | None:
     """The newest notes this release has, to look at again; ``None`` when it has none."""
-    notes = next((n for version in available() if (n := _read_or_none(version)) is not None), None)
+    found = (_read_or_none(version) for version in releases_with_notes())
+    notes = next((one for one in found if one is not None), None)
     if notes is None:
         return None
     try:
@@ -274,7 +277,7 @@ def _read_or_none(version: str) -> Notes | None:
         return None
 
 
-def claim(news: News) -> bool:
+def claim_news(news: News) -> bool:
     """Write down that this window shows ``news``; whether it is the one that does. Of two that
     ask, one is told yes."""
     try:
@@ -285,7 +288,7 @@ def claim(news: News) -> bool:
 
 
 def give_back(news: News) -> None:
-    """Undo :func:`claim`: they were not shown after all, so the next start may."""
+    """Undo :func:`claim_news`: they were not shown after all, so the next start may."""
     try:
         with store_session() as store:
             store.replace_ui_state(SEEN_KEY, __version__, news.seen)

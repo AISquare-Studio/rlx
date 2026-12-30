@@ -4,15 +4,15 @@
 it. A release with no notes builds none of this: ``FleetApp`` makes a :class:`WhatsNew` only when
 the package has notes for the release that runs.
 
-**When it opens by itself** (:class:`WhatsNew`). As rlx starts, off the start's own path: the
-notes are looked for on a worker once the first frame is up. Then it gives way
-(:meth:`WhatsNew.held_by`): to any other dialog, to a card that asks something (the star's, *Your
-week*'s), to an agent that waits for an answer, to a pane
-or a field the person has begun to type in, to a key they pressed a moment ago, and to a window too
-small to hold it whole (one on a phone). It looks again every :data:`LOOK_EVERY` seconds, for
-:data:`WAITS_AT_MOST`; after that it leaves this run alone and the next start tries again. Never
-where no person sits: CI, no terminal, or an rlx an agent opened. Shown once, it is never shown
-again by itself, and it leaves no mark behind (docs/relax-principle.md).
+**When it opens by itself** (:class:`WhatsNew`). As rlx starts, off the start's own path: the notes
+are looked for on a worker once the first frame is up. Then it gives way
+(:meth:`WhatsNew.gives_way_to`): to any other dialog, to a card that asks something (the star's,
+*Your week*'s), to an agent that waits for an answer, to a pane or a field the person has begun to
+type in, to a key they pressed a moment ago, and to a window too small to hold it whole (one on a
+phone). It looks again every :data:`LOOK_EVERY` seconds, for :data:`WAITS_AT_MOST`; after that it
+leaves this run alone and the next start tries again. Never where no person sits: CI, no terminal,
+or an rlx an agent opened. Shown once, it is never shown again by itself, and it leaves no mark
+behind (docs/relax-principle.md).
 
 **The look** is one widget, :class:`WhatsNewNotes`, that holds the words and the buttons and says
 what was pressed; :class:`WhatsNewScreen` puts it in a dialog, and :func:`show_news` is the one
@@ -24,15 +24,16 @@ the window: the whole list with the scene beside it; in a smaller one, 80x24 too
 the scene beside them and the chosen one's words under both; and the list alone where neither
 fits, or where no highlight has a scene.
 
-A highlight may name the key or the place where the thing is (:func:`places`): it shows at the end
-of its line and opens it. :func:`problems` says what is wrong with a file's notes; the tests ask it
-of every file in the package, and ``python -m aisquare.cli.ui.whats_new <file>`` shows a file as
-the app would.
+A highlight may name the key or the place where the thing is (:func:`highlight_places`): it shows at
+the end of its line and opens it. :func:`problems` says what is wrong with a file's notes; the tests
+ask it of every file in the package, and ``python -m aisquare.cli.ui.whats_new <file>`` shows a file
+as the app would.
 """
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import re
 import sys
 import time
@@ -55,8 +56,8 @@ from textual.widgets import Button, Input, Static, TextArea
 from aisquare.cli.ui import star_card, whats_new_scene
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.whats_new_scene import Scene
-from aisquare.core.version import PRODUCT_NAME
-from aisquare.services import whats_new
+from aisquare.core.version import release_name
+from aisquare.services import agent_marks, whats_new
 from aisquare.services.whats_new import Highlight, News, Notes
 
 if TYPE_CHECKING:
@@ -135,22 +136,21 @@ def _remote_on(app: App[Any]) -> bool:
     return bool(getattr(app, "remote_on", False))
 
 
-def places() -> dict[str, Place]:
+def highlight_places() -> dict[str, Place]:
     """Every place a highlight can name, by its name: each link of Settings by its stem
     (``your-week``), and App settings' tabs."""
     from aisquare.cli.ui.sidebar import AppSettingsSelected
     from aisquare.cli.ui.views import settings_hub
     from aisquare.cli.ui.views.app_settings import AGENT_TAB, DISPLAY_TAB, PREFERENCES_TAB
 
-    def link(stem: str) -> Callable[[App[Any]], object]:
-        return lambda app: settings_hub.open_link(app, stem)
-
-    def tab(name: str) -> Callable[[App[Any]], object]:
+    def opens_tab(name: str) -> Callable[[App[Any]], object]:
         return lambda app: app.post_message(AppSettingsSelected(name))
 
     found = {
         stem: Place(
-            f"Settings ▸ {label}", link(stem), _remote_on if stem == "remote" else lambda _app: True
+            f"Settings ▸ {label}",
+            functools.partial(settings_hub.open_link, stem=stem),
+            _remote_on if stem == "remote" else lambda _app: True,
         )
         for stem, label, _ in settings_hub.links()
         if stem != settings_hub.WHATS_NEW
@@ -160,16 +160,16 @@ def places() -> dict[str, Place]:
         ("preferences", "User preferences", PREFERENCES_TAB),
         ("display", "Display", DISPLAY_TAB),
     ):
-        found[name] = Place(f"App settings ▸ {label}", tab(pane))
+        found[name] = Place(f"App settings ▸ {label}", opens_tab(pane))
     return found
 
 
-def keys() -> dict[str, Place]:
+def highlight_keys() -> dict[str, Place]:
     """Every key a highlight can name, as the app shows it (``Q``): the app's own, but the ones
     that open nothing (:data:`OPEN_NOTHING`)."""
     from aisquare.cli.ui.app import FleetApp
 
-    def press(action: str) -> Callable[[App[Any]], object]:
+    def presses(action: str) -> Callable[[App[Any]], object]:
         # The action itself: the app takes these keys only while the sidebar has the keyboard.
         return lambda app: app.call_later(getattr(app, f"action_{action}"))
 
@@ -180,18 +180,18 @@ def keys() -> dict[str, Place]:
     return {
         key: Place(
             f"{said[:1].upper()}{said[1:]} ({key})",
-            press(action),
+            presses(action),
             _remote_on if action == "remote_panel" else lambda _app: True,
         )
         for key, (action, said) in found.items()
     }
 
 
-def place_of(one: Highlight) -> Place | None:
+def pointed_at(one: Highlight) -> Place | None:
     """Where ``one`` points; ``None`` when it names nowhere, or nowhere the app has."""
     if one.key is not None:
-        return keys().get(one.key)
-    return None if one.place is None else places().get(one.place)
+        return highlight_keys().get(one.key)
+    return None if one.place is None else highlight_places().get(one.place)
 
 
 def link_words(place: Place) -> str:
@@ -215,11 +215,13 @@ def problems(notes: Notes) -> list[str]:
             "a person would tell a friend about"
         )
     for one in notes.highlights:
-        place = place_of(one)
+        place = pointed_at(one)
         if one.key is not None and place is None:
-            found.append(f"{one.name!r}: no key {one.key!r} opens anything ({', '.join(keys())})")
+            known = ", ".join(highlight_keys())
+            found.append(f"{one.name!r}: no key {one.key!r} opens anything ({known})")
         if one.place is not None and place is None:
-            found.append(f"{one.name!r}: no place {one.place!r} ({', '.join(places())})")
+            known = ", ".join(highlight_places())
+            found.append(f"{one.name!r}: no place {one.place!r} ({known})")
         if cell_len(one.name) > NAME_AT_MOST:
             found.append(f"{one.name!r} is {cell_len(one.name)} long: {NAME_AT_MOST} at most")
         room = INNER - _beside(place)
@@ -317,7 +319,7 @@ def room_for(news: News, restart: bool, layout: Layout) -> Room:
         if layout.look == NAMES:
             notes += _rows(one.name, each)
         else:
-            notes += _rows(one.name, each - _beside(place_of(one))) + _rows(one.text, each)
+            notes += _rows(one.name, each - _beside(pointed_at(one))) + _rows(one.text, each)
     # The borders; the release and the title, the row under them; the buttons, the row over them.
     rest = 2 + 1 + _rows(news.notes.title, inner) + 1 + 2
     if layout.look != LIST:
@@ -337,7 +339,7 @@ def room_for(news: News, restart: bool, layout: Layout) -> Room:
 def chosen_rows(news: News, inner: int) -> int:
     """The rows for the chosen one's words under the names: the most any of them takes, so that
     nothing moves as another is chosen."""
-    return max(_rows(one.text, inner - _beside(place_of(one))) for one in news.notes.highlights)
+    return max(_rows(one.text, inner - _beside(pointed_at(one))) for one in news.notes.highlights)
 
 
 def layout_for(news: News, restart: bool, width: int, height: int) -> Layout | None:
@@ -468,7 +470,7 @@ class WhatsNewNotes(Vertical):
 
     def compose(self) -> ComposeResult:
         highlights = self.news.notes.highlights
-        places = [place_of(one) for one in highlights]
+        places = [pointed_at(one) for one in highlights]
         links = [place if place and place.there(self.app) else None for place in places]
         yield Static(id="whats-new-release")
         with Horizontal(id="whats-new-head"):
@@ -503,25 +505,25 @@ class WhatsNewNotes(Vertical):
                 yield Static(id="whats-new-again")
 
     def on_mount(self) -> None:
-        self.paint()
-        self.app.theme_changed_signal.subscribe(self, lambda _theme: self.paint())
+        self.paint_notes()
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self.paint_notes())
 
-    def paint(self) -> None:
+    def paint_notes(self) -> None:
         """The theme's colours, the star card's: one look for what rlx says of itself."""
         inks = star_card.star_card_inks(self.app.current_theme)
         self.styles.background = inks.ground
         self.styles.border = ("solid", inks.line)
 
-        def say(widget: Static, words: str, ink: str) -> None:
+        def put_words(widget: Static, words: str, ink: str) -> None:
             widget.update(Content.styled(words, ink))
 
         notes = self.news.notes
         self.query_one("#whats-new-release", Static).update(
             Content.assemble(
-                ("//", inks.eyebrow), (f" new in {PRODUCT_NAME} {notes.version}", inks.text)
+                ("//", inks.eyebrow), (f" new in {release_name(notes.version)}", inks.text)
             )
         )
-        say(self.query_one("#whats-new-title", Static), notes.title, f"bold {inks.text}")
+        put_words(self.query_one("#whats-new-title", Static), notes.title, f"bold {inks.text}")
         marks, names, texts = (
             self.query(f".whats-new-{part}").results(Static) for part in ("mark", "name", "text")
         )
@@ -529,30 +531,30 @@ class WhatsNewNotes(Vertical):
             zip(notes.highlights, marks, names, texts, strict=True)
         ):
             here = at == self.chosen and self.look != LIST
-            say(mark, "▸" if here else "", inks.eyebrow)
-            say(name, one.name, f"bold {inks.text}" if here else inks.text)
-            say(text, one.text, inks.muted)
+            put_words(mark, "▸" if here else "", inks.eyebrow)
+            put_words(name, one.name, f"bold {inks.text}" if here else inks.text)
+            put_words(text, one.text, inks.muted)
         chosen = notes.highlights[self.chosen]
-        say(self.query_one("#whats-new-chosen-text", Static), chosen.text, inks.muted)
+        put_words(self.query_one("#whats-new-chosen-text", Static), chosen.text, inks.muted)
         for link in self.query("#whats-new-chosen PlaceLink"):
             link.display = link.name == str(self.chosen)
         for widget in self.query("#whats-new-choose").results(Static):
-            say(widget, CHOOSE, inks.muted)
-        self.query_one(Scene).paint()
+            put_words(widget, CHOOSE, inks.muted)
+        self.query_one(Scene).paint_scene()
         for link in self.query(PlaceLink):
             link.styles.color = Color.parse(inks.eyebrow)
         for widget in self.query("#whats-new-skipped").results(Static):
-            say(widget, skipped_words(self.news, self._inner), inks.muted)
+            put_words(widget, skipped_words(self.news, self._inner), inks.muted)
         for widget in self.query("#whats-new-why").results(Static):
-            say(widget, WHY_RESTART, inks.muted)
+            put_words(widget, WHY_RESTART, inks.muted)
         for widget in self.query("#whats-new-again").results(Static):
-            say(widget, AGAIN, inks.muted)
+            put_words(widget, AGAIN, inks.muted)
 
     @property
     def _inner(self) -> int:
         return INNER if self.layout_now is None else self.layout_now.inner
 
-    def fit(self, width: int, height: int) -> None:
+    def fit_window(self, width: int, height: int) -> None:
         """Set for a window of ``width`` by ``height`` (:func:`layout_for`); where nothing holds it
         all, the tightest list, its highlights scrolling so the buttons stay in sight."""
         found = layout_for(self.news, self.restart, width, height)
@@ -580,24 +582,24 @@ class WhatsNewNotes(Vertical):
             hint.display = buttons + 2 + cell_len(AGAIN) <= layout.inner
         if (before == LIST) != (layout.look == LIST):  # its place came, or went
             self._play()
-        self.paint()
+        self.paint_notes()
 
     def _play(self) -> None:
         shows = self.look != LIST
         self.query_one(Scene).play(self.news.notes.highlights[self.chosen].scene if shows else ())
 
-    def choose(self, at: int) -> None:
+    def choose_highlight(self, at: int) -> None:
         """Show the scene of highlight ``at``, and its words where they show for one alone."""
         if self.look == LIST or at == self.chosen or not 0 <= at < len(self.news.notes.highlights):
             return
         self.chosen = at
         self._play()
-        self.paint()
+        self.paint_notes()
 
     @on(HighlightItem.Chosen)
     def _item_chosen(self, event: HighlightItem.Chosen) -> None:
         event.stop()
-        self.choose(event.at)
+        self.choose_highlight(event.at)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -637,17 +639,17 @@ class WhatsNewScreen(ModalScreen[Answer]):
         yield WhatsNewNotes(self.news, restart=self.restart, again=self.by_itself)
 
     def on_mount(self) -> None:
-        self._fit()
+        self._fit_the_window()
         if self.takes_keys:
             self._take_keys()
         else:
             self.set_timer(KEYS_AFTER, self._take_keys)
 
     def on_resize(self, event: events.Resize) -> None:
-        self._fit()
+        self._fit_the_window()
 
-    def _fit(self) -> None:
-        self.query_one(WhatsNewNotes).fit(self.app.size.width, self.app.size.height)
+    def _fit_the_window(self) -> None:
+        self.query_one(WhatsNewNotes).fit_window(self.app.size.width, self.app.size.height)
 
     def _take_keys(self) -> None:
         self.takes_keys = True
@@ -657,7 +659,7 @@ class WhatsNewScreen(ModalScreen[Answer]):
         """↑/↓: the highlight before or after, where its scene follows; else the link or button."""
         notes = self.query_one(WhatsNewNotes)
         if notes.look != LIST:
-            notes.choose(notes.chosen + by)
+            notes.choose_highlight(notes.chosen + by)
         elif by > 0:
             self.focus_next(Button)
         else:
@@ -675,14 +677,14 @@ class WhatsNewScreen(ModalScreen[Answer]):
 
 def show_news(app: App[Any], news: News, *, by_itself: bool) -> None:
     """Show ``news`` over ``app``: the one place that picks the look."""
-    restart = whats_new.from_before(news, _agents(app)) and _may_restart()
+    from aisquare.cli.ui import quit_menu
+
+    restart = whats_new.from_before(news, _agents(app)) and quit_menu.restart_acts_here()
 
     def answered(answer: Answer | None) -> None:
         if answer is None:
             return
         if answer.restart:
-            from aisquare.cli.ui import quit_menu
-
             quit_menu.open_menu(app, app.action_quit, ask=quit_menu.RESTART_AGENTS)
         elif answer.place is not None:
             answer.place.open(app)
@@ -695,14 +697,6 @@ def _agents(app: App[Any]) -> list[FleetAgentStatus]:
     if snapshot is None:
         return []
     return [status for statuses in snapshot.agents.values() for status in statuses]
-
-
-def _may_restart() -> bool:
-    """Whether *Restart agents* would act here at all: for people alone, and not over SSH on a
-    Mac (``services.quit_choices``)."""
-    from aisquare.services import quit_choices
-
-    return quit_choices.people_only_line() is None and quit_choices.no_restart_line() is None
 
 
 def _off_ui(app: App[Any], work: Callable[[], object]) -> None:
@@ -725,7 +719,7 @@ def open_again(app: App[Any]) -> None:
         if news is not None and not any(isinstance(s, WhatsNewScreen) for s in app.screen_stack):
             show_news(app, news, by_itself=False)
 
-    _off_ui(app, lambda: _on_ui(app, show, whats_new.again()))
+    _off_ui(app, lambda: _on_ui(app, show, whats_new.news_again()))
 
 
 # --- once, by itself ------------------------------------------------------------------------
@@ -745,24 +739,24 @@ class WhatsNew:
         """At the app's start, after its first frame."""
         if not self._wanted():
             return
-        _off_ui(self.app, lambda: _on_ui(self.app, self._found, whats_new.due()))
+        _off_ui(self.app, lambda: _on_ui(self.app, self._found, whats_new.news_due()))
 
     def _wanted(self) -> bool:
         """Whether a person sits here who wants it: the setting, a terminal, no agent's rlx."""
-        from aisquare.services import quit_choices, star
+        from aisquare.services import star
 
         ui = getattr(self.app, "ui_shown", None)
         return (
             bool(getattr(ui, "show_whats_new", True))
             and star._terminal() is None
-            and quit_choices.people_only_line() is None
+            and not agent_marks.agent_marks_in()
         )
 
     def person_is_here(self) -> None:
         """A key, a press or a paste, on its way to whatever it was meant for."""
         self._pressed_at = time.monotonic()
 
-    def held_by(self) -> str | None:
+    def gives_way_to(self) -> str | None:
         """What it gives way to now, or ``None``: the moment is free."""
         from aisquare.cli.ui.terminal import TerminalPane
         from aisquare.services import needs
@@ -801,24 +795,24 @@ class WhatsNew:
             return
         if time.monotonic() > self._until or not self._wanted():
             self._news = None  # not in this run: nothing is written down, the next start asks
-        elif self.held_by() is not None:
+        elif self.gives_way_to() is not None:
             if self.app.screen_stack:
                 self.app.set_timer(LOOK_EVERY, self._look)
         else:
-            _off_ui(self.app, lambda: self._claim(news))
+            _off_ui(self.app, lambda: self._claim_and_show(news))
 
-    def _claim(self, news: News) -> None:
+    def _claim_and_show(self, news: News) -> None:
         """Off the UI thread: write down that this window shows them, then show them."""
-        if not whats_new.claim(news):  # another window does
+        if not whats_new.claim_news(news):  # another window does
             self._news = None
-        elif not _on_ui(self.app, self._show, news):
+        elif not _on_ui(self.app, self._show_if_free, news):
             # Something came up as it was written down, or rlx was quit: not shown, not on record.
             whats_new.give_back(news)
             _on_ui(self.app, self._look)
 
-    def _show(self, news: News) -> bool:
+    def _show_if_free(self, news: News) -> bool:
         """Whether it shows them: the moment may have gone."""
-        if self.held_by() is not None:
+        if self.gives_way_to() is not None:
             return False
         self._news, self.shown = None, True
         show_news(self.app, news, by_itself=True)
@@ -852,5 +846,5 @@ def preview(path: Path) -> int:
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("usage: python -m aisquare.cli.ui.whats_new <file>")
+        sys.exit("Give one file to look at: a release's notes.")
     sys.exit(preview(Path(sys.argv[1])))

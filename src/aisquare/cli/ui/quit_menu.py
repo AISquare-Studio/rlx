@@ -365,6 +365,12 @@ def another_works() -> bool:
     return quit_choices.another_works()
 
 
+def restart_acts_here() -> bool:
+    """Whether *Restart agents* would act at all in this rlx: for people alone, and not over SSH
+    on a Mac. *What's new* offers it only then."""
+    return quit_choices.people_only_line() is None and quit_choices.no_restart_line() is None
+
+
 def open_menu(app: App[Any], quit_now: Callable[[], Any], *, ask: str | None = None) -> None:
     """``Q``: the menu, then what was chosen. ``quit_now`` is the shell's own quit (``q``). ``ask``:
     the choice already made elsewhere (*What's new*'s *Restart agents…*): its question alone."""

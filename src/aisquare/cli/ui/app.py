@@ -2249,7 +2249,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._star.star_opened()  # its good moments, from here on (ST1)
         if self._share is not None:
             self._share.share_opened()
-        if self._whats_new_wanted and whats_new_service.available():
+        if self._whats_new_wanted and whats_new_service.releases_with_notes():
             from aisquare.cli.ui.whats_new import WhatsNew
 
             self._whats_new = WhatsNew(self)
@@ -2828,7 +2828,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 "Remote on/off, link + QR, password, devices (R)",
                 self.action_remote_panel,
             )
-        if whats_new_service.available():
+        if whats_new_service.releases_with_notes():
             yield SystemCommand(
                 "What's new",
                 "What the last update brought, shown again",
@@ -6509,6 +6509,7 @@ def _waited_reads() -> dict[str, str]:
         remote_workers,
         spawn,
         terminal,
+        whats_new,
     )
     from aisquare.cli.ui.views import (
         accounts,
@@ -6578,6 +6579,7 @@ def _waited_reads() -> dict[str, str]:
         terminal.WSLPATH_WORKER: "a pasted Windows path's conversion",
         fresh.PLAN_WORKER: "Start fresh's read of the project",
         STAR_WORKER: "the GitHub star ask's look at gh",
+        whats_new.WHATS_NEW_WORKER: "the look for what's new in this release",
         SHARE_WORKER: "the look at your weeks",
         your_week.PICTURE_WORKER: "the card's picture",
         your_week.SHOW_WORKER: "the folder's window",
