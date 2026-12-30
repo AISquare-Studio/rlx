@@ -4,9 +4,9 @@ rlx, and given back from the app.
 fseventsd can stop freeing after days of file activity and grow to tens of GB. rlx read its
 resident size, which leaves out compressed memory: it said 10 GB of 63. It reads the footprint
 now, as ``top`` prints it, and says it in the Doctor's ``file events`` row (from 1 GB), the
-memory signal a busy hold and ``fleet capacity`` name, power saver's words, and one quiet
-watcher line a day at most. The row's *Free it* restarts the service behind macOS's own
-administrator dialog.
+memory signal a busy hold and ``fleet capacity`` name, power saver's words, every held spawn's
+refusal, and the watcher's line to the manager at 1 GB and each doubling. The row's *Free it*
+restarts the service behind macOS's own administrator dialog.
 
 Every reading here is a stand-in ``top`` sample (``core.file_events._sample``) and every
 restart a stand-in answer (``services.file_events._ask_macos``): no test lists this machine's
@@ -21,6 +21,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -329,6 +331,60 @@ def test_fleet_capacity_names_it_beside_memory_pressure(
     assert row.status is CheckStatus.warn and "fseventsd" in row.detail
 
 
+# --- every held spawn ------------------------------------------------------------------------
+
+NAMED = "fseventsd, macOS's file-event service, holds 51 GB"
+
+
+def test_a_spawn_held_for_any_reason_names_it_from_1_gb(
+    mac: Callable[[int | None], list[int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holds of the day it took 51 GB were for the CPU load and for bursts: none named it."""
+    mac(51 * GB)
+    why = "app is held, nothing started: the machine is busy — cpu load 1.5; retry in 15 s"
+    held = fleet_service._held_for_room("capacity_busy", why, retry_at=T0)
+    assert str(held) == f"{why}. Also, {NAMED}: ⚠ in rlx's sidebar gives it back"
+    assert held.code == "capacity_busy" and held.retry_at == T0
+    twice = fleet_service._held_for_room("capacity_busy", f"memory pressure warn ({NAMED})")
+    assert str(twice).count("fseventsd") == 1, "named by the memory signal already"
+    monkeypatch.setattr(power_saver, "_file_events_read", None)
+    mac(GB - MIB)
+    assert str(fleet_service._held_for_room("capacity_busy", why)) == why
+    monkeypatch.setattr(power_saver, "_file_events_read", None)
+    mac(None)
+    assert str(fleet_service._held_for_room("capacity_busy", why)) == why
+
+
+def test_a_persons_held_press_names_it_among_the_numbers(
+    mac: Callable[[int | None], list[int]],
+) -> None:
+    mac(51 * GB)
+    busy = load.Signal("cpu load", "1.50 per CPU (load5 21.0 / 14)", ">= 1 per CPU", "busy")
+    for held in (
+        fleet_service._busy_for_a_person("app", 5, 3, busy),
+        fleet_service._burst_for_a_person("app", 5, 3, ["a", "b"], {"a"}, 0.25),
+    ):
+        assert held.details.endswith(f" · {NAMED}") and NAMED not in str(held)
+
+
+def test_every_refusal_for_want_of_room_goes_through_the_one_that_names_it() -> None:
+    """In the source: a refusal added later cannot leave it out."""
+    import ast
+    import inspect
+
+    left_out = [
+        node.lineno
+        for node in ast.walk(ast.parse(inspect.getsource(fleet_service)))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "CapacityRefused"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value in ("capacity_busy", "capacity_memory")
+    ]
+    assert left_out == []
+
+
 # --- Free it ---------------------------------------------------------------------------------
 
 
@@ -386,6 +442,26 @@ def test_the_real_restart_hands_that_line_to_osascript_and_no_shell(
     status, said = REAL_ASK()
     assert status == 1 and "(-128)" in said
     assert seen.read_text() == f"[-e]\n[{file_events_service.RESTART}]\n"
+
+
+@posix_only
+def test_an_app_that_quits_closes_the_dialog_it_asked_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thread that waits for the answer ends at once: Python waits for it before it exits."""
+    up = tmp_path / "up"
+    program = _stand_in(tmp_path / "osascript", f'touch "{up}"\nexec sleep 60\n')
+    monkeypatch.setattr(file_events_service, "_OSASCRIPT", program)
+    answers: list[tuple[int, str]] = []
+    waiting = threading.Thread(target=lambda: answers.append(REAL_ASK()), daemon=True)
+    waiting.start()
+    deadline = time.monotonic() + 20
+    while not up.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    file_events_service.stop_asking()
+    waiting.join(20)
+    assert not waiting.is_alive() and answers[0][0] != 0, "ended, and never read as a yes"
+    file_events_service.stop_asking()  # none up: nothing to end
 
 
 @pytest.mark.parametrize(
@@ -529,20 +605,22 @@ def _notes(board: str) -> list[Any]:
         return [e for e in store.recent_events(board, limit=50) if e.kind == "note"]
 
 
-def test_from_1_gb_one_quiet_line_on_the_busiest_board_in_rlxs_words(
+def test_from_1_gb_one_line_to_the_busiest_boards_manager_in_rlxs_words(
     mac: Callable[[int | None], list[int]], boards: dict[str, int]
 ) -> None:
     mac(GB * 23 // 2)
     said = file_events_service.after_tick(T0)
     assert said == (
-        "macOS's file-event service holds 11.5 GB: press Free it in rlx's Doctor to get it "
-        "back. It is a known macOS problem: after days of activity the service (fseventsd) keeps "
-        "memory it no longer needs until it restarts. This line comes at most once a day."
+        "macOS's file-event service holds 11.5 GB. ⚠ in rlx's sidebar gives it back. Tell your "
+        "person: macOS asks them for an administrator, so no agent can do it. It is a known "
+        "macOS problem: after days of activity the service (fseventsd) keeps memory it no longer "
+        "needs, and can take gigabytes an hour more until it restarts. This line comes again "
+        "when it has doubled."
     )
-    assert "Free it in rlx's Doctor" in said[:80], "what to do shows in the stream's one row"
+    assert "sidebar gives it back" in said[:80], "what to do shows in the stream's one row"
     assert not COMMAND.search(said) and "sudo" not in said
     [note] = _notes(BOARD_B)
-    assert note.text == said and note.to_role is None and note.session_id is None
+    assert note.text == said and note.to_role == "manager" and note.session_id is None
     assert _notes(BOARD_A) == []
     manager = TeamSession(
         id="aaaa1111-0000-0000-0000-000000000092",
@@ -551,7 +629,7 @@ def test_from_1_gb_one_quiet_line_on_the_busiest_board_in_rlxs_words(
         started_at=T0,
         last_seen_at=T0,
     )
-    assert team_service.wake_class(note, manager) == "info", "it wakes no one"
+    assert team_service.wake_class(note, manager) == "wake", "its manager hears of it"
     stamp = json.loads(file_events_service.stamp_path().read_text())
     assert stamp == {"said_at": T0.isoformat(), "bytes": mib_for(GB * 23 // 2) * MIB}
 
@@ -568,37 +646,68 @@ def test_under_1_gb_or_with_no_live_agent_it_says_nothing(
     assert not file_events_service.stamp_path().exists()
 
 
-def test_at_most_once_a_day(mac: Callable[[int | None], list[int]], boards: dict[str, int]) -> None:
-    mac(5 * GB)
-    assert file_events_service.after_tick(T0) is not None
-    assert file_events_service.after_tick(T0 + timedelta(hours=23, minutes=59)) is None
-    assert len(_notes(BOARD_B)) == 1
-    assert file_events_service.after_tick(T0 + timedelta(days=1)) is not None
-    assert len(_notes(BOARD_B)) == 2
+def _said_at(
+    sizes: list[int], mac: Callable[[int | None], list[int]], *, every: timedelta
+) -> list[int]:
+    """The sizes, of ``sizes`` read one after another, that the watcher said a line at."""
+    said = []
+    for n, held in enumerate(sizes):
+        mac(held)
+        if file_events_service.after_tick(T0 + n * every) is not None:
+            said.append(held)
+    return said
 
 
-def test_a_restarted_watcher_reads_the_days_line_from_its_stamp(
-    mac: Callable[[int | None], list[int]], boards: dict[str, int], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    mac(5 * GB)
-    assert file_events_service.after_tick(T0) is not None
-    monkeypatch.setattr(file_events_service, "_last_said", None)  # a new process
-    assert file_events_service.after_tick(T0 + timedelta(hours=12)) is None
-    assert len(_notes(BOARD_B)) == 1
-
-
-def test_a_stamp_that_cant_be_written_still_keeps_it_to_once_a_day(
+def test_it_is_said_again_at_each_doubling_and_not_by_the_day(
     mac: Callable[[int | None], list[int]], boards: dict[str, int]
 ) -> None:
-    mac(5 * GB)
+    """1.2 GB to 51 GB in nine hours is six lines, where 0.10.6 said the first and no other;
+    the same size for a week is none."""
+    grown = [GB * 6 // 5, GB * 3 // 2, 2 * GB, 3 * GB, 4 * GB, 7 * GB, 9 * GB, 17 * GB, 33 * GB]
+    said = _said_at([*grown, 51 * GB], mac, every=timedelta(hours=1))
+    assert said == [GB * 6 // 5, 2 * GB, 4 * GB, 9 * GB, 17 * GB, 33 * GB]
+    assert _said_at([51 * GB] * 7, mac, every=timedelta(days=1)) == []
+    assert len(_notes(BOARD_B)) == 6
+
+
+def test_a_size_that_wavers_around_a_doubling_is_said_once(
+    mac: Callable[[int | None], list[int]], boards: dict[str, int]
+) -> None:
+    around = [4 * GB, 4 * GB - 50 * MIB, 4 * GB + 50 * MIB, 4 * GB - 50 * MIB, 4 * GB]
+    assert _said_at(around, mac, every=timedelta(minutes=10)) == [4 * GB]
+
+
+def test_once_the_memory_is_back_the_next_growth_is_said_from_1_gb(
+    mac: Callable[[int | None], list[int]], boards: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _said_at([51 * GB, 3 * MIB], mac, every=timedelta(minutes=10)) == [51 * GB]
+    assert not file_events_service.stamp_path().exists(), "forgotten for the next watcher too"
+    assert _said_at([GB, 2 * GB], mac, every=timedelta(minutes=10)) == [GB, 2 * GB]
+    # Restarted while no watcher looked: far less than was said is a new growth.
+    assert _said_at([40 * GB], mac, every=timedelta(minutes=10)) == [40 * GB]
+    monkeypatch.setattr(file_events_service, "_last_said", None)
+    assert _said_at([GB, 2 * GB], mac, every=timedelta(minutes=10)) == [GB, 2 * GB]
+
+
+def test_a_restarted_watcher_reads_the_last_size_from_its_stamp(
+    mac: Callable[[int | None], list[int]], boards: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.10.6's stamp too: the same file, with the same two entries."""
+    assert _said_at([5 * GB], mac, every=timedelta(0)) == [5 * GB]
+    monkeypatch.setattr(file_events_service, "_last_said", None)  # a new process
+    assert _said_at([5 * GB, 7 * GB, 8 * GB], mac, every=timedelta(days=2)) == [8 * GB]
+
+
+def test_a_stamp_that_cant_be_written_still_keeps_it_to_once_a_doubling(
+    mac: Callable[[int | None], list[int]], boards: dict[str, int]
+) -> None:
     file_events_service.stamp_path().mkdir(parents=True)  # a folder where the stamp goes
-    assert file_events_service.after_tick(T0) is not None
-    assert file_events_service.after_tick(T0 + timedelta(hours=1)) is None
-    assert len(_notes(BOARD_B)) == 1
+    sizes = [5 * GB, 5 * GB, 9 * GB, 3 * MIB, 3 * MIB, GB]
+    assert _said_at(sizes, mac, every=timedelta(hours=1)) == [5 * GB, 9 * GB, GB]
 
 
 @pytest.mark.parametrize(
-    "body", ["{", "[]", '{"said_at": "yesterday"}', '{"said_at": "2026-12-01T05:00:00"}', ""]
+    "body", ["{", "[]", '{"said_at": "yesterday"}', '{"bytes": "5 GB"}', '{"bytes": true}', ""]
 )
 def test_a_torn_or_unreadable_stamp_is_no_line_said(
     body: str, mac: Callable[[int | None], list[int]], boards: dict[str, int]
@@ -620,7 +729,7 @@ def test_a_fifo_at_the_stamp_is_never_waited_on(
     path.parent.mkdir(parents=True, exist_ok=True)
     os.mkfifo(path)
     mac(5 * GB)
-    assert file_events_service._said_at() is None
+    assert file_events_service._said_at_size() == 0
     assert file_events_service.after_tick(T0) is not None
 
 

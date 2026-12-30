@@ -25,7 +25,8 @@ Two rules shape the code more than the layout does:
   vanished mounts or unmounts a widget.
 - **Rows post messages; the app decides.** ``AddProject``, ``ProjectSelected``,
   ``AgentSelected``, ``SpawnAgent``, ``SettingsSelected``, ``AccountsSelected``,
-  ``UpdateSelected``, ``RenameProject``, ``RenameAgent``, ``OpenProjectMenu`` and the bottom
+  ``UpdateSelected``, ``FreeMemorySelected``, ``RenameProject``, ``RenameAgent``,
+  ``OpenProjectMenu`` and the bottom
   bar's quick toggles' (``SilenceToggled``, ``PowerSaverToggled``) are the whole
   contract between this pane and the shell, with the groups' gestures (``ui.groups``, a group
   header's ``OpenGroupMenu`` and ``RenameGroup`` among them; the Settings hub posts
@@ -113,7 +114,7 @@ from aisquare.cli.ui.theme import (
     theme_tones,
 )
 from aisquare.cli.ui.views.accounts import agent_mark
-from aisquare.core import experimental
+from aisquare.core import experimental, file_events
 from aisquare.core.agent_adapters import adapters, default_binary, recorded_adapter
 from aisquare.core.config import DEFAULT_MANAGER_LINE, PowerSaverSettings
 from aisquare.core.version import PRODUCT_LOGO
@@ -441,6 +442,10 @@ class AppSettingsSelected(Message):
 
 class UpdateSelected(Message):
     """The ⬆ row: the dialog that updates aisquare to the release it offers, or says how."""
+
+
+class FreeMemorySelected(Message):
+    """The ⚠ row that gives macOS's memory back was chosen (FS2)."""
 
 
 class SilenceToggled(Message):
@@ -943,6 +948,9 @@ UPDATE_KEY = "update"
 """The ⬆ row's key: the arrows highlight it and open nothing — it opens a dialog, not a
 page, on Enter or a click, which leaves the highlight where it was."""
 
+FREE_MEMORY_KEY = "free-memory"
+"""The ⚠ memory row's key: highlighted by the arrows, acted on by Enter or a click, as ⬆ is."""
+
 UPDATE_ICON = "\u2b06\ufe0e"
 """⬆ in its text presentation (VS15): a monotone arrow, never the coloured emoji."""
 
@@ -1306,6 +1314,27 @@ def update_row_text(
     text.append(f"{UPDATE_ICON} {version}", style=f"bold {GREEN}")
     text.append(" · restart to update" if runnable else " · how to update", style="dim")
     return text
+
+
+def free_memory_text(held: int, *, asking: bool = False) -> Text:
+    """``⚠ Free 1.2 GB of memory``: what pressing the row does, in the sidebar's 28 cells. While
+    macOS's administrator dialog is up (``asking``), that it waits for it."""
+    text = Text(no_wrap=True, overflow="ellipsis")
+    if asking:
+        text.append("… waiting for macOS", style="dim")
+        return text
+    text.append(f"⚠ Free {file_events.size_said(held)} of memory", style="bold")
+    return text
+
+
+def free_memory_tooltip(held: int) -> str:
+    """Why the ⚠ row is there, and what pressing it does."""
+    return (
+        f"macOS's file-event service ({file_events.SERVICE}) holds {file_events.size_said(held)} "
+        "it does not need, and takes more until it restarts: a known macOS problem. Press to "
+        "restart it. macOS asks for an administrator first, and rlx never sees the password. "
+        "Spotlight or Time Machine may look over the disk again."
+    )
 
 
 # --- rows -------------------------------------------------------------------------
@@ -3044,6 +3073,31 @@ class UpdateRow(Activatable):
         self.set_class(version is not None, "offered")
 
 
+class FreeMemoryRow(Activatable):
+    """The ⚠ row under *⚙ Settings* (:func:`free_memory_text`, FS2), shown while macOS's file-event
+    service holds a GB or more. Click or Enter asks macOS to restart it (``cli.ui.free_memory``);
+    the arrows only highlight it."""
+
+    DEFAULT_CSS = """
+    FreeMemoryRow { display: none; color: $warning; }
+    FreeMemoryRow.held { display: block; }
+    """
+
+    def __init__(self) -> None:
+        super().__init__(Text(""), id="free-memory-row")
+        self.selection_key = FREE_MEMORY_KEY
+
+    def message(self) -> Message:
+        return FreeMemorySelected()
+
+    def show_held(self, held: int | None, *, asking: bool = False) -> None:
+        """Show the row for ``held`` bytes, or that macOS is being asked; ``None`` hides it."""
+        if held is not None:
+            self.update(free_memory_text(held, asking=asking))
+            self.tooltip = free_memory_tooltip(held)
+        self.set_class(held is not None, "held")
+
+
 CAPTAIN_READING = "reading the captain's board…"
 """The captain slot's line from the moment Settings switches the captain on until a read
 of the fleet that asked for it answers: until then nothing says there is no captain."""
@@ -3455,8 +3509,9 @@ class PowerSaverToggle(QuickToggle):
 
 class OthersSection(Vertical):
     """Everything that is not a project, under the separator: *⚙ Settings* with the quick
-    toggles at its end, power saver's (QT1) and silence mode's last (OA2), the ⬆ row while a
-    release is offered, the status line, and the chip while more than one asq runs (#20)."""
+    toggles at its end, power saver's (QT1) and silence mode's last (OA2), the ⚠ row while macOS
+    holds memory to give back (FS2), the ⬆ row while a release is offered, the status line, and
+    the chip while more than one asq runs (#20)."""
 
     DEFAULT_CSS = """
     OthersSection { height: auto; border-top: solid $primary; }
@@ -3470,6 +3525,7 @@ class OthersSection(Vertical):
             yield SettingsRow()
             yield PowerSaverToggle(id="power-saver-toggle")
             yield SilenceToggle(id="silence-toggle")
+        yield FreeMemoryRow()
         yield UpdateRow()
         yield StatusLine(id="status-line")
         yield PowerSaverMark(id="power-saver-mark")  # PS1: hidden while power saver is off
@@ -3536,12 +3592,13 @@ class Sidebar(Vertical):
         f"""
     Sidebar Activatable.selected, Sidebar .{HOLDS_HIGHLIGHT} {{ background: ${BAND_VARIABLE}; }}
     Sidebar AgentRow.selected, Sidebar GroupHeader.selected, Sidebar ActionRow.selected,
-    Sidebar UpdateRow.selected, Sidebar .{HOLDS_HIGHLIGHT} {{
+    Sidebar UpdateRow.selected, Sidebar FreeMemoryRow.selected, Sidebar .{HOLDS_HIGHLIGHT} {{
         outline-left: wide ${BAND_ACCENT_VARIABLE};
     }}
     Sidebar .{HIGHLIGHT_IN_TINT} {{ outline-left: wide ${BAND_ACCENT_MARKED_VARIABLE}; }}
     Sidebar.{KEYBOARD_CLASS} AgentRow.selected, Sidebar.{KEYBOARD_CLASS} GroupHeader.selected,
     Sidebar.{KEYBOARD_CLASS} ActionRow.selected, Sidebar.{KEYBOARD_CLASS} UpdateRow.selected,
+    Sidebar.{KEYBOARD_CLASS} FreeMemoryRow.selected,
     Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT}, Sidebar.{KEYBOARD_CLASS} .{HIGHLIGHT_IN_TINT} {{
         outline-left: none;
     }}
@@ -4586,6 +4643,11 @@ class Sidebar(Vertical):
         move of a home from before 0.10.2 alone (``home``), or for the tray extra's icon alone
         (``tray``); ``None`` hides it."""
         self.query_one(UpdateRow).offer(version, runnable=runnable, home=home, tray=tray)
+
+    def show_free_memory(self, held: int | None, *, asking: bool = False) -> None:
+        """The ⚠ row for the ``held`` bytes macOS's file-event service would give back (FS2,
+        ``cli.ui.free_memory``); ``None`` hides it."""
+        self.query_one(FreeMemoryRow).show_held(held, asking=asking)
 
     def _paint_status(self) -> None:
         self.query_one(StatusLine).show_facts(

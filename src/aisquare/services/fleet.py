@@ -74,6 +74,7 @@ from aisquare.core import (
     shell_line,
 )
 from aisquare.core import claude_accounts as claude_accounts_core
+from aisquare.core import file_events as file_events_core
 from aisquare.core import load as load_core
 from aisquare.core import memory as memory_core
 from aisquare.core import names as names_core
@@ -10230,7 +10231,7 @@ def _verify_cap(store: ContextStore, stored: FleetAgent, seats: _Seats) -> None:
         if seats.press is not None and seats.reading is not None:
             # A person's press, raced to the floor's last seat: said as its hold is (AD1).
             raise _busy_for_a_person(seats.project_name, len(live) - 1, cap, seats.reading)
-        raise CapacityRefused(
+        raise _held_for_room(
             "capacity_busy",
             f"that would be {len(live)} live agents while the machine is busy ({hold.signal}; "
             f"busy_floor = {cap}) — another spawn took the last seat while this one was "
@@ -10664,7 +10665,7 @@ def _admit_by_power_saver(
             hold = _hold_project(store, fresh, live=live, floor=_busy_floor(config))
     except Exception:  # a hold that cannot be written still refuses, unremembered
         hold = fresh
-    raise CapacityRefused(
+    raise _held_for_room(
         "capacity_busy",
         f"{_name(project)} is held, nothing started: power saver is on and rlx is over the "
         f"owner's limit — {signal.said()}; a spawn an agent asks for waits while it is, "
@@ -10750,7 +10751,7 @@ def _admit_by_load(
             hold = fresh
     if press is not None and signal is not None:
         raise _busy_for_a_person(_name(project), live, floor, signal)
-    raise CapacityRefused(
+    raise _held_for_room(
         "capacity_busy", _held(project, live, floor, hold, now), retry_at=hold.until
     )
 
@@ -10835,6 +10836,33 @@ def _agents_said(count: int) -> str:
     return f"{count} agent" if count == 1 else f"{count} agents"
 
 
+def _file_events_beside() -> str:
+    """macOS's file-event service, while it holds 1 GB or more, for the end of a held spawn's
+    words (FS2): whatever signal held it, gigabytes nothing uses are worth giving back first. A
+    fleet was held all day over the CPU load and its bursts, and no hold said that the service
+    had taken 51 GB meanwhile. Empty under that size, off macOS, and where it cannot be read.
+    Read at a held spawn alone, at most once a minute (``power_saver.file_events_held``)."""
+    from aisquare.services import power_saver
+
+    held = power_saver.file_events_held()
+    return file_events_core.holds_said(held) if held and file_events_core.heavy(held) else ""
+
+
+def _held_for_room(code: str, message: str, *, retry_at: datetime | None = None) -> CapacityRefused:
+    """The refusal of an agent's spawn the machine has no room for, :func:`_file_events_beside`
+    named after it, unless ``message`` names the service already (the memory signal, #92)."""
+    beside = "" if file_events_core.SERVICE in message else _file_events_beside()
+    if beside:
+        message += f". Also, {beside}: ⚠ in rlx's sidebar gives it back"
+    return CapacityRefused(code, message, retry_at=retry_at)
+
+
+def _details_beside(details: str) -> str:
+    """:func:`_file_events_beside` in the dim line under a person's held press."""
+    beside = "" if file_events_core.SERVICE in details else _file_events_beside()
+    return f"{details} · {beside}" if beside else details
+
+
 def _busy_for_a_person(name: str, live: int, floor: int, signal: load_core.Signal) -> BusyHeld:
     """A person's press into the project ``name`` held by a busy machine (AD1): what is going
     on, what another agent would do, and the numbers for a dim line; no setting's name, no
@@ -10848,7 +10876,9 @@ def _busy_for_a_person(name: str, live: int, floor: int, signal: load_core.Signa
     return BusyHeld(
         f"{said}, and {name} already has {_agents_said(live)} running.",
         "Another agent may slow everything down.",
-        f"{signal.name} {reading} · {live} running · the first {floor} always start",
+        _details_beside(
+            f"{signal.name} {reading} · {live} running · the first {floor} always start"
+        ),
         kind="busy",
     )
 
@@ -10876,8 +10906,10 @@ def _burst_for_a_person(
     return BusyHeld(
         f"{name} already has {_agents_said(live)} running, and {just}.",
         "The load takes a few minutes to show them: another agent now may slow everything down.",
-        f"{started} started in the last {span_said(minutes)} past the first {floor} · "
-        f"{live} running",
+        _details_beside(
+            f"{started} started in the last {span_said(minutes)} past the first {floor} · "
+            f"{live} running"
+        ),
         kind="burst",
     )
 
@@ -10956,7 +10988,7 @@ def _admit_by_burst(
         raise _burst_for_a_person(
             _name(project), live, floor, recent, _counted_ids_of(project.id), minutes
         )
-    raise CapacityRefused(
+    raise _held_for_room(
         "capacity_busy", _burst_held(project, live, floor, hold, now), retry_at=hold.until
     )
 
@@ -11031,7 +11063,7 @@ def _verify_burst(
             frozenset(running),
             seats.hold_minutes,
         )
-    raise CapacityRefused(
+    raise _held_for_room(
         "capacity_busy",
         f"that would be {len(admits) + 1} agents started above busy_floor = {seats.floor} "
         f"in the last {span_said(seats.hold_minutes)} (busy_burst = {seats.burst}) — another "
@@ -11483,7 +11515,7 @@ def _memory_refused(record: Mapping[str, object], why: str) -> NoReturn:
     with contextlib.suppress(Exception), store_session() as store:
         store.set_meta(_MEMORY_REFUSED_META, _now().isoformat())
     _log_admission("capacity_memory", record)
-    raise CapacityRefused(
+    raise _held_for_room(
         "capacity_memory",
         f"not enough memory to start another agent: {why} — "
         + prog.shell_advice(f"see `{prog.word()} fleet capacity`, or ")
