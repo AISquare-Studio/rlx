@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import FunctionType, MethodType
 from typing import Any
 from weakref import ref
 
@@ -1144,3 +1145,76 @@ def test_a_page_that_follows_the_names_is_let_go_of_when_it_is_removed(tmp_path:
     assert seen["gone"], "the signal still holds it"
     assert seen["went"] == ["Kid"], "it followed while it was there"
     assert seen["stayed"] == ["Kid", "M"], "the other one goes on"
+
+
+def _reached(start: object) -> list[object]:
+    """What ``start`` keeps alive: itself, what a function closes over and a method's object."""
+    found: dict[int, object] = {}
+    todo = [start]
+    while todo:
+        one = todo.pop()
+        if id(one) in found:
+            continue
+        found[id(one)] = one
+        if isinstance(one, FunctionType):
+            todo += [cell.cell_contents for cell in one.__closure__ or ()]
+        elif isinstance(one, MethodType):
+            todo += [one.__self__, one.__func__]
+    return list(found.values())
+
+
+def _follows(callback: object) -> bool:
+    """Whether ``callback`` is one :func:`names.follow` gave the signal."""
+    return any(
+        isinstance(one, FunctionType) and one.__qualname__.startswith("follow.<locals>")
+        for one in _reached(callback)
+    )
+
+
+def _classes_that_follow() -> set[str]:
+    """Every class of the app whose source calls ``names.follow``."""
+    found = set()
+    for path in sorted((Path(shown_names.__file__).parent).rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ClassDef) and "names.follow(" in ast.unparse(node):
+                found.add(node.name)
+    return found
+
+
+def test_no_kind_of_page_is_kept_by_the_names_it_follows(
+    tmp_path: Path,
+    script: dict[str, list[FleetAgentStatus]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each page that follows them, open in the app: what the signal has of it leads to no page. A
+    new one is met here too: the classes are read from the source."""
+    monkeypatch.setenv(experimental.CAPTAIN_ENV, "1")
+    seed(tmp_path, (PID, "shop", None))
+    script[PID] = [
+        owned("manager", "manager", "manager", "waiting", 0),
+        owned("docs", "manager", "docs", "waiting", 1),
+        owned("coder-1", "coder", "manager", "working", 2),
+    ]
+    kinds = _classes_that_follow()
+    met: set[str] = set()
+    kept: list[str] = []
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        await open_project(pilot)
+        for label in ("manager", "coder-1"):
+            app.post_message(AgentSelected(PID, row_of(app, label).status.agent.id))
+            await settle(app)
+        app.post_message(AppSettingsSelected())
+        await settle(app)
+        await app.action_welcome()
+        await settle(app)
+        for node, callbacks in app.theme_changed_signal._subscriptions.items():
+            for callback in filter(_follows, callbacks):
+                met.update(kind.__name__ for kind in type(node).__mro__ if kind.__name__ in kinds)
+                if any(one is node for one in _reached(callback)):
+                    kept.append(type(node).__name__)
+
+    run(go)
+    assert met == kinds, "each page that follows the names has to be open here"
+    assert not kept
