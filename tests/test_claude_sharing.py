@@ -19,6 +19,8 @@ import subprocess
 import sys
 import time
 import types
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -172,6 +174,136 @@ def test_a_worktree_is_trusted_as_its_main_checkout_inside_or_outside_it(tmp_pat
         assert scope.covering == (root, _key(worktree))
 
 
+def _copied(repo: Path, tree: Path) -> Path:
+    """A worktree's folder copied beside it: its ``.git`` names the first one's place."""
+    copy = tree.with_name("copy")
+    shutil.copytree(tree, copy)
+    return copy
+
+
+def _linked(repo: Path, tree: Path) -> Path:
+    folder = tree.with_name("linked")
+    folder.mkdir()
+    (folder / ".git").symlink_to(tree / ".git")
+    return folder
+
+
+def _by_hand(repo: Path, tree: Path, own: str = "g", common: str | None = None) -> Path:
+    """A folder with a ``.git`` file and a git folder of its own, which names ``repo``'s."""
+    folder = tree.with_name("by-hand")
+    (folder / own).mkdir(parents=True)
+    (folder / ".git").write_text(f"gitdir: ./{own}\n", encoding="utf-8")
+    named = common or str(repo / ".git")
+    (folder / own / "commondir").write_text(f"{named}\n", encoding="utf-8")
+    (folder / own / "gitdir").write_text(f"{folder / '.git'}\n", encoding="utf-8")
+    return folder
+
+
+def _by_a_pipe(repo: Path, tree: Path) -> Path:
+    folder = _by_hand(repo, tree)
+    (folder / "g" / "commondir").unlink()
+    if sys.platform != "win32":  # skipped there: it makes no pipe
+        os.mkfifo(folder / "g" / "commondir")
+    return folder
+
+
+def _moved(repo: Path, tree: Path) -> Path:
+    return tree.rename(tree.with_name("moved"))
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        _copied,
+        _moved,
+        pytest.param(_linked, marks=pytest.mark.skipif(os.name == "nt", reason="needs links")),
+        pytest.param(_by_a_pipe, marks=pytest.mark.skipif(os.name == "nt", reason="needs pipes")),
+        _by_hand,
+        partial(_by_hand, common="../../repo/.git"),
+        partial(_by_hand, own="worktrees/x"),
+    ],
+    ids=["copied", "moved", "linked", "a-pipe", "by-hand", "relative", "worktrees"],
+)
+def test_a_folder_its_repository_does_not_list_is_a_project_of_its_own(
+    made: Callable[[Path, Path], Path], tmp_path: Path
+) -> None:
+    """A worktree and its repository name each other. ``git worktree repair`` makes a moved one
+    name its place again, and it is the repository's again."""
+    repo, tree = _repo(tmp_path / "repo"), tmp_path / "tree"
+    _git("worktree", "add", "-q", "-b", "tree", str(tree), cwd=repo)
+    folder = made(repo, tree)
+    scope = sharing.trust_scope(folder)
+    assert scope.key == _key(folder) and scope.covering == (_key(folder),)
+    if made is _moved:
+        _git("worktree", "repair", str(folder), cwd=repo)
+        assert sharing.trust_scope(folder).key == _key(repo)
+
+
+@pytest.mark.parametrize("bare", [False, True], ids=["a-checkout", "bare"])
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
+def test_a_worktree_is_its_repositorys_however_the_two_name_each_other(
+    bare: bool, relative: bool, tmp_path: Path
+) -> None:
+    """git writes either path relative too (``worktree.useRelativePaths``). A bare repository
+    has no checkout, and its own folder is the key."""
+    repo, tree = _repo(tmp_path / "repo"), tmp_path / "tree"
+    if bare:
+        _git("clone", "-q", "--bare", str(repo), str(tmp_path / "shared.git"), cwd=tmp_path)
+        repo = tmp_path / "shared.git"
+    _git("worktree", "add", "-q", "-b", "tree", str(tree), cwd=repo)
+    if relative:
+        own = (repo if bare else repo / ".git") / "worktrees" / "tree"
+        for file, before, named in (
+            (tree / ".git", "gitdir: ", own),
+            (own / "gitdir", "", tree / ".git"),
+        ):
+            said = Path(os.path.relpath(named, file.parent)).as_posix()
+            file.write_text(f"{before}{said}\n", encoding="utf-8")
+        _git("status", cwd=tree)
+    scope = sharing.trust_scope(tree)
+    assert scope.key == _key(repo) and scope.covering == (_key(repo), _key(tree))
+
+
+def _in_the_other_case(folder: Path) -> Path:
+    """``folder`` in the other case, a drive's letter too."""
+    return Path(str(folder).swapcase())
+
+
+def _by_its_short_name(folder: Path) -> Path:
+    """``folder`` as Windows also names it (``C:\\Users\\RUNNER~1``), or as it is."""
+    if sys.platform == "win32":
+        import ctypes
+
+        short = ctypes.create_unicode_buffer(1024)
+        if ctypes.windll.kernel32.GetShortPathNameW(str(folder), short, len(short)):
+            return Path(short.value)
+    return folder
+
+
+@pytest.mark.parametrize("written", [_in_the_other_case, _by_its_short_name])
+@pytest.mark.parametrize("where", ["in the list", "in the worktree", "in both", "as asked"])
+def test_a_worktree_written_in_another_way_is_still_its_repositorys(
+    where: str, written: Callable[[Path], Path], tmp_path: Path
+) -> None:
+    """Windows and a Mac know one folder by several spellings, and git writes the one it was
+    given. The two still name each other, so a yes to the repository covers the worktree."""
+    repo, tree = _repo(tmp_path / "the repository"), tmp_path / "the worktree"
+    _git("worktree", "add", "-q", "-b", "tree", str(tree), cwd=repo)
+    if written(tree) == tree or not (written(tree) / ".git").exists():
+        pytest.skip("a folder has one spelling here")
+    (own,) = (repo / ".git" / "worktrees").iterdir()  # by git's own name for it
+    if where in ("in the list", "in both"):
+        listed = (written(tree) / ".git").as_posix()
+        (own / "gitdir").write_text(f"{listed}\n", encoding="utf-8")
+    if where in ("in the worktree", "in both"):
+        named = (written(repo) / ".git" / "worktrees" / own.name).as_posix()
+        (tree / ".git").write_text(f"gitdir: {named}\n", encoding="utf-8")
+    scope = sharing.trust_scope(written(tree) if where == "as asked" else tree)
+    assert os.path.samefile(scope.key, repo), "the repository's yes covers it"
+    if os.name == "nt":
+        assert scope.key == _key(repo), "and as Claude Code spells it there"
+
+
 def test_a_worktree_not_made_yet_has_the_scope_it_will_have_once_made(tmp_path: Path) -> None:
     """Review of #259, round 22, 8/9: a spawn shares the trust before ``git worktree add``
     makes the tree. Asked of that path, ``trust_scope`` walked up into the main checkout and
@@ -192,6 +324,21 @@ def test_a_worktree_not_made_yet_has_the_scope_it_will_have_once_made(tmp_path: 
     plain = tmp_path / "plain"
     plain.mkdir()
     assert sharing.worktree_scope(plain, plain / "x") == sharing.trust_scope(plain / "x")
+
+
+def test_a_yes_to_a_folder_its_repository_does_not_list_is_for_that_folder(
+    three: tuple[ClaudeAccount, ClaudeAccount, ClaudeAccount], tmp_path: Path
+) -> None:
+    """``accounts trust`` records the folder it was given, and a launch there finds no yes of
+    the repository's to share."""
+    repo, tree = _repo(tmp_path / "repo"), tmp_path / "tree"
+    _git("worktree", "add", "-q", "-b", "tree", str(tree), cwd=repo)
+    folder = _by_hand(repo, tree)
+    sharing.grant_trust(core.claude_json_path(three[1]), _key(repo))
+    assert service.share_for_launch(folder, account=three[2]) == []
+    assert _trusted(three[2]) == []
+    service.trust_everywhere(folder)
+    assert _trusted(three[2]) == [_key(folder)]
 
 
 def test_on_windows_a_key_is_spelled_with_forward_slashes(monkeypatch: pytest.MonkeyPatch) -> None:

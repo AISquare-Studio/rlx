@@ -33,6 +33,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only for the first half hour, and its captain leaves the answer to you.
 - **Adopt's list and the tmux page open whatever else runs on your computer.** One program started
   with characters that are not UTF-8 in its arguments made both fail.
+- **A folder shares a repository's folder trust only as one of its worktrees.** rlx now goes by
+  the repository's own list of them. A copied worktree, or one you moved by hand, counts as a
+  project of its own until you run `git worktree repair`.
 
 ## [0.10.6] - 2026-12-30
 
