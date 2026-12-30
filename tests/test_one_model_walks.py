@@ -13,6 +13,7 @@ import random
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -183,13 +184,18 @@ class Walk:
         the last try of them, that one which was started on it did not."""
         self.pointless: list[str] = []
         """Those that were stopped to go back and came up as they had been."""
-        self.goes_back_from: On | None = None
+        self.taken: list[str] = []
+        """The labels that a new agent was given while the one that had it was between a switch's
+        stop and its start: taken for that one, it would be the end of it, unsaid."""
+        self.goes_back_from: dict[str, On] = {}
+        """What each was on as it was stopped to go back, until it is up again."""
         self.stays: set[str] = set()
         """Those whose way back was refused."""
         self.steps: list[str] = []
         self.fault: str | None = None
         self.working = False
         self.moving: one_model.Look | None = None
+        fleet.tmux.started = datetime.now(tz=UTC) - timedelta(minutes=5)  # as every tmux says
         self._watch_the_switches()
 
     # --- the switches, watched and disturbed
@@ -233,7 +239,7 @@ class Walk:
                 self.stops[label, state, self.moment()] += 1
                 if state == "back":
                     self.backs[label, self.onto[label]] += 1
-                    self.goes_back_from = self.runs[label][-1].on
+                    self.goes_back_from[label] = self.runs[label][-1].on
             return stop(project, label, **kwargs)
 
         def ending(*args: Any, **kwargs: Any) -> None:
@@ -302,7 +308,7 @@ class Walk:
             runs = self.runs.setdefault(label, [])
             if runs and runs[-1].row == row.id:
                 continue
-            on, self.goes_back_from, before = self._on(row), None, self.goes_back_from
+            on, before = self._on(row), self.goes_back_from.pop(label, None)
             self.onto[label] += on != self.own.get(label)
             self.pointless += [f"{label} on {on}"] if on == before else []
             runs.append(Run(row.id, on))
@@ -378,7 +384,10 @@ class Walk:
         model = self.dice.choice([*(one for one in self.listed if one != "fable"), None])
         effort = self.dice.choice(self.kind.efforts) if model is not None else None
         self.fleet.later(60)
+        between = self._between()
         row = self.fleet.spawn(model=model, effort=effort, **self.where)
+        if row.label == between:
+            self.taken.append(row.label)
         self.say(f"spawn {row.label} {model} {effort}")
         self._begins_anew(row.label)
         self.own[row.label] = self._on(row)
@@ -387,6 +396,15 @@ class Walk:
         self._is_seen()
         if self.dice.random() < 0.7:
             self.turn(row.label)
+
+    def _between(self) -> str | None:
+        """The label of the agent that a cut-off switch left stopped, while it is not back."""
+        with store_session() as store:
+            left = one_model._switching(store)
+            row = store.get_fleet_agent(left.row) if left is not None else None
+        if row is None or row.ended_at is None or row.paused_at is not None:
+            return None
+        return row.label if row.label not in self.live() else None
 
     def _begins_anew(self, label: str) -> None:
         """Another agent has the label of one that was stopped."""
@@ -626,6 +644,7 @@ def test_whatever_happens_to_an_agent_it_is_where_somebody_put_it(
     assert walk.nobody_chose() == [], walk.steps
     assert walk.stopped_too_often() == [], walk.steps
     assert walk.said_twice() == [], walk.steps
+    assert walk.taken == [], walk.steps
     lost = set(walk.runs) - walk.down - set(walk.live())
     told = {label for label, what, _ in walk.said if what == fleet_service.HANDOVER_FAILED}
     assert lost <= told, ("stopped and not said", walk.steps)

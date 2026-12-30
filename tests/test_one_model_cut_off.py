@@ -10,7 +10,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -722,6 +722,68 @@ def test_no_end_is_recorded_while_tmux_does_not_answer(fleet: Fleet, asked: str)
     fleet.tmux.answers_raises = None
     fleet.work()
     assert fleet.row(agent.label).session_id == agent.session_id and _left() is None
+
+
+# --- cut off, and the only agent there was -------------------------------------------------------
+
+
+def _the_only_one(fleet: Fleet) -> FleetAgent:
+    """:func:`_due`, on a server that says when it started, as every tmux does."""
+    fleet.tmux.started = datetime.now(tz=UTC) - timedelta(minutes=5)
+    return _due(fleet)
+
+
+def _another_starts(fleet: Fleet) -> FleetAgent:
+    """An agent that a person starts once the last window is gone, and tmux's server with it: on
+    a new server, which can say nothing of a window of the one before."""
+    assert not fleet.tmux.facts, "the only agent there was"
+    before, other = fleet.tmux.started, fleet.spawn(model="sonnet", effort="low")
+    assert fleet.tmux.started != before
+    return other
+
+
+@pytest.mark.parametrize("asked", ["the worker looks", "pause all", "a quit"])
+def test_the_only_agent_is_not_lost_when_another_is_started_before_it_is_back(
+    fleet: Fleet, asked: str
+) -> None:
+    """Its end is on record: rlx had made sure of it, and asks no other server about it."""
+    fleet.tmux.box_at_once = True
+    agent = _the_only_one(fleet)
+    _killed_in(fleet, "_respawn")
+    other = _another_starts(fleet)
+    assert other.label != agent.label, "that is the other's still"
+    assert fleet_service.still_there(agent) is None, "the premise"
+    if asked == "the worker looks":
+        fleet.work()
+        assert fleet.row(agent.label).session_id == agent.session_id
+    elif asked == "pause all":
+        fleet.turn(other.label, SONNET)
+        fleet_service.bulk("pause")
+        assert _paused(agent) and _paused(other)
+    else:
+        left = one_model.left_stopped()
+        assert left is not None and left.id == agent.id
+    assert _left() is None
+
+
+def test_one_that_no_tmux_can_say_anything_of_holds_up_no_other_for_good(fleet: Fleet) -> None:
+    """Its end is not on record, and its server may run on where nothing reaches it: it is left as
+    it is, on the list with the way out that any such agent has."""
+    fleet.tmux.box_at_once = True
+    other = fleet.spawn(model="sonnet", effort="low")
+    agent = _due(fleet)
+    _killed_in(fleet, "_record_the_branch")
+    fleet.turn(other.label, SONNET)
+    says = fleet_service.still_there
+    fleet.monkeypatch.setattr(
+        fleet_service, "still_there", lambda row: None if row.id == agent.id else says(row)
+    )
+    fleet.later(61)
+    assert fleet.work() == 0 and _left() is not None, "tmux may say it with the next look"
+    fleet.later(one_model.ASKS_TMUX_FOR.total_seconds())
+    assert fleet.work() == 1 and _left() is None
+    assert fleet.row(other.label).id != other.id and fleet.launched() == ("opus", "high")
+    assert fleet.row(agent.label).id == agent.id and _events(fleet.project, "agent_exited") == []
 
 
 def test_an_exit_command_that_rlx_left_in_its_box_is_no_draft(fleet: Fleet) -> None:

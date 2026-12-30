@@ -95,6 +95,9 @@ MOVES_KEPT = 200
 STILL_STOPPING = timedelta(seconds=60)
 """How long an agent whose switch was cut off may still be on its way out."""
 
+ASKS_TMUX_FOR = timedelta(minutes=10)
+"""How long tmux is asked again whether such an agent runs, where it does not say."""
+
 CUT_OFF_TRIES = 3
 """How often an agent that such a switch left stopped is started again before it is said to be
 stopped (``fleet.never_came_back``)."""
@@ -1823,6 +1826,17 @@ def _note_switching(store: ContextStore, now: _Switching | None) -> None:
     store.set_ui_state(_SWITCHING, raw)
 
 
+def stopped_for_a_switch(store: ContextStore, project_id: str) -> FleetAgent | None:
+    """The agent of ``project_id`` that a switch stopped and did not start again yet, this moment
+    or since it was cut off. It keeps its label, and with it its worktree, as a paused agent does
+    (``fleet.next_label``): under it, a new agent would be taken for the one that came back."""
+    left = _switching(store)
+    row = store.get_fleet_agent(left.row) if left is not None else None
+    if row is None or row.project_id != project_id or row.ended_at is None:
+        return None
+    return row if row.paused_at is None and _came_back(store, row) is None else None
+
+
 def under_way() -> bool:
     """Whether an agent is being switched this moment: what a quit waits for (``quit_choices``),
     as nobody but rlx asked for it. By the lock, which its switch holds from before its last
@@ -1878,7 +1892,7 @@ def stays_down(
         row = store.get_fleet_agent(left.row) if left is not None else None
         if left is None or row is None or not these(row) or _came_back(store, row) is not None:
             return None
-    runs = fleet.still_there(row)
+    runs = _still_runs(row)
     if runs:
         _runs_on(row, left.key)  # it was not stopped: what was asked for now stops it
     if runs is not False:
@@ -1906,7 +1920,7 @@ def left_stopped() -> FleetAgent | None:
         if row is None or row.paused_at is not None or _came_back(store, row) is not None:
             _note_switching(store, None)
             return None
-    runs = fleet.still_there(row)
+    runs = _still_runs(row)
     if runs:
         _runs_on(row, left.key)
     if runs is not False:
@@ -1967,12 +1981,10 @@ def _finish_the_cut_off() -> bool:
     if back is not None:
         _is_back(back, left.key)
         return True
-    runs = fleet.still_there(row)
-    if runs is None:
-        return False  # asked again with the next look
-    if runs:
-        if _now() - left.at < STILL_STOPPING:
-            return False
+    runs = _still_runs(row)
+    if runs is not False:
+        if _now() - left.at < (STILL_STOPPING if runs else ASKS_TMUX_FOR):
+            return False  # asked again with the next look
         _runs_on(row, left.key)
         return True
     row = fleet.end_as_stopped(row)
@@ -2019,10 +2031,22 @@ def _finish_the_cut_off() -> bool:
     return True
 
 
+def _still_runs(row: FleetAgent) -> bool | None:
+    """Whether the agent of ``row``, that a cut-off switch may have stopped, runs all the same;
+    ``None`` where tmux does not say. One whose end is on record does not: that was written once
+    its process was gone, and the only server that could say so again may be gone with it, and
+    another in its place (``fleet.still_there``)."""
+    from aisquare.services import fleet
+
+    runs = fleet.still_there(row)
+    return False if runs is None and row.ended_at is not None else runs
+
+
 def _runs_on(row: FleetAgent, key: str) -> None:
-    """The switch ``key`` of ``row``'s agent was cut off and did not stop it: it is as if it had
-    never begun. The hand-over's mark is taken back, and its exit command where that was typed and
-    not sent, which is no draft of a person's (``fleet.undo_a_cut_off_stop``)."""
+    """The switch ``key`` of ``row``'s agent was cut off and did not stop it, as far as anything
+    says: it is as if it had never begun. The hand-over's mark is taken back, and its exit command
+    where that was typed and not sent, which is no draft of a person's
+    (``fleet.undo_a_cut_off_stop``)."""
     from aisquare.services import fleet
 
     fleet.undo_a_cut_off_stop(row, "waiting")

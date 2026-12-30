@@ -2936,6 +2936,7 @@ def next_label(
     held: Collection[str] = (),
     trees: Path | None = None,
     replaces: str | None = None,
+    brings_back: str | None = None,
     manager: str | None = None,
 ) -> str:
     """The label a new agent gets: the asked one, or ``<role>-<task>`` / ``<role>-<n>``,
@@ -2950,7 +2951,9 @@ def next_label(
     A paused agent (:func:`_paused_heads`) keeps its label, and with it its worktree, for
     ``fleet resume``: taken by a new spawn, the new agent sat in the paused one's tree and
     the resume found its label started again. ``replaces`` is the restart's of that very
-    row (:func:`restart`), which is how a paused agent gets its own label back.
+    row (:func:`restart`), which is how a paused agent gets its own label back. So does one that
+    was stopped to be started on another model (``one_model.stopped_for_a_switch``), but for the
+    start that ``brings_back`` that row.
 
     ``trees`` is where a NEW worktree is made (``<root>/<worktree_dir>``, :func:`spawn`'s for
     an agent with none of its own yet): a label whose tree there a live or paused agent works
@@ -2968,6 +2971,9 @@ def next_label(
             for agent in _paused_heads(store.fleet_label_heads(project.id)).values()
             if agent.id != replaces
         ]
+        switched = one_model.stopped_for_a_switch(store, project.id)
+        if switched is not None and switched.id != brings_back:
+            paused.append(switched)
         rows = [*store.fleet_agents(project.id, live_only=True), *paused]
         live = {agent.label for agent in rows}
         live |= {board.name for board in store.manager_boards(project.id)}  # its own, down or not
@@ -3015,6 +3021,9 @@ def _why_held(
         ]
         if any(agent.label == label for agent in paused):
             return f"label {label!r} is held by a paused agent"
+        switched = one_model.stopped_for_a_switch(store, project.id)
+        if switched is not None and switched.label == label:
+            return f"label {label!r} is of an agent that is being switched to another model"
         if trees is not None:
             path = _tree_at(trees / label)
             holder = next(
@@ -7553,6 +7562,7 @@ def spawn(
                 held=held,
                 trees=trees,
                 replaces=replaces,
+                brings_back=brings_back,
                 manager=manager,
             )
             if label is not None and picked != label and role != "manager":
