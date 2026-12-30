@@ -15,8 +15,9 @@ from typing import Any
 import pytest
 from rich.cells import cell_len
 from textual.pilot import Pilot
-from textual.widgets import Button, Input, Select, Static, TabbedContent
+from textual.widgets import Button, Input, Select, Static, TabbedContent, Tabs
 from textual.widgets._select import SelectOverlay
+from textual.widgets._tabs import Underline
 
 from aisquare.cli.ui import icons
 from aisquare.cli.ui import names as shown_names
@@ -107,16 +108,31 @@ def text(app: FleetApp) -> list[str]:
     return ["".join(segment.text for segment in strip).rstrip() for strip in strips]
 
 
+def markers_rest(app: FleetApp) -> bool:
+    """Whether the line under each row of tabs marks the open one. It slides there from 20 ms after
+    a tab is called something else, so on a slow machine the page has its new names, and is the
+    same twice, before it moves (Windows CI)."""
+    for tabs in app.screen.query(Tabs):
+        tab, line = tabs.active_tab, tabs.query_one(Underline)
+        if tab is not None and tabs.region.area:
+            span = tab.virtual_region.shrink(tab.styles.gutter).column_span
+            if (line.highlight_start, line.highlight_end) != span:
+                return False
+    return True
+
+
 async def still(pilot: Pilot[None]) -> list[str]:
-    """:func:`text` once it is the same twice: a rebuilt table is one frame narrow."""
+    """:func:`text` once it is the same twice, and the marker under the tabs has come to rest: a
+    rebuilt table is one frame narrow."""
     app = fleet_app(pilot)
     before: list[str] = []
     for _ in range(100):
         await settle(app)
         await pilot.pause(0.02)
+        moving = not markers_rest(app)
         now = text(app)
         narrow = any(re.search(r"title\s{1,4}owner", line) for line in now)
-        if now == before and not narrow:
+        if now == before and not narrow and not moving:
             return now
         before = now
         if narrow:
