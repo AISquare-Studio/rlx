@@ -50,7 +50,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Static
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.sidebar import STATE_CHIP, agent_name, project_name
 from aisquare.cli.ui.views.agent import AgentRestarted
@@ -237,7 +237,8 @@ def row_text(action: fleet_service.BulkAction, row: fleet_service.BulkRow) -> Te
     agent, state = row.agent, row.status.state
     chip, chip_style = STATE_CHIP.get(state, ("·", "dim"))
     line = Text()
-    line.append(f"{agent.label} · {agent.role} · ")
+    called = names.labelled(agent.label, agent.role)
+    line.append(f"{called} · {names.said(agent.role)} · ")
     line.append(f"{chip} {state}", style=chip_style)
     if row.skip is not None:
         line.append(f" — left: {row.skip}")

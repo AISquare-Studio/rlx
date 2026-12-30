@@ -79,7 +79,7 @@ from textual.widgets.option_list import Option, OptionDoesNotExist
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli import board_names, watch
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import (
     LABEL_MIN,
@@ -315,13 +315,26 @@ def work_icon_styles(theme: Theme, terminal: TerminalTheme) -> dict[str, str]:
 
 EMPTY_TASKS = "No open tasks. The manager writes them when you give it a goal on the Manager tab."
 """The task table's body with no open task: where tasks come from (NN/g's empty state)."""
+
+
+def empty_tasks() -> str:
+    """:data:`EMPTY_TASKS`, by the names the person picked (NT1)."""
+    manager, tab = names.said("manager"), names.called("manager")
+    return f"No open tasks. The {manager} writes them when you give it a goal on the {tab} tab."
+
+
 EMPTY_TASKS_ALONE = (
     "No open tasks. The manager writes them when you give it a goal: in rlx, on this "
     "project's Manager tab."
 )
 """:data:`EMPTY_TASKS` in ``board -w``, which has no Manager tab of its own (B1 #8)."""
-EMPTY_TASKS_SHARED = "No open tasks here. Each manager's own are on its board."
-""":data:`EMPTY_TASKS` on the board several managers share."""
+
+
+def empty_tasks_shared() -> str:
+    """:data:`EMPTY_TASKS` on the board several managers share."""
+    return f"No open tasks here. Each {names.said('manager')}'s own are on its board."
+
+
 EMPTY_TASKS_STOPPED = "No open tasks."
 """:data:`EMPTY_TASKS` on the board of a manager that is not running."""
 EMPTY_ROW = "__no-open-tasks__"
@@ -403,6 +416,14 @@ FLEET_DOWN_WHAT_TO_DO = (
 )
 """The ``fleet_down`` pick's one action line (#7523, NIT 5)."""
 NOTHING_NEEDS_YOU = "nothing needs you — the manager is working; talk to it on the Manager tab"
+
+
+def nothing_needs_you() -> str:
+    """:data:`NOTHING_NEEDS_YOU`, by the names the person picked (NT1)."""
+    manager, tab = names.said("manager"), names.called("manager")
+    return f"nothing needs you — the {manager} is working; talk to it on the {tab} tab"
+
+
 NOTHING_NEEDS_YOU_ALONE = (
     "nothing needs you — the manager is working; talk to it in rlx, on this project's Manager tab"
 )
@@ -444,6 +465,18 @@ WHAT_TO_DO_HERE: tuple[tuple[str, str], ...] = (
 )
 """What a human does on the board (#286), as the help screens list it. A question to the owner
 is read on the Stream, not the lane (RA7)."""
+
+
+def what_to_do_here() -> tuple[tuple[str, str], ...]:
+    """:data:`WHAT_TO_DO_HERE`, by the names the person picked (NT1)."""
+    waits, talk = WHAT_TO_DO_HERE[2][0], WHAT_TO_DO_HERE[3][0]
+    return (
+        *WHAT_TO_DO_HERE[:2],
+        (waits, f"waits for {names.a('reviewer')} agent, or for you on the PR"),
+        (talk, f"nothing here is typed into — you talk to the {names.said('manager')}"),
+    )
+
+
 WHAT_TO_DO_ALONE: tuple[tuple[str, str], ...] = (
     (needs_model.MARK, "needs you: click one for what it shows; answer in rlx"),
     ("❓", "asks you: its line on the Stream (/❓ finds them); answer in rlx"),
@@ -811,7 +844,7 @@ def board_help(*, standalone: bool = False, mark_style: str = NEEDS_YOU_FALLBACK
         text.append(f"  {key:<11}", style="bold cyan")
         text.append(f" {what}\n")
     text.append("\n  what to do here\n", style="bold")
-    for key, what in WHAT_TO_DO_ALONE if standalone else WHAT_TO_DO_HERE:
+    for key, what in WHAT_TO_DO_ALONE if standalone else what_to_do_here():
         if key.startswith(needs_model.MARK):  # the dot in its own ink, never bold
             text.append("  ")
             text.append(needs_model.MARK, style=mark_style)
@@ -1418,7 +1451,7 @@ class BoardPanel(Vertical):
         table = self.query_one("#tasks", DataTable)
         table.add_columns(*TASK_COLUMNS)
         table.border_title = "tasks"
-        self.query_one("#sessions", Static).border_title = "managers" if self.managers else "team"
+        self._title_team()
         feed = self.query_one("#feed", OptionList)
         feed.border_title = self._feed_title()
         self.watch(feed, "scroll_y", self._feed_scrolled, init=False)
@@ -1433,6 +1466,11 @@ class BoardPanel(Vertical):
         # the lane again (OA3).
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self._recolour())
 
+    def _title_team(self) -> None:
+        several = "managers" if names.said("manager") == "manager" else names.called("manager")
+        title = several if self.managers else "team"
+        self.query_one("#sessions", Static).border_title = title
+
     def _rework(self) -> None:
         """Work again, from the tasks it last showed: its icons in the active theme's styles."""
         if self.is_mounted:
@@ -1442,6 +1480,7 @@ class BoardPanel(Vertical):
         """The team block, the lane and select mode's frozen feed in the theme now, from what
         the panel holds (the frozen feed's lines as they were frozen); and the reader and a
         Stream line's detail, whose authors are in their roles' inks (BF13), where they stand."""
+        self._title_team()
         self._paint_team()
         self._show_lane()
         if self._select_mode:
@@ -1644,7 +1683,7 @@ class BoardPanel(Vertical):
             return
         self.managers = seats
         if self.is_mounted:
-            self.query_one("#sessions", Static).border_title = "managers" if seats else "team"
+            self._title_team()
             if self.size.width > 0 and self.size.height > 0:
                 self._fit(self.size.width, self.size.height)
             self.start_over()
@@ -1825,12 +1864,21 @@ class BoardPanel(Vertical):
                 self._labels,
                 role_styles=self._role_styles(),
                 switches=self._switches,
-                names=self._names,
+                names=self._called(),
                 fleet=self._drawn_agents() or (),
                 standing=self._standing,
                 styles={"attention": needs_you_style(self.app)},
             )
         )
+
+    def _called(self) -> dict[str, str]:
+        """:attr:`_names` with each role called as the person picked, where a session's name is only
+        its role (NT1). The team block's alone: the Stream and Work show the board's own lines."""
+        return {
+            session.id: names.labelled(self._names[session.id], session.role)
+            for session in self._sessions.values()
+            if session.id in self._names
+        }
 
     def _manager_lines(self) -> Text:
         """The shared board's managers: each one's state, how many agents it has, and what it
@@ -1851,7 +1899,8 @@ class BoardPanel(Vertical):
             chip, style = watch.state_chip(row.state if row else "exited", marks)
             plain[seat.id] = (row, chip, style, agents)
         # A long name gives way before what every line says of its manager does.
-        wide = max((cell_len(seat.name) for seat in self.managers), default=0)
+        shown = {seat.id: names.labelled(seat.name, MANAGER_ROLE) for seat in self.managers}
+        wide = max(map(cell_len, shown.values()), default=0)
         if width > 0:
             running = [plain[seat.id] for seat in self.managers if not seat.ended]
             says = max((cell_len(chip + agents) for _, chip, _, agents in running), default=0)
@@ -1901,7 +1950,7 @@ class BoardPanel(Vertical):
         for seat, (chip, style, agents, work) in zip(self.managers, lines, strict=True):
             text.append("\n" if text else "")
             text.append(f"{icons.role_icon(MANAGER_ROLE)} ", style=ink)
-            name = fit_label(seat.name, wide)
+            name = fit_label(shown[seat.id], wide)
             text.append(name + " " * (wide - cell_len(name)), style=ink)
             pad = 0 if seat.ended else column - cell_len(chip)
             text.append(f"  {chip}{' ' * pad}", style=style)
@@ -2067,9 +2116,9 @@ class BoardPanel(Vertical):
                 rows.append((task.id, cells))
         if not open_count:
             # The empty state: where tasks come from, wrapped to the room the table has.
-            empty = EMPTY_TASKS_ALONE if self.standalone else EMPTY_TASKS
+            empty = EMPTY_TASKS_ALONE if self.standalone else empty_tasks()
             if self.managers:
-                empty = EMPTY_TASKS_SHARED
+                empty = empty_tasks_shared()
             elif self._no_one_to_talk_to():
                 empty = EMPTY_TASKS_STOPPED
             width = self._title_room(table, rows) or len(empty)
@@ -2169,7 +2218,7 @@ class BoardPanel(Vertical):
         elif silenced(self):
             lead = Text(silenced_lane_alone(), style="dim") if self.standalone else silenced_lane()
         else:
-            nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else NOTHING_NEEDS_YOU
+            nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else nothing_needs_you()
             if self._no_one_to_talk_to():
                 nothing = NOTHING_SHORT
             lead = Text(nothing, style="dim")

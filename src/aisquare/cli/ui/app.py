@@ -68,6 +68,7 @@ from textual.worker_manager import WorkerManager
 
 from aisquare.cli.ui import (
     icons,
+    names,
     remote_workers,  # Remote's worker names alone: no Remote
 )
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
@@ -1276,8 +1277,16 @@ class HelpScreen(ModalScreen[None]):
             # Arranging the sidebar (#140): every one of these has a CLI twin.
             ("shift+↑ ↓", "move the highlighted row one place"),
             ("g p space", "group · pin · fold the highlighted row"),
-            ("b", "on a manager's row: its board, in a project with several managers"),
-            ("← →", "on its view's tabs, which Tab from the sidebar goes to: Manager or Board"),
+            (
+                "b",
+                f"on {names.a('manager')}'s row: its board, in a project with several "
+                + names.many("manager"),
+            ),
+            (
+                "← →",
+                "on its view's tabs, which Tab from the sidebar goes to: "
+                f"{names.called('manager')} or Board",
+            ),
             ("u ctrl+z", "undo the last arrangement; a toast says what"),
             ("m", "mark the highlighted card, as shift+click does"),
             ("shift+g", "group the marked cards; Esc clears the marks"),
@@ -1286,7 +1295,7 @@ class HelpScreen(ModalScreen[None]):
             (
                 "F2 dblclick",
                 "on an agent's row, rename the agent (its label and tmux window); not the "
-                "manager's or the captain's",
+                f"{names.said('manager')}'s or the {names.said('captain')}'s",
             ),
             (
                 ". ⋯ r-click",
@@ -1336,7 +1345,8 @@ class HelpScreen(ModalScreen[None]):
             # L1: home is the last-used project's Manager tab.
             (
                 "Home  r\\x",
-                "home, the last-used project's Manager tab: Home from the sidebar, Esc there "
+                f"home, the last-used project's {names.called('manager')} tab: Home from the "
+                "sidebar, Esc there "
                 "when nothing is marked, or a click on the logo",
             ),
             ("F1", "command palette"),
@@ -2182,6 +2192,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.bind(self.escape_key, "switch_pane", description="switch side", show=False)
         ui = settings_service.ui_settings()
         icons.draw_style(ui.icons)  # the person's set of marks (IC1), before anything is drawn
+        names.draw(ui)  # and what they call each role (NT1)
         self._power_saver_saves = 0
         """How many times this asq has saved power saver's switch (QT1: the bottom bar's toggle,
         App settings' switch): a fleet read begun before is older than the save
@@ -6368,7 +6379,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         Counted (:attr:`_ui_saves`): a fleet read begun before it is older than it."""
         self._ui_saves += 1
         self.confirm_stop = event.ui.confirm_stop
-        if icons.draw_style(event.ui.icons):
+        if icons.draw_style(event.ui.icons) | names.draw(event.ui):
             self.icons_switched()
         for settings in self.query(AppSettingsView):
             settings.follow_ui(event.ui)  # a box's save: the reset's line reads it now
@@ -6391,8 +6402,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.check_release()
 
     def icons_switched(self) -> None:
-        """The person chose another set of marks (``[ui] icons``, IC1): everything drawn repaints
-        as for a theme change, by its own signal, which every surface that draws a mark follows
+        """The person chose another set of marks (``[ui] icons``, IC1), or other names for the
+        roles (``[ui] names``, NT1, read from ``names``): everything drawn repaints as for a theme
+        change, by its own signal, which every surface that draws a mark follows
         (the sidebar's rows, cards, groups and footer, the agent header, the Board's team
         block and Stream, the Settings hub and the Remote chip). Each reads the mark from
         ``icons`` as it paints, and its paint is keyed by the set drawn."""

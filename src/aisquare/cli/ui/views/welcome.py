@@ -89,6 +89,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState, get_current_worker
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.attach import ReturnTo
 from aisquare.cli.ui.sidebar import AccountsSelected, AgentSelected, short_path
 from aisquare.cli.ui.theme import MARK_STYLE, MarkStatic
@@ -149,6 +150,12 @@ onto the next folder's card (review of #257)."""
 
 MANAGER_UP = "Your manager is up."
 """The sentence step 3 ends on — stable, so a recording can wait for it."""
+
+
+def manager_up() -> str:
+    """:data:`MANAGER_UP`, by the name the person picked (NT1)."""
+    return MANAGER_UP.replace("manager", names.said("manager"))
+
 
 SHORT_OF_MEMORY = (
     "There isn't enough free memory to start your manager right now. Close an app or two, "
@@ -401,13 +408,15 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
     where = f" in {claude.home}" if claude.home is not None else ""
     if claude.connected:
         text.append("\n✓ ", style="green")
-        text.append("connected — the manager gets its instructions through rlx's hooks")
+        text.append(f"connected — the {names.said('manager')} gets its instructions through ")
+        text.append("rlx's hooks")
         text.append(where, style="dim")
         if claude.trust_pending:
             text.append("\n· ", style="yellow")
             text.append(f"{name} runs rlx's hooks once you trust them — ")
             text.append(
-                "type /hooks in the manager's pane (step 3) and trust them; it asks once, and "
+                f"type /hooks in the {names.said('manager')}'s pane (step 3) and trust them; it "
+                "asks once, and "
                 "again after an upgrade rewrites them",
                 style="dim",
             )
@@ -494,7 +503,8 @@ def claude_text(claude: ClaudeState | None, *, platform: str) -> Text:
         )
     if claude.connected:
         text.append("\n✓ ", style="green")
-        text.append("connected — the manager gets its instructions through rlx's hooks")
+        text.append(f"connected — the {names.said('manager')} gets its instructions through ")
+        text.append("rlx's hooks")
     elif claude.hooks_off is not None:
         text.append("\n✗ ", style="red")
         text.append(f'hooks are switched off ("disableAllHooks": true in {claude.hooks_off}) — ')
@@ -794,7 +804,9 @@ class WelcomeView(VerticalScroll):
             yield Static(id="fleet-status")
             with Horizontal(id="fleet-actions", classes="row"):
                 yield Button("Try again", id="fleet-manager", variant="primary")
-                yield Button("Open the manager", id="fleet-open", variant="primary")
+                yield Button(
+                    f"Open the {names.said('manager')}", id="fleet-open", variant="primary"
+                )
         yield Static(self._keys(), id="welcome-keys")
 
     def _intro(self, dim: str | None = None) -> Content:
@@ -803,8 +815,9 @@ class WelcomeView(VerticalScroll):
         return Content.assemble(
             ("rlx\n", f"bold {MARK_STYLE}"),
             (
-                "Every project, its manager and the agents it spawns — each a real session, "
-                "surfaced here. Pick a git repo, and its manager starts:",
+                f"Every project, its {names.said('manager')} and the agents it spawns — each a "
+                "real session, surfaced here. Pick a git repo, and its "
+                f"{names.said('manager')} starts:",
                 dim or "",
             ),
         )
@@ -816,7 +829,12 @@ class WelcomeView(VerticalScroll):
             style="dim",
         )
 
+    def _names_changed(self) -> None:
+        self.query_one("#welcome-intro", MarkStatic).rebuild()
+        self.paint()
+
     def on_mount(self) -> None:
+        names.follow(self, self._names_changed)
         self.paint()
         self.look(full=True)
         self.find_candidates()
@@ -1754,13 +1772,14 @@ class WelcomeView(VerticalScroll):
         live = self._live()
         manager = live.get("manager")
         up = manager is not None and manager.counts_as_running
-        title = Text("3  Manager", style="bold")
+        called = names.said("manager")
+        title = Text(f"3  {names.called('manager')}", style="bold")
         if up:
             title.append("  ✓", style="green")
         status = Text()
         refused = any(step.outcome == "refused" for step in self.steps.values())
         if "manager" in self.busy:
-            status.append(f"Starting {self._repo_name()}'s manager…", style="dim")
+            status.append(f"Starting {self._repo_name()}'s {called}…", style="dim")
         elif manager is None and not refused:
             status.append_text(self._before_the_start())
         for line in self._fleet_lines(live):
@@ -1768,21 +1787,21 @@ class WelcomeView(VerticalScroll):
                 status.append("\n")
             status.append_text(line)
         if manager is not None and not up:
-            status.append("\nOpen the manager to restart it.", style="dim")
+            status.append(f"\nOpen the {called} to restart it.", style="dim")
         elif up:
-            status.append(f"\n{MANAGER_UP}", style="bold green")
+            status.append(f"\n{manager_up()}", style="bold green")
             if self._waiting_here():
                 status.append(
-                    f" Open the manager and {self._folder_question()}{self._hooks_review()}, "
+                    f" Open the {called} and {self._folder_question()}{self._hooks_review()}, "
                     "then tell it what to build."
                 )
             else:
-                status.append(" Open the manager and tell it what to build.")
+                status.append(f" Open the {called} and tell it what to build.")
         if self.fleet_error:
             status.append(f"\n✗ {self.fleet_error}", style="red")
         if not self.gh:
             status.append(
-                "\ngh is not installed — the coders open pull requests with it: "
+                f"\ngh is not installed — the {names.many('coder')} open pull requests with it: "
                 f"{diagnostics.GH_INSTALL_PAGE}",
                 style="dim",
             )
@@ -1798,7 +1817,8 @@ class WelcomeView(VerticalScroll):
             and "manager" not in self.busy  # its start is in flight: "Starting …" says so
         )
         start.disabled = not self._ready()
-        start.label = "Try again" if refused or self.fleet_error else "Start the manager"
+        names.relabel(start, "Try again" if refused or self.fleet_error else f"Start the {called}")
+        names.relabel(self.query_one("#fleet-open", Button), f"Open the {called}")
         # A manager that is not running is restarted from its pane, so Open is the next step.
         self.query_one("#fleet-open", Button).display = manager is not None
         self._card("step-fleet", done=up, waiting=waiting, keep_keys=True)
@@ -1806,7 +1826,7 @@ class WelcomeView(VerticalScroll):
     def _before_the_start(self) -> Text:
         """What step 3 says before its manager starts, the pick made or not: what the start
         waits for, then what comes: the manager's pane opens here, and its first question."""
-        text = Text()
+        text, called = Text(), names.said("manager")
         missing = self._waiting_for()
         if missing:
             text.append(missing, style="dim")
@@ -1814,17 +1834,17 @@ class WelcomeView(VerticalScroll):
             text.append("\n" if text.plain else "")
             text.append(
                 f"You're connected to this Mac over SSH, and {self._agent_name()} keeps its "
-                "login in the Keychain, which an SSH login can't read: your manager starts "
+                f"login in the Keychain, which an SSH login can't read: your {called} starts "
                 "from here once an agent has started in rlx at the Mac. Start one there, "
                 "then press Try again here.",
                 style="dim",
             )
         if self.project is None:
-            lead = "Pick a repo and its manager starts, in a pane that opens here."
+            lead = f"Pick a repo and its {called} starts, in a pane that opens here."
         elif self._start_owed:
-            lead = f"{self._repo_name()}'s manager starts then, in a pane that opens here."
+            lead = f"{self._repo_name()}'s {called} starts then, in a pane that opens here."
         else:
-            lead = f"Starts {self._repo_name()}'s manager and opens its pane here."
+            lead = f"Starts {self._repo_name()}'s {called} and opens its pane here."
         text.append("\n" if text.plain else "")
         text.append(f"{lead} ")
         text.append(f"{self._trust_question()}: answer it there.", style="dim")
@@ -1962,10 +1982,12 @@ class WelcomeView(VerticalScroll):
             missing.append(f"connect {name} (step 2)")
         if missing and self.project is None:
             missing.insert(0, "pick a repo (step 1)")
-        line = ("Your manager starts once you " + " and ".join(missing) + ".") if missing else ""
+        called = names.said("manager")
+        starts = f"Your {called} starts once you {' and '.join(missing)}."
+        line = starts if missing else ""
         tmux = self.tmux
         if tmux is not None and not tmux.ok:
-            fix = f" — install it as {TMUX_INSTALL_PAGE} says, and your manager starts then"
+            fix = f" — install it as {TMUX_INSTALL_PAGE} says, and your {called} starts then"
             line = (line + "\n" if line else "") + f"✗ {tmux.problem}{fix}"
         return line
 

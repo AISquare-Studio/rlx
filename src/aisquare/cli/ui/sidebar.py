@@ -62,7 +62,7 @@ from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.groups import (
     DragState,
     DropGroup,
@@ -702,7 +702,8 @@ def agent_row_text(
     whole = width
     if after is not None and width is not None:
         width -= after.cell_len  # what a folded manager's row says of its agents, held whole
-    label = Text(agent.label, style=words if status.done and not on_bar else "")
+    named = names.labelled(agent.label, agent.role)
+    label = Text(named, style=words if status.done and not on_bar else "")
     if wakes.cell_len and (
         width is None
         or width
@@ -2228,7 +2229,7 @@ class AgentRow(Activatable):
         dark = self.app.current_theme.dark
         selected = self.has_class("selected")
         status = self.drawn()  # silence mode (OA2) draws no needs-you mark
-        drawn = icons.drawn()
+        drawn = (icons.drawn(), names.drawn())
         rail = (
             (
                 self.part,
@@ -3077,9 +3078,17 @@ class StartCaptain(ActionRow):
     type, and the owner did not find how to start one (#33)."""
 
     def __init__(self) -> None:
-        super().__init__(action_text("▶", "Start captain"), id="captain-empty")
+        super().__init__(id="captain-empty")
         self.selection_key = START_CAPTAIN_KEY
-        self.tooltip = "No captain running — click to start one"
+        self._name_it()
+
+    def on_mount(self) -> None:
+        names.follow(self, self._name_it)
+
+    def _name_it(self) -> None:
+        captain = names.said("captain")
+        self.update(action_text("▶", f"Start {captain}"))
+        self.tooltip = f"No {captain} running — click to start one"
 
     def message(self) -> Message:
         return CaptainRequested()
@@ -3484,7 +3493,7 @@ def fleet_title_tooltip(live_total: int) -> str | None:
         return None
     return (
         f"{live_total} agent{'' if live_total == 1 else 's'} live across every project, "
-        "the captain excluded"
+        f"the {names.said('captain')} excluded"
     )
 
 

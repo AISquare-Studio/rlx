@@ -40,7 +40,7 @@ from textual.widget import Widget
 from textual.widgets import Button, TabbedContent, TabPane, Tabs
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.manager_dialogs import AddManager, CarryOn
@@ -74,11 +74,13 @@ def no_manager_line(project: ProjectInfo, *, exited: FleetAgentStatus | None = N
     where what to do about it is the button beside it."""
     name = project.root.name or project.id
     if exited is None:
-        return f"{name} has no manager yet"
+        return f"{name} has no {names.said('manager')} yet"
     if exited.state == "paused":
-        return f"{name}'s manager is paused"
+        return f"{name}'s {names.said('manager')} is paused"
     status = exited.agent.exit_status
-    return f"{name}'s manager exited" + (f" ({status})" if status is not None else "")
+    return f"{name}'s {names.said('manager')} exited" + (
+        f" ({status})" if status is not None else ""
+    )
 
 
 def no_manager_text(
@@ -103,13 +105,14 @@ def no_manager_text(
         )
     elif exited is not None:
         text.append(
-            "Start manager begins a new session. Restart on its sidebar row brings the same "
-            "session back (its last screen is still there).",
+            f"Start {names.said('manager')} begins a new session. Restart on its sidebar row "
+            "brings the same session back (its last screen is still there).",
         )
     else:
         text.append(
-            "Start one to task this project in prose: it plans, spawns coders, testers and "
-            "reviewers on the board, and reports back when the goal is met.",
+            "Start one to task this project in prose: it plans, spawns "
+            f"{names.many('coder', 'tester', 'reviewer')} on the board, and reports back when the "
+            "goal is met.",
         )
     if unavailable:
         text.append(f"\nfleet unavailable: {unavailable}", style="bold red")
@@ -252,7 +255,10 @@ class ManagerTab(Vertical):
             # Guarded (``click_guard``): they come up, and move, as an agent or a manager stops,
             # under a pointer that was aimed at its pane.
             yield GuardedButton(
-                "Start manager", id="start-manager", variant="primary", classes=ACTION_BUTTON
+                f"Start {names.said('manager')}",
+                id="start-manager",
+                variant="primary",
+                classes=ACTION_BUTTON,
             )
             resume = GuardedButton(
                 "▶ Resume agents…", id="resume-manager", variant="primary", classes=ACTION_BUTTON
@@ -272,9 +278,16 @@ class ManagerTab(Vertical):
     def on_mount(self) -> None:
         self.watch(self.screen, "focused", self._keyboard_moved, init=False)
         self.watch(self.app, "app_focus", self._window_in_front, init=False)
+        names.follow(self, self._names_changed)
         if self.agents is None:
             self.refresh_from_service()
         else:  # handed before the mount, so its first paint is the frame's
+            self.show_frame(self.agents)
+
+    def _names_changed(self) -> None:
+        start = self.query_one("#start-manager", Button)
+        names.relabel(start, f"Start {names.said('manager')}")
+        if self.agents is not None:
             self.show_frame(self.agents)
 
     def show_frame(self, agents: Sequence[FleetAgentStatus]) -> None:
@@ -658,7 +671,8 @@ class ManagerTab(Vertical):
                 # Named as the Spawn dialog's toast names it (app.py's ``spawn_finished``): no
                 # agent id, tmux session or pane id, which are nobody's words but tmux's (Q2;
                 # finding 5 of #4295: with the Manager tab as home, this is the toast most see).
-                named = agent_name(receipt.agent.label, self.project)
+                shown = names.labelled(receipt.agent.label, receipt.agent.role)
+                named = agent_name(shown, self.project)
                 self.notify(f"✓ spawned {named}", timeout=6, markup=False)
                 for note in receipt.notes:
                     done = note in receipt.shared
@@ -724,7 +738,7 @@ class ProjectView(TabbedContent):
             project, escape_key=escape_key, usage=usage, named=named, id="manager-tab"
         )
         panes = (
-            TabPane("Manager", self.manager_tab, id="tab-manager"),
+            TabPane(names.called("manager"), self.manager_tab, id="tab-manager"),
             TabPane(
                 "Board",
                 BoardPanel(project, interval=refresh_seconds, id="board-panel"),
@@ -794,13 +808,24 @@ class ProjectView(TabbedContent):
             tab.show_named(named)
 
     def on_mount(self) -> None:
-        self.mount(Button(f"{icons.SPAWN_ICON} Add manager", id="add-manager", compact=True))
+        self.mount(Button(self._add_words(), id="add-manager", compact=True))
+        names.follow(self, self._names_changed)
         if self._pending is not None:
             pending, self._pending = self._pending, None
             self.refresh_status(pending, fleet_paused=self._fleet_paused)
         self._drawn = True
         seats, self.seats = self.seats, ()
         self.show_managers(seats)
+
+    @staticmethod
+    def _add_words() -> str:
+        return f"{icons.SPAWN_ICON} Add {names.said('manager')}"
+
+    def _names_changed(self) -> None:
+        self.get_tab("tab-manager").label = names.called("manager")
+        for button in self.query("#add-manager").results(Button):
+            names.relabel(button, self._add_words())
+        self._place_add()
 
     def on_resize(self) -> None:
         self._place_add()

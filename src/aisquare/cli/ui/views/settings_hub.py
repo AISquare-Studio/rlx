@@ -47,7 +47,7 @@ from textual.message import Message
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import icons, tui_login
+from aisquare.cli.ui import icons, names, tui_login
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.settings_kit import (
@@ -113,7 +113,8 @@ def links() -> tuple[tuple[str, str, str], ...]:
         (
             "experimental",
             "Experimental",
-            "the captain and Remote, each off until you turn it on (App settings, last)",
+            f"the {names.said('captain')} and Remote, each off until you turn it on (App settings, "
+            "last)",
         ),
         ("accounts", "Accounts", accounts_about()),
         ("personas", "Personas", "who an agent can be: browse, edit and import personas"),
@@ -228,6 +229,8 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
 
     def _paint_title(self) -> None:
         self.query_one("#settings-title", Static).update(Text(icons.SETTINGS_NAME))
+        about = {stem: said for stem, _label, said in links()}["experimental"]
+        self.query_one("#hub-experimental-row", SettingRow).help = about
 
     def show_findings(self, failing: int, warning: int) -> None:
         """What the newest doctor run found, under the Doctor link; nothing when all clear."""

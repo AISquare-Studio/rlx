@@ -42,7 +42,7 @@ from pydantic import (
     model_validator,
 )
 
-from aisquare.core import paths
+from aisquare.core import paths, role_names
 from aisquare.core.atomic import write_replacing
 from aisquare.core.paths import despite_windows_contention
 from aisquare.models import Pool, RedactionLevel
@@ -1531,6 +1531,23 @@ def manager_line_of(value: object) -> str:
     return value if isinstance(value, str) and value in MANAGER_LINES else DEFAULT_MANAGER_LINE
 
 
+class OwnNames(BaseModel):
+    """``[ui.own_names]``: what the person calls each role with *Your own* picked (NT1). Each is
+    cleaned as it is read (``core.role_names.clean``); empty, the role keeps its plain name."""
+
+    captain: Annotated[str, BeforeValidator(role_names.clean)] = ""
+    bossman: Annotated[str, BeforeValidator(role_names.clean)] = ""
+    manager: Annotated[str, BeforeValidator(role_names.clean)] = ""
+    coder: Annotated[str, BeforeValidator(role_names.clean)] = ""
+    tester: Annotated[str, BeforeValidator(role_names.clean)] = ""
+    reviewer: Annotated[str, BeforeValidator(role_names.clean)] = ""
+
+
+def own_names_of(value: object) -> object:
+    """``[ui.own_names]`` as a table: anything else there is none, with no error."""
+    return value if isinstance(value, (OwnNames, dict)) else {}
+
+
 class UiSettings(BaseModel):
     """``[ui]`` — how ``asq`` shows things to the person at it: the *User preferences* tab
     of App settings.
@@ -1582,6 +1599,11 @@ class UiSettings(BaseModel):
     Display beside ``icons`` and drawn at once; a value it does not know reads as
     :data:`DEFAULT_MANAGER_LINE`. A project with one manager has no such line, whatever it says.
 
+    ``names`` (NT1): what the roles are called, one of ``core.role_names.CHOICES``: ``plain``, the
+    default, a theme, or ``own``, the names in ``own_names``. Dressing alone: the app shows them,
+    and each agent is told in one line what its person may call it. Ids, labels, commands, the
+    board and files keep the plain ones. A value it does not know reads as ``plain``.
+
     Read from the config file alone, like ``[fleet]``: there is no ``AISQUARE_UI_*``
     variable. ``asq`` reads it once at start and again when App settings saves, reloads
     or resets, or a box saves *Don't ask again* — not on every refresh tick. Whether an
@@ -1607,6 +1629,13 @@ class UiSettings(BaseModel):
     show_power_saver_toggle: bool = True
     icons: Annotated[str, BeforeValidator(icon_style_of)] = DEFAULT_ICON_STYLE
     manager_line: Annotated[str, BeforeValidator(manager_line_of)] = DEFAULT_MANAGER_LINE
+    names: Annotated[str, BeforeValidator(role_names.theme_of)] = role_names.PLAIN
+    own_names: Annotated[OwnNames, BeforeValidator(own_names_of)] = Field(default_factory=OwnNames)
+
+    @property
+    def called(self) -> role_names.RoleNames:
+        """What the roles are called by these settings, the person's own names cleaned (NT1)."""
+        return role_names.names_of(self.names, self.own_names.model_dump())
 
     @property
     def silenced(self) -> bool:

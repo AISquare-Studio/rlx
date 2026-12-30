@@ -56,7 +56,7 @@ from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli import fleet as fleet_cli
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_action import PAUSE, RESTART, ConfirmActionScreen, ask_first
@@ -216,7 +216,8 @@ def info_line(
     at a glance; every one is appended as data. ``mark_style``: the needs-you mark's, in its
     theme's ink (``theme.needs_you_style``, OA3), else the sidebar's ``STATE_CHIP`` style.
     """
-    label = Text(status.agent.label, style=LABEL_STYLE)
+    shown = names.labelled(status.agent.label, status.agent.role)
+    label = Text(shown, style=LABEL_STYLE)
     fields = (labels, usage, named, task, mark_style, role_style, word)
     text, essential = _info_line(status, label, *fields)
     if short and width is not None and essential + (text.cell_len > essential) > width:
@@ -681,8 +682,11 @@ class InfoLine(Static):
         mark_style = needs_you_style(self.app)
         role_style = rich_ink(role_ink(self.app.current_theme, self._line[0].agent.role))
         quiet = silenced(self)
-        wanted = (*self._line, width, mark_style, role_style, icons.drawn(), quiet)
+        called = names.drawn()
+        wanted = (*self._line, width, mark_style, role_style, icons.drawn(), quiet, called)
         if wanted != self._painted:
+            # Another name for its role (NT1) is another width.
+            layout = layout or self._painted is None or self._painted[-1] != called
             self._painted = wanted
             status, labels, usage, named, task, word, short = self._line
             # Silence mode (OA2): the state it waits at, with no needs-you mark.

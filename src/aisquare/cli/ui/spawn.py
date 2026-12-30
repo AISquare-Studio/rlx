@@ -184,6 +184,7 @@ from textual.widgets import (
 )
 from textual.worker import Worker, WorkerState, get_current_worker
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.attach import (
     AttachTargetScreen,
     NewAccountRequested,
@@ -627,7 +628,8 @@ def source_choice(status: FleetAgentStatus) -> str:
         else ""
     )
     task = agent.task_id or "no task"
-    return f"{agent.label} · {status.state} · {agent.role} · {task} · {slot}{off}"
+    called = names.labelled(agent.label, agent.role)
+    return f"{called} · {status.state} · {names.said(agent.role)} · {task} · {slot}{off}"
 
 
 def source_refused(status: FleetAgentStatus) -> str | None:
@@ -1071,7 +1073,8 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     def _header(self) -> Text:
         text = Text()
-        text.append("Start the captain" if self._captain else "Spawn an agent", style="bold")
+        captain = f"Start the {names.said('captain')}"
+        text.append(captain if self._captain else "Spawn an agent", style="bold")
         text.append(f"  {display_name(self.project)}", style="bold cyan")
         if self.project.codename:
             text.append(f" · {self.project.codename}", style="cyan")
@@ -1081,8 +1084,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         if role == NO_ROLE:
             return NO_ROLE_CHOICE
         if role == "manager" and self._manager_live:
-            return Text("manager — one per project, already running", style="dim")
-        return role
+            said = f"{names.beside(role)} — one per project, already running"
+            return Text(said, style="dim")
+        return names.beside(role)
 
     def _persona_options(self) -> list[tuple[str, str]]:
         """``(none)``, the catalogue — and any name a preset or a role default asks for
@@ -1196,7 +1200,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                 if any(grouped(seats) for seats in self._managers.values()):
                     with Horizontal(classes="spawn-row", id="spawn-manager-row") as row:
                         row.display = self._asks_manager()
-                        yield Label("Manager")
+                        yield Label(names.called("manager"))
                         yield Select(
                             self._manager_options(),
                             value=self._manager_first(),
@@ -1387,7 +1391,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                         yield Label("Extra agent args")
                         yield Input(
                             placeholder=(
-                                "the captain's own: its server and no other tool"
+                                f"the {names.said('captain')}'s own: its server and no other tool"
                                 if self._captain
                                 else args_hint(DEFAULT_AGENT)
                             ),
@@ -2106,7 +2110,8 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         return seats if grouped(seats) and not self._captain else ()
 
     def _manager_options(self) -> list[tuple[str, str]]:
-        return [*((seat.name, seat.id) for seat in self._seats()), ("(none)", NO_MANAGER)]
+        offered = [(names.labelled(seat.name, "manager"), seat.id) for seat in self._seats()]
+        return [*offered, ("(none)", NO_MANAGER)]
 
     def _manager_first(self) -> str:
         asked = self._manager_asked

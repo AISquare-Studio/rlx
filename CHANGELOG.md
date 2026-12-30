@@ -17,6 +17,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ▸ *Managers' line*, right under *Icons*, shows each choice as it looks: *Thin*, the default,
   *Bracket*, or *Own colour*, a bar in each manager's own colour. It applies at once. `rlx config
   set ui.manager_line thin`, `bracket` or `colour` does the same.
+- **You choose what your agents are called.** App settings ▸ Display ▸ *Names* has eight themes, each
+  shown with its names: *Plain*, the default, *Corporate*, *Family*, *Rides*, *Video game*, *School*,
+  *Space* and *Sizes*. With *Your own* you type a name for each role. The app's tabs, buttons and
+  rows say it at once, and an agent may answer to it when you speak with it. Only the names change:
+  how agents work, what they write, commands and the board stay as they are. `rlx config set
+  ui.names family` does the same. See [What you call your agents](docs/names.md).
 
 ## [0.10.6] - 2026-12-24
 

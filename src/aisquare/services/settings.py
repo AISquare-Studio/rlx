@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
 from aisquare.core import config as core_config
-from aisquare.core import paths
+from aisquare.core import paths, role_names
 from aisquare.core import program as prog
 from aisquare.core.config import (
     DONT_ASK_STOP,
@@ -19,6 +19,7 @@ from aisquare.core.config import (
     AccountsSettings,
     AppConfig,
     Key,
+    OwnNames,
     PowerSaverSettings,
     RoleLaunchProfile,
     UiSettings,
@@ -258,6 +259,29 @@ def set_manager_line(line: str, *, unset: Collection[Key] = ()) -> UiSettings:
     config = load_config()
     config.ui.manager_line = line
     save_config(config, chosen=[("ui", "manager_line")], unset=unset)
+    return config.ui
+
+
+def set_names(
+    theme: str, own: Mapping[str, str] | None = None, *, unset: Collection[Key] = ()
+) -> UiSettings:
+    """Display's *Names* (``[ui] names``, NT1), saved as :func:`set_icon_style` saves *Icons*;
+    ``own``, the person's own names, role by role, are saved with it (``[ui.own_names]``).
+    ``ValueError`` for a theme there is not, or a name that cannot be one."""
+    if theme not in role_names.CHOICES:
+        raise ValueError(f"no such names: {theme!r}")
+    wrong = role_names.refused(own) if own is not None else None
+    if wrong is not None:
+        raise ValueError(wrong[1])
+    config = load_config()
+    config.ui.names = theme
+    chosen: list[Key] = [("ui", "names")]
+    if own is not None:
+        before = config.ui.own_names.model_dump()
+        config.ui.own_names = OwnNames.model_validate(dict(own))
+        after = config.ui.own_names.model_dump()
+        chosen += [("ui", "own_names", role) for role in after if after[role] != before[role]]
+    save_config(config, chosen=chosen, unset=unset)
     return config.ui
 
 

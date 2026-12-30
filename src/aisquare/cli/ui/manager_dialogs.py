@@ -24,6 +24,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Input, Label, RadioButton, RadioSet, Select, Static, TextArea
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.managers import ManagerSeat
 from aisquare.services import fleet as fleet_service
@@ -211,7 +212,8 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
         one, so it waits (as the Spawn dialog's does)."""
 
     def compose(self) -> ComposeResult:
-        head = Text("Add a manager to ")
+        manager = names.said("manager")
+        head = Text(f"Add {names.a('manager')} to ")
         head.append(self.project_called, style="bold")
         head.append("\nIt gets its own board, tasks and agents.", style="dim")
         with Vertical(id="add-manager-box"):
@@ -220,7 +222,7 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
                 with Horizontal(classes="add-row"):
                     yield Label("Works on")
                     yield TextArea(
-                        id="add-manager-work", placeholder="what this manager should get done"
+                        id="add-manager-work", placeholder=f"what this {manager} should get done"
                     )
                 with Horizontal(classes="add-row"):
                     yield Label("Name")
@@ -238,7 +240,7 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
                             "Split off from", value=self._split is not None, id="add-split"
                         )
                     yield Select(
-                        [(seat.name, seat.id) for seat in self.seats],
+                        [(names.labelled(seat.name, "manager"), seat.id) for seat in self.seats],
                         value=self._split or self._first or Select.NULL,
                         allow_blank=not self.seats,
                         compact=True,
@@ -250,7 +252,7 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
                 yield Static(id="add-manager-note", classes="add-note")
             yield Static(id="add-manager-status")
             with Horizontal(id="add-manager-buttons"):
-                yield Button("Add manager", id="add-manager-submit", variant="primary")
+                yield Button(f"Add {manager}", id="add-manager-submit", variant="primary")
                 yield Button("Cancel", id="add-manager-cancel")
 
     def on_mount(self) -> None:
@@ -273,18 +275,19 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
         if not split or source is None:
             note.update("It reads the project and starts from what you wrote above.")
             return
+        called = names.labelled(source.name, "manager")
         brief = self.query_one("#add-manager-brief", TextArea)
         if source.id in self.down:
             brief.placeholder = "what it needs to know"
             note.update(
-                f"{cannot_write(source.name)}. The new manager gets yours, and a link to "
-                f"{source.name}'s conversation to read if it needs more."
+                f"{cannot_write(called)}. The new {names.said('manager')} gets yours, and a link "
+                f"to {called}'s conversation to read if it needs more."
             )
             return
-        brief.placeholder = f"what it needs to know · empty: {source.name} writes it"
+        brief.placeholder = f"what it needs to know · empty: {called} writes it"
         note.update(
-            f"It gets the brief, and a link to {source.name}'s conversation to read if it "
-            f"needs more. {source.name} carries on with the rest."
+            f"It gets the brief, and a link to {called}'s conversation to read if it "
+            f"needs more. {called} carries on with the rest."
         )
 
     @on(RadioSet.Changed, "#add-manager-start")

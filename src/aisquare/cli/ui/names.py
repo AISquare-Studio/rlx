@@ -1,0 +1,85 @@
+"""What the app calls each role: the names the person picked (``[ui] names``, NT1).
+
+The one place a shown role name comes from, as ``icons`` is for a mark. A widget reads it as it
+draws, never at import, and one whose words are set once follows it (:func:`follow`), so a pick
+shows at once. The themes and their names are ``core.role_names``'.
+
+Plain on purpose, whatever the person picked: a warning, a stop, pause or delete question, Doctor
+and an error, where a name of theirs could be unclear, and whatever a command prints. ``board -w``
+is a command: it never calls :func:`draw`, so its board reads the plain names.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from aisquare.core.role_names import RoleNames
+
+if TYPE_CHECKING:
+    from textual.widget import Widget
+    from textual.widgets import Button
+
+    from aisquare.core.config import UiSettings
+
+_drawn = RoleNames()
+
+
+def draw(ui: UiSettings) -> bool:
+    """Call the roles as ``ui`` says from now on; whether that changed a name."""
+    global _drawn
+    names = ui.called
+    if names.names == _drawn.names:
+        return False
+    _drawn = names
+    return True
+
+
+def drawn() -> RoleNames:
+    """The names shown now, for a paint's cache key: a pick paints again."""
+    return _drawn
+
+
+def called(role: str) -> str:
+    """``role`` as a title, a tab or a button: ``Manager``."""
+    return _drawn.called(role)
+
+
+def said(role: str) -> str:
+    """``role`` in a sentence or a row: ``manager``."""
+    return _drawn.said(role)
+
+
+def a(role: str) -> str:
+    """``role`` in a sentence, with its article: ``a manager``."""
+    return _drawn.a(role)
+
+
+def many(*roles: str) -> str:
+    """More than one of each of ``roles`` in a sentence: ``coders and testers``."""
+    return _drawn.many(*roles)
+
+
+def beside(role: str, plain: str | None = None) -> str:
+    """``role``'s name and the role, where a pick or a setting is by role: ``Kid (coder)``; with
+    its plain name, ``plain`` (else the role) alone."""
+    return _drawn.beside(role) if _drawn.names.get(role) else plain or role
+
+
+def labelled(label: str, role: str) -> str:
+    """An agent's ``label`` as a row shows it: its own, or the role's name where the label is only
+    the role's id, as the first manager's and the captain's are."""
+    return _drawn.labelled(label, role)
+
+
+def relabel(button: Button, words: str) -> None:
+    """``words`` on ``button``, laid out again where they changed: a label alone only repaints."""
+    if str(button.label) != words:
+        button.label = words
+        button.refresh(layout=True)
+
+
+def follow(widget: Widget, paint: Callable[[], object]) -> None:
+    """Run ``paint`` whenever the names change, while ``widget`` is mounted. They change by the
+    theme's signal, as the marks do (``FleetApp.icons_switched``)."""
+    widget.app.theme_changed_signal.subscribe(widget, lambda _theme: paint())

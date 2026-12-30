@@ -44,6 +44,7 @@ from textual.containers import Vertical
 from textual.message import Message
 from textual.widgets import Checkbox, Label, Select, Static
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.save_model import page_of
 from aisquare.cli.ui.settings_kit import RowGroup, Section, SettingRow
 from aisquare.core import experimental
@@ -51,6 +52,13 @@ from aisquare.core.config import AppConfig, RoleLaunchProfile, load_config, save
 
 ABOUT = "the home-level agent that unblocks your agents: Start captain, atop the sidebar"
 """What the box is: the panel's words (SU2), never drawn under it."""
+
+
+def about() -> str:
+    """:data:`ABOUT`, naming *Start captain* as the sidebar has it now (NT1)."""
+    return ABOUT.replace("Start captain", f"Start {names.said('captain')}")
+
+
 FORCED_LINE = "captain-toggle-about"
 """The line under the box while its variable decides (:func:`forced_text`): what is so, drawn."""
 TITLE = ("Experimental", "features still being tried: each is off until you turn it on")
@@ -159,16 +167,27 @@ class CaptainToggle(RowGroup):
         yield SettingRow(
             None,
             Checkbox(
-                "Captain",
+                names.beside("captain", "Captain"),
                 value=shown if forced is None else forced,
                 disabled=forced is not None,
                 id="captain-toggle",
             ),
-            help=ABOUT,
+            help=about(),
             status=decides,
             id="captain-toggle-row",
         )
         yield from self._compose_agent()
+
+    def on_mount(self) -> None:
+        names.follow(self, self._names_changed)
+
+    def _names_changed(self) -> None:
+        box = self.query_one("#captain-toggle", Checkbox)
+        box.label = names.beside("captain", "Captain")
+        box.refresh(layout=True)
+        self.query_one("#captain-toggle-row", SettingRow).help = about()
+        said = f"{names.said('captain')}'s agent"
+        self.query_one("#captain-agent-label", Label).update(said)
 
     def _compose_agent(self) -> ComposeResult:
         from aisquare.cli.ui.views.app_settings import agent_options
@@ -181,7 +200,7 @@ class CaptainToggle(RowGroup):
         # One line, a compact select under the box: App settings opens on the box and the first
         # of how launches pick, whole, at 80x24 (#41).
         yield SettingRow(
-            Label("captain's agent", id="captain-agent-label"),
+            Label(f"{names.said('captain')}'s agent", id="captain-agent-label"),
             Select(agent_options(current), value=current, allow_blank=False, id="captain-agent"),
             nested=True,
         )
@@ -217,7 +236,10 @@ class CaptainToggle(RowGroup):
         page = page_of(self)
         if page is not None:
             back = not event.value
-            page.kept(f"the captain: {'on' if event.value else 'off'}", lambda: self._switch(back))
+            page.kept(
+                f"the {names.said('captain')}: {'on' if event.value else 'off'}",
+                lambda: self._switch(back),
+            )
 
     def _switch(self, on: bool) -> bool:
         """Save the captain ``on`` (or off), shown on the box, and tell the shell; said, and the
@@ -250,7 +272,7 @@ class CaptainToggle(RowGroup):
             self._agent = value
             page = page_of(self)
             if page is not None:
-                page.kept("the captain's agent", lambda: self._put_agent(before))
+                page.kept(f"the {names.said('captain')}'s agent", lambda: self._put_agent(before))
 
     def _put_agent(self, agent: str) -> bool:
         """Undo of a pick: the captain's agent the file held before, shown and saved; whether

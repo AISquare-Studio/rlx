@@ -57,6 +57,7 @@ from textual.timer import Timer
 from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.views.agent import AgentView
 from aisquare.core import prompt_origin
 from aisquare.models import FleetAgentStatus
@@ -66,7 +67,10 @@ _log = logging.getLogger(__name__)
 WHAT_IS_UP = "what is up"
 """The quick action's words: the captain's persona answers them from the attention queue."""
 
-SAY_PLACEHOLDER = "Message the captain — Enter sends"
+
+def say_placeholder() -> str:
+    return f"Message the {names.said('captain')} — Enter sends"
+
 
 THINKING_TICK_S = 1.0
 """How often the view reads the busy flag — T3's page polls state at the same pace."""
@@ -279,7 +283,8 @@ class CaptainView(AgentView):
                 "What's up",
                 id="captain-whats-up",
                 compact=True,
-                tooltip=f"Type “{WHAT_IS_UP}” into the captain's pane — while it waits for you",
+                tooltip=f"Type “{WHAT_IS_UP}” into the {names.said('captain')}'s pane — while it "
+                "waits for you",
             )
             yield Button(
                 "Mic",
@@ -297,13 +302,14 @@ class CaptainView(AgentView):
                 "Speaker: on",
                 id="captain-speaker",
                 compact=True,
-                tooltip="Whether the captain's replies are spoken",
+                tooltip=f"Whether the {names.said('captain')}'s replies are spoken",
             )
-        yield Input(placeholder=SAY_PLACEHOLDER, id="captain-say", compact=True)
+        yield Input(placeholder=say_placeholder(), id="captain-say", compact=True)
 
     def on_mount(self) -> None:
         # No super(): Textual calls AgentView's own on_mount after this one, as it calls
         # every class's handler up the MRO; called here too, it ran twice (#267 review, (a)).
+        names.follow(self, self._names_changed)
         self.tick()
         self._paint_quick_action()
         self.thinking_timer = self.set_interval(THINKING_TICK_S, self.tick)
@@ -372,6 +378,9 @@ class CaptainView(AgentView):
         button.disabled = busy or self.status.state in DEAD_STATES
         # The box stays open while a line is on its way, so the next one can be written.
         self.query_one("#captain-say", Input).disabled = self.status.state in DEAD_STATES
+
+    def _names_changed(self) -> None:
+        self.query_one("#captain-say", Input).placeholder = say_placeholder()
 
     @on(Button.Pressed, "#captain-whats-up")
     def _whats_up(self, event: Button.Pressed) -> None:
@@ -505,9 +514,9 @@ class CaptainView(AgentView):
                 f"could not ask the captain: {error}", severity="error", timeout=8, markup=False
             )
         elif event.state is WorkerState.SUCCESS and not typed:
-            self.notify(f"asked the captain: {WHAT_IS_UP}", timeout=4, markup=False)
+            self.notify(f"asked the {names.said('captain')}: {WHAT_IS_UP}", timeout=4, markup=False)
         elif event.state is WorkerState.SUCCESS:
-            self.notify(f"sent to the captain: {line}", timeout=4, markup=False)
+            self.notify(f"sent to the {names.said('captain')}: {line}", timeout=4, markup=False)
         self._paint_quick_action()
 
     def _voice_answered(self, event: Worker.StateChanged) -> None:
