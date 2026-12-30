@@ -15,9 +15,9 @@ looks and works as it always has.
 
 ## Adding one
 
-Pick *Add a manager…* in the project's menu, or *Add manager* on the project's board. Say what it
-works on, and give it a name. It starts empty, or split off from a manager that is running, with a
-brief that you or that manager writes. From a shell:
+Pick *Add a manager…* in the project's menu or, once there are two, *Add manager* on the project's
+board. Say what it works on, and give it a name. It starts empty, or split off from a manager that
+is running, with a brief that you or that manager writes. From a shell:
 
 ```sh
 rlx fleet spawn manager --label docs --work "the user guide"
