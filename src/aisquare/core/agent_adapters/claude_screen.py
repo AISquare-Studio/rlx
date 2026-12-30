@@ -13,7 +13,9 @@ Code pane ends with its **input box** — a rule, the ``❯`` input line (a dim 
 sit on it), a rule, then footer lines. A dialog **replaces** that box. So with the box drawn
 nothing below the transcript is a dialog, whatever the conversation above it quotes — a
 reply that reports a stuck prompt quotes chooser lines and footers, and that is the
-captain's job — and with no box drawn, only the lines that replaced it are read. A rule
+captain's job — and with no box drawn, only the lines that replaced it are read. (One
+exception, 2.1.358's: a question of its own right above the box, the box as ever under it,
+which stands under a rule of its own as no reply does: :func:`question_above`.) A rule
 with nothing after it opens nothing: Claude Code 2.1.318 leaves its box's top rule, which
 carries the agent's ``--name``, on the pane's last row under a dialog drawn over the box
 (every fleet window; measured, SMOKE R6 F2), so the lines read are those above it:
@@ -165,6 +167,13 @@ to the background (measured on 2.1.352, GS1's review, round 7). Read as the sess
 its placeholder was Claude Code's hint and the box empty and idle: a tell was pasted there, and
 its Enter pressed nine times (rc read the placeholder as a draft, and held). Signs, each read
 on its own: :data:`AGENTS_FOOTER`, and :data:`NEW_SESSION` (:func:`_launcher`)."""
+QUESTION_REFUSED = (
+    "Claude Code asks a question right above its input box, where typed words and their Enter "
+    "would answer it"
+)
+"""Why nothing is typed into the input box while a question of Claude Code's own stands right
+above it (:func:`question_above`): the box is drawn, empty and at its prompt, and the keys go to
+the question."""
 HIDDEN_MARK_REFUSED = (
     "its input box holds more rows than it shows, and the mark that starts it is scrolled out "
     "of sight, so rlx cannot tell whether an Enter would run its text as a shell command"
@@ -277,13 +286,27 @@ box's own rules are ``─``: no idle or working screen draws it, and it is read 
 drawn."""
 TEACH_AUTO_MODE = re.compile(r"Teach auto mode about your environment\?")
 """The title of Claude Code's auto-mode setup, which it puts up by itself (2.1.335's
-``auto-mode-setup``): a form, not a chooser, with ``How you use Claude here``, two toggles
-(``Also scan shell history``, on by default, and ``Also scan your other repos``) and a
-``Continue`` row. No hook tells the board of it, and a typed line's Enter lands on
-``Continue``, which scans what the toggles say (#6420: the owner's answer is Esc, scan
-nothing). Read with :data:`CONTINUE_ACTION` under it, never by its footer: no capture of it
-exists, so its footer's words are not known (RA9; the reconstruction in
-``tests/captain_screens.py`` is from the bundle's own strings)."""
+``auto-mode-setup``), in two steps (captured on 2.1.358, ``tests/captain_screens.py``). First a
+question right above its input box, ``1. Yes``, ``2. Not now``, ``3. Don't show again``, Yes
+marked (:func:`question_above`); then, on Yes, or by itself, a form in the box's place: not a
+chooser, with ``How you use Claude here``, two toggles (``Also scan shell history``, on by
+default, and ``Also scan your other repos``) and a ``Continue`` row. No hook tells the board of
+either, and a typed line's Enter answers Yes to the one and lands on the other's ``Continue``,
+which scans what the toggles say (#6420: the owner's answer is Esc, scan nothing). The form is
+read with :data:`CONTINUE_ACTION` under it, never by its footer, which a short pane cuts off."""
+TEACH_AUTO_MODE_ASKS = re.compile(
+    TEACH_AUTO_MODE.pattern + r"|Auto mode works better when it knows your environment"
+)
+"""What its first step says, one row or more: its title, or, the title out of a short pane, the
+sentence under it."""
+TITLE_ROWS = 4
+"""How many rows :data:`TEACH_AUTO_MODE`'s title may wrap onto, in a pane 20 columns wide."""
+MARKED_CHOICE = re.compile(r"^\s+" + PROMPT_MARK + r"\s*(?=\S)")
+"""The marked option of a list Claude Code asks with, numbered or not, up to where its words
+start: the mark indented, as every row of a dialog of its own is (:func:`question_above`)."""
+KEY_HINTS = re.compile(r"\b(?:enter|esc) to (?!interrupt\b)[a-z]", re.IGNORECASE)
+"""The keys under such a list, whatever they are said to do (``enter to confirm · esc to
+cancel``; 2.1.327 reworded some). A turn's own ``esc to interrupt`` is none."""
 CONTINUE_ACTION = re.compile(r"^\s*(?:" + PROMPT_MARK + r"\s*)?Continue\s*$")
 """The ``Continue`` row of :data:`TEACH_AUTO_MODE`'s form, highlighted or not."""
 TEACH_LINES = 24
@@ -568,7 +591,10 @@ def box_idle(lines: Sequence[str]) -> bool:
     fleet still reads it working: this is the screen's word for that window. A background
     agent's view open is not idle either (:func:`agent_view`): its box is that agent's, and the
     session stays at work until someone goes back to main, as rc read it (GS1's review, round 5).
+    Nor is one under a question of Claude Code's own (:func:`question_above`).
     """
+    if question_above(lines) is not None:
+        return False
     rows = tail(lines)
     bounds = _box_bounds(rows)
     if bounds is None:
@@ -814,6 +840,71 @@ def cut_box(lines: Sequence[str]) -> tuple[str, str] | None:
     return mark, _typed_in(lines, _Box(shown[top + 1 :], []))
 
 
+def question_above(lines: Sequence[str]) -> list[str] | None:
+    """The rows of a question Claude Code asks right above its input box (``lines`` as captured),
+    the box drawn as ever under it, or ``None``. Every other dialog of its own takes the box's
+    place; this one (2.1.358's first step of :data:`TEACH_AUTO_MODE`) left a pane that read as an
+    agent at its empty prompt: a tell was typed, and its Enter answered Yes.
+
+    It is read by its place and its shape, whatever it asks: a rule or a panel's edge in the
+    screen's first column, then indented rows alone down to the box's own rule, a list among
+    them with one option marked and at least one more, and the keys under it
+    (:data:`KEY_HINTS`), which a narrow pane wraps. The transcript has no such rule: a reply, and
+    what it quotes, stands under its bullet and a message under its mark, both in the first
+    column, and every row after them is indented, a rule they quote too.
+
+    In a pane too short for its rule nothing in the first column may be in sight, and a long
+    reply looks so as well. There its keys must stand right on the box's rule. Between the
+    transcript and the box Claude Code draws a blank row, or a notice set to the right (``◉ xhigh
+    · /effort``), so a row that has blank ones above it and none under it is not the
+    transcript's; rows handed over with their blank ones dropped say nothing of that, and are
+    read as none."""
+    tall = _tall_box(lines)
+    box = _strict_box(lines) or (tall[0] if tall is not None else None)
+    if box is None:
+        return None
+    rows = [PANE_ESCAPES.sub("", line).rstrip() for line in lines[: box.rows[0]]]
+    while rows and not rows[-1]:
+        rows.pop()
+    above = rows[:-1]  # the last is the box's own top rule
+    edge = next((at for at in range(len(above) - 1, -1, -1) if _at_margin(above[at])), None)
+    asked = above[edge + 1 :] if edge is not None else above
+    if edge is not None:
+        if not (RULE.match(above[edge]) or PANEL_EDGE.match(above[edge])):
+            return None
+    elif not _on_the_box(asked):
+        return None
+    return asked if _asks(asked) else None
+
+
+def _on_the_box(above: Sequence[str]) -> bool:
+    """Whether a list's keys stand right on the input box's rule, no blank row between, all of
+    their rows set alike (a notice set to the right under a reply is not), and a blank row is in
+    sight over them, so blank rows are there to be seen (:func:`question_above`)."""
+    first = next((at for at in range(len(above) - 1, -1, -1) if not above[at]), None)
+    last = above[first + 1 :] if first is not None else []
+    alike = len({len(row) - len(row.lstrip()) for row in last}) == 1
+    return alike and KEY_HINTS.search(" ".join(row.strip() for row in last)) is not None
+
+
+def _asks(above: Sequence[str]) -> bool:
+    """Whether ``above`` ends on a list to choose from: one option marked, another whose words
+    start where the marked one's do, and the keys under them (:func:`question_above`)."""
+    rows = [row for row in above if row]
+    marked = [(at, hit) for at, hit in enumerate(map(MARKED_CHOICE.match, rows)) if hit]
+    if len(marked) != 1:
+        return False
+    at, hit = marked[0]
+    start = hit.span()[1]  # not `.end()`: a remote module's method of that name
+    others = [
+        other
+        for other, row in enumerate(rows)
+        if row[:start].isspace() and row[start : start + 1].strip()
+    ]
+    keys = rows[max([at, *others]) + 1 :]
+    return bool(others) and KEY_HINTS.search(" ".join(row.strip() for row in keys)) is not None
+
+
 def composer_text(lines: Sequence[str]) -> str | None:
     """What sits in Claude Code's input box, as typed, or ``None`` when no box is drawn.
 
@@ -903,8 +994,9 @@ def box_unsafe(lines: Sequence[str]) -> str | None:
     """Why no text may be typed into Claude Code's input box on this screen (``lines`` as
     captured), in plain words, or ``None`` for its prompt (``AgentScreen.unsafe_on_screen``,
     GS1): its shell mode (:data:`SHELL_REFUSED`), a mark no reader here knows
-    (:data:`MARK_REFUSED`) or none in sight (:data:`HIDDEN_MARK_REFUSED`), or no box found
-    (:data:`NO_BOX_REFUSED`). A box at its prompt with a
+    (:data:`MARK_REFUSED`) or none in sight (:data:`HIDDEN_MARK_REFUSED`), no box found
+    (:data:`NO_BOX_REFUSED`), or a question of Claude Code's own right above it
+    (:data:`QUESTION_REFUSED`). A box at its prompt with a
     draft in it is not this reader's to refuse: the draft guard reads it.
 
     fleet tell typed into an owner's ``!`` draft, and Claude Code ran the draft and the tell
@@ -914,6 +1006,8 @@ def box_unsafe(lines: Sequence[str]) -> str | None:
     alone: another agent's screen has no box of Claude Code's, and would read as none."""
     mark = box_mark(lines)
     if mark == PROMPT_MARK:
+        if question_above(lines) is not None:
+            return QUESTION_REFUSED
         if agent_view(lines):
             return AGENT_VIEW_REFUSED
         return AGENTS_SCREEN_REFUSED if agents_screen(lines) else None
@@ -1436,6 +1530,9 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     not a dialog: the captain's own pane is Claude Code, which never shows one, and ``say``
     types text.
 
+    A question of Claude Code's own right above the box (:func:`question_above`) first: the
+    box under it is drawn as ever, and is no place to type until it is answered.
+
     And, with no box drawn, two that no footer is read for (RA9): Claude Code's auto-mode
     setup, by its title and its ``Continue`` row (:data:`TEACH_AUTO_MODE`), and any chooser
     drawn in a box (``╭``…``╰``) at the bottom of the pane, one of its rows highlighted by
@@ -1448,6 +1545,10 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     rows = tail(lines)
     if not rows:
         return None
+    over_the_box = question_above(lines)
+    if over_the_box is not None:
+        words = " ".join(" ".join(over_the_box).split())
+        return TEACH_AUTO_MODE_SAID if TEACH_AUTO_MODE_ASKS.search(words) else UNKNOWN_DIALOG_SAID
     box = input_box_at(rows)
     if box is not None:
         # The one or two lines above the box, past the effort row 2.1.318 on draws there.
@@ -1485,9 +1586,10 @@ def modal_showing(lines: Sequence[str]) -> str | None:
 
 
 TEACH_AUTO_MODE_SAID = "the 'Teach auto mode' dialog"
-""":func:`modal_showing`'s words for :data:`TEACH_AUTO_MODE`."""
+""":func:`modal_showing`'s words for :data:`TEACH_AUTO_MODE`, both its steps."""
 UNKNOWN_DIALOG_SAID = "a dialog rlx doesn't know"
-""":func:`modal_showing`'s words for a chooser it reads only by its box (:func:`boxed_chooser`)."""
+""":func:`modal_showing`'s words for a chooser it reads only by its box (:func:`boxed_chooser`),
+or by its place right above the input box (:func:`question_above`)."""
 MCP_SERVERS_SAID = "the question about the servers in .mcp.json"
 """:func:`modal_showing`'s words for :data:`MCP_SERVERS_QUESTION`."""
 FIRST_RUN_THEME_SAID = "the first-run theme choice"
@@ -1500,8 +1602,8 @@ RAISED_ITSELF = frozenset(
     {TEACH_AUTO_MODE_SAID, UNKNOWN_DIALOG_SAID, MCP_SERVERS_SAID, FIRST_RUN_THEME_SAID}
 )
 """The dialogs :func:`modal_showing` names that Claude Code puts up by itself, which no hook
-tells of (RA9): its auto-mode setup, a chooser rlx knows only by its box, and its questions at
-its start (RA9b: the ``.mcp.json`` servers, the first-run theme)."""
+tells of (RA9): its auto-mode setup, a chooser rlx knows only by its box or its place, and its
+questions at its start (RA9b: the ``.mcp.json`` servers, the first-run theme)."""
 
 
 def raised_dialog(lines: Sequence[str]) -> str | None:
@@ -1609,11 +1711,18 @@ def picker_opened(lines: Sequence[str]) -> bool:
 
 def teach_auto_mode(lines: Sequence[str]) -> bool:
     """Whether the pane shows Claude Code's auto-mode setup (:data:`TEACH_AUTO_MODE`): its
-    title in the last :data:`TEACH_LINES` non-blank rows, and its ``Continue`` row under it.
-    Asked only with no input box drawn (:func:`modal_showing`): a reply that names the dialog
-    sits above the box, and is the transcript."""
+    title in the last :data:`TEACH_LINES` non-blank rows, wrapped or not, and its ``Continue``
+    row under it. Asked only with no input box drawn (:func:`modal_showing`): a reply that names
+    the dialog sits above the box, and is the transcript."""
     rows = [row for row in strip_escapes(lines) if row.strip()][-TEACH_LINES:]
-    titled = next((at for at, row in enumerate(rows) if TEACH_AUTO_MODE.search(row)), None)
+    titled = next(
+        (
+            at
+            for at in range(len(rows))
+            if TEACH_AUTO_MODE.search(" ".join(row.strip() for row in rows[at : at + TITLE_ROWS]))
+        ),
+        None,
+    )
     return titled is not None and any(CONTINUE_ACTION.match(row) for row in rows[titled + 1 :])
 
 

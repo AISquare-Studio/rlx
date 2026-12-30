@@ -272,12 +272,14 @@ its empty prompt, `idle_on_screen` else `idle_prompt_mark`, which is Codex's),
 `modal_on_screen` (what its screen shows that a typed line must not go into, in the owner's
 words, or `None`: what the captain's `say` refuses by name, `AgentScreen.modal`. Claude
 Code's `claude_screen.modal_showing`, its chooser and trust dialog, the rating survey over its
-box and any other dialog with an Enter or Esc footer; `None` takes `dialog_on_screen`'s
+box, a question of its own right above it (`claude_screen.question_above`) and any other dialog
+with an Enter or Esc footer; `None` takes `dialog_on_screen`'s
 words, which is Codex's, else `screen_prompt`'s question),
 `unhooked_dialog` (what a dialog the agent put up by itself, which no hook tells of, asks,
 in the owner's words, or `None`: the fleet reads an agent its hooks say waits or works but
 held there as a need, RA9. Claude Code's `claude_screen.raised_dialog`, its auto-mode setup
-and a chooser known only by its box, never a picker the person opened; `None`, Codex's,
+and a chooser known only by its box or its place over it, never a picker the person opened;
+`None`, Codex's,
 leaves its screen unread for one after its start),
 `picker_on_screen` (whether its screen shows a picker the person opened and is at, which asks
 nothing of them: before its first hook the fleet reads every other dialog `modal_on_screen`
@@ -321,7 +323,8 @@ the owner's unsent words; `None`, Codex's and Kimi Code's, strips the escapes al
 `unsafe_on_screen` (why no text may be typed into its own input on this screen, in plain words,
 or `None` where it may, GS1: Claude Code's `claude_screen.box_unsafe`, its box in its shell
 mode, `!` where its prompt mark stands, where typed words run as a shell command, a mark no
-reader here knows, Claude Code's agents screen, or no box found; asked where rlx types into an
+reader here knows, Claude Code's agents screen, no box found, or a question of its own right
+above the box, which takes the keys; asked where rlx types into an
 input it does not see ready, `services.captain.screen.input_unsafe`; `None`, Codex's and
 Kimi Code's, reads none),
 `doubted_on_screen` (whether what `modal_on_screen` names on this screen may be no dialog at

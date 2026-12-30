@@ -1056,6 +1056,7 @@ def action_held_sentence(label: str, held: str) -> str:
         AGENT_VIEW_REFUSED,
         AGENTS_SCREEN_REFUSED,
         NO_BOX_REFUSED,
+        QUESTION_REFUSED,
     )
     from aisquare.services.captain import screen as pane_screen
 
@@ -1080,7 +1081,7 @@ def action_held_sentence(label: str, held: str) -> str:
             "Code's own suggestion; look at its pane, send or clear it, then send again — "
             "nothing was sent"
         )
-    if held == NO_BOX_REFUSED:
+    if held in (NO_BOX_REFUSED, QUESTION_REFUSED):
         return f"{label}: {held} — nothing was sent; look at its pane first"
     return f"{label}: {held}; clear its input box, then send again — nothing was sent"
 

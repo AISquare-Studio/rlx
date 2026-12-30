@@ -290,6 +290,7 @@ PANES = {
     "the account prompt": ACCOUNT_PROMPT,
     "a permission prompt": captain_screens.REAL_CHOOSER,
     "a numbered menu": UNNAMED_MENU,
+    "a question over its input box": captain_screens.TEACH_AUTO_MODE_ASKED,
     "a plain prompt at rest": captain_screens.REAL_IDLE,
 }
 
@@ -316,7 +317,7 @@ def test_tell_types_only_into_a_prompt_at_rest_and_files_a_note_at_every_dialog(
     assert tmux.typed == [], "nothing pasted, and no Enter for the dialog to take"
     assert "its pane shows" in told.how and "board note" in told.how, told.how
     assert _events(project, "note") == ["please rebase"]
-    if what == "a permission prompt":
+    if what in ("a permission prompt", "a question over its input box"):
         assert "close it with Esc in its pane" in told.how, "its No, as before"
     else:
         # Its Esc is not known to be a No: answered in its pane, never closed on rlx's word.
@@ -374,6 +375,8 @@ AT_THE_PASTE = {
     "the account prompt": ACCOUNT_PROMPT,
     "a permission prompt": captain_screens.REAL_CHOOSER,
     "a numbered menu": UNNAMED_MENU,
+    "a question over its input box": captain_screens.TEACH_AUTO_MODE_ASKED,
+    "a question over the text just pasted": captain_screens.teach_question(typed="please rebase"),
 }
 
 
