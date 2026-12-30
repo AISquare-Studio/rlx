@@ -546,8 +546,8 @@ def test_a_running_agent_hears_of_a_change_once_with_its_next_message(
 def test_a_numbered_agent_hears_its_number_from_its_start_and_after_a_rename_its_new_name(
     monkeypatch: pytest.MonkeyPatch, work: Path
 ) -> None:
-    """By the row its window names as it starts, which records no session yet; by the row it is
-    recorded on with a message. A rename changes what its row says, so it is told once."""
+    """From its first start, when its row had no session yet. A rename changes what its row says, so
+    it is told once, with its next message."""
     _team(work)
     settings_service.set_names("family")
     with store_session() as store:

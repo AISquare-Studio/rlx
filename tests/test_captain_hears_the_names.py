@@ -187,9 +187,10 @@ def test_the_name_a_row_says_stops_that_agent_and_no_other(
     for target in ("coder-1", "coder-2"):
         said = names.labelled(target, "coder")
         assert said != target
-        for other in ("coder-1", "coder-2", "coder-cart", "tester-1"):
-            verdict = _verdict(numbered, other, f"Stop {said}.")
-            assert (verdict == "taken") is (other == target), (said, other, verdict)
+        for spelt in (said, "-".join(said.rsplit(" ", 1))):
+            for other in ("coder-1", "coder-2", "coder-cart", "tester-1"):
+                verdict = _verdict(numbered, other, f"Stop {spelt}.")
+                assert (verdict == "taken") is (other == target), (spelt, other, verdict)
         assert _verdict(numbered, target, f"no, leave {said} alone").startswith("refused")
 
 

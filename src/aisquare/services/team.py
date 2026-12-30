@@ -4459,7 +4459,7 @@ def hook_session_start(
             return collision
         if known is not None:
             store.delete_meta(_unbriefed(session.id))
-        named_as = _names_line(store, session, named) or ""
+        named_as = _names_line(store, session) or ""
         reserve += _names_over(named_as)
         if experimental.captain_role(base_role(session.role)):
             # Bound like every fleet row (rule 1 of the fleet-row section), or a
@@ -4570,21 +4570,15 @@ def _names_digest(line: str) -> str:
     return hashlib.sha256(line.encode("utf-8")).hexdigest()[:16]
 
 
-def _names_line(
-    store: ContextStore, session: TeamSession, named: FleetAgent | None = None
-) -> str | None:
+def _names_line(store: ContextStore, session: TeamSession) -> str | None:
     """What ``session`` is told of the names its person picked, ``""`` in the plain ones, and
-    ``None`` where the settings could not be read. With its label, which its row says the name by
-    (*Kid 1*): that of the row its window names (``named``), else of the one it is recorded on.
-    NEVER raises: it is part of every start."""
+    ``None`` where the settings could not be read. With the label of the row it is recorded on,
+    which its person reads the name of (*Kid 1*). NEVER raises: it is part of every start."""
     try:
         picked = load_config().called
         if not picked.names:
             return ""
-        if named is not None:
-            label = named.label
-        else:
-            label = board_name(session, fleet_labels(store, [session]))
+        label = board_name(session, fleet_labels(store, [session]))
         return role_names.agent_line(base_role(session.role), picked, label)
     except Exception:
         _log.debug("could not read what session %s is called", session.id, exc_info=True)
@@ -4863,7 +4857,7 @@ def hook_prompt_heartbeat(
             _settle_owed_persona(store, session)  # this injection briefs the persona itself
             sessions, tasks = _own_board(store, project.id, session, named)
             events = _briefing_events(store, project.id, session)
-            named_as = _names_line(store, session, named) or ""
+            named_as = _names_line(store, session) or ""
             board = _render_board(
                 project,
                 sessions,
@@ -5007,7 +5001,7 @@ def _brief_when_a_team_forms(store: ContextStore, session: TeamSession, cwd: Pat
     assigned = _assignment(store, session.id, session.project_id, named=named)
     sessions = store.team_sessions(session.project_id)
     events = _briefing_events(store, session.project_id)
-    named_as = _names_line(store, session, named) or ""
+    named_as = _names_line(store, session) or ""
     board = _render_board(
         project,
         sessions,
