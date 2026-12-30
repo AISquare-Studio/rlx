@@ -38,7 +38,7 @@ from aisquare.cli.ui.views.app_settings import (
     THEME_TITLES,
     UiSettingsChanged,
 )
-from aisquare.cli.ui.views.project import no_manager_text
+from aisquare.cli.ui.views.project import ProjectView, no_manager_text
 from aisquare.cli.ui.views.settings_captain import CaptainToggle
 from aisquare.core import experimental, paths
 from aisquare.core.config import load_config
@@ -298,6 +298,32 @@ def test_a_change_shows_at_once_on_every_open_page_and_leaves_nothing_behind(
     run(fresh, seats=seats)
     assert drawn["live"] == drawn["fresh"]
     assert drawn["back"] == drawn["plain"] != drawn["live"]
+
+
+@pytest.mark.usefixtures("shop")
+def test_another_theme_of_colours_labels_nothing_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only names that changed are written again. A tab given its own label once more draws its
+    underline from nothing: seen in a picture, on every change of the colours."""
+    ran: list[str] = []
+    real = ProjectView._names_changed
+
+    def counted(view: ProjectView) -> None:
+        ran.append("ran")
+        real(view)
+
+    monkeypatch.setattr(ProjectView, "_names_changed", counted)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        await open_project(pilot)
+        app.theme = next(name for name in app.available_themes if name != app.theme)
+        await still(pilot)
+        ran.append("names")
+        app.post_message(UiSettingsChanged(settings_service.set_names("family")))
+        await still(pilot)
+
+    run(go)
+    assert ran == ["names", "ran"]
 
 
 # --- where the plain name stays ---------------------------------------------------------------

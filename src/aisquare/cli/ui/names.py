@@ -82,5 +82,14 @@ def relabel(button: Button, words: str) -> None:
 
 def follow(widget: Widget, paint: Callable[[], object]) -> None:
     """Run ``paint`` whenever the names change, while ``widget`` is mounted. They change by the
-    theme's signal, as the marks do (``FleetApp.icons_switched``)."""
-    widget.app.theme_changed_signal.subscribe(widget, lambda _theme: paint())
+    theme's signal, as the marks do (``FleetApp.icons_switched``); a theme or a set of marks alone
+    runs nothing here: a tab given its own label again draws its underline anew."""
+    seen = drawn()
+
+    def changed(_theme: object) -> None:
+        nonlocal seen
+        if seen is not drawn():
+            seen = drawn()
+            paint()
+
+    widget.app.theme_changed_signal.subscribe(widget, changed)
