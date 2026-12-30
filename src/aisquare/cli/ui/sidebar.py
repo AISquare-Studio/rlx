@@ -1117,7 +1117,9 @@ def _append_agent(
         # grey was 2.85:1). A band's dot keeps its colour, ΔE 35 from the next band's.
         dotted = figured = palette.muted
     line.append(f"{dot} ", style=dotted)
-    word = name[:1].upper() + name[1:]
+    adapter = _agent_named(name)  # one that writes its own name small keeps it
+    own = adapter is not None and adapter.label == name
+    word = name if own else name[:1].upper() + name[1:]
     if headroom is None:
         line.append(word, style=words)
         text.append_text(line)

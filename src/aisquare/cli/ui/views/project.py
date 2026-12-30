@@ -42,6 +42,7 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.click_guard import GuardedButton
+from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.cli.ui.sidebar import ALIVE_STATES, agent_name, ordered_agents
 from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
@@ -63,6 +64,8 @@ from aisquare.services.claude_accounts import AccountKey
 
 SPAWN_WORKER = "spawn-manager"
 """Name of the worker that starts the manager; how its result is told apart."""
+MANAGER_VIA = "Spawn manager"
+"""Where a person pressed it (``fleet.PersonsPress.via``)."""
 
 
 def no_manager_line(project: ProjectInfo, *, exited: FleetAgentStatus | None = None) -> str:
@@ -585,25 +588,31 @@ class ManagerTab(Vertical):
 
     @on(Button.Pressed, "#start-manager")
     def _start_manager(self) -> None:
-        """Spawn the manager off the UI thread; the result arrives as a worker state."""
+        self._start_manager_as(fleet_service.PersonsPress(via=MANAGER_VIA))
+
+    def _start_manager_as(self, press: fleet_service.PersonsPress) -> None:
+        """Spawn the manager off the UI thread, as the person's ``press`` (auto admission holds
+        no manager); the result arrives as a worker state."""
         self.query_one("#start-manager", Button).disabled = True
         # Measured here, on the UI thread, and handed to the worker: a widget's
         # size is read off the compositor, which is not thread-safe.
         size = self._pane_size()
         # exit_on_error=False: a FleetError is an answer to show, not a crash.
         self.run_worker(
-            lambda: self._spawn_manager(size),
+            lambda: self._spawn_manager(size, press),
             name=SPAWN_WORKER,
             thread=True,
             exit_on_error=False,
         )
 
-    def _spawn_manager(self, size: tuple[int, int] | None) -> fleet_service.SpawnReceipt:
+    def _spawn_manager(
+        self, size: tuple[int, int] | None, press: fleet_service.PersonsPress
+    ) -> fleet_service.SpawnReceipt:
         # The window is born the size of the pane that is about to show it
         # (#149): Claude Code's diff panel opens by itself past 144 columns, and
         # a window spawned at the old 200x50 default grew one before the pane's
         # first resize could shrink it — a panel the UI then could not close.
-        return fleet_service.spawn(self.project, "manager", size=size)
+        return fleet_service.spawn(self.project, "manager", size=size, press=press)
 
     def _pane_size(self) -> tuple[int, int] | None:
         """The size the manager pane will have; ``None`` before the tab has one (the default).
@@ -637,6 +646,8 @@ class ManagerTab(Vertical):
                         markup=False,
                     )
             self.refresh_from_service()
+        elif isinstance(event.worker.error, fleet_service.ProjectAsked):
+            ask_and_press_again(self.app, event.worker.error, self._start_manager_as)
         elif event.state is WorkerState.ERROR:
             self.notify(
                 f"could not start the manager: {event.worker.error}",

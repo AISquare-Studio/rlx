@@ -5777,10 +5777,10 @@ def test_run_ui_says_what_the_quit_could_not_save(
 
 
 def test_a_restart_from_an_agents_menu_owns_its_pane_going(tmp_path: Path, script: Script) -> None:
-    """The agent's menu restarts on the app when no view of the agent is open, and a project's
-    Manager tab may still show its pane: that pane says nothing of going while the restart of
-    that agent runs (``TerminalPane._replaced_by_restart``), and only for that agent's pane on
-    its own server."""
+    """The agent's menu restarts and pauses on the app when no view of the agent is open, and a
+    project's Manager tab may still show its pane: that pane says nothing of going while either
+    of that agent runs (``TerminalPane._replaced_by_restart``), and only for that agent's pane
+    on its own server."""
     from aisquare.cli.ui.views.agent import PAUSE_WORKER, RESTART_WORKER
 
     seed(tmp_path, ("prj_a", "alpha", None))
@@ -5798,6 +5798,7 @@ def test_a_restart_from_an_agents_menu_owns_its_pane_going(tmp_path: Path, scrip
             _Worker(RESTART_WORKER),
             _Worker(RESTART_WORKER, finished=True),
             _Worker(PAUSE_WORKER),
+            _Worker("another"),
         ):
             app._menu_actions = {worker: manager}  # type: ignore[dict-item]
             asked.append(app.restarting_pane(here, manager.pane_id))
@@ -5807,7 +5808,7 @@ def test_a_restart_from_an_agents_menu_owns_its_pane_going(tmp_path: Path, scrip
         app._menu_actions = {}
         return asked
 
-    assert drive(go) == [True, False, False, False, False, False]
+    assert drive(go) == [True, False, True, False, False, False, False]
 
 
 def test_a_quit_says_how_many_agents_keep_running(

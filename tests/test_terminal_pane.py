@@ -471,6 +471,62 @@ def test_renders_text_and_sgr_colour(
     assert plain_cell.color != red_cell.color
 
 
+def test_a_ground_a_program_paints_once_is_under_every_row_of_it(
+    fake: FakeTmux, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tmux names a colour where it begins, and the rows after it have it still, one above the
+    rows shown too: an agent that paints dark has its light text on that in a light theme."""
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    fake.apply_resize = False
+    fake.panes["%1"] = FakePane(
+        screen=["\x1b[48;2;8;8;8m    ", "  \x1b[38;2;238;238;238manswer\x1b[39m", "  after"],
+        height=3,
+    )
+
+    async def drive(height: int) -> list[Style]:
+        host = Host(fake.server(tmp_path), "%1")
+        async with host.run_test(size=(40, height)) as pilot:
+            host.theme = "textual-light"
+            await wait_until(pilot, lambda: host.pane.facts is not None)
+            await pilot.pause()
+            return [style_at(strip, 3) for strip in rows(host.pane)]
+
+    for height in (3, 2):
+        grounds = [style.bgcolor for style in run(drive(height))]
+        assert [ground.triplet for ground in grounds if ground] == [(8, 8, 8)] * height
+
+
+def test_a_pane_says_its_colours_for_an_agent_that_goes_by_them(
+    fake: FakeTmux, tmp_path: Path
+) -> None:
+    """Once for a theme, however often the view says so, and for no other agent's pane."""
+    fake.record = []
+
+    def named() -> list[str]:
+        return [argv[-1] for argv in fake.record or [] if "window-style" in argv]
+
+    async def drive() -> tuple[list[str], list[str], list[str], list[str]]:
+        host = Host(fake.server(tmp_path), "%1")
+        async with host.run_test(size=(40, 6)) as pilot:
+            await wait_until(pilot, lambda: synced(host.pane))
+            host.pane.follow_colours(False)
+            none = named()
+            for _ in range(3):
+                host.pane.follow_colours(True)
+            dark = named()
+            host.theme = "textual-light"
+            await wait_until(pilot, lambda: len(named()) > len(dark))
+            light = named()
+            host.pane.attach("%1")  # another agent's, for all it knows
+            host.theme = "textual-dark"
+            await pilot.pause()
+            return none, dark, light, named()
+
+    none, dark, light, after = run(drive())
+    assert none == [] and len(dark) == 1 and len(light) == 2 and after == light
+    assert dark[0].startswith("bg=#") and ",fg=#" in dark[0] and light[1] != dark[0]
+
+
 def test_repaints_only_the_rows_that_changed(fake: FakeTmux, tmp_path: Path) -> None:
     async def drive() -> tuple[tuple[int, int], tuple[int, int], bool, bool, list[str]]:
         host = Host(fake.server(tmp_path), "%1")
@@ -5815,20 +5871,23 @@ def test_agent_view_offers_stop_and_restart_and_routes_them_through_the_service(
     assert len(refreshed) == 1  # one fresh frame per action, never an optimistic repaint
 
 
-@pytest.mark.parametrize("restarting", [True, False])
+@pytest.mark.parametrize("by", ["restart", "pause", "move", "nobody"])
 def test_restarting_the_only_agent_says_nothing_of_its_pane_going(
-    fake: FakeTmux, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restarting: bool
+    fake: FakeTmux, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by: str
 ) -> None:
     """0.10.1's exploratory test: Restart on the only agent warned ``%0: (pane gone)`` — the
     restart had stopped it, and its server with it. Its pane goes while the view's own restart
-    runs, and the restart's toast is the one said. A pane that goes with no restart of its
-    agent running still warns (``restarting=False``)."""
+    runs, and the restart's toast is the one said; a pause's and a move's likewise, a move
+    started from the agent's menu too. A pane that goes by nobody's doing still warns, by its
+    agent's name."""
     import threading
 
+    from aisquare.cli.ui.views import agent as agent_view
     from aisquare.models import ProjectInfo
     from aisquare.services import fleet as fleet_service
 
     settings_service.stop_asking_first("restart")
+    settings_service.stop_asking_first("pause")
     server = fake.server(tmp_path)
     fake.panes["%0"] = FakePane(screen=["the only agent"])
     project = ProjectInfo(id="prj_1", root=Path("/home/me/repo"), linked_repos=[])
@@ -5851,6 +5910,15 @@ def test_restarting_the_only_agent_says_nothing_of_its_pane_going(
     monkeypatch.setattr(fleet_service, "project_of", lambda agent: project)
     monkeypatch.setattr(fleet_service, "restart", fake_restart)
 
+    def refused(*_: object, **__: object) -> None:
+        fake.panes["%0"].gone = True
+        stopped.set()
+        assert release.wait(10), "the test never let it finish"
+        raise fleet_service.FleetError("no")
+
+    monkeypatch.setattr(fleet_service, "pause_agent", refused)
+    monkeypatch.setattr(agent_view, "move_agent", refused)
+
     class ViewHost(App[None]):
         def __init__(self) -> None:
             super().__init__()
@@ -5870,11 +5938,16 @@ def test_restarting_the_only_agent_says_nothing_of_its_pane_going(
         async with host.run_test(size=(80, 12)) as pilot:
             view = host.query_one("#view", AgentView)
             await wait_until(pilot, lambda: synced(view.pane))
-            if restarting:
-                await pilot.click("#agent-restart")
-                await wait_until(pilot, stopped.is_set)
-            else:
+            if by == "nobody":
                 fake.panes["%0"].gone = True
+            else:
+                if by == "move":
+                    offer: Any = None  # `refused` reads none
+                    here = only.agent.model_copy(update={"tmux_socket": server.socket})
+                    agent_view.start_move(host, here, offer)
+                else:
+                    await pilot.click(f"#agent-{by}")
+                await wait_until(pilot, stopped.is_set)
             await wait_until(pilot, lambda: view.pane.notice == PANE_GONE)
             release.set()
             await wait_until(pilot, lambda: not view._busy())
@@ -5883,7 +5956,7 @@ def test_restarting_the_only_agent_says_nothing_of_its_pane_going(
     notice, notices = run(drive())
     assert notice == PANE_GONE, "the pane still says so in its bottom row"
     warned = [n for n in notices if PANE_GONE in n]
-    assert warned == ([] if restarting else [f"%0: {PANE_GONE}"]), notices
+    assert warned == ([f"{only.agent.label}: {PANE_GONE}"] if by == "nobody" else []), notices
 
 
 def test_agent_view_buttons_come_back_when_their_own_worker_ends_whatever_other_views_run(

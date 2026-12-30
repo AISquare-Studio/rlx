@@ -89,7 +89,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState, get_current_worker
 
-from aisquare.cli.ui.attach import ReturnTo
+from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
 from aisquare.cli.ui.sidebar import AccountsSelected, AgentSelected, short_path
 from aisquare.cli.ui.theme import MARK_STYLE, MarkStatic
 from aisquare.cli.ui.ticks import while_running
@@ -387,7 +387,15 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
             style="dim",
         )
     who = f" ({claude.account})" if claude.account else ""
-    if claude.signed_in is True:
+    if claude.needs_account:
+        text.append("\n✗ ", style="red")
+        text.append("no account yet — ")
+        text.append(
+            f"rlx starts no agent on {accounts_core.kind(claude.agent).plain_label}. Sign in "
+            "makes an account of its own on the Accounts page",
+            style="dim",
+        )
+    elif claude.signed_in is True:
         text.append("\n✓ ", style="green")
         text.append("signed in")
         text.append(who, style="dim")
@@ -399,7 +407,10 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
     # short_path under the user's folder read ~/AppData/... on Windows, which neither cmd
     # nor Explorer takes.
     where = f" in {claude.home}" if claude.home is not None else ""
-    if claude.connected:
+    if claude.connected and not adapter.capabilities.hooks:
+        text.append("\n✓ ", style="green")
+        text.append("nothing to connect — each agent rlx starts on it gets its instructions")
+    elif claude.connected:
         text.append("\n✓ ", style="green")
         text.append("connected — the manager gets its instructions through rlx's hooks")
         text.append(where, style="dim")
@@ -1336,6 +1347,8 @@ class WelcomeView(VerticalScroll):
             if claude is None:
                 # Nothing looked at yet: the page, and back here once a sign-in lands (#286).
                 self.post_message(AccountsSelected(return_to=self._return_here()))
+            elif claude.needs_account:
+                self.post_message(NewAccountRequested(self._return_here(), agent=claude.agent))
             else:
                 # The account the manager will use, with its sign-in open, for Claude Code as
                 # for Codex (Q7): a plain home the agent never ran in has no row there until it
@@ -1960,6 +1973,8 @@ class WelcomeView(VerticalScroll):
             missing.append(f"{agents_service.add_own_account(claude.agent, app=True)} (step 2)")
         elif not claude.connected:
             missing.append(f"connect {name} (step 2)")
+        elif claude.needs_account:
+            missing.append(f"sign in to {name} (step 2)")
         if missing and self.project is None:
             missing.insert(0, "pick a repo (step 1)")
         line = ("Your manager starts once you " + " and ".join(missing) + ".") if missing else ""

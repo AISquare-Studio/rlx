@@ -127,6 +127,12 @@ other refusal, and the fleet logs it as the person's choice. It lives in the app
 and beside a hold of the app's other spawn buttons (an agent's *Restart*, the two *Adopt*s:
 ``busy_hold``): nothing an agent can reach (a command, a flag, a setting) asks for it.
 
+**A project's own code**: an agent that runs it and asks nobody (opencode) starts without it until
+a person answers for the project. The press that would start the first one there comes back as
+``fleet.ProjectAsked``, and the dialog asks (``cli.ui.project_code``), as the app's other start
+buttons do: the same press runs again with the answer, which is kept, once a project. An agent's
+spawn never asks.
+
 The spawn runs in a thread worker (tmux, git and the first-prompt wait take
 seconds) with ``exit_on_error=False``, the Manager tab's pattern: a
 ``FleetError`` is the service's answer and lands in the status line while the
@@ -151,6 +157,7 @@ agent pane behind it keeps every key it had.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import random
 import shlex
@@ -193,6 +200,7 @@ from aisquare.cli.ui.attach import (
 )
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.persona_dialogs import ImportPersonaScreen
+from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.cli.ui.sidebar import short_path
 from aisquare.cli.ui.views.accounts import agent_mark, marks_shown
 from aisquare.cli.ui.views.app_settings import (
@@ -309,7 +317,8 @@ def intent_options(
             granted = adapter.permission_args(PermissionIntent.parse(intent), role)
         except ValueError:
             continue  # a mode it has not
-        named[intent] = granted.named or intent
+        if not granted.notes:  # else another one's, as its spawn's receipt would say
+            named[intent] = granted.named or intent
     own = settings.permission or str(
         adapter.default_intent(role) or PermissionIntent.for_role(role)
     )
@@ -762,9 +771,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         """The default read the label was made from, with its role and agent: named again when
         the accounts read lands after it, so its account reads by its email
         (:func:`account_name`)."""
-        self._default_noted = False
-        """Whether the Account note holds what the last default read said (a refusal), not the
-        accounts read's."""
+        self._default_said: tuple[str, str] | None = None
+        """What the last default read said (a refusal) and its style, for the Account note while
+        no account is chosen (:meth:`_say_default`)."""
         self._fleet = fleet_service.settings()
         self._git = fleet_service.is_git_project(project.root)
         self._role = role or self._role_default or "coder"
@@ -1208,6 +1217,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                         id="spawn-account",
                     )
                 yield Static(id="spawn-account-note", classes="spawn-note")
+                yield Static(id="spawn-agent-warns", classes="spawn-note")
                 # The advanced tier, folded until asked for — or needed (_open_advanced).
                 with Collapsible(
                     title="Advanced", collapsed=not self._advanced_preset, id="spawn-advanced"
@@ -1693,6 +1703,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         if self._role_agent(role, binary) is None:
             self._ask_agent_of(role, binary)
         agent = known or self._agent_shown
+        self._warn_of(agent)
         self.query_one("#spawn-binary", Input).placeholder = self._binary_hint(role, picked)
         if agent is None:
             self._follow_picking()
@@ -1773,6 +1784,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         """An account picked brings its agent with it, as a target picker's account does: the
         Agent field moves to the agent whose account it is. Not where the form follows that
         agent already: the role's own stays the role's, and is sent as no agent."""
+        self._say_default()
         account = self._value_of("#spawn-account")
         owner = self._slot_agent(account) if account else None
         followed = self._value_of("#spawn-agent") or self._agent_shown
@@ -1807,6 +1819,14 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             overrides["approve_for_me"] = None  # a chosen sandbox or policy wins over it
         line = launch_line(self._role, agent, settings.model_copy(update=overrides))
         self.query_one("#spawn-launch", Static).update(line)
+
+    def _warn_of(self, agent: str | None) -> None:
+        """What a person should know before they start ``agent``
+        (``AgentCapabilities.before_starting``), where they pick it: outside *Advanced*."""
+        warned = ""
+        with contextlib.suppress(ValueError):  # an agent this version does not know
+            warned = get_adapter(agent).capabilities.before_starting if agent else ""
+        self._note("#spawn-agent-warns", warned, style="dim")
 
     @on(Select.Changed, "#spawn-agent")
     @on(Select.Changed, "#spawn-intent")
@@ -2730,9 +2750,13 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
     def _spawn_pressed(self, *, anyway: bool) -> None:
         """A person's press: the spawn (or the hand-off) with this press's fresh check
         (``fleet.PersonsPress``), over auto admission's hold with ``anyway``."""
+        self._start_pressed(fleet_service.PersonsPress(anyway=anyway, via=PRESSED_VIA))
+
+    def _start_pressed(self, press: fleet_service.PersonsPress) -> None:
+        """What the form says, started as ``press``: a person's, or the same one again with
+        what they said about the project's own code (``cli.ui.project_code``)."""
         if self._spawning or not self._validate():
             return
-        press = fleet_service.PersonsPress(anyway=anyway, via=PRESSED_VIA)
         self._pressed_as = self._what_a_press_does()
         if self._source is not None:
             # A take-over's Take over asked in place first: this is the press that confirmed.
@@ -2816,6 +2840,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             error = worker.error
             if isinstance(error, fleet_service.BusyHeld):
                 self._show_hold(error)
+            elif isinstance(error, fleet_service.ProjectAsked):
+                self._set_spawning(False)  # Cancel leaves the form as it was
+                ask_and_press_again(self.app, error, self._start_pressed)
             elif isinstance(error, fleet_service.FleetError):
                 self._refused(str(error))
             else:
@@ -2907,22 +2934,26 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                 self._label_default(
                     default_account_label(default, self._role, agent, self._account_statuses)
                 )
-                if self._default_noted:
-                    self._default_noted = False
+                if self._default_said is not None:
+                    self._default_said = None
                     self._note("#spawn-account-note", None)
         elif state is WorkerState.ERROR:
             error = worker.error
             self._default_read = None
             self._label_default(DEFAULT_PENDING)
-            self._default_noted = True
-            if isinstance(error, accounts_service.NoSuchAccount):
-                self._note("#spawn-account-note", f"with no account the spawn is refused: {error}")
-            else:
-                self._note(
-                    "#spawn-account-note",
-                    f"default account unavailable — {type(error).__name__}: {error}",
-                    style="dim",
-                )
+            self._default_said = (
+                (f"with no account the spawn is refused: {error}", "red")
+                if isinstance(error, accounts_service.NoSuchAccount)
+                else (f"default account unavailable — {type(error).__name__}: {error}", "dim")
+            )
+            self._say_default()
+
+    def _say_default(self) -> None:
+        """What is wrong with choosing no account, under the field while none is chosen."""
+        if self._default_said is not None:
+            text, style = self._default_said
+            unchosen = self.query_one("#spawn-account", Select).value == THIS_SHELL
+            self._note("#spawn-account-note", text if unchosen else None, style=style)
 
     def _label_default(self, label: str) -> None:
         """Relabel the no-account option, whatever the field holds kept."""
@@ -2942,7 +2973,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                 )
         elif state is WorkerState.ERROR:
             error = worker.error
-            self._default_noted = False
+            self._default_said = None
             self._note(
                 "#spawn-account-note",
                 f"accounts unavailable — {type(error).__name__}: {error}",

@@ -1,13 +1,18 @@
-"""Settings' *Experimental* (#46): the captain and Remote, each switched on and off while rlx
-runs, both off as they ship (:class:`ExperimentalSection`, last in App settings' *Agent
-settings*). It replaced the *Captain* section (#33), which follows as it was, under the one
-heading.
+"""Settings' *Experimental* (#46): the captain, Remote and the agents still being tried, each
+switched on and off while rlx runs, all off as they ship (:class:`ExperimentalSection`, last in
+App settings' *Agent settings*). It replaced the *Captain* section (#33), which follows as it was,
+under the one heading.
 
 *Remote*: a box that saves ``[experimental] remote`` (:class:`RemoteToggle`) and posts
 :class:`RemoteSwitched`; the shell brings Remote up or down at once
 (``FleetApp.on_remote_switched``). Off, nothing of Remote loads; what it loaded already stays
 until rlx's next start, which its line says. ``AISQUARE_EXPERIMENTAL_REMOTE`` wins, as the
 captain's variable does.
+
+*An agent* (:class:`AgentToggle`): a box that saves ``[experimental] <agent>``, one for each of
+``core.experimental.BOXED``. The pickers and lists ask the switch as they are drawn, so nothing
+is told. Under it, for an agent that runs a project's own code and asks nobody, the way to the
+projects a person answered for (``cli.ui.project_code``).
 
 The captain's part, as #33 made it:
 
@@ -42,11 +47,12 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.message import Message
-from textual.widgets import Checkbox, Label, Select, Static
+from textual.widgets import Button, Checkbox, Label, Select, Static
 
 from aisquare.cli.ui.save_model import page_of
 from aisquare.cli.ui.settings_kit import RowGroup, Section, SettingRow
 from aisquare.core import experimental
+from aisquare.core.agent_adapters import adapters
 from aisquare.core.config import AppConfig, RoleLaunchProfile, load_config, save_config
 
 ABOUT = "the home-level agent that unblocks your agents: Start captain, atop the sidebar"
@@ -96,8 +102,8 @@ class RemoteSwitched(Message):
 
 class ExperimentalSection(Vertical):
     """*Experimental*: one heading, then the captain's box with its agent under it, then
-    Remote's box, as the settings kit draws them (no border of its own); what each is, the page's
-    panel says (SU2)."""
+    Remote's box and an agent's, as the settings kit draws them (no border of its own); what
+    each is, the page's panel says (SU2)."""
 
     DEFAULT_CSS = """
     ExperimentalSection { height: auto; }
@@ -111,6 +117,8 @@ class ExperimentalSection(Vertical):
         yield Section(*TITLE, id="experimental-title")
         yield CaptainToggle(id="settings-captain")
         yield RemoteToggle(id="settings-remote-switch")
+        for switch in experimental.BOXED:
+            yield AgentToggle(switch)
 
     def come_into_view(self) -> None:
         """At the top of its tab's view, as the hub's *Captain* link lands. Laid out already:
@@ -140,6 +148,8 @@ class ExperimentalSection(Vertical):
         """The form re-read the file: each box shows what it holds."""
         self.query_one(CaptainToggle).reread(config)
         self.query_one(RemoteToggle).reread(config)
+        for box in self.query(AgentToggle):
+            box.reread(config)
 
 
 class CaptainToggle(RowGroup):
@@ -402,3 +412,105 @@ class RemoteToggle(Vertical):
         except OSError as exc:  # the operator's filesystem saying no
             return f"could not write the config — Remote is left as it was: {exc}"
         return None
+
+
+class AgentToggle(RowGroup):
+    """An agent behind a switch: a box that saves ``[experimental] <key>``, kept as it changes,
+    and its page's ctrl+z takes it back (M5, ``cli.ui.save_model``)."""
+
+    def __init__(self, switch: experimental.AgentSwitch) -> None:
+        super().__init__(id=f"settings-{switch.key}-switch")
+        self.switch = switch
+        self.box_id = f"{switch.key}-toggle"
+        self.projects_id = f"{switch.key}-projects"
+
+    def compose(self) -> ComposeResult:
+        switch, forced = self.switch, experimental.agent_forced(self.switch)
+        decides = None
+        if forced is not None:
+            said = Text(forced_text(forced, switch.env, switch.key))
+            decides = Static(said, id=f"{self.box_id}-about")
+        yield SettingRow(
+            None,
+            Checkbox(
+                switch.key,
+                value=experimental.agent_enabled(switch),
+                disabled=forced is not None,
+                id=self.box_id,
+            ),
+            help=switch.about,
+            status=decides,
+            id=f"{self.box_id}-row",
+        )
+        projects = SettingRow(
+            Label("projects' own code"),
+            Button("Your answers…", id=self.projects_id),
+            help=f"projects whose own code you let {switch.key} run, or not: take an answer back",
+            nested=True,
+            id=f"{self.projects_id}-row",
+        )
+        projects.display = self._answers_for() is not None
+        yield projects
+
+    def _answers_for(self) -> str | None:
+        """The agent of this switch while it is on and rlx asks about projects for it."""
+        agent = next((a for a in adapters() if a.capabilities.experimental == self.switch), None)
+        asks = agent is not None and agent.accounts is not None and agent.accounts.project_answers
+        return agent.id if agent is not None and asks else None
+
+    def _show(self, on: bool) -> None:
+        box = self.query_one(f"#{self.box_id}", Checkbox)
+        if box.value != on:
+            with self.prevent(Checkbox.Changed):
+                box.value = on
+        self.query_one(f"#{self.projects_id}-row").display = self._answers_for() is not None
+
+    def reread(self, config: AppConfig) -> None:
+        """The form re-read the file: the box shows what it holds, or what its variable forces."""
+        forced = experimental.agent_forced(self.switch)
+        held = bool(getattr(config.experimental, self.switch.key))
+        self._show(held if forced is None else forced)
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if event.checkbox.id != self.box_id:
+            return
+        event.stop()
+        if not self._switch(event.value):
+            return
+        page = page_of(self)
+        if page is not None:
+            back, state = not event.value, "on" if event.value else "off"
+            page.kept(f"{self.switch.key}: {state}", lambda: self._switch(back))
+
+    def _switch(self, on: bool) -> bool:
+        """Save the switch ``on`` (or off), shown on the box; said, and the box put back, when
+        the config would not take it."""
+        problem = self._save(on)
+        if problem is not None:
+            self.notify(problem, severity="error", timeout=8, markup=False)
+        self._show(on if problem is None else not on)
+        return problem is None
+
+    def _save(self, on: bool) -> str | None:
+        """Write ``[experimental] <key>``; why not, when the config would not take it."""
+        key = self.switch.key
+        try:
+            config = load_config()
+        except Exception as exc:  # a broken config.toml: say so, change nothing
+            return f"config unreadable — {key} is left as it was: {exc}"
+        setattr(config.experimental, key, on)
+        try:
+            save_config(config)
+        except OSError as exc:  # the operator's filesystem saying no
+            return f"could not write the config — {key} is left as it was: {exc}"
+        return None
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id != self.projects_id:
+            return
+        event.stop()
+        agent = self._answers_for()
+        if agent is not None:
+            from aisquare.cli.ui.project_code import ProjectAnswersScreen
+
+            self.app.push_screen(ProjectAnswersScreen(agent))

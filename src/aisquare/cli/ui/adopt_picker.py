@@ -24,6 +24,7 @@ from textual.widgets.option_list import Option
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
+from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.models import AdoptableConversation
 from aisquare.services import adopt as adopt_service
@@ -204,6 +205,16 @@ class AdoptFlow:
                     f"Nothing was adopted: {session_id[:8]} is as it was.",
                     ADOPT_VIA,
                     lambda press: self._adopt_conversation_pressed(session_id, press),
+                )
+            elif state is WorkerState.ERROR and isinstance(
+                worker.error, fleet_service.ProjectAsked
+            ):
+                asked_of = self._adopting or ""
+                self.report_adoption(f"Nothing was adopted: {asked_of[:8]} is as it was.", "dim")
+                ask_and_press_again(
+                    self.node.app,
+                    worker.error,
+                    lambda press: self._adopt_conversation_pressed(asked_of, press),
                 )
             elif state is WorkerState.ERROR:
                 self.report_adoption(f"✗ {worker.error}", "error")

@@ -60,6 +60,7 @@ from aisquare.cli.ui import icons
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_action import PAUSE, RESTART, ConfirmActionScreen, ask_first
+from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.cli.ui.sidebar import (
     BADGE_KEEP,
     STATE_CHIP,
@@ -394,7 +395,8 @@ class MoveOffer:
     ref: str
     """How ``fleet_service.switch`` names it (``to``): ``<agent>:<slot>``, that account alone."""
     name: str
-    """Its alias, else its email (``accounts_service.display_name``)."""
+    """Its alias, else its email, told from any other of that name
+    (``accounts_service.name_apart``)."""
     left: float | None
     """Percent left in the window that limits it, ``None`` when it could not be read."""
 
@@ -466,13 +468,9 @@ def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
         if reading is not None and reading.available
         else None
     )
-    try:
-        identity = accounts_core.identity(account)
-    except Exception:
-        identity = None
     return MoveOffer(
         ref=accounts_core.qualified_ref(account),
-        name=accounts_service.display_name(account, identity),
+        name=accounts_service.name_apart(account),
         left=None if used is None else max(0.0, 100.0 - used),
     )
 
@@ -506,20 +504,33 @@ def no_room_words(status: FleetAgentStatus, *, now: datetime | None = None) -> s
     return NO_ROOM_YET.format(when=accounts_core.format_reset(at, now=moment))
 
 
-def move_agent(agent: FleetAgent, offer: MoveOffer) -> fleet_service.SwitchReceipt:
+def move_agent(
+    agent: FleetAgent, offer: MoveOffer, press: fleet_service.PersonsPress
+) -> fleet_service.SwitchReceipt:
     """*Move*: ``agent`` onto ``offer``'s account, the switch ``fleet switch --to`` runs,
     pinned to THIS row (``agent_id``) as Stop and Restart are. It stops and starts the agent,
     so it runs on a thread worker (:func:`start_move`)."""
     return fleet_service.switch(
-        fleet_service.project_of(agent), agent.label, to=offer.ref, agent_id=agent.id
+        fleet_service.project_of(agent),
+        agent.label,
+        to=offer.ref,
+        agent_id=agent.id,
+        press=press,
     )
 
 
-def start_move(node: Widget | App[Any], agent: FleetAgent, offer: MoveOffer) -> Worker[Any]:
-    """Run :func:`move_agent` on a thread worker of ``node``."""
+def start_move(
+    node: Widget | App[Any],
+    agent: FleetAgent,
+    offer: MoveOffer,
+    press: fleet_service.PersonsPress | None = None,
+) -> Worker[Any]:
+    """Run :func:`move_agent` on a thread worker of ``node``, as a person's ``press``."""
+    pressed = press if press is not None else fleet_service.PersonsPress(via=RESTART_VIA)
     return node.run_worker(
-        lambda: move_agent(agent, offer),
+        lambda: move_agent(agent, offer, pressed),
         name=MOVE_WORKER,
+        description=_place(agent.tmux_socket, agent.pane_id),
         group=f"{MOVE_WORKER}-{agent.id}",
         exclusive=True,
         thread=True,
@@ -548,6 +559,19 @@ def moving(app: App[Any], agent: FleetAgent) -> bool:
     return any(worker.group == group and not worker.is_finished for worker in app.workers)
 
 
+def _place(socket: str, pane_id: str | None) -> str:
+    return f"{socket} {pane_id}"
+
+
+def moving_pane(app: App[Any], socket: str, pane_id: str | None) -> bool:
+    """Whether a *Move* is replacing the agent at ``pane_id``: its own toast says how it went."""
+    at = _place(socket, pane_id)
+    return any(
+        worker.name == MOVE_WORKER and worker.description == at and not worker.is_finished
+        for worker in app.workers
+    )
+
+
 def open_view(root: DOMNode, agent_id: str) -> AgentView | None:
     """The view of agent ``agent_id``'s row open at ``root`` or under it: the one on screen when
     there are two, as while a project with no manager shows an agent whose own view is open
@@ -568,8 +592,8 @@ def from_menu(
     the shell's menu answer: the open view's own press when the agent's view is open
     (:meth:`AgentView.act`, to the menu's ``offer``); with none, *Move* runs here, on a
     worker of the app's, and is said as from the view: :class:`AgentRestarted` for one that
-    went (the headline and the switch's notes), the refusal for one that did not. *Wait*
-    calls nothing either way."""
+    went (the headline and the switch's notes), the refusal for one that did not, the question
+    about the project's own code for one that waits for it. *Wait* calls nothing either way."""
     if choice not in (MOVE, WAIT):
         return
     view = open_view(app, status.agent.id)
@@ -577,12 +601,27 @@ def from_menu(
         view.act(choice, offer)
         return
     agent = status.agent
-    if choice != MOVE or offer is None or moving(app, agent):
+    if choice == MOVE and offer is not None:
+        _move_from_menu(app, agent, offer, fleet_service.PersonsPress(via=RESTART_VIA))
+
+
+def _move_from_menu(
+    app: App[Any], agent: FleetAgent, offer: MoveOffer, press: fleet_service.PersonsPress
+) -> None:
+    if moving(app, agent):
         return
 
     def move_and_say() -> None:
         try:
-            receipt = move_agent(agent, offer)
+            receipt = move_agent(agent, offer, press)
+        except fleet_service.ProjectAsked as asked:
+            app.call_from_thread(
+                ask_and_press_again,
+                app,
+                asked,
+                lambda again: _move_from_menu(app, agent, offer, again),
+            )
+            return
         except Exception as exc:
             said = not_moved(agent, exc)
             app.call_from_thread(app.notify, said, severity="error", timeout=8, markup=False)
@@ -595,6 +634,7 @@ def from_menu(
     app.run_worker(
         move_and_say,
         name=MOVE_WORKER,
+        description=_place(agent.tmux_socket, agent.pane_id),
         group=f"{MOVE_WORKER}-{agent.id}",
         exclusive=True,
         thread=True,
@@ -741,14 +781,22 @@ def suspended_screen(status: FleetAgentStatus | None) -> Callable[[Sequence[str]
     return screen.suspended_on_screen if screen is not None else None
 
 
+def follows_colours(status: FleetAgentStatus | None) -> bool:
+    """Whether the agent in ``status``'s pane goes from light to dark with its terminal
+    (``AgentAdapter.follows_colours``)."""
+    adapter = recorded_adapter(status.agent.agent) if status is not None else None
+    return adapter is not None and adapter.follows_colours
+
+
 def tell_pane(pane: TerminalPane, status: FleetAgentStatus | None) -> None:
     """What an agent's pane takes from the row it shows, at each status: its agent's key
-    spellings and undo key, how its screen says it is suspended, and whether the listing
-    found it, or a program it runs, stopped (CZ1). The Agent view's pane and the manager's
-    alike."""
+    spellings and undo key, whether it goes by the pane's colours, how its screen says it is
+    suspended, and whether the listing found it, or a program it runs, stopped (CZ1). The Agent
+    view's pane and the manager's alike."""
     pane.key_spellings = key_spellings(status)
     pane.undo_key = undo_key(status)
     pane.suspended_screen = suspended_screen(status)
+    pane.follow_colours(follows_colours(status))
     pane.show_listed_stopped(
         agent=status is not None and status.suspended,
         program=status is not None and status.program_stopped,
@@ -934,10 +982,14 @@ def said_held_restart(
 ) -> bool:
     """Whether ``error``, a restart's, was auto admission's hold of the person's press (AD1):
     then said in a person's words with *Spawn anyway* (``busy_hold.offer_spawn_anyway``), which
-    calls ``press_again`` with that choice, never as the agents' text in a red toast. Or that
+    calls ``press_again`` with that choice, never as the agents' text in a red toast. Or the
+    question about the project's own code, asked the same way (``cli.ui.project_code``). Or that
     another restart brought the agent back first (#1014): it is up, so that is said as news."""
     if isinstance(error, fleet_service.AlreadyBack) and error.live.label == agent.label:
         app.notify(str(error), timeout=8, markup=False)
+        return True
+    if isinstance(error, fleet_service.ProjectAsked):
+        ask_and_press_again(app, error, press_again)
         return True
     if not isinstance(error, fleet_service.BusyHeld):
         return False
@@ -1410,9 +1462,12 @@ class AgentView(Vertical):
         self._waited = self.status.agent.id
         self._paint_offer()
 
-    def _start_move(self, offer: MoveOffer | None) -> None:
+    def _start_move(
+        self, offer: MoveOffer | None, press: fleet_service.PersonsPress | None = None
+    ) -> None:
         """*Move* to ``offer``'s account, the row the one shown at the press; nothing with no
-        offer, or while this view's move, restart or pause runs."""
+        offer, or while this view's move, restart or pause runs. ``press``: the same press
+        again, with what the person said about the project's own code."""
         if (
             offer is None
             or self._busy()
@@ -1421,7 +1476,7 @@ class AgentView(Vertical):
         ):
             return
         self._moving = (self.status.agent, offer)
-        start_move(self, self.status.agent, offer)
+        start_move(self, self.status.agent, offer, press)
         self._paint_actions()
         self._paint_offer()
 
@@ -1485,6 +1540,10 @@ class AgentView(Vertical):
                 # The shell says it, once, with its notes, and shows the new row as after a
                 # restart (:class:`AgentRestarted`).
                 self.post_message(AgentRestarted(receipt, moved_to=offer.name))
+            elif isinstance(event.worker.error, fleet_service.ProjectAsked):
+                ask_and_press_again(
+                    self.app, event.worker.error, lambda press: self._start_move(offer, press)
+                )
             else:
                 said_moved(self, agent, event)
         elif event.worker.name == PAUSE_WORKER:
