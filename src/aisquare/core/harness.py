@@ -1679,6 +1679,8 @@ def _bossman_cycle(sid: str, fleet: FleetCommand) -> list[str]:
         f"for it here: `{fleet('stop')} <manager>`, `{fleet('wrap-up')} <manager>`, "
         f"`{fleet('restart')} <manager>`, `{fleet('spawn')} manager --label <name> --work "
         f'"<its part>"`, each with `--as {sid}`.',
+        'A condition your person said in an earlier message, as a "not before Tuesday", is not '
+        "handed on with a later one: pass it on with `--quote` as well, and first.",
     ]
 
 

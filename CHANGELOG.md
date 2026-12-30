@@ -100,6 +100,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A folder shares a repository's folder trust only as one of its worktrees.** rlx now goes by
   the repository's own list of them. A copied worktree, or one you moved by hand, counts as a
   project of its own until you run `git worktree repair`.
+- **A restart that rlx refuses leaves the agent running** in more cases: the captain, when its agent
+  can no longer be kept to its own tools, and any agent, when the account cannot run the model you
+  name or rlx cannot write the launch record. It was stopped first and refused then.
 
 ### For contributors
 
