@@ -11,10 +11,14 @@ code, and has no agents and no tasks of its own.
 
 ## When it runs
 
-- It starts when you first open its tab. Nothing is spent on it before.
+- It starts when you first open its tab: click it, or come to it with the arrow keys and press
+  Enter. The arrow keys alone only show the tab. Nothing is spent on Bossman before.
 - Stop it like any agent. Opening its tab does not start it again then; *Start Bossman* does.
-- When one manager is left, the *Manager* tab is back and rlx stops Bossman. Its conversation is
-  kept, and goes on when you open the tab with several managers again.
+- When one manager is left, the *Manager* tab is back and rlx stops Bossman, once it is idle and
+  nothing is asked or half typed there. Its conversation is kept, and goes on when you open the
+  tab with several managers again.
+- When it has ended, its tab says how, and opening the tab again brings it back with its
+  conversation.
 - It restarts, pauses, moves to another account at a limit, and comes back with rlx as a manager
   does. Its row in *⚙ Settings ▸ App settings* is there while a project has several managers.
 
@@ -28,12 +32,35 @@ A manager always reads who speaks:
 | words from a text you pasted | `Pasted by your person, through bossman: "…"` |
 | a question or a remark of its own | `bossman asks, not your person: …` |
 
-Your words are looked up in what you wrote to Bossman, and passed on with the whole sentence they
-are in, so that a "don't" is never lost. Words you did not write are refused, and so is a message
-that rlx cannot tell from what another agent told Bossman. For this Bossman uses
-`rlx fleet tell <manager> --quote "<your words>"`, which no other agent can.
+Bossman picks the words with `rlx fleet tell <manager> --quote "<your words>"`, which no other
+agent can use. rlx looks them up in what you wrote to Bossman, and passes on more than was picked,
+so that a "don't" is never lost:
 
-It stops, restarts or adds a manager only in a turn that a message of yours started.
+- A message of up to 1,000 characters goes on whole.
+- Of a longer one, the whole paragraph goes on. A list always has the line above it, and
+  *Only when the tests are green:* always has what comes under it.
+- Words out of a text you pasted go on with what you typed just before and after it.
+- A `…` stands where something was left out.
+
+A message of more than one line looks like this to the manager:
+
+```text
+Your person, through bossman:
+> Please do NOT do any of these before Tuesday:
+> - merge the branch
+> - delete the old one
+```
+
+Words you did not write are refused. So is a message that rlx cannot read, as one with a picture
+in it, or cannot tell from what another agent told Bossman. The refusal says so, and Bossman asks
+you to write it again as plain text.
+
+It stops, restarts or adds a manager only in a turn that a message of yours started. A manager
+that it tells to [wrap up](several-managers.md), to carry on, or that a part of its work goes to a
+new manager, reads your message with that, if it is a short one that rlx can read. A manager that
+could not be told is not wrapping up.
+
+No other agent can write to a manager as if it passed on your words, in a message or on the board.
 
 ## What wakes it
 

@@ -630,6 +630,28 @@ def _own_new_rows(connection: sqlite3.Connection) -> None:
                 connection.execute(statement)
 
 
+#: Bossman talks to every manager and is nobody's agent (BM1), whoever writes its row and
+#: whatever :data:`_OWNER_TRIGGERS` found in it: what gives it a manager is undone at once.
+_BOSSMAN_TRIGGER = f"""
+CREATE TRIGGER IF NOT EXISTS fleet_agent_bossman AFTER UPDATE OF manager ON fleet_agent
+WHEN NEW.role = '{BOSSMAN}' AND NEW.manager IS NOT NULL
+BEGIN
+ UPDATE fleet_agent SET manager = NULL WHERE id = NEW.id;
+END;
+"""
+
+
+def _bossman_is_nobodys(connection: sqlite3.Connection) -> None:
+    """v53 → v54 (BM1): :data:`_BOSSMAN_TRIGGER`, and each row it should have held."""
+    if _has_table(connection, "fleet_agent"):
+        for statement in _statements(_BOSSMAN_TRIGGER):
+            connection.execute(statement)
+        connection.execute(
+            "UPDATE fleet_agent SET manager = NULL WHERE role = ? AND manager IS NOT NULL",
+            (BOSSMAN,),
+        )
+
+
 _PREPARE: dict[int, Callable[[sqlite3.Connection], None]] = {
     11: _retire_v1_metric_table,
     12: _converge_v11_fork,
@@ -638,6 +660,7 @@ _PREPARE: dict[int, Callable[[sqlite3.Connection], None]] = {
     44: _date_team_meta_writes,
     45: _redate_team_meta,
     51: _own_new_rows,
+    53: _bossman_is_nobodys,
 }
 
 
@@ -1627,6 +1650,10 @@ CREATE TABLE IF NOT EXISTS manager_board (
 # ``wrapping_waits`` is what one that wraps up waits for, as the last look at it found.
 # The columns are the whole step, so the script is empty: they are in :data:`_PRODUCTS`.
 _SCHEMA_V53 = ""
+# v54: Bossman is no manager's agent (BM1): a trigger that holds it, and the rows that say
+# otherwise put right, both where the table is (:func:`_bossman_is_nobodys`). A step of its own,
+# as v52 stays as it ran.
+_SCHEMA_V54 = ""
 # Ordered migrations; index i upgrades the db from user_version i to i+1.
 _MIGRATIONS = (
     _SCHEMA_V1,
@@ -1682,6 +1709,7 @@ _MIGRATIONS = (
     _SCHEMA_V51,
     _SCHEMA_V52,
     _SCHEMA_V53,
+    _SCHEMA_V54,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -1802,6 +1830,7 @@ _PRODUCTS: dict[int, _Products] = {
             ("manager_board", "wrapping_waits", "TEXT"),
         )
     ),
+    53: _Products(("fleet_agent_bossman",)),
 }
 
 _PROJECT_COLUMNS = (
@@ -2492,7 +2521,8 @@ def _row_to_fleet_agent(row: sqlite3.Row) -> FleetAgent:
         first_prompt=row["first_prompt"],
         first_prompt_at=_maybe_dt(row["first_prompt_at"]),
         paused_at=_maybe_dt(row["paused_at"]),
-        manager=row["manager"],
+        # Nobody's, in a store no v54 has put right yet too (:data:`_BOSSMAN_TRIGGER`).
+        manager=None if row["role"] == BOSSMAN else row["manager"],
     )
 
 
@@ -7623,7 +7653,7 @@ class SqliteStore:
     def _own_everything(self, board: ManagerBoard, *, but: str) -> None:
         """Every row of ``board``'s project that says no manager becomes its manager's
         (:meth:`open_manager_boards`), and every open task left on a board that is closed, other
-        than that of ``but``, which opens again."""
+        than that of ``but``, which opens again. Not Bossman, who is nobody's agent."""
         self._conn.execute(
             "UPDATE team_task SET manager = ? WHERE project_id = ? AND manager != ? "
             "AND status NOT IN ('done', 'dropped') AND manager IN (SELECT name FROM manager_board "
@@ -7631,8 +7661,9 @@ class SqliteStore:
             (board.name, board.board_id, but, board.project_id, board.board_id),
         )
         self._conn.execute(
-            "UPDATE fleet_agent SET manager = ? WHERE project_id = ? AND manager IS NULL",
-            (board.name, board.project_id),
+            "UPDATE fleet_agent SET manager = ? WHERE project_id = ? AND manager IS NULL "
+            "AND role != ?",
+            (board.name, board.project_id, BOSSMAN),
         )
         if board.board_id == board.project_id:
             for table in ("team_task", "team_event"):
@@ -8403,8 +8434,8 @@ was (``services.managers.prompt_came``). Nothing of its words."""
 
 TOLD = "told:"
 """The ``team_meta`` key ``told:<session id>``, of a manager's or Bossman's session: what other
-agents had typed at its prompt that has not come to it as a prompt of its own, a JSON list, each
-how many words it has and the digests of the first and of all (``services.managers.tell_waits``)."""
+agents had typed at its prompt since its last prompt came, a JSON list, each how many words it has,
+the digests of the first and of all, and when (``services.managers.tell_waits``)."""
 
 ANSWERED = "answered/{}/{}"
 """The ``team_meta`` key ``answered/<board id>/<name>``: when a manager, or an agent of one, of a

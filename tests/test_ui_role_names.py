@@ -35,7 +35,6 @@ from aisquare.cli.ui.sidebar import (
     SpawnAgent,
 )
 from aisquare.cli.ui.spawn import SpawnDialog
-from aisquare.cli.ui.views import bossman as bossman_view
 from aisquare.cli.ui.views.app_settings import (
     DISPLAY_TAB,
     NAMES_CHOICE,
@@ -95,7 +94,6 @@ def shop(
     monkeypatch.setenv(experimental.CAPTAIN_ENV, "1")
     # Opening Bossman's tab starts it: here it answers that its person stopped it.
     monkeypatch.setattr(bossman_service, "start_bossman", lambda *_, **__: None)
-    monkeypatch.setattr(bossman_view, "OPEN_WAIT", 0.01)
     seed(tmp_path, (PID, "shop", None))
     script[PID] = rows()
     home = captain_state.home_project().id

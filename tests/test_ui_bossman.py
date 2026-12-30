@@ -3,21 +3,22 @@ and nothing of it anywhere else."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from textual.pilot import Pilot
-from textual.widgets import Static
+from textual.widgets import Static, Tabs
 
 from aisquare.cli.ui import names as shown_names
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.click_guard import GuardedButton
-from aisquare.cli.ui.managers import ManagerSeat
+from aisquare.cli.ui.managers import ManagerSeat, running_of
 from aisquare.cli.ui.spawn import role_choices
+from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.views import app_settings
-from aisquare.cli.ui.views import bossman as bossman_view
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.core.config import FleetRoleSettings, FleetSettings
 from aisquare.models import BOSSMAN, DoctorCheck, FleetAgentStatus
@@ -54,7 +55,6 @@ def starts(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         asked.append(opened)
 
     monkeypatch.setattr(bossman_service, "start_bossman", start)
-    monkeypatch.setattr(bossman_view, "OPEN_WAIT", 0.01)
     return asked
 
 
@@ -68,11 +68,15 @@ def tabs(view: ProjectView) -> list[str]:
     return [str(view.get_tab(n).label) for n in names if n in panes and view.get_tab(n).display]
 
 
+TAB = "#--content-tab-tab-bossman"
+
+
 async def opened(pilot: Pilot[None], view: ProjectView) -> FleetApp:
+    """Bossman's tab, clicked."""
     app = fleet_app(pilot)
-    view.active = "tab-bossman"
-    await pilot.pause(0.1)
+    assert await pilot.click(TAB)
     await settle(app)
+    assert view.active == "tab-bossman"
     return app
 
 
@@ -162,21 +166,147 @@ def test_opening_the_tab_starts_it_once_and_its_button_starts_one_that_was_stopp
     run(go)
 
 
+async def _by_its_name(pilot: Pilot[None]) -> None:
+    assert await pilot.click(TAB)
+
+
+async def _by_the_line_under_it(pilot: Pilot[None]) -> None:
+    await pilot.click(TAB, offset=(2, 1))
+
+
+async def _by_enter(pilot: Pilot[None]) -> None:
+    await pilot.press("enter")
+
+
+OPENS = {"a click": _by_its_name, "the line": _by_the_line_under_it, "Enter": _by_enter}
+
+
 @pytest.mark.usefixtures("shop")
-def test_passing_over_the_tab_starts_nothing(
-    starts: list[bool], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("opens", list(OPENS.values()), ids=list(OPENS))
+def test_the_arrow_keys_pass_over_the_tab_and_a_click_or_enter_opens_it(
+    opens: Callable[[Pilot[None]], Awaitable[None]], starts: list[bool]
 ) -> None:
-    monkeypatch.setattr(bossman_view, "OPEN_WAIT", 0.3)
+    """However long the tab is shown meanwhile: no clock says what counts as opened."""
+
+    async def go(pilot: Pilot[None]) -> None:
+        view = await open_project(pilot)
+        app = fleet_app(pilot)
+        view.query(Tabs).first().focus()
+        for key, tab in (
+            ("left", "tab-bossman"),
+            ("left", "tab-settings"),
+            ("right", "tab-bossman"),
+        ):
+            await pilot.press(key)
+            await settle(app)
+            assert view.active == tab
+            assert starts == [], f"{key} shows {tab}, and that is all"
+        assert view.bossman_tab is not None
+        assert view.bossman_tab.query_one("#start-manager", GuardedButton).display
+        await opens(pilot)
+        await settle(app)
+        assert view.active == "tab-bossman" and starts == [True]
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_click_elsewhere_on_the_row_opens_nothing(starts: list[bool]) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        view = await open_project(pilot)
+        await pilot.mouse_down(TAB)
+        await pilot.mouse_up("#--content-tab-tab-board")  # drawn off it: no click
+        assert await pilot.click("#--content-tab-tab-settings")
+        await settle(fleet_app(pilot))
+        assert view.active == "tab-settings"
+        await pilot.press("enter")
+        await settle(fleet_app(pilot))
+        assert starts == []
+
+    run(go)
+
+
+def _ended(state: str = "exited", **agent: Any) -> FleetAgentStatus:
+    row: FleetAgentStatus = owned(BOSSMAN, BOSSMAN, None, state, minute=9)
+    at = row.agent.created_at + timedelta(minutes=1)
+    left = row.agent.model_copy(update={"ended_at": at, **agent})
+    return row.model_copy(update={"agent": left})
+
+
+def _said_on(view: ProjectView) -> str:
+    assert view.bossman_tab is not None
+    return " ".join(str(each.render()) for each in view.bossman_tab.query(Static))
+
+
+@pytest.mark.usefixtures("shop")
+def test_the_enter_of_a_sentence_typed_to_one_that_ends_is_no_order(
+    script: Script, starts: list[bool]
+) -> None:
+    script[PID] = with_bossman()
+
+    async def go(pilot: Pilot[None]) -> None:
+        view = await open_project(pilot)
+        app = fleet_app(pilot)
+        tab = view.bossman_tab
+        assert tab is not None
+        app.screen.set_focus(tab.query_one("#manager-pane", TerminalPane))
+        await settle(app)
+        script[PID] = [*two(), _ended(ended_by="died", exit_status=137)]
+        app.refresh_data()
+        await settle(app)
+        row = view.query(Tabs).first()
+        assert app.screen.focused is row, "the keyboard rests on the tabs"
+        await pilot.press("enter")
+        await settle(app)
+        assert starts == []
+        for key in ("left", "right", "enter"):  # its person's own way there
+            await pilot.press(key)
+            await settle(app)
+        assert starts == [True]
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop", "starts")
+@pytest.mark.parametrize(
+    ("how", "said"),
+    [
+        ({"ended_by": "died", "exit_status": 137}, "Bossman exited (137)."),
+        ({"ended_by": "died"}, "Bossman exited."),
+        ({"ended_by": "stopped", "exit_status": 0}, "Bossman is stopped."),
+    ],
+    ids=["a crash", "an exit", "a stop"],
+)
+def test_the_tab_says_that_it_ended(how: dict[str, Any], said: str, script: Script) -> None:
+    script[PID] = [*two(), _ended(**how)]
 
     async def go(pilot: Pilot[None]) -> None:
         view = await open_project(pilot)
         view.active = "tab-bossman"
-        await pilot.pause()
-        view.active = "tab-settings"
-        await pilot.pause(0.5)
-        assert starts == []
+        await settle(fleet_app(pilot))
+        assert f"{said} Its conversation is kept." in _said_on(view)
+        assert view.bossman_tab is not None
+        assert view.bossman_tab.query_one("#start-manager", GuardedButton).display
 
     run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_record_that_gives_it_a_manager_is_drawn_all_the_same(script: Script) -> None:
+    """Two rows of one agent cannot be drawn: the app closed on it, and would not open again."""
+    script[PID] = [*two(), owned(BOSSMAN, BOSSMAN, "docs", minute=9)]
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        names = shown(app)
+        assert names[0] == BOSSMAN and names.count(BOSSMAN) == 1
+        assert sorted(names) == sorted(row.agent.label for row in script[PID])
+        app.refresh_data()
+        await settle(app)
+        assert shown(app) == names
+
+    run(go)
+    assert running_of(script[PID], "docs") == 2, "its coder and its tester"
 
 
 @pytest.mark.usefixtures("shop")
@@ -191,8 +321,7 @@ def test_one_that_cannot_start_says_why_and_can_be_asked_again(
         monkeypatch.setattr(bossman_service, "start_bossman", refuse)
         await opened(pilot, view)
         assert view.bossman_tab is not None
-        words = " ".join(str(each.render()) for each in view.bossman_tab.query(Static))
-        assert "the computer is busy" in words
+        assert "the computer is busy" in _said_on(view)
         assert view.bossman_tab.query_one("#start-manager", GuardedButton).display
 
     run(go)
@@ -237,17 +366,14 @@ def test_a_paused_one_is_said_to_be_paused_and_not_started(
     script: Script,
     starts: list[bool],
 ) -> None:
-    row = owned(BOSSMAN, BOSSMAN, None, "paused", minute=9)
-    at = row.agent.created_at + timedelta(minutes=1)
-    left = row.agent.model_copy(update={"ended_at": at, "paused_at": at})
-    script[PID] = [*two(), row.model_copy(update={"agent": left})]
+    paused_at = datetime.now(tz=UTC)
+    script[PID] = [*two(), _ended("paused", paused_at=paused_at)]
 
     async def go(pilot: Pilot[None]) -> None:
         view = await open_project(pilot)
         await opened(pilot, view)
         assert view.bossman_tab is not None
-        words = " ".join(str(each.render()) for each in view.bossman_tab.query(Static))
-        assert "Bossman is paused." in words
+        assert "Bossman is paused." in _said_on(view)
         assert starts == []
         assert not view.bossman_tab.query_one("#start-manager", GuardedButton).display
 

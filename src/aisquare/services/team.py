@@ -3093,7 +3093,9 @@ def add_note(
                 _out_of_board(f"--task {task_ref}: that task belongs to another project's board")
             task_id = task.id
         writer = session.id if session else None
-        managers_service.refuse_note(store, board.id, to_role, writer, passed_on=passed_on)
+        managers_service.refuse_note(
+            store, board.id, to_role, writer, text=text, passed_on=passed_on
+        )
         by_name = managers_service.by_name(store, board.id, to_role, writer)
         if by_name is not None:
             to_role, manager = by_name[0], manager or by_name[1]
@@ -4506,6 +4508,7 @@ def hook_session_start(
         # ephemeral `claude -p` children would otherwise spam join/left pairs.
         sessions, tasks = _own_board(store, project.id, session, named)
         events = _briefing_events(store, project.id, session)
+        authors = _authors_of(store, project.id, events, sessions)
         links = _link_marks(project.id, store)
         standing = standing_by(store, sessions)
 
@@ -4523,6 +4526,7 @@ def hook_session_start(
                 labels=lambda: slot_labels_via(store),
                 fleet=fleet,
                 links=links,
+                authors=authors,
                 standing=standing,
                 room=room,
             )
@@ -4847,16 +4851,18 @@ def hook_prompt_heartbeat(
             store.renew_leases(session.id, now + timedelta(minutes=orchestrator.lease_minutes()))
             _settle_owed_persona(store, session)  # this injection briefs the persona itself
             sessions, tasks = _own_board(store, project.id, session, named)
+            events = _briefing_events(store, project.id, session)
             named_as = _names_line(session) or ""
             board = _render_board(
                 project,
                 sessions,
                 tasks,
-                _briefing_events(store, project.id, session),
+                events,
                 me=session,
                 assigned=assigned,
                 briefing=True,
                 persona_note=persona_note,
+                authors=_authors_of(store, project.id, events, sessions),
                 labels=lambda: slot_labels_via(store),
                 fleet=_cycle_project(store, project, cwd, session.id, named=named),
                 cwd=cwd,
@@ -4929,7 +4935,7 @@ def hook_prompt_heartbeat(
             return collision + briefing
         truncated = len(events) > page
         shown = events[:page]
-        authors = authors_of(store.team_sessions(session.project_id))
+        authors = _authors_of(store, session.project_id, shown)
         board = _board_of(store, session.project_id).name
         # One read, and only when a line names a task: this runs on every prompt.
         numbers = store.task_numbers(session.project_id) if any(e.task_id for e in shown) else {}
@@ -4989,14 +4995,16 @@ def _brief_when_a_team_forms(store: ContextStore, session: TeamSession, cwd: Pat
     named = _hook_named_row(store)
     assigned = _assignment(store, session.id, session.project_id, named=named)
     sessions = store.team_sessions(session.project_id)
+    events = _briefing_events(store, session.project_id)
     named_as = _names_line(session) or ""
     board = _render_board(
         project,
         sessions,
         store.team_tasks(session.project_id),
-        _briefing_events(store, session.project_id),
+        events,
         me=session,
         assigned=assigned,
+        authors=_authors_of(store, session.project_id, events, sessions),
         labels=lambda: slot_labels_via(store),
         fleet=_cycle_project(store, project, cwd, session.id, named=named),
         standing=standing_by(store, sessions),
@@ -5137,6 +5145,8 @@ def _turn_end_delivery(
     # label a `fleet tell` addresses, and live (P0-W2) a coder read "→ busy-head" as
     # someone else's note and left it.
     you = row.label if row is not None else me.role
+    both = f"{you} or to {base_role(me.role)}"
+    names_you = you if row is not None and row.is_bossman else both
     # Its board context, as its prompt's delta reads the board (P1 WS-2): `relevant` keeps
     # its tasks, what is addressed to it and decisions. `none` reads no board at all, but a
     # note addressed to it is no board update: it is handed that and nothing else, or a
@@ -5155,8 +5165,8 @@ def _turn_end_delivery(
         relevant=relevant,
         keep=None if reads else addressed,
         act=(
-            f"You are {you}: what is addressed to {you} or to {base_role(me.role)} is "
-            "addressed to you. Act on it, then carry on with your cycle."
+            f"You are {you}: what is addressed to {names_you} is addressed to you. Act on it, "
+            "then carry on with your cycle."
         ),
     )
 
@@ -5349,7 +5359,7 @@ def _wakeup(
         return None
     truncated = len(events) > page
     shown = events[:page]
-    authors = authors_of(store.team_sessions(me.project_id))
+    authors = _authors_of(store, me.project_id, shown)
     board = _board_of(store, me.project_id).name
     numbers = store.task_numbers(me.project_id) if any(e.task_id for e in shown) else {}
     store.set_meta(key, str(used + 1))
@@ -6516,8 +6526,9 @@ def _whose(
 
 
 def _its_manager(session: TeamSession, whose: Mapping[str, str | None] | None) -> str:
-    """``manager docs``, for an agent of one of several managers; nothing for a manager."""
-    if not whose or base_role(session.role) == managers_service.MANAGER:
+    """``manager docs``, for an agent of one of several managers; nothing for a manager, nor for
+    who talks to all of them."""
+    if not whose or base_role(session.role) in (managers_service.MANAGER, BOSSMAN):
         return ""
     name = whose.get(session.id, "")
     return "no manager" if name is None else f"manager {name}" if name else ""
@@ -6734,6 +6745,7 @@ def _render_board(
     cwd: Path | None = None,
     links: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
+    authors: Mapping[str, str] | None = None,
     standing: Collection[str] = frozenset(),
     room: int = START_CAP,
     manager: str | None = None,
@@ -6752,7 +6764,8 @@ def _render_board(
     (:func:`hook_size`): its assignment, the protocol and its cycle whole, then its persona,
     then the lists, each saying what it left out (:func:`_fit`). ``manager``: what ``me`` is
     called, when it is a manager of another name than the first's (its state file is by it).
-    ``whose``: as for :func:`_human_board`."""
+    ``whose``: as for :func:`_human_board`. ``authors``: who wrote each event, for ``me``
+    (:func:`_authors_of`)."""
     now = _now()
     numbers = {t.id: t.number for t in tasks if t.number is not None}
     lines = ["<aisquare-team>"]
@@ -6860,7 +6873,7 @@ def _render_board(
             roles = {s.id: s.role for s in sessions}
             rows = [f"  - {event_line(event, roles, numbers, names)}" for event in events]
         else:
-            authors = authors_of(sessions)
+            authors = authors if authors is not None else authors_of(sessions)
             rows = [f"  - {short_line(event, authors, numbers)}" for event in events]
         lists.append(_Cuttable("recent updates:", rows, board_command, rank=2))
     if me is None:  # what `aisquare board` prints is no hook's: nothing of it is cut
@@ -7153,7 +7166,7 @@ def _start_pack(
         agents = [agent for agent in agents if seat.sees(agent.manager)]
     numbers = {t.id: t.number for t in tasks if t.number is not None}
     labels = {a.session_id: a.label for a in agents if a.session_id}
-    authors = {**authors_of(sessions), **labels}
+    authors = {**_authors_of(store, project.id, None, sessions), **labels}
     pack = [
         "<aisquare-team>",
         f"You are team session {short_id(me.id)} (role: {me.role}) in "
@@ -8673,6 +8686,23 @@ def short_line(
 def authors_of(sessions: Sequence[TeamSession]) -> dict[str, str]:
     """Session id → how :func:`short_line` names its author: its label, else its role."""
     return {s.id: s.label or s.role for s in sessions}
+
+
+def _authors_of(
+    store: ContextStore,
+    board_id: str,
+    events: Sequence[TeamEvent] | None,
+    sessions: Sequence[TeamSession] | None = None,
+) -> dict[str, str]:
+    """:func:`authors_of` for the lines of ``events`` (``None``: of any). Each of several managers
+    has the role "manager": where the board has them, a line names who wrote it by its label in
+    the list, as ``rlx board`` does (:func:`fleet_labels`)."""
+    sessions = store.team_sessions(board_id) if sessions is None else sessions
+    authors = authors_of(sessions)
+    if len(store.board_managers(board_id)) < 2:
+        return authors
+    wrote = {event.session_id for event in events} if events is not None else set(authors)
+    return authors | fleet_labels(store, [one for one in sessions if one.id in wrote])
 
 
 def _render_delta(
