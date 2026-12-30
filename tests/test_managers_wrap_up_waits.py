@@ -644,7 +644,7 @@ def test_one_that_would_not_stop_can_still_be_told_to_carry_on(pair: Pair) -> No
 
     pair.monkeypatch.setattr(fleet_service, "stop", stop)
     assert _look(pair.docs).startswith("kept: docs was not stopped")
-    assert fleet_service.carry_on(pair.project, "docs") == (True, ("coder-2",), ANY)
+    assert fleet_service.carry_on(pair.project, "docs")[:3] == (True, ("coder-2",), ANY)
 
 
 @pytest.mark.parametrize("who", ["docs", "coder-2"])

@@ -68,6 +68,7 @@ from textual.worker_manager import WorkerManager
 
 from aisquare.cli.ui import (
     icons,
+    names,
     remote_workers,  # Remote's worker names alone: no Remote
 )
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
@@ -107,6 +108,7 @@ from aisquare.cli.ui.managers import (
     MANAGER_ROLE,
     ManagerSeat,
     grouped,
+    is_up,
     not_up,
     only_removes,
     running_of,
@@ -315,6 +317,7 @@ from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import updates as updates_service
 from aisquare.services import usage_stats as usage_service
+from aisquare.services import whats_new as whats_new_service
 from aisquare.services import wrap_up as wrap_up_service
 
 if TYPE_CHECKING:
@@ -322,9 +325,11 @@ if TYPE_CHECKING:
     from aisquare.cli.ui.remote_control import RemoteController  # loads only while on (#46)
     from aisquare.cli.ui.spawn import SpawnCompleted
     from aisquare.cli.ui.views import usage_sharing
+    from aisquare.cli.ui.views.bossman import Left
     from aisquare.cli.ui.views.clone import RepoCloned
     from aisquare.cli.ui.views.onboard import OnboardFailed, ProjectOnboarded
     from aisquare.cli.ui.views.welcome import WelcomeView
+    from aisquare.cli.ui.whats_new import WhatsNew
 
 #: Views and dialogs imported where each is first opened, not at the start (#45): a TUI
 #: that never opens Settings never loads them. :func:`_opened` asks for one by these.
@@ -751,9 +756,8 @@ class _FleetRead:
     managers: dict[str, tuple[ManagerSeat, ...]] = field(default_factory=dict)
     """The managers of each project that has several (MM2); a project with one is no key."""
     over: Mapping[str, _Gone] = field(default_factory=dict)
-    """Of the managers whose views were open as the read began, those this frame has no row of
-    and that have ended, by their view's row, and whether each had wrapped up (:func:`_over`):
-    their views say so."""
+    """Of the managers whose views were open as the read began, and of Bossman, those this frame
+    has no row of and that have ended, by their view's row (:func:`_over`): their views say so."""
     asqs: tuple[instances.Instance, ...] | None = None
     """The asqs live on this home (#20), for the chip under the status line; ``None`` when the
     read did not ask (a read a test builds) or the registry could not be read."""
@@ -1025,18 +1029,23 @@ def _over(read: _FleetRead, seated: Collection[FleetAgent]) -> dict[str, _Gone]:
     """Which of the managers whose views' rows are ``seated`` have ended and left the frame, by
     that row, and whether each had wrapped up. The store is asked about one only while the frame
     has no row of it, and one that is being restarted, or is paused, is none of them
-    (``managers.gone_row``)."""
+    (``managers.gone_row``). Of Bossman, whether rlx stopped it (``bossman.is_resting``)."""
+    from aisquare.services import bossman as bossman_service  # lazy: few projects have one
+
     over: dict[str, _Gone] = {}
     for row in seated:
         project = next((one for one in read.projects if one.id == row.project_id), None)
         listed = read.agents.get(row.project_id)
         if project is None or listed is None or row.project_id in read.notices:
             continue
-        if any(one.agent.is_manager and one.agent.label == row.label for one in listed):
+        alike = (one.agent for one in listed if one.agent.label == row.label)
+        if any(one.is_manager or one.is_bossman for one in alike):
             continue
         with contextlib.suppress(sqlite3.Error, OSError):
             gone = managers_service.gone_row(project.id, row.label)
-            if gone is not None:
+            if gone is not None and row.is_bossman:
+                over[row.id] = _Gone(bossman_service.is_resting(gone), gone)
+            elif gone is not None:
                 ended = wrap_up_service.ended(project)
                 over[row.id] = _Gone(any(one.name == row.label for one in ended), gone)
     return over
@@ -1199,6 +1208,21 @@ class ShellFooter(Footer):
         helps = [key for key in self.query_children(FooterKey) if key.action == "help"]
         if helps and self.children and self.children[0] is not helps[0]:
             self.move_child(helps[0], before=0)
+        self._let_go_of_old_keys()
+
+    def _let_go_of_old_keys(self) -> None:
+        """Free the keys of the composes before this one.
+
+        Each key follows the footer's ``compact``, and Textual (8.2.8) looks through a value's
+        followers for closed ones only as that value changes: here, as the window crosses
+        :data:`NARROW_BELOW`. A window left alone kept every key it had ever drawn, about 15 and
+        a third of a megabyte for each page opened. The list is Textual's own: where a version
+        has none, or another kind, the footer draws as before (and
+        ``tests/test_the_footer_lets_go_of_its_keys.py`` fails)."""
+        with contextlib.suppress(Exception):
+            followers = getattr(self, "__watchers")["compact"]
+            if isinstance(followers, list):
+                followers[:] = [each for each in followers if not each[0]._closing]
 
 
 class HelpScreen(ModalScreen[None]):
@@ -1289,7 +1313,11 @@ class HelpScreen(ModalScreen[None]):
             ("shift+↑ ↓", "move the highlighted row one place"),
             ("g p space", "group · pin · fold the highlighted row"),
             ("b", "on a manager's row: its board, in a project with several managers"),
-            ("← →", "on its view's tabs, which Tab from the sidebar goes to: Manager or Board"),
+            (
+                "← →",
+                "on its view's tabs, which Tab from the sidebar goes to: "
+                f"{names.called('manager')} or Board",
+            ),
             ("u ctrl+z", "undo the last arrangement; a toast says what"),
             ("m", "mark the highlighted card, as shift+click does"),
             ("shift+g", "group the marked cards; Esc clears the marks"),
@@ -1348,7 +1376,8 @@ class HelpScreen(ModalScreen[None]):
             # L1: home is the last-used project's Manager tab.
             (
                 "Home  r\\x",
-                "home, the last-used project's Manager tab: Home from the sidebar, Esc there "
+                f"home, the last-used project's {names.called('manager')} tab: Home from the "
+                "sidebar, Esc there "
                 "when nothing is marked, or a click on the logo",
             ),
             ("F1", "command palette"),
@@ -2042,6 +2071,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         scope: Collection[str] | None = None,
         sharing: usage_sharing.Sharing | None = None,
         star: bool = False,
+        whats_new: bool = False,
         bring_back: Callable[..., object] | None = None,
     ) -> None:
         super().__init__()
@@ -2100,6 +2130,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._share = ShareAsk(self) if star else None
         """*Your week* pointed out (SHR1, ``cli.ui.share_ask``), in the asq a person opens alone, as
         the star's: never both in one run."""
+        self._whats_new_wanted = whats_new
+        self._whats_new: WhatsNew | None = None
+        """*What's new* after an update (WN1, ``cli.ui.whats_new``), in the asq a person opens, as
+        the star's; built at the start, and only in a release that has notes."""
         self._service_start = service_start
         """Asked once, at the start: start rlx's service when it is meant to run and none does
         (:meth:`_start_the_service`). ``None`` in an app a test builds without one."""
@@ -2196,6 +2230,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.bind(self.escape_key, "switch_pane", description="switch side", show=False)
         ui = settings_service.ui_settings()
         icons.draw_style(ui.icons)  # the person's set of marks (IC1), before anything is drawn
+        names.draw(settings_service.called_now())  # and what they call each role (NT1)
         self._power_saver_saves = 0
         """How many times this asq has saved power saver's switch (QT1: the bottom bar's toggle,
         App settings' switch): a fleet read begun before is older than the save
@@ -2379,6 +2414,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._star.star_opened()  # its good moments, from here on (ST1)
         if self._share is not None:
             self._share.share_opened()
+        if self._whats_new_wanted and whats_new_service.releases_with_notes():
+            from aisquare.cli.ui.whats_new import WhatsNew
+
+            self._whats_new = WhatsNew(self)
+            self._whats_new.app_opened()
         if self._release_check is not None:
             self.check_release()
         if self._remote is not None:
@@ -2968,6 +3008,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 "Remote on/off, link + QR, password, devices (R)",
                 self.action_remote_panel,
             )
+        if whats_new_service.releases_with_notes():
+            yield SystemCommand(
+                "What's new",
+                "What the last update brought, shown again",
+                self.action_whats_new,
+            )
         if self._net is not None and self._net.stale and netcheck.can_flush():
             yield SystemCommand(
                 netcheck.FLUSH_LABEL,
@@ -3275,6 +3321,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             home=home,
             fleet_paused=read.fleet_paused,
         )
+        if names.agents_are(row.agent.label for rows in agents.values() for row in rows):
+            self.icons_switched()
         sidebar.show_notice(None)
         sidebar.show_captain(captain, notice=captain_notice)
         sidebar.show_projects(
@@ -3548,6 +3596,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             fresh = snapshot.agent(agent_view.status.agent.project_id, agent_view.status.agent.id)
             if fresh is not None and fresh != agent_view.status:
                 agent_view.refresh_status(fresh)
+            if fresh is None and agent_view.status.agent.is_bossman:
+                became = self._bossman_left(agent_view.status.agent, snapshot, over or {})
+                if became is not None:
+                    agent_view.show_left(*became)  # type: ignore[attr-defined]
             show_seat = getattr(agent_view, "show_seat", None)  # a manager's view
             if not callable(show_seat):
                 continue
@@ -3593,6 +3645,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                         self.sidebar.managers.get(of, ()),
                         None if unread else snapshot.agents.get(of),
                     )
+
+    def _bossman_left(
+        self, agent: FleetAgent, snapshot: FleetSnapshot, over: Mapping[str, _Gone]
+    ) -> tuple[Left, FleetAgent | None] | None:
+        """What became of the Bossman ``agent``, which has no row in the frame, where that is
+        known, with its row as it is now, where it has ended."""
+        if is_up(snapshot.agents.get(agent.project_id, ())):
+            return "back", None
+        gone, several = over.get(agent.id), agent.project_id in self.sidebar.managers
+        if gone is None:
+            return None
+        return "rests" if gone.by_itself and not several else "stopped", gone.row
 
     def _without_a_row(
         self, agent: FleetAgent, rows: Sequence[FleetAgentStatus], over: Mapping[str, _Gone]
@@ -4065,14 +4129,15 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         session to attach to at once, not "no live tmux session" until the next tick
         (review of #267, 7). Not a frame whose fleet read failed open, as
         :meth:`_feed_open_views` does not push one."""
+        snapshot = self.snapshot
         view = ProjectView(
             project,
             id=view_id,
             usage=self.shown_usage,
             named=self.agents_named,
             seats=self.sidebar.managers.get(project.id, ()),
+            bossman_up=snapshot is not None and is_up(snapshot.agents.get(project.id, ())),
         )
-        snapshot = self.snapshot
         if snapshot is not None and snapshot.notices.get(project.id) is None:
             view.refresh_status(
                 snapshot.agents.get(project.id, []),
@@ -4147,15 +4212,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 named=self.agents_named,
                 id=view_id,
             )
-        return AgentView(status, usage=self.shown_usage, named=self.agents_named, id=view_id)
+        usage, named = self.shown_usage, self.agents_named
+        if status.agent.is_bossman:
+            from aisquare.cli.ui.views.bossman import BossmanView
+
+            return BossmanView(status, usage=usage, named=named, id=view_id)
+        return AgentView(status, usage=usage, named=named, id=view_id)
 
     def _seated_views(self) -> list[FleetAgent]:
         """The rows of the managers whose views are open, where a project has several, or its
-        last one wraps up: a frame says of these that they have ended (:func:`_over`)."""
+        last one wraps up, and of Bossman: a frame says of these that they have ended
+        (:func:`_over`)."""
         return [
             view.status.agent
             for view in self.content.query_children(AgentView)
-            if getattr(view, "seat", None) is not None
+            if getattr(view, "seat", None) is not None or view.status.agent.is_bossman
         ]
 
     def _seated(self, status: FleetAgentStatus) -> tuple[ManagerSeat | None, bool]:
@@ -4178,7 +4249,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         await self.on_project_selected(ProjectSelected(event.project_id))
         view = self.current_view()
         if isinstance(view, ProjectView) and view.project.id == event.project_id:
-            view.active = view.home_tab
+            view.active = "tab-board"
             board = next(iter(view.query(BoardPanel)), None)
             if board is not None:
                 self.call_after_refresh(self._focus_board, board)
@@ -4291,7 +4362,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         name = event.manager
 
         def told(answer: fleet_service.CarriedOn) -> None:
-            said = f"{name} carries on" if answer else f"{name} was not wrapping up any more"
+            called = names.labelled(name, "manager")
+            said = f"{called} carries on" if answer else f"{called} was not wrapping up any more"
             self.notify(said, timeout=6, markup=False)
             if answer.said:  # which of its agents were stopped by then, and what brings them back
                 self.notify(answer.said, title=name, severity="warning", timeout=12, markup=False)
@@ -4309,7 +4381,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """*Wrap up*: the manager finishes what it has, and rlx quits it once it has."""
 
         def told(answer: fleet_service.WrappingUp) -> None:
-            said = f"{name} is wrapping up. It quits by itself when it has finished."
+            called = names.labelled(name, "manager")
+            said = f"{called} is wrapping up. It quits by itself when it has finished."
             self.notify(said, timeout=8, markup=False)
             if answer.waits:
                 self.notify(answer.waits, title=name, severity="warning", timeout=8, markup=False)
@@ -4325,6 +4398,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def _stop_with_its_agents(self, project: ProjectInfo, name: str) -> None:
         """*Stop now*: the manager and its running agents, their conversations kept."""
+        called = names.labelled(name, "manager")
 
         def stopped(answer: fleet_service.StoppedManager) -> None:
             from aisquare.cli.ui.stop import warn_release_failed
@@ -4340,11 +4414,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             if not ended:
                 self.refresh_data()
             elif itself is None:  # it had stopped before, and they ran on
-                said = f"✓ stopped {counted(len(ended), 'agent')} of {name}"
+                said = f"✓ stopped {counted(len(ended), 'agent')} of {called}"
                 self.stop_finished(ended[0], said=said)
             else:
                 agents = f" and {counted(len(ended) - 1, 'agent')}" if ended[1:] else ""
-                self.stop_finished(itself, said=f"✓ stopped {name}{agents}")
+                self.stop_finished(itself, said=f"✓ stopped {called}{agents}")
 
         self._of_a_manager(
             MANAGER_WORKER,
@@ -4352,7 +4426,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             lambda: fleet_service.stop_manager(project, name),
             stopped,
             f"{name} not stopped",
-            doing=f"stopping {name}, and its agents if any run …",
+            doing=f"stopping {called}, and its agents if any run …",
         )
 
     def on_stop_gone(self, event: StopGone) -> None:
@@ -4403,6 +4477,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """*Start again* on the project board, for a manager that has stopped: the restart its
         menu has while it has a row, its conversation with it."""
         project_id, name = event.project_id, event.manager
+        called = names.labelled(name, "manager")
 
         lost = next(  # one whose window is gone has not ended, for the store
             (
@@ -4415,10 +4490,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
         def found(agent: FleetAgent | None) -> None:
             if agent is None:  # the line is a frame old: another start brought it back
-                self.notify(f"{name} is not stopped any more", timeout=6, markup=False)
+                self.notify(f"{called} is not stopped any more", timeout=6, markup=False)
                 self.refresh_data()
                 return
-            self.notify(f"starting {name} …", timeout=4, markup=False)
+            self.notify(f"starting {called} …", timeout=4, markup=False)
             self._menu_start(agent, RESTART)
 
         self._of_a_manager(
@@ -4459,7 +4534,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             elif status is not None:
                 self._ask_to_stop(project, status, ask=ask)
             else:
-                self.notify(f"{seat.name} has no agent left running", timeout=6, markup=False)
+                called = names.labelled(seat.name, "manager")
+                self.notify(f"{called} has no agent left running", timeout=6, markup=False)
                 self.refresh_data()
 
         self._of_a_manager(
@@ -4570,7 +4646,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         receipt = event.receipt
         started = event.agent
         project = self.snapshot.project(started.project_id) if self.snapshot else None
-        named = agent_name(started.label, project)
+        named = agent_name(names.shown_as(started), project)
         if event.moved_to is None and isinstance(receipt, fleet_service.RestartReceipt):
             said = f"✓ {restart_word(receipt)} {named} — {receipt.how}"
         else:
@@ -4598,7 +4674,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 else "moved"  # a Move's switch (#14)
             )
             self.notify(
-                f"{started.label} {done} — its row appears on the next refresh",
+                f"{names.shown_as(started)} {done} — its row appears on the next refresh",
                 timeout=5,
                 markup=False,
             )
@@ -5433,7 +5509,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # Named as a restart's toast names it: no agent id, tmux session or pane, which are
         # nobody's words but tmux's (0.10.1's exploratory test).
         project = self.snapshot.project(agent.project_id) if self.snapshot else None
-        self.notify(f"✓ spawned {agent_name(agent.label, project)}", timeout=6, markup=False)
+        named = agent_name(names.shown_as(agent), project)
+        self.notify(f"✓ spawned {named}", timeout=6, markup=False)
         for note in receipt.notes:
             self.notify(note, severity="warning", timeout=8, markup=False)
         # Selected off a frame read after the spawn (``refresh_data(then=)``): the read is
@@ -5456,7 +5533,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return  # the user is elsewhere: nothing of theirs moves
         if self.snapshot is None or self.snapshot.agent(agent.project_id, agent.id) is None:
             self.notify(
-                f"{agent.label} spawned — its row appears on the next refresh",
+                f"{names.shown_as(agent)} spawned — its row appears on the next refresh",
                 timeout=5,
                 markup=False,
             )
@@ -5526,7 +5603,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         from aisquare.cli.ui.stop import start_stop
 
-        toast = Notification(f"stopping {agent.label} …", timeout=STOPPING_TOAST_CAP)
+        said = f"stopping {names.shown_as(agent)} …"
+        toast = Notification(said, timeout=STOPPING_TOAST_CAP)
         self.post_message(Notify(toast))
         self._quick_stops[start_stop(self, project, agent, force=False)] = (agent, toast)
 
@@ -5573,7 +5651,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """
         if agent is None:
             return
-        words = said or f"✓ stopped {agent.label} ({agent.id})"
+        words = said or f"✓ stopped {names.shown_as(agent)} ({agent.id})"
         self.notify(words, timeout=6, markup=False)
         self.refresh_data()
         view = self.current_view()
@@ -6153,7 +6231,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
     async def on_app_settings_selected(self, event: AppSettingsSelected) -> None:
         """The hub's *App settings*: the machine-wide settings, under *⚙ Settings*, on the
         tab the link names (*Remote control*'s, *Captain*'s), else as it was left."""
-        await self._show("app-settings", lambda: AppSettingsView(id="app-settings"))
+        several = any(grouped(seats) for seats in self.sidebar.managers.values())
+        await self._show(
+            "app-settings",
+            lambda: AppSettingsView(id="app-settings", several_managers=several),
+        )
         self.query_one("#app-settings", AppSettingsView).show_tab(event.tab)
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("app-settings")
@@ -6398,7 +6480,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         Counted (:attr:`_ui_saves`): a fleet read begun before it is older than it."""
         self._ui_saves += 1
         self.confirm_stop = event.ui.confirm_stop
-        if icons.draw_style(event.ui.icons):
+        if icons.draw_style(event.ui.icons) | names.draw(settings_service.called_now()):
             self.icons_switched()
         for settings in self.query(AppSettingsView):
             settings.follow_ui(event.ui)  # a box's save: the reset's line reads it now
@@ -6421,8 +6503,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.check_release()
 
     def icons_switched(self) -> None:
-        """The person chose another set of marks (``[ui] icons``, IC1): everything drawn repaints
-        as for a theme change, by its own signal, which every surface that draws a mark follows
+        """The person chose another set of marks (``[ui] icons``, IC1), or other names for the
+        roles (``[ui] names``, NT1, read from ``names``): everything drawn repaints as for a theme
+        change, by its own signal, which every surface that draws a mark follows
         (the sidebar's rows, cards, groups and footer, the agent header, the Board's team
         block and Stream, the Settings hub and the Remote chip). Each reads the mark from
         ``icons`` as it paints, and its paint is keyed by the set drawn."""
@@ -6565,10 +6648,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.notify(said, timeout=4, markup=False)
 
     def person_pressed(self) -> None:
-        """A key or a press: the person is here, which Your week's card waits for (SHR1,
-        ``ShareAsk.person_is_here``)."""
+        """A key, a press or a paste: the person is here, which Your week's card waits for (SHR1,
+        ``ShareAsk.person_is_here``) and *What's new* gives way to (WN1)."""
         if self._share is not None:
             self._share.person_is_here()
+        if self._whats_new is not None:
+            self._whats_new.person_is_here()
 
     def on_share_offer_off(self, event: ShareOfferOff) -> None:
         """Your week's *Don't ask again* (SHR1): ``[ui] offer_your_week`` saved off and applied
@@ -6712,6 +6797,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.quit_line = quit_line(len(self._live_agents()))
         await super().action_quit()
 
+    def action_whats_new(self) -> None:
+        """The palette's *What's new* (WN1), as Settings' link opens it."""
+        from aisquare.cli.ui import whats_new
+
+        whats_new.open_again(self)
+
     def action_quit_menu(self) -> None:
         """``Q`` and the palette's *Quit…*: quit rlx, quit rlx and stop agents, or restart the
         agents (QR1, ``cli.ui.quit_menu``). ``q`` keeps its meaning: this is the second step."""
@@ -6772,7 +6863,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         found = self._doctor_manager(event.cwd)
         if found is None:
             self.notify(
-                "no manager runs to ask — start one from a project's Manager tab",
+                "no manager runs to ask — start one from a project's "
+                f"{names.called('manager')} tab",
                 severity="warning",
                 markup=False,
             )
@@ -7095,6 +7187,7 @@ def _waited_reads() -> dict[str, str]:
         remote_workers,
         spawn,
         terminal,
+        whats_new,
         wrapped,
     )
     from aisquare.cli.ui.views import (
@@ -7167,6 +7260,7 @@ def _waited_reads() -> dict[str, str]:
         terminal.WSLPATH_WORKER: "a pasted Windows path's conversion",
         fresh.PLAN_WORKER: "Start fresh's read of the project",
         STAR_WORKER: "the GitHub star ask's look at gh",
+        whats_new.WHATS_NEW_WORKER: "the look for what's new in this release",
         SHARE_WORKER: "the look at your weeks",
         your_week.PICTURE_WORKER: "the card's picture",
         your_week.SHOW_WORKER: "the folder's window",
@@ -7327,6 +7421,7 @@ def _run_registered(
             "release_check": updates_service.check_for_release,
             "restart_check": updates_service.restart_after_update,
             "star": True,
+            "whats_new": True,
             "service_start": service_host.start_when_meant,
             # The agents a "Quit rlx and stop agents" stopped come back (QR1).
             "bring_back": quit_choices.bring_back_waiting,

@@ -23,6 +23,8 @@ before), Display all 10, as before.
 
 from __future__ import annotations
 
+import functools
+
 import pytest
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Region
@@ -49,6 +51,7 @@ from aisquare.cli.ui.views.app_settings import (
 from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.core import experimental
 from aisquare.core.config import load_config
+from aisquare.services import power_saver
 from tests.test_ui_shell import drive, fleet_app, settle
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
@@ -61,10 +64,17 @@ script = _script
 MAIN_WHOLE_ROWS = 4
 """Field rows main (09f48563) showed whole at 80x24 in the same app: manager, coder,
 tester, reviewer — measured as below, against its single scroll."""
-ABOVE_THE_FOLD = {AGENT_TAB: 4, PREFERENCES_TAB: 3, DISPLAY_TAB: 2 + len(DISPLAY_CHOICES)}
+LOOKS = 3
+"""*Display*'s picks above its switches: Icons, Managers' line (MM2) and Names (NT1)."""
+ABOVE_THE_FOLD = {
+    AGENT_TAB: 4,
+    PREFERENCES_TAB: 4,
+    DISPLAY_TAB: LOOKS + len(DISPLAY_CHOICES),
+}
 """Settings whole as each tab opens at 80x24 (SU2), each a row's control: rc/0.10.4 (b59d03f8),
 with each row's help and each section's line drawn, showed 3, 2 and 10 (the help panel's two
-lines are paid for). Display's two are Icons and the managers' line (MM2)."""
+lines are paid for). User preferences' fourth is what's new after an update (WN1), packed under
+the release check."""
 
 
 def _whole(widget: Widget, port: Region) -> bool:
@@ -160,8 +170,9 @@ def test_at_80x24_the_tabs_keep_mains_rows_and_every_preference_is_on_screen() -
     assert isinstance(saved, list) and "Saved the daily release check: off · Undo: ctrl+z" in saved
 
 
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_at_80x24_more_settings_show_whole_as_each_tab_opens(
-    monkeypatch: pytest.MonkeyPatch,
+    platform: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """SU2: no help line under a row or a section, so as each tab opens at 80x24, beside the
     sidebar and over the two-line panel, more settings are whole than when each said its help:
@@ -170,8 +181,11 @@ def test_at_80x24_more_settings_show_whole_as_each_tab_opens(
     drawn under the box (``settings_captain.FORCED_LINE``). With no variable, as the captain
     ships and the captain-off run has it, that line's room shows one more setting (Remote).
     No terminal app is found, as on a machine that names none: User preferences asks no OS
-    (``tests/conftest.py::no_real_tray``), and no *Detected:* line moves its rows by runner."""
+    (``tests/conftest.py::no_real_tray``), and no *Detected:* line moves its rows by runner.
+    Power saver's line on Linux takes a row of that tab, so both are drawn on every runner."""
     monkeypatch.setattr(settings_tray, "detected_terminal", lambda: None)
+    said = functools.partial(power_saver.before_on_said, platform)
+    monkeypatch.setattr(power_saver, "before_on_said", said)
     expected = dict(ABOVE_THE_FOLD)
     if experimental.captain_forced() is None:
         expected[AGENT_TAB] += 1

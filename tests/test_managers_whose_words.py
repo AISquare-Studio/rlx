@@ -17,8 +17,8 @@ from aisquare.cli.ui.views.captain import WHAT_IS_UP, _send_line, _send_whats_up
 from aisquare.cli.ui.views.doctor import ask_text
 from aisquare.core import paths, prompt_origin
 from aisquare.core.agent_adapters.claude_transcript import ClaudeTranscript
-from aisquare.core.agent_adapters.transcripts import Prompted
-from aisquare.core.store import PROMPTS, store_session
+from aisquare.core.agent_adapters.transcripts import MAX_LINE, Prompted
+from aisquare.core.store import PROMPTS, TOLD, store_session
 from aisquare.models import CheckStatus, DoctorCheck, FleetAgent, ProjectInfo, TurnMetric
 from aisquare.services import come_back, delivery, hooks, managers, quit_choices, remote_actions
 from aisquare.services import fleet as fleet_service
@@ -26,7 +26,19 @@ from aisquare.services import metrics as metrics_service
 from aisquare.services import team as team_service
 from aisquare.services.captain import actions, brain, voice
 from aisquare.services.captain import state as captain_state
-from tests.claude_talk import By, fires, leaves, stamp, started, taken_in, waits, writes
+from aisquare.services.captain.errors import Refused
+from tests.claude_talk import (
+    TAGS,
+    By,
+    fires,
+    leaves,
+    stamp,
+    started,
+    submitted,
+    taken_in,
+    waits,
+    writes,
+)
 from tests.test_fleet_service import FakeTmux
 from tests.test_managers_add import _run, _starts_at_once
 from tests.test_managers_fleet import (
@@ -34,6 +46,7 @@ from tests.test_managers_fleet import (
     _after_a_crash,
     _at_rest,
     _paused_and_resumed,
+    _read_up,
     _restarted,
     _restarted_fresh,
     _resumable,
@@ -45,6 +58,7 @@ from tests.test_managers_fleet import (
     repo,
     tmux,
 )
+from tests.test_managers_heard import _close_docs
 from tests.test_managers_limits import _as
 
 __all__ = [
@@ -61,6 +75,8 @@ pytestmark = pytest.mark.usefixtures("claude_box")
 
 ASKED = "Add a manager for the API, please."
 LONG = "Add a manager for the API.\nIt takes the routes.\n\tThen the tests.\nTell me when it runs."
+TAGGED = "<pasted_content> Add a manager for the API. </pasted_content>"
+UNSEEN = "<pasted\u200b_content> Add a man\u3164ager for the API. </pasted_con\u00adtent>"
 
 
 @contextmanager
@@ -94,6 +110,14 @@ def _submits(row: FleetAgent, text: str, by: By = "typed", *, joins: bool = Fals
         writes(talk, waits(text, ran), leaves(text, ran), taken_in(text, by, ran))
     else:
         writes(talk, started(text, by, ran))
+
+
+def _submits_a_picture(row: FleetAgent, text: str) -> None:
+    """:func:`_submits`, with a screenshot in it: a line too long to be read."""
+    ran = _hooked(row, f"{text} [Image #1]")
+    source = {"type": "base64", "media_type": "image/png", "data": "A" * MAX_LINE}
+    parts = [{"type": "text", "text": text}, {"type": "image", "source": source}]
+    writes(_talk(row), started(parts, "typed", ran))
 
 
 def _hooked(row: FleetAgent, text: str) -> datetime:
@@ -133,7 +157,7 @@ def _first_line(row: FleetAgent) -> str:
 
 def _folded(text: str) -> str:
     """``text`` as Claude Code submits a long paste."""
-    return f'<pasted_content id="9ece">\n{text}\n</pasted_content id="9ece">'
+    return submitted(text, folded=True)
 
 
 def _typed_into(pair: Pair, row: FleetAgent) -> str:
@@ -337,7 +361,7 @@ def test_only_the_whole_of_what_they_wrote_is_theirs() -> None:
         assert not prompt_origin.are_persons(first, or_holds=True)
 
 
-@pytest.mark.parametrize("text", [ASKED, LONG])
+@pytest.mark.parametrize("text", [ASKED, LONG, TAGGED, UNSEEN])
 @pytest.mark.parametrize("folds", [False, True])
 @pytest.mark.parametrize(("who", "may"), [("a person", True), ("coder-2", False)])
 def test_a_tell_is_whoever_wrote_its(
@@ -348,9 +372,153 @@ def test_a_tell_is_whoever_wrote_its(
     code, said = _as(pair, who, "fleet", "tell", "docs", text)
     assert code == 0, said
     typed = _typed_into(pair, pair.docs)
-    _submits(pair.docs, _folded(typed) if folds else typed)
+    _submits(pair.docs, submitted(typed, folded=folds))
     assert _may(pair.docs) is may
     assert _recorded(pair.docs) == ("human:tell" if may else "agent:tell")
+
+
+@pytest.mark.parametrize("folds", [False, True], ids=["short", "folds"])
+def test_the_words_of_a_tell_are_found_in_what_claude_code_submits(folds: bool) -> None:
+    """The same comparison as its mark's, here by the words alone."""
+    for name, (written, _) in TAGS.items():
+        text = f"It reads {written} there"
+        whole = managers._spoken_words(text)
+        came = managers._spoken_words(submitted(text, folded=folds) + " What is that?")
+        assert came == [*whole, "what", "is", "that"], name
+
+
+@pytest.mark.parametrize("folds", [False, True], ids=["short", "folds"])
+@pytest.mark.parametrize("tagged", [False, True], ids=["plain", "with tags"])
+@pytest.mark.parametrize("more", ["", " What is that?"], ids=["alone", "a person wrote after it"])
+@pytest.mark.parametrize("only", [False, True], ids=["several", "one manager"])
+def test_what_may_be_an_agents_tell_is_not_taken_for_a_persons_word(
+    only: bool, more: str, tagged: bool, folds: bool, pair: Pair
+) -> None:
+    """Nothing says whose the prompt is, and it holds what an agent told this manager: it adds
+    none for it, and nothing its person was asked is answered. What they write next is theirs."""
+    if only:
+        _close_docs(pair)
+    manager, since = pair.manager, datetime.now(tz=UTC)
+    text = UNSEEN if tagged else LONG if folds else ASKED
+    code, said = _as(pair, "coder-1", "fleet", "tell", "manager", text)
+    assert code == 0, said
+    typed = _typed_into(pair, manager)
+    for marker in prompt_origin.origin_markers_dir().glob("*.json"):
+        marker.unlink()
+    _submits(manager, submitted(typed, folded=folds) + more)
+    assert not _may(manager)
+    with store_session() as store:
+        assert not managers.person_wrote_since(store, manager.session_id, since)
+    _submits(manager, "Yes, one for the docs too.")
+    assert _may(manager)
+    if not only:  # what answers its question is kept for one of several, which may wrap up
+        with store_session() as store:
+            assert managers.person_wrote_since(store, manager.session_id, since)
+
+
+def _told(row: FleetAgent) -> list[object]:
+    """The tells that are waited for at the prompt of ``row``."""
+    with store_session() as store:
+        kept = store.get_meta(TOLD + (row.session_id or ""))
+    return json.loads(kept) if kept else []
+
+
+@pytest.mark.parametrize("only", [False, True], ids=["several", "one manager"])
+def test_a_tell_that_came_folded_costs_a_person_nothing(only: bool, pair: Pair) -> None:
+    """It is waited for no longer, so what they write next is theirs, also where their words
+    cannot be read or are the tell's."""
+    if only:
+        _close_docs(pair)
+    manager = pair.manager
+    for writes_next in (_submits_a_picture, _submits):
+        pair.tmux.typed.clear()
+        _read_up(manager)
+        code, said = _as(pair, "coder-1", "fleet", "tell", "manager", LONG)
+        assert code == 0, said
+        assert len(_told(manager)) == 1
+        _submits(manager, _folded(_typed_into(pair, manager)))
+        assert _told(manager) == [] and not _may(manager)
+        writes_next(manager, LONG)
+        assert _may(manager)
+        _stops(manager)
+
+
+@pytest.mark.parametrize("only", [False, True], ids=["several", "one manager"])
+def test_a_tell_that_never_came_is_waited_for_until_the_next_turn(
+    only: bool, pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if only:
+        _close_docs(pair)
+    manager = pair.manager
+    code, said = _as(pair, "coder-1", "fleet", "tell", "manager", "ok")
+    assert code == 0, said
+    _submits(manager, "Good morning.")
+    assert _may(manager)
+    monkeypatch.setattr(managers, "_ON_ITS_WAY", 0.0)  # half a minute later
+    _submits(manager, "Ok, add a manager for the API.")
+    assert _may(manager) and _told(manager) == []
+
+
+def test_a_tell_typed_as_a_persons_prompt_came_is_still_waited_for(pair: Pair) -> None:
+    """That prompt's hook runs after it, and a notice's says nothing of the box."""
+    code, said = _as(pair, "coder-1", "fleet", "tell", "manager", ASKED)
+    assert code == 0, said
+    _submits(pair.manager, "Good morning.")
+    _submits(pair.manager, NOTICE, "notice")
+    for marker in prompt_origin.origin_markers_dir().glob("*.json"):
+        marker.unlink()
+    _submits(pair.manager, f"{ASKED} What is that?")
+    assert not _may(pair.manager)
+
+
+def test_a_long_one_is_still_waited_for_half_a_minute_later_and_once(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It may lie in the box, unsent, where a prompt passed it: what is sent next may be the two."""
+    code, said = _as(pair, "coder-1", "fleet", "tell", "manager", ASKED)
+    assert code == 0, said
+    _submits(pair.manager, "Good morning.")
+    monkeypatch.setattr(managers, "_ON_ITS_WAY", 0.0)  # half a minute later
+    for marker in prompt_origin.origin_markers_dir().glob("*.json"):
+        marker.unlink()
+    _submits(pair.manager, f"{ASKED} What is that?")
+    assert not _may(pair.manager) and _told(pair.manager) == []
+    _submits(pair.manager, f"{ASKED} I mean it.")
+    assert _may(pair.manager)
+
+
+@pytest.mark.parametrize("only", [False, True], ids=["several", "one manager"])
+def test_where_rlx_cannot_tell_it_says_so_and_what_helps(only: bool, pair: Pair) -> None:
+    if only:
+        _close_docs(pair)
+    manager, since = pair.manager, datetime.now(tz=UTC)
+    adds = ("fleet", "spawn", "manager", "--label", "api", "--work", "the API")
+    _submits(manager, fleet_service.NUDGE_TEXT)
+    code, said = _as(pair, "manager", *adds)
+    assert code != 0 and "cannot tell" not in said, "a turn that is surely none of theirs"
+    _stops(manager)
+    _read_up(manager)
+    code, said = _as(pair, "coder-1", "fleet", "tell", "manager", "ok")
+    assert code == 0, said
+    _submits(manager, "Ok, add a manager for the API.")
+    code, said = _as(pair, "manager", *adds)
+    said = " ".join(said.split())
+    assert code != 0 and "cannot tell" in said and managers.WRITE_IT_AGAIN in said, said
+    if not only:  # it may as well be theirs, for who would act against what they said before it
+        with store_session() as store:
+            assert managers.may_have_taken_back(store, manager.session_id or "", since)
+    _submits(manager, "Ok, add a manager for the API.")
+    code, said = _as(pair, "manager", *adds)
+    assert code == 0, "written again, it is theirs: " + said
+
+
+def test_a_person_may_ask_in_the_words_an_agent_used_before(pair: Pair) -> None:
+    code, said = _as(pair, "coder-1", "fleet", "tell", "manager", ASKED)
+    assert code == 0, said
+    _submits(pair.manager, _typed_into(pair, pair.manager))
+    assert not _may(pair.manager)
+    _submits(pair.manager, ASKED)
+    assert _may(pair.manager)
 
 
 def test_a_tell_under_a_sessions_name_is_that_sessions(pair: Pair) -> None:
@@ -684,6 +852,42 @@ def test_what_the_captain_says_of_itself_is_its_own(
     turn(captain)
     _submits(pair.docs, _captain_does(pair, captain, how, ASKED))
     assert not _may(pair.docs)
+
+
+@pytest.mark.needs_captain
+@pytest.mark.parametrize("marked", [False, True], ids=["no mark", "its mark"])
+@pytest.mark.parametrize(
+    "text", [ASKED, "Add a man\x1fager\x01 for the API."], ids=["plain", "controls"]
+)
+@pytest.mark.parametrize("how", ["tell", "paste"])
+def test_what_may_be_the_captains_own_is_not_taken_for_its_owners(
+    how: str, text: str, marked: bool, captain: FleetAgent, pair: Pair
+) -> None:
+    """As another agent's tell, where nothing says whose it is. No control character is typed, nor
+    in what is looked for."""
+    _over(captain)
+    typed = _captain_does(pair, captain, how, text)
+    assert typed.isprintable()
+    if not marked:
+        for marker in prompt_origin.origin_markers_dir().glob("*.json"):
+            marker.unlink()
+    _submits(pair.docs, typed)
+    assert not _may(pair.docs)
+    assert not marked or _recorded(pair.docs) == "agent:tell"
+
+
+@pytest.mark.needs_captain
+def test_a_paste_of_the_captains_that_was_refused_is_waited_for_no_longer(
+    captain: FleetAgent, pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(*_: object, **__: object) -> None:
+        raise delivery.TypedCommand("it is a command of its agent's")
+
+    _over(captain)
+    monkeypatch.setattr(delivery, "paste", refused)
+    with _in_its_window(captain), pytest.raises(Refused, match="command of its agent"):
+        actions.paste(pair.project.id, "docs", "/auto", submit=True)
+    assert _told(pair.docs) == []
 
 
 def _said_to(captain: FleetAgent, pair: Pair) -> None:

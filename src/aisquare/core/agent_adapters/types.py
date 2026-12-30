@@ -969,10 +969,10 @@ class PermissionIntent:
 
     @classmethod
     def for_role(cls, role: str) -> PermissionIntent:
-        """The built-in intent: a reviewer's seats are read-only, every role else
+        """The built-in intent: a reviewer's seats and Bossman are read-only, every role else
         ``workspace:auto`` (the fleet's ``auto`` mode and Codex's ``--approve-for-me``), which
         an agent with no reviewer of its own runs as ``workspace:ask`` (:func:`stepped_down`)."""
-        if harness.base_role(role) == "reviewer":
+        if harness.only_reads(role):
             return cls("read_only", "auto")
         return cls()
 

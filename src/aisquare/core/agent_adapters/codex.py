@@ -1797,7 +1797,7 @@ class CodexAdapter:
             )
         if approve_for_me is None and sandbox is None and approval is None:
             return list(self.permission_args(PermissionIntent.for_role(role), role, native).args)
-        reviewer = harness.base_role(role) == "reviewer"
+        reviewer = harness.only_reads(role)
         native_sandbox, native_approval = _native_approvals(native)
         if approve_for_me:
             clash = (

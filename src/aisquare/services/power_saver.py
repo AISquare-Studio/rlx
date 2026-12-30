@@ -896,7 +896,7 @@ def never_paused(row: FleetAgent) -> bool:
     whatever the captain switch says now): never paused by power saver."""
     from aisquare.services import fleet as fleet_service
 
-    return row.is_manager or fleet_service.is_the_captains_row(row)
+    return row.is_manager or row.is_bossman or fleet_service.is_the_captains_row(row)
 
 
 def never_lowered(row: FleetAgent) -> bool:

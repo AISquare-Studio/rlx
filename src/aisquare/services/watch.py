@@ -56,7 +56,7 @@ from aisquare.core.config import WatchSettings, load_config
 from aisquare.core.spawn import untraced_env
 from aisquare.core.store import ContextStore, KeptOpen, store_session
 from aisquare.core.version import __version__, release_name
-from aisquare.models import ProjectInfo
+from aisquare.models import BOSSMAN, PROJECT_BOARD, ProjectInfo
 from aisquare.services import github_prs, managers
 
 if TYPE_CHECKING:
@@ -849,6 +849,8 @@ def _whose(store: ContextStore, item: WatchItem) -> managers.Address:
         row = max(named, key=lambda row: row.created_at, default=None)
     if row is not None and row.manager is not None:
         return managers.for_one(row.manager)
+    if row is not None and row.is_bossman:
+        return managers.Address(BOSSMAN, PROJECT_BOARD)  # its person's to see to, no manager's
     return managers.no_ones(store, item.project_id)
 
 

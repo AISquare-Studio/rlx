@@ -1022,8 +1022,11 @@ def text_unsafe(text: str) -> str | None:
     """Why ``text`` may never be typed into Claude Code's input box, or ``None``: one that
     starts with :data:`SHELL_MARK` turns an empty box into its shell mode as it is pasted
     (:data:`SHELL_TEXT_REFUSED`), and its Enter runs it as a shell command (GS1). One space
-    before it keeps the prompt, measured."""
-    return SHELL_TEXT_REFUSED if text.startswith(SHELL_MARK) else None
+    before it keeps the prompt, measured; so does a character with no width, on 2.1.358, which
+    is refused all the same: Claude Code drops it (``prompt_origin.as_kept``)."""
+    from aisquare.core.prompt_origin import as_kept  # lazy: it reads the adapters itself
+
+    return SHELL_TEXT_REFUSED if as_kept(text).startswith(SHELL_MARK) else None
 
 
 def _tall_box(lines: Sequence[str]) -> tuple[_Box, str] | None:

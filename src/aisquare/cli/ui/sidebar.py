@@ -62,7 +62,7 @@ from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.groups import (
     DragState,
     DropGroup,
@@ -532,11 +532,12 @@ def project_name(project: ProjectInfo) -> str:
     return display_name(project)
 
 
-def agent_name(label: str, project: ProjectInfo | None) -> str:
-    """``coder-1 (alpha)``: an agent's label, with the project that tells one ``manager``
-    from another; the label alone when the project is not known. The one way a toast names
-    an agent across projects: the agent view's restart and Settings ▸ Fleet's alike."""
-    return f"{label} ({project_name(project)})" if project is not None else label
+def agent_name(name: str, project: ProjectInfo | None) -> str:
+    """``coder-1 (alpha)``: an agent's name (``names.shown_as``; in an error its label), with the
+    project that tells one ``manager`` from another; the name alone when the project is not known.
+    The one way a toast names an agent across projects: the agent view's restart and Settings ▸
+    Fleet's alike."""
+    return f"{name} ({project_name(project)})" if project is not None else name
 
 
 def short_path(path: Path, home: Path | None = None) -> str:
@@ -576,6 +577,14 @@ def ordered_agents(statuses: Iterable[FleetAgentStatus]) -> list[FleetAgentStatu
     return sorted(
         statuses, key=lambda s: (s.agent.role != "manager", s.agent.created_at, s.agent.label)
     )
+
+
+def row_name(agent: FleetAgent) -> str:
+    """What an agent's row calls it: its own label, or the name its person gave the role where the
+    label is only that (``names``, NT1). Bossman, of whom a project has one, is always the name."""
+    if agent.is_bossman:
+        return names.alone(agent.role)
+    return names.labelled(agent.label, agent.role)
 
 
 LABEL_WIDTH = 13
@@ -623,7 +632,8 @@ def agent_row_text(
     on the account, and at the default width the two did not fit beside each other.
 
     ``width`` is the row's content width once it has one. The label gives way first,
-    ellipsised, so the chip and the ``#N·NN%`` after it are never what is cut.
+    ellipsised (*Kid 1* in its name, never its number: ``names.cut``), so the chip and the
+    ``#N·NN%`` after it are never what is cut.
 
     The persona badge is the row's (what the agent was spawned with) or, for an
     agent the row does not know one for, its session's (what it launched as) —
@@ -702,7 +712,7 @@ def agent_row_text(
     whole = width
     if after is not None and width is not None:
         width -= after.cell_len  # what a folded manager's row says of its agents, held whole
-    label = Text(agent.label, style=words if status.done and not on_bar else "")
+    label = Text(row_name(agent), style=words if status.done and not on_bar else "")
     if wakes.cell_len and (
         width is None
         or width
@@ -738,7 +748,7 @@ def agent_row_text(
                 badge = Text()
         label.pad_right(min(LABEL_WIDTH, room - badge.cell_len) - label.cell_len)
     else:
-        label.truncate(room, overflow="ellipsis")
+        label = Text(names.cut(label.plain, room), style=label.style)
         badge = Text()
     if after is not None:
         name = Text(label.plain.rstrip(), style=label.style)
@@ -1885,7 +1895,7 @@ def rename_refusal_words(agent: FleetAgent) -> str | None:
     the command that resumes it (R17's agent menu put them on screen)."""
     refusal = fleet_service.relabel_refusal(agent)
     if refusal is not None and agent.ended_at is not None and agent.paused_at is not None:
-        return f"{agent.label} is paused; once it is resumed it can be renamed"
+        return f"{names.shown_as(agent)} is paused; once it is resumed it can be renamed"
     return refusal
 
 
@@ -2228,7 +2238,7 @@ class AgentRow(Activatable):
         dark = self.app.current_theme.dark
         selected = self.has_class("selected")
         status = self.drawn()  # silence mode (OA2) draws no needs-you mark
-        drawn = icons.drawn()
+        drawn = (icons.drawn(), names.drawn())
         rail = (
             (
                 self.part,
@@ -3077,9 +3087,16 @@ class StartCaptain(ActionRow):
     type, and the owner did not find how to start one (#33)."""
 
     def __init__(self) -> None:
-        super().__init__(action_text("▶", "Start captain"), id="captain-empty")
-        self.selection_key = START_CAPTAIN_KEY
+        super().__init__(id="captain-empty")
         self.tooltip = "No captain running — click to start one"
+        self.selection_key = START_CAPTAIN_KEY
+        self._name_it()
+
+    def on_mount(self) -> None:
+        names.follow(self, self._name_it)
+
+    def _name_it(self) -> None:
+        self.update(action_text("▶", f"Start {names.said('captain')}"))
 
     def message(self) -> Message:
         return CaptainRequested()

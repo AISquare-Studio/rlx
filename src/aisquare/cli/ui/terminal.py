@@ -1513,6 +1513,8 @@ class TerminalPane(Widget, can_focus=True):
         :data:`PANE_GONE` for a lost row, a paused agent's own sentence): it detaches only
         from a row with no pane of its own to show (``views.agent.shown_pane``), and "no
         agent selected" is false there."""
+        self.page_says_gone = False
+        """Whether the page around it says why its window went, so no toast does."""
         self._placeholder_rows: tuple[str, int, list[str]] | None = None
         """:attr:`placeholder` as wrapped last, and the width it was wrapped to."""
         self._version: tuple[int, int] | None = None
@@ -2385,8 +2387,10 @@ class TerminalPane(Widget, can_focus=True):
             self.refresh()
         if toast and not self._reported_gone and self.pane_id is not None:
             self._reported_gone = True
-            if notice == PANE_GONE and (self._replaced_by_restart() or self._quit_stops_it()):
-                pass  # said by what stops it
+            if notice == PANE_GONE and (
+                self.page_says_gone or self._replaced_by_restart() or self._quit_stops_it()
+            ):
+                pass  # said by what stops it, or by the page
             elif notice == PANE_GONE and self._stopped_from_elsewhere():
                 self.notify(
                     f"{self.label or 'This agent'} stopped: {STOPPED_FROM_ELSEWHERE}", markup=False

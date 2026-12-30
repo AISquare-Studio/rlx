@@ -13,6 +13,12 @@ looks and works as it always has.
 - **One board they share.** The project's own board has the tasks and notes that concern more than
   one manager. Click the project's name to open it.
 
+## Talking to all of them
+
+You can talk to each manager yourself: click its row. Or open the *Bossman* tab on the project's
+page and say there what you want. [Bossman](bossman.md) passes it to the right manager, asks them
+for you, and brings their answers back in one message.
+
 ## Adding one
 
 Pick *Add a manager…* in the project's menu or, once there are two, *Add manager* on the project's

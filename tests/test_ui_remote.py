@@ -1567,11 +1567,12 @@ def test_the_panels_controls_never_wait_for_remote_jsons_lock_on_textuals_thread
         fd = os.open(paths.remote_state_path().with_name("remote.json.lock"), os.O_RDWR)
         lock_exclusive(fd)
         try:
+            regenerate = modal.query_one("#remote-regen", Button).press
             presses: list[Callable[[], object]] = [
                 lambda: modal.query_one("#remote-on", Switch).toggle(),
                 lambda: modal.query_one("#remote-allow-write", Switch).toggle(),
                 lambda: setattr(modal.query_one("#remote-auto-off", Select), "value", 120),
-                lambda: modal.query_one("#remote-regen", Button).press(),
+                regenerate,
                 lambda: confirm_box(app).query_one("#remote-confirm-yes", Button).press(),
                 lambda: modal.query_one("#remote-revoke", Button).press(),
             ]
@@ -1586,6 +1587,8 @@ def test_the_panels_controls_never_wait_for_remote_jsons_lock_on_textuals_thread
                 await pilot.pause()
                 took = time.monotonic() - started
                 assert took < waited, f"a press waited {took:.1f} s for remote.json's lock"
+                if press is regenerate:
+                    await box_up(pilot)  # composed a while after its push on a slow runner
             assert app.remote.running
             await asyncio.sleep(remote_control.SAVING_AFTER)
             modal.repaint()

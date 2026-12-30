@@ -283,7 +283,7 @@ def test_a_non_ascii_cwd_and_label_go_through_whatever_the_code_page(
         json.dumps(_fleet(updated_at=time.time(), labels={"": "\u5de5\u4f5c"}), ensure_ascii=False),
         encoding="utf-8",
     )
-    payload = dict(SAMPLE, cwd="C:\\Users\\\u601d\\p", workspace={})
+    payload: dict[str, Any] = dict(SAMPLE, cwd="C:\\Users\\\u601d\\p", workspace={})
     done = _script(
         tmp_path,
         json.dumps(payload, ensure_ascii=False).encode("utf-8"),

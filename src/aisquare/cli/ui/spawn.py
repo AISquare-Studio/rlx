@@ -184,6 +184,7 @@ from textual.widgets import (
 )
 from textual.worker import Worker, WorkerState, get_current_worker
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.attach import (
     AttachTargetScreen,
     NewAccountRequested,
@@ -219,6 +220,7 @@ from aisquare.core.config import FleetRoleSettings, load_config
 from aisquare.core.personas import Persona
 from aisquare.core.store import store_session
 from aisquare.models import (
+    BOSSMAN,
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
@@ -405,11 +407,11 @@ class SpawnCompleted(Message):
 
 def role_choices(bound: Iterable[str]) -> list[str]:
     """``(none)``, the fleet's roles in their fixed order, then every other role ``team bind``
-    knows, sorted."""
+    knows, sorted. Not Bossman's, which its tab starts."""
     return [
         NO_ROLE,
         *fleet_service.FLEET_ROLES,
-        *sorted(set(bound) - {NO_ROLE, *fleet_service.FLEET_ROLES}),
+        *sorted(set(bound) - {NO_ROLE, BOSSMAN, *fleet_service.FLEET_ROLES}),
     ]
 
 
@@ -628,7 +630,8 @@ def source_choice(status: FleetAgentStatus) -> str:
         else ""
     )
     task = agent.task_id or "no task"
-    return f"{agent.label} · {status.state} · {agent.role} · {task} · {slot}{off}"
+    called = names.shown_as(agent)
+    return f"{called} · {status.state} · {names.said(agent.role)} · {task} · {slot}{off}"
 
 
 def source_refused(status: FleetAgentStatus) -> str | None:
@@ -1072,7 +1075,8 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     def _header(self) -> Text:
         text = Text()
-        text.append("Start the captain" if self._captain else "Spawn an agent", style="bold")
+        captain = f"Start {names.the('captain')}"
+        text.append(captain if self._captain else "Spawn an agent", style="bold")
         text.append(f"  {display_name(self.project)}", style="bold cyan")
         if self.project.codename:
             text.append(f" · {self.project.codename}", style="cyan")
@@ -1082,8 +1086,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         if role == NO_ROLE:
             return NO_ROLE_CHOICE
         if role == "manager" and self._manager_live:
-            return Text("manager — one per project, already running", style="dim")
-        return role
+            said = f"{names.beside(role)} — one per project, already running"
+            return Text(said, style="dim")
+        return names.beside(role)
 
     def _persona_options(self) -> list[tuple[str, str]]:
         """``(none)``, the catalogue — and any name a preset or a role default asks for
@@ -1197,7 +1202,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                 if any(grouped(seats) for seats in self._managers.values()):
                     with Horizontal(classes="spawn-row", id="spawn-manager-row") as row:
                         row.display = self._asks_manager()
-                        yield Label("Manager")
+                        yield Label(names.called("manager"))
                         yield Select(
                             self._manager_options(),
                             value=self._manager_first(),
@@ -2109,7 +2114,8 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         return seats if grouped(seats) and not self._captain else ()
 
     def _manager_options(self) -> list[tuple[str, str]]:
-        return [*((seat.name, seat.id) for seat in self._seats()), ("(none)", NO_MANAGER)]
+        offered = [(names.labelled(seat.name, "manager"), seat.id) for seat in self._seats()]
+        return [*offered, ("(none)", NO_MANAGER)]
 
     def _manager_first(self) -> str:
         asked = self._manager_asked
@@ -2438,16 +2444,17 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             prompt.disabled = False
             self._relabel(self._role)
             submit.label = "Fork"
+            called = names.shown_as(agent)  # nothing of it ends: as *Continue from* says it
             where = (
-                f"its own worktree, cut at {agent.label}'s commit"
+                f"its own worktree, cut at {called}'s commit"
                 if self._git
-                else f"{agent.label}'s folder (not a git repository)"
+                else f"{called}'s folder (not a git repository)"
             )
             note = (
-                f"{agent.label} keeps running. The fork takes a new label, {where}, and no "
+                f"{called} keeps running. The fork takes a new label, {where}, and no "
                 "claims, and resumes its conversation unless Start fresh is checked."
                 if onto is None
-                else f"{agent.label} keeps running. The fork takes a new label, {where}, and "
+                else f"{called} keeps running. The fork takes a new label, {where}, and "
                 f"no claims, and starts{across}."
             )
         task.disabled = True

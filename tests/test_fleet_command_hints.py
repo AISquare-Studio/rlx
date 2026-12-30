@@ -262,6 +262,9 @@ PROJECT_OF: dict[tuple[str, str], str] = {
         "each project whose fleet agents read a hub's board (``ProjectBusyError``, and doctor's "
         "capture-off line of a captured row's board)"
     ),
+    ("services/managers.py", "_pass_it_on"): (
+        "the project of Bossman's own row, whose managers it writes to"
+    ),
     ("services/project.py", "_of"): (
         "the project forget refused, or each project whose fleet agents read its board"
     ),

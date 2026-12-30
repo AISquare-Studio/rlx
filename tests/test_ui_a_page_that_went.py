@@ -29,15 +29,17 @@ from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.confirm_action import RESTART, ConfirmActionScreen
 from aisquare.cli.ui.divider import Divider
 from aisquare.cli.ui.manager_dialogs import ProjectBoardWanted
-from aisquare.cli.ui.sidebar import ProjectSelected
+from aisquare.cli.ui.sidebar import AgentSelected, ProjectSelected
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.cli.ui.stopped_board import StoppedBoardScreen
 from aisquare.cli.ui.ticks import whole
 from aisquare.cli.ui.views.agent import AgentView, open_view
+from aisquare.cli.ui.views.bossman import BossmanView
 from aisquare.cli.ui.views.manager import BOARD, SESSION, BoardLine, ManagerView
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
+from tests.test_ui_bossman import with_bossman
 from tests.test_ui_managers import (  # noqa: F401 (fixtures)
     DOCS,
     PID,
@@ -325,6 +327,54 @@ def test_a_page_that_went_takes_whatever_is_handed_to_it(errors: list[str], how:
 
     run(go)
     assert len(calls) == 23 and raised == []
+    assert errors == []
+
+
+@pytest.mark.parametrize("how", [HALF, GONE])
+def test_bossmans_page_and_tab_that_went_take_whatever_is_handed_to_them(
+    errors: list[str],
+    how: str,
+    script: Rows,  # noqa: F811
+) -> None:
+    """As a manager's do: its row leaves the list with its window, and its page may go then."""
+    script[PID] = with_bossman()
+    raised: list[str] = []
+    calls: list[tuple[str, Callable[[], object]]] = []
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.post_message(AgentSelected(PID, script[PID][-1].agent.id))
+        await settle(app)
+        page = app.current_view()
+        assert isinstance(page, BossmanView)
+        app.post_message(ProjectSelected(PID))
+        await settle(app)
+        project = app.current_view()
+        assert isinstance(project, ProjectView) and project.bossman_tab is not None
+        tab = project.bossman_tab
+        ended = page.status.model_copy(update={"state": "exited"})
+        rests = [await taken_away(each, how) for each in (page, project)]
+        calls.extend(
+            [
+                ("its row gone", lambda: page.show_left("stopped")),
+                ("back", lambda: page.show_left("back")),
+                ("a frame", lambda: page.refresh_status(ended)),
+                ("its bar", page._fit_actions),
+                ("its tab's use", lambda: tab.show_usage({("claude", 1): 3.0})),
+                ("its tab's silence", tab.show_silence),
+            ]
+        )
+        for name, call in calls:
+            try:
+                call()
+            except Exception as exc:
+                raised.append(f"{name}: {exc!r}")
+        for rest in reversed(rests):
+            await rest()
+        await settle(app)
+
+    run(go)
+    assert len(calls) == 6 and raised == []
     assert errors == []
 
 

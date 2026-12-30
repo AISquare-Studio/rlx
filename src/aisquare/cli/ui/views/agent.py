@@ -56,7 +56,7 @@ from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli import fleet as fleet_cli
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_action import PAUSE, RESTART, ConfirmActionScreen, ask_first
@@ -68,6 +68,7 @@ from aisquare.cli.ui.sidebar import (
     SUSPENDED_WORD,
     StopAgent,
     persona_badge,
+    row_name,
     says_suspended,
     used_percent_text,
 )
@@ -217,7 +218,7 @@ def info_line(
     at a glance; every one is appended as data. ``mark_style``: the needs-you mark's, in its
     theme's ink (``theme.needs_you_style``, OA3), else the sidebar's ``STATE_CHIP`` style.
     """
-    label = Text(status.agent.label, style=LABEL_STYLE)
+    label = Text(row_name(status.agent), style=LABEL_STYLE)
     fields = (labels, usage, named, task, mark_style, role_style, word)
     text, essential = _info_line(status, label, *fields)
     if short and width is not None and essential + (text.cell_len > essential) > width:
@@ -239,7 +240,7 @@ def info_line(
     rest = 1 if text.cell_len > essential else 0
     room = width - rest - (essential - label.cell_len)
     if label.cell_len > room:
-        label.truncate(max(room, LABEL_KEEP + 1), overflow="ellipsis")
+        label = Text(names.cut(label.plain, max(room, LABEL_KEEP + 1)), style=LABEL_STYLE)
         text, _ = _info_line(status, label, *fields)
     return text
 
@@ -682,8 +683,11 @@ class InfoLine(Static):
         mark_style = needs_you_style(self.app)
         role_style = rich_ink(role_ink(self.app.current_theme, self._line[0].agent.role))
         quiet = silenced(self)
-        wanted = (*self._line, width, mark_style, role_style, icons.drawn(), quiet)
+        called = names.drawn()
+        wanted = (*self._line, width, mark_style, role_style, icons.drawn(), quiet, called)
         if wanted != self._painted:
+            # Another name for its role (NT1) is another width.
+            layout = layout or self._painted is None or self._painted[-1] != called
             self._painted = wanted
             status, labels, usage, named, task, word, short = self._line
             # Silence mode (OA2): the state it waits at, with no needs-you mark.
@@ -968,7 +972,8 @@ def said_held_restart(
         return True
     if not isinstance(error, fleet_service.BusyHeld):
         return False
-    left = f"Nothing was started: {agent.label} is as it was."  # a Restart, or a Resume of one done
+    # A Restart, or a Resume of one done.
+    left = f"Nothing was started: {names.shown_as(agent)} is as it was."
     offer_spawn_anyway(app, error, left, RESTART_VIA, press_again)
     return True
 
@@ -982,7 +987,8 @@ def said_paused(node: Widget | App[Any], agent: FleetAgent, event: Worker.StateC
         receipt = event.worker.result
         if receipt.killed:
             node.notify(receipt.killed, severity="warning", timeout=8, markup=False)
-        node.notify(f"{icons.PAUSED_ICON} {agent.label} paused: {KEPT}.", timeout=6, markup=False)
+        said = f"{icons.PAUSED_ICON} {names.shown_as(agent)} paused: {KEPT}."
+        node.notify(said, timeout=6, markup=False)
     elif event.state is WorkerState.ERROR:
         error = event.worker.error
         why = str(error) if isinstance(error, fleet_service.FleetError) else repr(error)
@@ -1131,7 +1137,7 @@ class AgentView(Vertical):
             escape_key=self.escape_key,
             placeholder=pane_words(self.status),
             agent=True,
-            label=self.status.agent.label,
+            label=names.shown_as(self.status.agent),
             id="agent-pane",
         )
         tell_pane(pane, self.status)
@@ -1158,11 +1164,16 @@ class AgentView(Vertical):
         yield from ()
 
     def on_mount(self) -> None:
+        names.follow(self, self._name_the_pane)
         self._paint_actions()
         self._paint_offer()
         self.labels.ask(self)
         self.current_task.ask(self, self.status)
         self._ask_offer()
+
+    def _name_the_pane(self) -> None:
+        """What the pane's own lines call the agent: the name its row has."""
+        self.pane.label = names.shown_as(self.status.agent)
 
     def _ask_offer(self) -> None:
         """Ask where *Move* would take the agent, in a thread worker, while it is limited: at
@@ -1284,7 +1295,7 @@ class AgentView(Vertical):
         self.labels.ask(self)
         self.current_task.ask(self, status)
         self._ask_offer()
-        self.pane.label = status.agent.label
+        self._name_the_pane()
         if (words := pane_words(status)) != self.pane.placeholder:
             self.pane.placeholder = words
             self.pane.refresh()

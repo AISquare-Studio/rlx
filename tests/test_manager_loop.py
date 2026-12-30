@@ -1425,7 +1425,7 @@ def test_a_switch_or_a_restart_rides_along_with_the_next_wake(
 def test_a_long_note_reaches_others_as_one_line_and_team_show_prints_it_all(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, work_dir: Path
 ) -> None:
-    """A 2 KB note, in a script JSON escapes (`_output_cost`), is one short line in the
+    """A 2 KB note, in a script JSON escapes (`output_cost`), is one short line in the
     delta, ending in the command that prints it; that command prints every character."""
     _fleet(runner, monkeypatch, work_dir)
     note = "Проверка: " + "результаты тестов зелёные; " * 80

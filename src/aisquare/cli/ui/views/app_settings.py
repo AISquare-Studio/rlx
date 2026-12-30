@@ -107,6 +107,7 @@ from __future__ import annotations
 import re
 import shlex
 import sys
+import textwrap
 from collections.abc import Collection, Iterable, Mapping
 from typing import Any, ClassVar, Literal, NamedTuple, get_args
 
@@ -135,12 +136,13 @@ from textual.widgets import (
 from textual.widgets._select import SelectCurrent, SelectOverlay
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.attach import NewBindScreen
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.dont_ask import ASK_AGAIN, EVERY_ACTION_ASKS, said_not_asking
 from aisquare.cli.ui.managers import RAIL_NAMES, RailPart
+from aisquare.cli.ui.names_dialog import OwnNamesScreen
 from aisquare.cli.ui.save_model import UNDO_BINDING, UNDO_SAID, CommitInput, SavesAsYouGo
 from aisquare.cli.ui.settings_kit import (
     ButtonRow,
@@ -156,11 +158,11 @@ from aisquare.cli.ui.settings_kit import (
     whole_number,
 )
 from aisquare.cli.ui.sidebar import rail_text, short_path
-from aisquare.cli.ui.theme import rich_ink, role_ink
+from aisquare.cli.ui.theme import icon_ink, rich_ink, role_ink
 from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import experimental, paths, personas
+from aisquare.core import experimental, paths, personas, role_names
 from aisquare.core.agent_adapters import (
     adapters,
     claude_provider,
@@ -197,7 +199,7 @@ from aisquare.core.config import (
     load_config,
     save_config,
 )
-from aisquare.models import ClaudeAccount
+from aisquare.models import BOSSMAN, ClaudeAccount
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
@@ -330,6 +332,7 @@ _SAID = {
     "accounts-share-trust": "share folder trust",
     "accounts-share-settings": "share settings.json",
     "updates-check": "the daily release check",
+    "ui-show-whats-new": "what's new after an update",
     "tidy-limit": "the size rlx's folders may take",
     "tidy-limit-gb": "the size rlx's folders may take",
 }
@@ -441,9 +444,11 @@ def limit_typed(setting: float | str) -> str:
     return "" if value in offered else value
 
 
-_UI_SWITCHES: dict[str, str] = {}
-"""*User preferences*' ``[ui]`` switches saved by Save, by id → field: none since R17, whose
-*Display* tab saves each of its own as it is ticked (:data:`DISPLAY_CHOICES`)."""
+SHOW_WHATS_NEW = "ui-show-whats-new"
+_UI_SWITCHES: dict[str, str] = {SHOW_WHATS_NEW: "show_whats_new"}
+"""*User preferences*' ``[ui]`` switches, by id → field: what's new after an update (WN1), beside
+the release check. The *Display* tab's are its own (:data:`DISPLAY_CHOICES`), and full: at 80x24
+one more row there pushes the last off the screen."""
 DISPLAY_CHOICES = {
     "ui-show-usage": "show_usage",
     "ui-show-agent-marks": "show_agent_marks",
@@ -675,6 +680,18 @@ LINE_SAMPLE: tuple[tuple[RailPart, str, str], ...] = (
 and its name."""
 
 
+NAMES_CHOICE = "ui-names"
+"""*Display*'s *Names* (``[ui] names``, NT1): what the roles are called, applied at once."""
+NAMES_LABEL = "Names"
+NAMES_TIP = "What you call your agents. Only the names change, never how they work."
+OWN_NAMES_BUTTON = "ui-own-names"
+"""*Change…*, on the row under *Names* while *Your own* is picked: the form again."""
+THEME_TITLES: Mapping[str, str] = {
+    **{key: theme.title for key, theme in role_names.THEMES.items()},
+    role_names.OWN: role_names.OWN_TITLE,
+}
+
+
 class Look(NamedTuple):
     """A *Display* pick among looks."""
 
@@ -688,6 +705,7 @@ class Look(NamedTuple):
 LOOKS: Mapping[str, Look] = {
     ICONS_CHOICE: Look("icons", ICONS_LABEL, icons.STYLE_NAMES),
     LINE_CHOICE: Look("manager_line", LINE_LABEL, RAIL_NAMES),
+    NAMES_CHOICE: Look("names", NAMES_LABEL, THEME_TITLES),
 }
 """*Display*'s picks among looks, by their selects' ids: each saved alone as it is chosen."""
 
@@ -718,6 +736,73 @@ class ManagerLineSelect(LookSelect):
         ink = rich_ink(role_ink(theme, role)) if theme is not None else ""
         icon = (icons.role_icon(role), ink)
         return Text.assemble(rail_text(look, part, theme), icon, f" {name}")
+
+
+def names_listed(names: Mapping[str, str]) -> str:
+    """Six names in one line, an arrow from each who leads to those it leads: Grandma, Mom, Big
+    Sis, then Kid, Baby and Auntie side by side."""
+    leads = [names[role] for role in role_names.ROLES if role in role_names.LEADS]
+    others = [names[role] for role in role_names.ROLES if role not in role_names.LEADS]
+    return " \u203a ".join([*leads, ", ".join(others)])
+
+
+LIST_BAR = 2
+"""The open list's scroll bar, beside its choices."""
+LIST_LEAST = 16
+"""The least room its lines are wrapped to, before the select has a size."""
+
+
+class NamesSelect(LookSelect):
+    """*Names*' select: each theme with its six names under it. Closed, the theme and as many of
+    its names as fit."""
+
+    def __init__(self, value: str, own: Mapping[str, str], *, id: str | None = None) -> None:
+        self.own = dict(own)
+        """The person's own names, for *Your own*'s line."""
+        super().__init__(value, id=id)
+
+    def looks(self) -> tuple[str, ...]:
+        return role_names.CHOICES
+
+    def said(self, look: str, theme: Theme | None = None) -> Text:
+        return Text.assemble(self._title(look), "  ", (self._names(look), self._ink(theme)))
+
+    def offered(self, look: str, theme: Theme | None) -> Text:
+        """The theme, and its names under it, each line of them set in and no name cut in two.
+        A ``Text`` still, which is what typing into the open list searches."""
+        whole = self._names(look)
+        if "\u203a" in whole:  # six names: a line ends after a comma or an arrow alone
+            whole = whole.replace(" ", "\xa0").replace(",\xa0", ", ")
+            whole = whole.replace("\u203a\xa0", "\u203a ")
+        room = max(self.size.width - LIST_BAR, LIST_LEAST)
+        said = textwrap.fill(
+            whole, room, initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False
+        ).replace("\xa0", " ")
+        return Text.assemble(self._title(look), "\n", (said, self._ink(theme)))
+
+    @staticmethod
+    def _ink(theme: Theme | None) -> str:
+        """The names' own, under their theme's title: muted, and readable in a light theme too, as
+        Rich's ``dim`` is not (2.3:1 in solarized-light)."""
+        return icon_ink(theme) if theme is not None else ""
+
+    def on_resize(self) -> None:
+        self._paint_choices()
+
+    def show_own(self, own: Mapping[str, str]) -> None:
+        self.own = dict(own)
+        self._paint_choices()
+
+    @staticmethod
+    def _title(look: str) -> str:
+        title = THEME_TITLES[look]
+        return f"{title} (default)" if look == role_names.PLAIN else title
+
+    def _names(self, look: str) -> str:
+        names = role_names.names_of(look, self.own, settings_service.fleet_roles())
+        if look == role_names.OWN and not names.names:
+            return "a name of your own for each"
+        return names_listed({role: names.called(role) for role in role_names.ROLES})
 
 
 ASK_AGAIN_BUTTON = "ui-ask-again"
@@ -879,8 +964,14 @@ def _put_leaf(data: dict[str, Any], path: tuple[str, ...], value: object) -> Non
         node[last] = value
 
 
-def role_order(fleet: FleetSettings) -> list[str]:
-    """The fleet's roles first, in their order; any bound extra roles after, sorted."""
+def role_order(fleet: FleetSettings, *, several_managers: bool = False) -> list[str]:
+    """The fleet's roles first, in their order; any bound extra roles after, sorted. Bossman's
+    after the manager's, while a project has ``several_managers`` for it to talk to."""
+    if BOSSMAN in fleet.roles or several_managers:
+        others = {role: each for role, each in fleet.roles.items() if role != BOSSMAN}
+        order = role_order(fleet.model_copy(update={"roles": others}))
+        at = order.index(fleet_service.MANAGER_ROLE) + 1
+        return [*order[:at], BOSSMAN, *order[at:]] if several_managers else order
     known = [role for role in fleet_service.FLEET_ROLES if role in fleet.roles]
     extra = sorted(role for role in fleet.roles if role not in fleet_service.FLEET_ROLES)
     missing = [role for role in fleet_service.FLEET_ROLES if role not in fleet.roles]
@@ -1191,9 +1282,15 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         "the actions whose box says Don't ask again",
     )
     DISPLAY_SECTION: ClassVar[tuple[str, str]] = ("Display", "each applies as you tick it")
-    UPDATES_SECTION: ClassVar[tuple[str, str]] = ("Updates", "whether rlx looks for a new release")
+    UPDATES_SECTION: ClassVar[tuple[str, str]] = (
+        "Updates",
+        "looking for a new release, and what came with it",
+    )
     # One line: at 80x24, beside the sidebar, three pushed the tab's Advanced one scroll down.
     UPDATES_CHECK_ABOUT: ClassVar[str] = "Off: no PyPI lookup, no ⬆ row in the sidebar."
+    SHOW_WHATS_NEW_ABOUT: ClassVar[str] = (
+        "Once, after an update. Off: it opens only from Settings ▸ What's new."
+    )
     DISK_SECTION: ClassVar[tuple[str, str]] = ("Disk", "how much rlx's folders may take")
     LIMIT_LABEL: ClassVar[str] = "Free space by itself when rlx's folders take more than"
     LIMIT_TYPED_LABEL: ClassVar[str] = "or another size, in GB"
@@ -1221,8 +1318,10 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     elsewhere while it runs waits for one or the other (the page re-reads the file each time
     it is opened, :meth:`AppSettingsView.on_show`). It names no command (R13)."""
 
-    def __init__(self, *, id: str | None = None) -> None:
+    def __init__(self, *, id: str | None = None, several_managers: bool = False) -> None:
         super().__init__(id=id)
+        self.several_managers = several_managers
+        """Whether a project has more than one, as the page opens: Bossman has a row then."""
         self._config_error = ""
         self._config_reason = ""
         """Why the file could not be read, for the Reload's warning; ``""`` when it was."""
@@ -1235,7 +1334,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         self._automatic_limit: int | None = None
         """What Automatic comes to now, in bytes, once :meth:`_load_size`'s worker has read it."""
         self.ui = config.ui
-        self._roles: list[str] = role_order(self.fleet)
+        self._roles: list[str] = role_order(self.fleet, several_managers=self.several_managers)
         self._account_bindings: dict[str, str] = settings_service.role_account_bindings(config)
         self._role_bindings: dict[str, RoleLaunchProfile] = dict(config.team.profiles)
         """Every role's binding as the section shows it (``team.profiles``)."""
@@ -1477,7 +1576,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
                 # Not markup: role names are free TOML keys, `qa[x]` showed as `qa` and
                 # `a[/b]c` raised MarkupError out of the render (review of #259, round 23).
                 yield SettingRow(
-                    role,
+                    Label(names.beside(role), classes="role-name", markup=False),
                     Select(
                         agent_options(binding.agent or ""),
                         value=binding.agent or "",
@@ -1787,10 +1886,19 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
 
         yield PowerSaverSection(id="settings-power-saver")
         yield Section(*self.UPDATES_SECTION)
-        yield SettingRow(
-            "Check for a new release daily",
-            Switch(self.updates.check, id=UPDATES_CHECK),
-            help=self.UPDATES_CHECK_ABOUT,
+        # Packed, and a label of one line there: a blank line between them, or a second one of
+        # the label's on Linux, where power saver says a line more, pushes a row off at 80x24.
+        yield RowGroup(
+            SettingRow(
+                "Check for a new release daily",
+                Switch(self.updates.check, id=UPDATES_CHECK),
+                help=self.UPDATES_CHECK_ABOUT,
+            ),
+            SettingRow(
+                "Show what's new",
+                Switch(self.ui.show_whats_new, id=SHOW_WHATS_NEW),
+                help=self.SHOW_WHATS_NEW_ABOUT,
+            ),
         )
         with Collapsible(
             title="Advanced", collapsed=True, id=PREFERENCES_ADVANCED, classes="advanced"
@@ -1843,22 +1951,52 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
 
     def _compose_display(self) -> ComposeResult:
         yield Section(*self.DISPLAY_SECTION)
-        label = Label(ICONS_LABEL)
-        label.tooltip = ICONS_TIP
-        yield SettingRow(
-            label, IconStyleSelect(self.ui.icons, id=ICONS_CHOICE), wide=True, id="ui-icons-row"
-        )
-        label = Label(LINE_LABEL)
-        label.tooltip = LINE_TIP
-        yield SettingRow(
-            label,
-            ManagerLineSelect(self.ui.manager_line, id=LINE_CHOICE),
-            wide=True,
-            id="ui-manager-line-row",
-        )
+        # How the app looks, packed as one list like the switches below it: with a blank line
+        # between each, the last two switches fell off an 80x24 tab.
+        yield RowGroup(*self._display_looks(), id="display-looks")
         # One line each, the box carrying its words, packed as one list: all of them fit an
         # 80x24 tab.
         yield RowGroup(*self._display_choices(), id="display-choices")
+
+    def _display_looks(self) -> list[SettingRow]:
+        icons_label, line_label, names_label = (
+            Label(ICONS_LABEL),
+            Label(LINE_LABEL),
+            Label(NAMES_LABEL),
+        )
+        icons_label.tooltip = ICONS_TIP
+        line_label.tooltip = LINE_TIP
+        names_label.tooltip = NAMES_TIP
+        own_row = SettingRow(
+            "Your own names",
+            Button("Change…", id=OWN_NAMES_BUTTON),
+            help="A name for each role; one left empty keeps its plain name.",
+            nested=True,
+            id="ui-own-names-row",
+        )
+        own_row.display = self.ui.names == role_names.OWN
+        return [
+            SettingRow(
+                icons_label,
+                IconStyleSelect(self.ui.icons, id=ICONS_CHOICE),
+                wide=True,
+                id="ui-icons-row",
+            ),
+            SettingRow(
+                line_label,
+                ManagerLineSelect(self.ui.manager_line, id=LINE_CHOICE),
+                wide=True,
+                id="ui-manager-line-row",
+            ),
+            SettingRow(
+                names_label,
+                NamesSelect(self.ui.names, self.ui.own_names.model_dump(), id=NAMES_CHOICE),
+                help=NAMES_TIP,
+                wide=True,
+                id="ui-names-row",
+            ),
+            own_row,
+        ]
 
     def _display_choices(self) -> list[SettingRow]:
         rows: list[SettingRow] = []
@@ -1880,9 +2018,16 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         for text_field in self.query(CommitInput):
             text_field.leaving = self._app_settings_keep_left_field
         self._shown = self._field_values()
+        names.follow(self, self._names_changed)
         self._load_accounts()
         self._load_size()
         self._paint_launch_lines()
+
+    def _names_changed(self) -> None:
+        """Each role's row by its name now, the role itself beside it (NT1)."""
+        rows = self.query(".role-name").results(Label)
+        for role, label in zip(self._roles, rows, strict=False):
+            label.update(names.beside(role))
 
     # --- what a spawn would pass -------------------------------------------------------
 
@@ -2089,7 +2234,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         default_agent = self.query_one("#default-agent", Select)
         default_agent.set_options(agent_options(config.agents.default or ""))
         default_agent.value = config.agents.default or ""
-        self._roles = role_order(self.fleet)
+        self._roles = role_order(self.fleet, several_managers=self.several_managers)
         self._account_bindings = settings_service.role_account_bindings(config)
         self._persona_names, self._personas_unavailable = self._read_persona_names()
         unavailable = self.query_one("#settings-personas-unavailable", Static)
@@ -2209,6 +2354,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             select = self.query_one(f"#{wid}", Select)
             if select.value != getattr(ui, look.key):
                 select.value = getattr(ui, look.key)
+        self._show_own_names(ui)
         self.query_one(f"#{NOT_ASKING_LINE}", Static).update(Text(said_not_asking(ui.dont_ask)))
         self.query_one(f"#{ASK_AGAIN_BUTTON}", Button).disabled = not ui.dont_ask
 
@@ -2229,6 +2375,79 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         added = settings_service.added_since(held)
 
         self.kept(said, lambda: self._tick(box, key, back, unset=added))
+
+    def _show_own_names(self, ui: UiSettings) -> None:
+        """*Your own*'s names on *Names*' select, and the row that changes them while it is
+        picked."""
+        self.query_one(f"#{NAMES_CHOICE}", NamesSelect).show_own(ui.own_names.model_dump())
+        self.query_one("#ui-own-names-row").display = ui.names == role_names.OWN
+
+    @on(Select.Changed, f"#{NAMES_CHOICE}")
+    def _names_chosen(self, event: Select.Changed) -> None:
+        """*Names*: a theme is kept as *Icons* is (:meth:`_look_chosen`); *Your own* opens its form
+        first, and nothing changes until that is saved."""
+        event.stop()
+        theme = event.value
+        if not isinstance(theme, str) or theme == self.ui.names:
+            return
+        if theme == role_names.OWN:
+            self._ask_own_names()
+        else:
+            self._keep_names(theme)
+
+    @on(Button.Pressed, f"#{OWN_NAMES_BUTTON}")
+    def _own_names_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        self._ask_own_names()
+
+    def _ask_own_names(self) -> None:
+        def answered(typed: dict[str, str] | None) -> None:
+            if typed is None:
+                self._show_pick(NAMES_CHOICE, self.ui.names)
+            else:
+                self._keep_names(role_names.OWN, typed)
+
+        self.app.push_screen(OwnNamesScreen(self.ui.own_names.model_dump()), answered)
+
+    def _keep_names(self, theme: str, own: Mapping[str, str] | None = None) -> None:
+        """Save *Names* as ``theme``, with the person's own where they typed them; ctrl+z puts back
+        both."""
+        before, before_own = self.ui.names, self.ui.own_names.model_dump()
+        held = settings_service.held_keys()
+        if not self._choose_names(theme, own):
+            return
+        added = settings_service.added_since(held)
+        put_back = None if own is None else before_own
+        self.kept(
+            f"{NAMES_LABEL}: {THEME_TITLES[theme]}",
+            lambda: self._choose_names(before, put_back, unset=added),
+        )
+
+    def _choose_names(
+        self,
+        theme: str,
+        own: Mapping[str, str] | None = None,
+        *,
+        unset: frozenset[Key] = frozenset(),
+    ) -> bool:
+        """As :meth:`_choose_look`, for the names."""
+        try:
+            self.ui = settings_service.set_names(theme, own, unset=unset)
+        except Exception as exc:
+            self._show_pick(NAMES_CHOICE, self.ui.names)
+            self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
+            return False
+        self._show_pick(NAMES_CHOICE, self.ui.names)
+        self._show_own_names(self.ui)
+        self.post_message(UiSettingsChanged(self.ui))
+        return True
+
+    def _show_pick(self, wid: str, look: str) -> None:
+        """``look`` on the select ``wid``, which is no pick of the person's."""
+        select = self.query_one(f"#{wid}", Select)
+        if select.value != look:
+            with select.prevent(Select.Changed):
+                select.value = look
 
     @on(Select.Changed, f"#{ICONS_CHOICE}, #{LINE_CHOICE}")
     def _look_chosen(self, event: Select.Changed) -> None:
@@ -2253,20 +2472,16 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         """Save the pick of the select ``wid`` as ``look``, shown on it, and apply it; said and put
         back when the file would not take it. ``unset``: what an Undo takes back to not set
         (CF1)."""
-        select = self.query_one(f"#{wid}", Select)
         try:
             if wid == ICONS_CHOICE:
                 self.ui = settings_service.set_icon_style(look, unset=unset)
             else:
                 self.ui = settings_service.set_manager_line(look, unset=unset)
         except Exception as exc:
-            with select.prevent(Select.Changed):
-                select.value = getattr(self.ui, LOOKS[wid].key)
+            self._show_pick(wid, getattr(self.ui, LOOKS[wid].key))
             self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
             return False
-        if select.value != look:
-            with select.prevent(Select.Changed):
-                select.value = look
+        self._show_pick(wid, look)
         self.post_message(UiSettingsChanged(self.ui))
         return True
 
