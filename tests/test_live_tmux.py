@@ -5,6 +5,7 @@ it is asked, so no test here can reach a server by failing."""
 from __future__ import annotations
 
 import contextlib
+import inspect
 import os
 import shutil
 import signal
@@ -20,6 +21,7 @@ from typing import Any, cast
 import pytest
 
 from aisquare.core import procs
+from aisquare.core import tmux as tmux_core
 from aisquare.core.tmux import TmuxServer
 from aisquare.services import fleet as fleet_service
 from tests import live_tmux, live_tmux_servers
@@ -96,17 +98,19 @@ Raise = Callable[[live_tmux.Fence], "Generator[live_tmux.Fence]"]
 
 
 def _raised_by_hand() -> Iterator[Raise]:
-    raised: list[Generator[live_tmux.Fence]] = []
+    # Last raised, first lowered, and each of them though another fails: a fence puts back
+    # what it found, so in any other order one that is lowered puts another one back.
+    with contextlib.ExitStack() as raised:
 
-    def up(fence: live_tmux.Fence) -> Generator[live_tmux.Fence]:
-        running = cast("Generator[live_tmux.Fence]", fence.up())
-        raised.append(running)
-        next(running)
-        return running
+        def up(fence: live_tmux.Fence) -> Generator[live_tmux.Fence]:
+            running = cast("Generator[live_tmux.Fence]", fence.up())
+            # Its own end, which says a refused call or a thread that still runs, where
+            # ``close`` says neither. Nothing, where the test ended it.
+            raised.callback(next, running, None)
+            next(running)
+            return running
 
-    yield up
-    for running in raised:
-        running.close()  # nothing, where the test ended it
+        yield up
 
 
 @pytest.fixture
@@ -334,20 +338,73 @@ def test_every_process_ends_with_its_test_however_it_ends(
     assert vars(TmuxServer)["_argv_on"] is not live_tmux._fenced_argv, "taken down again"
 
 
+def _standing() -> tuple[object, ...]:
+    """What a fence changes in this process, as it is now."""
+    names = (live_tmux.FOLDER_ENV, live_tmux.REAL_ENV, "PATH")
+    return vars(TmuxServer)["_argv_on"], tmux_core._tmux, *map(os.environ.get, names)
+
+
 def test_a_fence_raised_by_hand_is_lowered_when_its_test_fails_before_it_ends_it(
     fence: live_tmux.Fence,
 ) -> None:
-    argv_on, folder = vars(TmuxServer)["_argv_on"], os.environ.get(live_tmux.FOLDER_ENV)
+    before = _standing()
     fixture = _raised_by_hand()
-    next(fixture)(fence)
-    held = _held(fence)
-    assert vars(TmuxServer)["_argv_on"] is live_tmux._fenced_argv, "the premise: it is up"
-
-    next(fixture, None)  # the test is over, and never came to its own next(running, None)
+    try:
+        next(fixture)(fence)
+        held = _held(fence)
+        assert vars(TmuxServer)["_argv_on"] is live_tmux._fenced_argv, "the premise: it is up"
+    finally:  # the test is over, and never came to its own next(running, None)
+        next(fixture, None)
 
     assert held.returncode in (live_tmux.GONE, -signal.SIGKILL)
-    assert vars(TmuxServer)["_argv_on"] is argv_on
-    assert os.environ.get(live_tmux.FOLDER_ENV) == folder
+    assert _standing() == before
+
+
+@pytest.mark.parametrize("failing", [None, 0, 1], ids=["none", "the first", "the second"])
+def test_two_fences_raised_by_hand_are_both_lowered_though_the_end_of_one_fails(
+    fence: live_tmux.Fence, monkeypatch: pytest.MonkeyPatch, failing: int | None
+) -> None:
+    other = live_tmux.Fence(fence.folder.with_name("other"), fence.real)
+    other.folder.mkdir()
+    both = (fence, other)
+    if failing is not None:
+        down = both[failing].down
+
+        def fails() -> None:
+            down()
+            raise AssertionError("one did not end")
+
+        monkeypatch.setattr(both[failing], "down", fails)
+    before = _standing()
+    fixture = _raised_by_hand()
+    said, raised = None, []
+    try:
+        up = next(fixture)
+        for each in both:
+            raised.append(up(each))
+        assert os.environ[live_tmux.FOLDER_ENV] == str(other.folder), "the premise: both are up"
+    finally:
+        try:
+            next(fixture, None)
+        except AssertionError as failed:
+            said = str(failed)
+
+    # Ended, each of them: one left waiting puts a fence back whenever Python frees it.
+    assert [inspect.getgeneratorstate(each) for each in raised] == [inspect.GEN_CLOSED] * 2
+    assert _standing() == before
+    assert said == (None if failing is None else "one did not end")
+
+
+def test_a_refused_call_is_said_though_the_test_never_ended_its_fence(
+    fence: live_tmux.Fence,
+) -> None:
+    fixture = _raised_by_hand()
+    try:
+        next(fixture)(fence)
+        subprocess.run(["tmux", "-L", "asq", "list-sessions"], check=False)
+    finally:
+        with pytest.raises(AssertionError, match="-L asq list-sessions"):
+            next(fixture, None)
 
 
 def test_a_call_the_gate_refused_fails_the_test(
