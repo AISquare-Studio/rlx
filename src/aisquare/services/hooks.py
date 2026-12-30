@@ -1775,6 +1775,7 @@ def capture_prompt(
                         theirs=start.theirs,
                         typed=start.origin == prompt_origin.HUMAN_TYPED,
                         transcript=transcript_path,
+                        words=prompt,
                     )
             project = active_project(store, cwd)
             # Before anything is written, even for an empty prompt: a metric row is

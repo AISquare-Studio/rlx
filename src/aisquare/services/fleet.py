@@ -14534,6 +14534,7 @@ def tell(
             return TellResult("no", noted(_at_a_dialog(shown, adapter, project), agent))
         # One store connection for the acknowledgement wait (`delivery.prompted_since`).
         with store_session() as store:
+            managers.tell_waits(store, agent, text)
             try:
                 done = pane.deliver_typed(
                     text,
@@ -14556,7 +14557,10 @@ def tell(
                     claude_box=claude_box_of(adapter),
                 )
             except delivery.TypedCommand as exc:  # the text as typed, its controls gone
+                managers.tell_is_over(store, agent.session_id, text)
                 raise FleetError(f"not told to {label}: {exc}") from exc
+            if done.told.typed == "no" and not done.in_box:
+                managers.tell_is_over(store, agent.session_id, text)
         if done.dialog is not None:
             # A dialog came up between the look above and the paste, and nothing was typed; or
             # as the text went in (`in_box`), and no Enter followed it (TL1).
@@ -14698,6 +14702,9 @@ def _queue_message(
     marker = prompt_origin.mark_origin(
         text, prompt_origin.TELL, queued=True, holder=_queue_holder(pane)
     )
+    if agent.is_bossman:
+        with store_session() as store:
+            managers.tell_waits(store, agent, text)
     try:
         done = _run_native([executable, *argv], env={**untraced_env(), adapter.home_env: home})
     except subprocess.TimeoutExpired as exc:

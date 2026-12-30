@@ -29,8 +29,9 @@ A manager always reads who speaks:
 | a question or a remark of its own | `bossman asks, not your person: …` |
 
 Your words are looked up in what you wrote to Bossman, and passed on with the whole sentence they
-are in, so that a "don't" is never lost. Words you did not write are refused. For this Bossman
-uses `rlx fleet tell <manager> --quote "<your words>"`, which no other agent can.
+are in, so that a "don't" is never lost. Words you did not write are refused, and so is a message
+that rlx cannot tell from what another agent told Bossman. For this Bossman uses
+`rlx fleet tell <manager> --quote "<your words>"`, which no other agent can.
 
 It stops, restarts or adds a manager only in a turn that a message of yours started.
 
