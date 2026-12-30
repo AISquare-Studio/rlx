@@ -57,6 +57,7 @@ from textual.timer import Timer
 from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui.ticks import whole
 from aisquare.cli.ui.views.agent import AgentView
 from aisquare.core import prompt_origin
 from aisquare.models import FleetAgentStatus
@@ -322,7 +323,7 @@ class CaptainView(AgentView):
 
     def refresh_status(self, status: FleetAgentStatus) -> None:
         super().refresh_status(status)
-        if self.is_mounted:
+        if whole(self):
             self.paint_bar()
             self._paint_quick_action()
 

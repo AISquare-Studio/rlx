@@ -414,8 +414,11 @@ class Divider(Widget):
         behaviours depending on when the terminal was narrow — and the next
         step writes the clamped number over it. So no clamping here beyond the
         cap ``on_mount`` applied; the layout clamps the display, and
-        :attr:`extent` clamps the read.
+        :attr:`extent` clamps the read. Nothing once what holds the line and its target has
+        gone, or is going: a manager's board may, before the screen first draws it.
         """
+        if self.parent is None or not self.parent.is_running:
+            return
         self._ask = ask
         self._set_style(self.target, ask)
 

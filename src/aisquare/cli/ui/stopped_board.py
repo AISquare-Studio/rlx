@@ -24,6 +24,7 @@ from textual.widgets import Button, Static
 from aisquare.cli.ui.board import BoardPanel, gone_words, lost_words
 from aisquare.cli.ui.manager_dialogs import StartAgain, StopGone
 from aisquare.cli.ui.managers import ManagerSeat, agents_of, running_of
+from aisquare.cli.ui.ticks import whole
 from aisquare.models import FleetAgentStatus, ProjectInfo
 
 
@@ -97,7 +98,7 @@ class StoppedBoardScreen(ModalScreen[Message | None]):
         self.call_after_refresh(self._take_keys, board)
 
     def _take_keys(self, board: BoardPanel) -> None:
-        if board.is_attached:
+        if whole(board):
             self.set_focus(board.takes_keys())
 
     def show_managers(

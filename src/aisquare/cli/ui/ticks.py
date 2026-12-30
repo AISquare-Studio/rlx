@@ -17,6 +17,7 @@ from typing import Concatenate, ParamSpec, TypeVar
 
 from textual.app import App
 from textual.message_pump import MessagePump
+from textual.widget import Widget
 
 P = ParamSpec("P")
 N = TypeVar("N", bound=MessagePump)
@@ -28,6 +29,16 @@ def live(node: MessagePump) -> bool:
     if isinstance(node, App):
         return node.is_running
     return node.is_attached and node.app.is_running
+
+
+def whole(widget: Widget) -> bool:
+    """Whether ``widget`` has the parts it is made of: composed, and not on its way out.
+
+    Asked by what comes to a page late, once the screen is drawn or a dialog is answered: the
+    page may have gone by then, or be going, and a page loses its parts before it goes itself.
+    ``is_mounted`` stays true through all of that, and ``is_attached`` until the end of it. A
+    widget stops running before the first of its parts goes."""
+    return widget.is_mounted and widget.is_running
 
 
 def while_running(method: Callable[Concatenate[N, P], None]) -> Callable[Concatenate[N, P], None]:

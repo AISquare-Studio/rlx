@@ -195,6 +195,7 @@ from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.managers import ManagerSeat, grouped
 from aisquare.cli.ui.persona_dialogs import ImportPersonaScreen
 from aisquare.cli.ui.sidebar import short_path
+from aisquare.cli.ui.ticks import whole
 from aisquare.cli.ui.views.accounts import agent_mark, marks_shown
 from aisquare.cli.ui.views.app_settings import (
     APPROVAL_OPTIONS,
@@ -1487,6 +1488,8 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         return harness.model_arg(self._form_args()), self._model_kwarg(), sent, binary, agent
 
     def _grey_out_manager(self) -> None:
+        if not whole(self):
+            return  # closed before it was drawn
         overlay = self.query_one("#spawn-role", Select).query_one(OptionList)
         overlay.disable_option_at_index(self._roles.index("manager"))
 

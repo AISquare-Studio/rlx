@@ -213,7 +213,7 @@ from aisquare.cli.ui.theme import (
     theme_autosave,
     theme_variable_defaults,
 )
-from aisquare.cli.ui.ticks import while_running
+from aisquare.cli.ui.ticks import while_running, whole
 from aisquare.cli.ui.update import (
     CHECK_WORKER,
     PLAN_WORKER,
@@ -1451,6 +1451,8 @@ class HelpScreen(ModalScreen[None]):
     def _show_the_board(self) -> None:
         """Scroll the Board heading to the top. It is found among the lines as laid out:
         keys above it wrap at the box's width, and its line in the text was rows short."""
+        if not whole(self):
+            return  # closed before it was drawn
         box = self.query_one("#helpbox", VerticalScroll)
         keys = box.query_one(Static)
         lines = keys.render_lines(Region(0, 0, keys.size.width, keys.size.height))
@@ -3635,8 +3637,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
           lost, and a quit would no longer wait for its write. The frame that brings the
           stopped row starts the labels' and the task's reads itself (``refresh_status``), so
           the view goes at the frame after it;
-        - the keyboard in it while a dialog is up: the dialog gives the keyboard back to it
-          as it closes. With no dialog up, the keyboard leaves it first
+        - a dialog that is up: it gives the keyboard back to the view that had it as it
+          closes, and it may be a view's own question, a Restart picked in its agent's menu,
+          which that view is to act on. With no dialog up, the keyboard leaves it first
           (:meth:`_keyboard_from`).
 
         A worker that has just finished keeps nothing. Its state setter queues its answer on
@@ -3653,13 +3656,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         for frame after frame of its widgets' own layout traffic (#644, round 3: CI
         46097779329; reviewer #3797 for the child's bubble).
         """
-        content = self.content
-        under_a_dialog = content.screen.focused if self.screen is not content.screen else None
+        if self.screen is not self.content.screen:
+            return []
         busy = [worker.node for worker in self.workers if not worker.is_finished]
         return [
             view
             for view in self._views_stopped_off_screen()
-            if not any(_inside(node, view) for node in (under_a_dialog, *busy))
+            if not any(_inside(node, view) for node in busy)
         ]
 
     async def _remove_views_left(self) -> None:
@@ -4165,8 +4168,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             view.active = view.home_tab
             board = next(iter(view.query(BoardPanel)), None)
             if board is not None:
-                # The page's own screen: a dialog may be up by then, whose keyboard this is not.
-                self.call_after_refresh(lambda: view.screen.set_focus(board.takes_keys()))
+                self.call_after_refresh(self._focus_board, board)
+
+    def _focus_board(self, board: BoardPanel) -> None:
+        """The keyboard to ``board``, unless its page has gone meanwhile: on that page's own
+        screen, as a dialog may be up by now, whose keyboard this is not."""
+        if whole(board):
+            board.screen.set_focus(board.takes_keys())
 
     def on_add_manager(self, event: AddManager) -> None:
         """*Add manager* on a project's page or in its card's menu: the dialog."""
@@ -4516,8 +4524,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """Focus what ``view`` shows by now — unless an in-place field holds the keys. A
         double-click's second click lands while the first one's view is still being shown, and
         opens a field over the agent's row (its rename): taken from it, the field closed unsaved, as
-        a blur closes it (validator of #455, minor 2)."""
-        if isinstance(self.focused, InPlaceField):
+        a blur closes it (validator of #455, minor 2). Nor once ``view`` has gone."""
+        if isinstance(self.focused, InPlaceField) or not whole(view):
             return
         if any(row.renaming for row in self.sidebar.query(AgentRow)):
             return

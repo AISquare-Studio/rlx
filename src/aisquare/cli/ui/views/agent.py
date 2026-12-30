@@ -74,6 +74,7 @@ from aisquare.cli.ui.sidebar import (
 from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
 from aisquare.cli.ui.theme import needs_you_style, rich_ink, role_ink, silenced
+from aisquare.cli.ui.ticks import whole
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.store import store_session
@@ -572,7 +573,7 @@ def open_view(root: DOMNode, agent_id: str) -> AgentView | None:
     views = [
         view
         for view in (root, *root.query(AgentView))
-        if isinstance(view, AgentView) and view.status.agent.id == agent_id
+        if isinstance(view, AgentView) and view.status.agent.id == agent_id and whole(view)
     ]
     return next((view for view in views if view.is_on_screen), next(iter(views), None))
 
@@ -1065,7 +1066,7 @@ class AgentView(Vertical):
         """What the line in place of *Move* says, ``None`` while it is hidden."""
 
     def _paint_info(self) -> None:
-        if self.is_mounted:
+        if whole(self):
             header = self.query_one("#agent-header", InfoLine)
             header.show_line(
                 self.status,
@@ -1264,7 +1265,7 @@ class AgentView(Vertical):
 
     def show_silence(self) -> None:
         """Silence mode (OA2) turned on or off: the info line's needs-you mark again."""
-        if self.is_mounted:
+        if whole(self):
             self.query_one("#agent-header", InfoLine).show_silence()
 
     def refresh_status(self, status: FleetAgentStatus) -> None:
@@ -1275,7 +1276,7 @@ class AgentView(Vertical):
         says why in its place (:func:`pane_words`).
         """
         self.status = status
-        if not self.is_mounted:
+        if not whole(self):
             return
         self._paint_info()
         self._paint_actions()
@@ -1361,8 +1362,8 @@ class AgentView(Vertical):
         :data:`INFO_ROOM` cells of info line take, they lose their padding and stand one cell
         apart (``-tight``). Three padded buttons needed 22 cells beside a 45-column terminal's
         sidebar, which leaves 21, and Restart was cut to ``Rest``."""
-        if not self.is_mounted:
-            return
+        if not whole(self):
+            return  # asked for once the screen is drawn, and the view has gone meanwhile
         bar = self.query_one("#agent-bar", Horizontal)
         width = bar.size.width
         if not width:
@@ -1504,7 +1505,7 @@ class AgentView(Vertical):
         ask_first(self.app, box, lambda: self._start_restart(status.agent))
 
     def _start_pause(self, agent: FleetAgent) -> None:
-        if self._busy():
+        if self._busy() or not whole(self):  # gone, with its project, while the box was up
             return
         start_pause(self, agent)
         self._paint_actions()
@@ -1512,7 +1513,7 @@ class AgentView(Vertical):
     def _start_restart(
         self, agent: FleetAgent, *, press: fleet_service.PersonsPress | None = None
     ) -> None:
-        if self._busy():
+        if self._busy() or not whole(self):
             return
         width, height = self.pane.content_size
         size = (width, height) if width > 0 and height > 0 else None

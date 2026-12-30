@@ -39,6 +39,7 @@ from aisquare.cli.ui.managers import (
     over_words,
     running_of,
 )
+from aisquare.cli.ui.ticks import whole
 from aisquare.cli.ui.views.agent import AgentView, InfoLine
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services.claude_accounts import AccountKey
@@ -154,7 +155,7 @@ class BoardLine(Horizontal):
         said = (seat.name, state, seat.work)
         if said != self.said:
             self.said = said
-            if self.is_mounted:  # else it is composed with them
+            if whole(self):  # else it is composed with them
                 self.query_one("#board-whose", Static).update(self._words())
 
     def _words(self) -> Text:
@@ -286,7 +287,7 @@ class ManagerView(AgentView):
         agents of its left; or it is in another row, of the state ``now``. ``seat`` is what the
         frame has of it, if its board is open. That board stays beside it. A project's only
         manager has its view as any agent has."""
-        if self.seat is None or not self.is_mounted:
+        if self.seat is None or not whole(self):
             return
         if now is not None and self._busy():
             return  # its own restart: the new row's view takes this one's place
@@ -319,7 +320,7 @@ class ManagerView(AgentView):
         if status.state != "exited":
             self.over, self.now, self.wrapped = "", None, False
         super().refresh_status(status)
-        if self.over and self.is_mounted:
+        if self.over and whole(self):
             self.pane.placeholder = self.over
             self.pane.refresh()
 
@@ -329,7 +330,7 @@ class ManagerView(AgentView):
         return running_of(self._agents, self.seat.id)
 
     def _paint_info(self) -> None:
-        if not self.is_mounted:
+        if not whole(self):
             return
         wraps = self.seat.wraps if self.seat is not None else None
         for line in ("#agent-header", "#manager-info"):
@@ -346,7 +347,7 @@ class ManagerView(AgentView):
     def _fit_actions(self) -> None:
         super()._fit_actions()
         self._say_whose()
-        if self.is_mounted:
+        if whole(self):
             narrow = self.query_one("#agent-header").size.width < INFO_BESIDE
             self.set_class(self.seat is not None and narrow, "-two-rows")
 
@@ -356,7 +357,7 @@ class ManagerView(AgentView):
         if (seat, several) == (self.seat, self.several):
             return
         self.seat, self.several = seat, several
-        if not self.is_mounted:
+        if not whole(self):
             return
         tabs = self.query_one(ViewTabs)
         if tabs.display != several:
@@ -405,7 +406,7 @@ class ManagerView(AgentView):
         if self.seat is None:
             return  # its board, if it was ever opened, is out of sight: it is the only manager
         self._say_whose()
-        if self.is_mounted and self.ended:
+        if self.ended and whole(self):
             self._paint_actions()  # the last of its agents may have ended
         for board in self.query(BoardPanel):
             board.show_manager(self.seat, session_beside=self._is_beside)
@@ -450,8 +451,8 @@ class ManagerView(AgentView):
 
     def _go_in(self, kept: Widget | None) -> None:
         """The keyboard to what the tab shows, once that is there; not once the person has moved
-        it from where it was ``kept`` for that."""
-        if self.screen.focused is not kept:
+        it from where it was ``kept`` for that, nor once the view has gone."""
+        if not whole(self) or self.screen.focused is not kept:
             return
         if not all(board.is_mounted for board in self.query(BoardPanel)):
             self.call_after_refresh(self._go_in, kept)

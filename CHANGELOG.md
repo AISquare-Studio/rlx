@@ -18,6 +18,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   *Bracket*, or *Own colour*, a bar in each manager's own colour. It applies at once. `rlx config
   set ui.manager_line thin`, `bracket` or `colour` does the same.
 
+### Fixed
+
+- **rlx no longer closes with an error when a page goes at a bad moment.** It could, when an
+  agent's or a manager's page went just after the window was resized, when Help or the Spawn
+  dialog was closed as it opened, or when an agent stopped while the question of a *Restart*
+  picked in its menu was still up. That restart now runs.
+
 ## [0.10.6] - 2026-12-30
 
 **After upgrading, restart your agents once** (`Q` in the sidebar, then *Restart agents*): one
