@@ -26,7 +26,9 @@ choice is of a name for the latest, a newer model than the choice had, once a re
 agent there is by it. Each moves one agent onto the choice at most once, and back at most once.
 Every move is kept with the agent for good (:meth:`_Agent.may`), and is asked last, just before
 the stop, whatever else is thought to be known: a version of the agent's program, its PATH, its
-list or a name that changes by itself makes nobody due.
+list or a name that changes by itself makes nobody due. A move back belongs to the move it takes
+back: it is made whatever became of the choice since, so that no agent stays on a model that
+nobody chose for it (:attr:`_Agent.owed`).
 
 The first one switched on an account is the trial for the rest there (:class:`_Account`): Claude
 Code does not refuse a model the plan lacks, it runs another, so what the first really runs
@@ -200,13 +202,6 @@ class Standing:
     def settled(self, now: datetime) -> bool:
         return now - self.since >= timedelta(seconds=UNDO_SECONDS)
 
-    def standing(self, now: datetime) -> tuple[Choice | None, datetime]:
-        """What is in force for an agent that runs already: the choice once it has settled, the
-        one before it until then."""
-        if self.settled(now) or self.before_since is None:
-            return (self.choice, self.since) if self.settled(now) else (None, self.since)
-        return self.before, self.before_since
-
 
 def _load(raw: str | None) -> Standing | None:
     data = _object(raw)
@@ -319,6 +314,20 @@ class _Agent:
     returned: bool = False
     """It is back on what it was started with. Should its account run the choice after all, that
     is said, and a person's restart puts it on it."""
+    took: bool | None = None
+    """Whether it answers by the model that the launch it runs now was given; ``None`` until a
+    reply says so. Kept of one that has a :attr:`was`, and true for good once it did."""
+
+    @property
+    def owed(self) -> _Was | None:
+        """What it is to go back to whatever the choice says by now, unless another choice moves
+        it on: rlx moved it, and it answers by another model than the one it was moved to."""
+        return self.was if self.took is False and not self.returned else None
+
+    @property
+    def goes_back(self) -> bool:
+        """Whether rlx stops it, or stopped it, to go back so."""
+        return self.owed is not None and f"{self.tried}{_BACK}" in self.moves
 
     def may(self, key: str, now: datetime, *, back: bool = False) -> bool:
         """THE bound: whether it has the move ``key`` left, onto the choice or ``back``. It
@@ -345,13 +354,14 @@ class _Agent:
             newer_at=now if newer else self.newer_at,
         )
 
-    def has(self, moment: str, *also: str) -> _Agent:
+    def has(self, moment: str, *also: str, owed: _Was | None = None) -> _Agent:
         """It, on the choice of ``moment`` with no switch: by a start by hand, or as it ran the
-        choice already. That was its move onto it."""
+        choice already. That was its move onto it. ``owed`` is what it was still to go back to as
+        it was started so: that stays true should its account not run this choice either."""
         now = replace(self, moves=self._having(moment, *also), failed=None, returned=False)
         if (self.tried or "").startswith(moment):
             return now
-        return replace(now, tried=moment, was=None)
+        return replace(now, tried=moment, was=owed)
 
     def was_before(self, key: str) -> _Was | None:
         """:attr:`was` while the switch ``tried`` was one of ``key`` (or what it starts with):
@@ -389,6 +399,7 @@ def _agent(store: ContextStore, row: FleetAgent) -> _Agent:
         put_off=_load_put_off(data.get("put_off")),
         left=data.get("left") is True,
         returned=data.get("returned") is True,
+        took=took if isinstance(took := data.get("took"), bool) else None,
     )
 
 
@@ -605,18 +616,25 @@ def at_launch(
     try:
         with store_session() as store:
             held = standing(store, kind, now=now)
-            row = store.get_fleet_agent(back) if back else None
+            row = store.get_fleet_agent(back) if back and replay else None
             kept = _agent(store, row) if row is not None else None
             account = _account_of(store, kind, row, held) if row is not None else None
     except Exception:
         return as_given
-    # A new agent starts on what the page shows now; one that ran already keeps to what stood
-    # before a click that can still be undone.
-    choice, since = held.standing(now) if replay else (held.choice, held.since)
-    if choice is None:
-        # Off, or on for so short that a click can undo it: only then is a naming one to keep.
-        named = held.choice is not None and bool(model or effort) and a_person()
-        return replace(as_given, named=named)
+    choice, since = held.choice, held.since
+    owed = kept.owed if kept is not None else None
+    # Every start follows the page as it stands, and never a choice that was taken away. The
+    # time to undo a click in is for the agents that run: one that rlx or another agent starts
+    # again within it is started as it ran.
+    if choice is None or (replay and not held.settled(now) and not a_person()):
+        if kept is None or kept.was is None:
+            return as_given
+        if model or owed is None:
+            return replace(as_given, named=choice is None and bool(model))
+        gave = _asked_for(kind, row.launch_spec) if row is not None else NativeChoice()
+        said = _said(kind, Choice(gave.model or "", gave.effort))
+        back_on = Shared(owed.model or "", effort or owed.effort or "", said, exact=True)
+        return Launch(None, None, back_on, put_back=True)
     # One that is the choice's own names nothing: the Spawn dialog sends what it showed.
     asked_model = next((m for m in (model, typed.model) if m and m != choice.model), None)
     asked_effort = next((e for e in (effort, typed.effort) if e and e != choice.effort), None)
@@ -650,8 +668,8 @@ def at_launch(
         return Launch(None, None, Shared(choice.model, effort_of, said), notes=(note,))
     if replay and kept is not None and kept.named is not None and kept.named >= since:
         return as_given  # what a person named for this agent stays
-    if replay and account is not None and account.can is False:
-        was = kept.was_before(account.moment) if kept is not None else None
+    if kept is not None and account is not None and (account.can is False or kept.goes_back):
+        was = kept.was_before(account.moment) or owed
         if was is None:
             return as_given  # its account cannot run the choice: it stays on what it ran
         back_on = Shared(was.model or "", was.effort or "", said, exact=True)
@@ -706,11 +724,15 @@ def launched(row: FleetAgent, *, back: str | None, named: bool, put_back: bool =
     with store_session() as store:
         before = store.get_fleet_agent(back) if back else None
         kept = _agent(store, before) if before is not None else _Agent(row.id)
+        # Named for it alone, back on it, or on what it was moved to and started by hand since:
+        # there is nothing to go back to.
+        by_hand = bool(kept.took) and row.spawned_by != SPAWNER
         fresh = replace(
             kept,
             row=row.id,
             named=_now() if named else kept.named,
-            was=None if put_back else kept.was,
+            was=None if put_back or named or by_hand else kept.was,
+            took=None,
             returned=put_back or kept.returned,
             ended=None,
             put_off=None,
@@ -721,23 +743,24 @@ def launched(row: FleetAgent, *, back: str | None, named: bool, put_back: bool =
         if back is not None:
             _trial_goes_on(store, back, row)
         if not put_back:
-            _tried_by_its_start(store, row)
+            _tried_by_its_start(store, row, None if named else kept.owed)
 
 
-def _tried_by_its_start(store: ContextStore, row: FleetAgent) -> None:
+def _tried_by_its_start(store: ContextStore, row: FleetAgent, owed: _Was | None) -> None:
     """An agent that a spawn or a restart by hand started on the choice had its move onto it, as
-    one that was switched to it: should its account run another, no second start changes that."""
+    one that was switched to it: should its account run another, no second start changes that.
+    ``owed``: what it was still to go back to (:meth:`_Agent.has`)."""
     kind = recorded_adapter(row.agent)
     if kind is None or chosen(kind) is None:
         return
     look = _Looking(store, _now()).look(row, kind)
     if look is not None and look.runs_it and look.state in ("started", "due"):
-        _had_its_move(store, look)
+        _had_its_move(store, look, owed)
 
 
-def _had_its_move(store: ContextStore, look: Look) -> None:
+def _had_its_move(store: ContextStore, look: Look, owed: _Was | None = None) -> None:
     """Keep that ``look``'s agent is on the choice, by no switch of rlx's."""
-    _keep(store, look.row, lambda kept: kept.has(look.moment, *look.also))
+    _keep(store, look.row, lambda kept: kept.has(look.moment, *look.also, owed=owed))
 
 
 def _asked_with(
@@ -765,12 +788,24 @@ def _trial_goes_on(store: ContextStore, stopped: str, started: FleetAgent) -> No
 
 def named_in_window(store: ContextStore, row: FleetAgent, at: datetime | None) -> bool:
     """A person's ``/model`` or ``/effort`` in ``row``'s window, run ``at``: it is that agent's
-    alone. Whether the choice is on, where it is no pick for the next agents either."""
+    alone, and it goes back to nothing after it. Whether the choice is on, where it is no pick
+    for the next agents either."""
     kind = recorded_adapter(row.agent)
-    if kind is None or chosen(kind) is None:
+    if kind is None:
         return False
-    _keep(store, row, lambda kept: replace(kept, named=at or _now()))
-    return True
+    on, since = chosen(kind) is not None, at is None or at >= row.created_at
+    if not on and _agent(store, row).was is None:
+        return False
+
+    def names(kept: _Agent) -> _Agent:
+        return replace(
+            kept,
+            named=(at or _now()) if on else kept.named,
+            was=None if since else kept.was,
+        )
+
+    _keep(store, row, names)
+    return on
 
 
 # --- one running agent against the choice ---------------------------------------------------------
@@ -958,6 +993,8 @@ class Look:
     until that one runs."""
     ends: bool = False
     """It is about to be stopped for good: finished, or its manager's work is wrapping up."""
+    owed: bool = False
+    """It goes back from an earlier choice (:attr:`_Agent.owed`): :attr:`choice` is that one."""
 
 
 def _home(kind: AgentAdapter, slot: int) -> Path:
@@ -1165,6 +1202,34 @@ class _Looking:
             again=after is not None,
         )
 
+    def to_move(self, row: FleetAgent, kind: AgentAdapter) -> Look | None:
+        """``row`` as the worker takes it: against the choice, and, where that is off or does not
+        move it on, on its way back from an earlier one that it did not run."""
+        found = self.look(row, kind)
+        if found is not None and found.state not in ("cannot", "failed"):
+            return found
+        store, held, kept = self.store, self.standing(kind), _agent(self.store, row)
+        was, key = kept.owed, kept.tried
+        if was is None or key is None or not kept.may(key, self.now, back=True):
+            return found
+        session = store.get_session(row.session_id) if row.session_id else None
+        slot, gave = _slot(kind, row, session), _asked_for(kind, row.launch_spec)
+        if self.routed(kind, slot):
+            return found
+        return Look(
+            row,
+            session,
+            kind,
+            Choice(gave.model or "", gave.effort),
+            "back",
+            was.ran or was.model,
+            was.effort,
+            slot,
+            key=key,
+            moment=f"{held.since.isoformat()}||",
+            owed=True,
+        )
+
     def _newest(self, kind: AgentAdapter, account: _Account) -> str | None:
         """The newest model that a start on ``account`` is known to be given: the one a reply
         there was by; where it is asked anew, the one it is asked for."""
@@ -1290,22 +1355,40 @@ def turn_ended(session_id: str, *, stopped: bool = True) -> bool:
     (``hooks.start_one_model``)."""
     from aisquare.services import hooks
 
-    if not any_on():
-        return False  # a switch cut off before it was unticked is the tick's to find
     with store_session() as store:
         row = store.fleet_agent_for_session(session_id)
         kind = recorded_adapter(row.agent) if row is not None else None
         if row is None or kind is None or kind.model_list is None:
             return False
-        looking = _Looking(store, _now())
-        found = looking.look(row, kind)
-        if found is None or found.session is None:
+        if chosen(kind) is None and _agent(store, row).was is None:
+            return False  # a switch cut off before it was unticked is the tick's to find
+        session = store.get_session(session_id)
+        if session is None:
             return False
+        looking = _Looking(store, _now())
         if stopped:
-            end = hooks._TurnEnd.now(hooks._transcript_of(found.session, None)).dump()
+            end = hooks._TurnEnd.now(hooks._transcript_of(session, None)).dump()
             _keep(store, row, lambda kept: replace(kept, ended=end, put_off=None))
-            _read(looking, found)
+            _note_whether_it_took(looking, row, kind, session)
+            found = looking.look(row, kind)
+            if found is not None:
+                _read(looking, found)
         return _next(store, frozenset()) is not None
+
+
+def _note_whether_it_took(
+    looking: _Looking, row: FleetAgent, kind: AgentAdapter, session: TeamSession
+) -> None:
+    """Keep whether ``row``'s agent, which rlx moved, answers by the model that it was started
+    on: by its own record, whatever the choice or its account says by now."""
+    store, models = looking.store, kind.model_list
+    kept, slot = _agent(store, row), _slot(kind, row, session)
+    if models is None or kept.was is None or kept.took or looking.routed(kind, slot):
+        return
+    reads, given = _reads(store, models, row, session), _asked_for(kind, row.launch_spec).model
+    if reads is not None:
+        met = given is None or models.meets(given, reads, looking.home(kind, slot))
+        _keep(store, row, lambda kept: replace(kept, took=met))
 
 
 def _read(looking: _Looking, found: Look) -> None:
@@ -1357,10 +1440,8 @@ def _saw(
 
 def turn_failed(session_id: str, *, error: str | None, message: str | None) -> bool:
     """A turn of ``session_id`` failed. Where it is the first of its account on the choice and
-    failed for its model, the account cannot run it: ``True``, and a worker puts the agent back
-    on what it ran."""
-    if not any_on():
-        return False
+    failed for its model, the account cannot run it. ``True`` for an agent that rlx moved to
+    that model: a worker puts it back on what it ran."""
     with store_session() as store:
         row = store.fleet_agent_for_session(session_id)
         kind = recorded_adapter(row.agent) if row is not None else None
@@ -1368,12 +1449,15 @@ def turn_failed(session_id: str, *, error: str | None, message: str | None) -> b
             return False
         if not kind.model_list.refused(error, message):
             return False
-        slot = _slot(kind, row, store.get_session(session_id))
-        account = _asked(store, kind, slot, standing(store, kind))
-        if account.row != row.id or account.can is not None:
-            return False
-        _answered(store, kind, slot, account, can=False)
-        return _agent(store, row).was is not None
+        moved = _agent(store, row).was is not None
+        if moved:
+            _keep(store, row, lambda kept: replace(kept, took=bool(kept.took)))
+        if chosen(kind) is not None:
+            slot = _slot(kind, row, store.get_session(session_id))
+            account = _asked(store, kind, slot, standing(store, kind))
+            if account.row == row.id and account.can is None:
+                _answered(store, kind, slot, account, can=False)
+        return moved
 
 
 # --- the switch -----------------------------------------------------------------------------------
@@ -1395,7 +1479,7 @@ _ticked_at: float | None = None
 def tick_due() -> bool:
     """Whether this process is to look for agents to switch now (:func:`switch_waiting`): it
     last looked :data:`TICK_SECONDS` ago, and the choice is on for some agent, or a switch was
-    cut off, which is finished whatever the choice says since."""
+    cut off or is to be taken back, which is done whatever the choice says since."""
     global _ticked_at
     now = time.monotonic()
     if _ticked_at is not None and now - _ticked_at < TICK_SECONDS:
@@ -1405,7 +1489,9 @@ def tick_due() -> bool:
         return True
     try:
         with store_session() as store:
-            return _switching(store) is not None
+            return _switching(store) is not None or any(
+                _agent(store, row).owed is not None for row in store.live_fleet_agents()
+            )
     except Exception:
         return False
 
@@ -1470,18 +1556,21 @@ def _next(store: ContextStore, seen: frozenset[str]) -> Look | None:
     past the undo and what it was put off for, waiting at its prompt with a turn of its own
     behind it, its account's trial over. Its window is asked in :func:`_refuse_unless_quiet`.
     One that runs the choice as it is had its move onto it, which is kept: nothing that changes
-    by itself makes it due for that later."""
+    by itself makes it due for that later. With the choice off, only one that is still to go
+    back (:meth:`_Looking.to_move`)."""
     now = _now()
     looking = _Looking(store, now)
-    for row, kind in looking.rows():
-        held = looking.standing(kind)
-        if row.id in seen or not held.settled(now):
+    for row in store.live_fleet_agents():
+        kind = recorded_adapter(row.agent)
+        if row.id in seen or kind is None or kind.model_list is None:
             continue
-        kept = _agent(store, row)
+        held, kept = looking.standing(kind), _agent(store, row)
+        if kept.owed is None if held.choice is None else not held.settled(now):
+            continue
         put_off = kept.put_off
         if put_off is not None and put_off.since == held.since.isoformat() and now < put_off.until:
             continue
-        found = looking.look(row, kind)
+        found = looking.to_move(row, kind)
         if found is not None and found.asked and found.moment not in kept.moves:
             _had_its_move(store, found)
             continue
@@ -1564,6 +1653,37 @@ def under_way() -> bool:
             return not free
     except OSError:
         return False
+
+
+def being_switched() -> FleetAgent | None:
+    """The agent that is being switched this moment, by the row it is stopped from: whoever lists
+    the agents meanwhile finds it stopped, or not at all, and it is back in a moment."""
+    if not under_way():
+        return None
+    with store_session() as store:
+        left = _switching(store)
+        return store.get_fleet_agent(left.row) if left is not None else None
+
+
+def stays_down(these: Callable[[FleetAgent], bool], *, paused: bool) -> None:
+    """For a stop or a pause of ``these`` agents (``fleet.bulk``): one that a cut-off switch left
+    stopped is one of them, and is not brought back after it."""
+    from aisquare.services import fleet
+
+    if under_way():
+        return
+    with store_session() as store:
+        left = _switching(store)
+        row = store.get_fleet_agent(left.row) if left is not None else None
+        if row is None or not these(row) or _came_back(store, row) is not None:
+            return
+    if fleet.still_there(row):
+        return
+    if paused:
+        _is_paused(row)
+        return
+    with store_session() as store:
+        _note_switching(store, None)
 
 
 def left_stopped() -> FleetAgent | None:
@@ -1703,9 +1823,15 @@ def _could_not(
     store: ContextStore, row: FleetAgent, key: str, why: str, *, left: bool = False
 ) -> None:
     """Keep that ``row``'s agent had the move ``key``, and why that could not be made; ``left``:
-    nothing runs in its place."""
+    nothing runs in its place. One that runs on goes back to nothing for a move that never was,
+    but for what it was still to go back to before it."""
     at = _now()
-    _keep(store, row, lambda kept: replace(kept.moved(key, at), failed=why, left=left))
+
+    def says(kept: _Agent) -> _Agent:
+        was = kept.was if left or kept.owed is not None else None
+        return replace(kept.moved(key, at), failed=why, left=left, was=was)
+
+    _keep(store, row, says)
 
 
 def _never_tried(store: ContextStore, row: FleetAgent) -> None:
@@ -1728,8 +1854,9 @@ def _left_it_stopped(store: ContextStore, row: FleetAgent, key: str, why: str) -
     if found is not None and found[2] is not None:
         kind, slot, account = found
         assert account is not None
-        waits = replace(account, can=None, label=row.label, row=row.id, leaves=None)
-        _keep_account(store, kind, slot, waits)
+        if key.startswith(account.moment):  # else it was on its way back from an earlier choice
+            waits = replace(account, can=None, label=row.label, row=row.id, leaves=None)
+            _keep_account(store, kind, slot, waits)
 
 
 def _say_it_stopped(row: FleetAgent, key: str, ends: str | None = None) -> None:
@@ -1799,9 +1926,10 @@ def _switch_one(project: ProjectInfo, found: Look) -> bool:
             if back:
                 gone = kept._having(f"{found.key}{_BACK}", *found.also)
                 return replace(kept, moves=gone, failed=None)
-            # One that a try of this choice left on another model was not started on that one.
-            was = kept.was_before(f"{found.moment.partition('|')[0]}|")
-            if was is None or on_it:
+            # One that a try of this choice, or of an earlier one, left on another model was not
+            # started on that one.
+            was = kept.owed or kept.was_before(f"{found.moment.partition('|')[0]}|")
+            if was is None or (on_it and kept.owed is None):
                 was = _Was(began.model, began.effort, found.runs)
             now = kept.moved(found.key, at, *found.also)
             return replace(now, failed=None, was=was, returned=False)
@@ -1810,7 +1938,7 @@ def _switch_one(project: ProjectInfo, found: Look) -> bool:
             _keep(store, row, goes)
             _note_switching(store, _Switching(row.id, found.key, at))
             account = _account_of(store, found.kind, row, standing(store, found.kind))
-            if account.can is None:
+            if account.can is None and not back:
                 trial = replace(account, label=row.label, row=None, leaves=row.id)
                 _keep_account(store, found.kind, found.slot, trial)
 
@@ -1896,7 +2024,8 @@ def _first_line(found: Look) -> str:
     said = _said(found.kind, found.choice)
     if found.state == "back" and models is not None:
         ran = models.shown(found.runs, _homes(found.kind)) if found.runs else "its own model"
-        on = f"{ran} again: your account cannot use {said}, the one model chosen for every agent"
+        chosen_for = "the one model that was chosen" if found.owed else "the one model chosen"
+        on = f"{ran} again: your account cannot use {said}, {chosen_for} for every agent"
     else:
         on = f"{said}, the one model chosen for every agent"
     return f"You are {found.row.label}, restarted with your session on {on}. {_NOTHING_ELSE}"
@@ -1920,7 +2049,7 @@ def _refuse_unless_quiet(found: Look, end: hooks._TurnEnd, *, marked: bool = Fal
         session = store.get_session(row.session_id) if row is not None and row.session_id else None
         if row is None or row.ended_at is not None or session is None:
             raise _NotNow("it is no longer running")
-        now = _Looking(store, _now()).look(row, found.kind)
+        now = _Looking(store, _now()).to_move(row, found.kind)
         if now is None or now.state != found.state or now.key != found.key or now.trial:
             raise _NotNow("the choice, or what it runs, has changed")
         held = _held_for(store, now)

@@ -16,6 +16,7 @@ from typing import Any, get_args
 import pytest
 
 from aisquare.core.agent_adapters import recorded_adapter
+from aisquare.core.config import load_config
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -337,8 +338,11 @@ def test_nothing_else_moves_an_agent(fleet: Fleet, state: one_model.State) -> No
     assert _at(label) == state and fleet.row(label).id == before
 
 
-@pytest.mark.parametrize("state", [state for state in STATES if state != "switching"])
-def test_unticking_stops_no_agent_in_any_state(fleet: Fleet, state: one_model.State) -> None:
+@pytest.mark.parametrize("state", [state for state in STATES if state not in ("switching", "back")])
+def test_unticking_stops_no_agent_but_the_one_on_its_way_back(
+    fleet: Fleet, state: one_model.State
+) -> None:
+    """What becomes of that one is tests/test_one_model_owed.py's."""
     label = STATES[state](fleet)
     before = fleet.row(label).id
     fleet.untick()
@@ -447,6 +451,7 @@ class Walk:
     def step(self) -> None:
         running = {row.label for row in self.live()}
         doing: list[Callable[[], None]] = [self.choose, self.time, self.work, self.work, self.kill]
+        doing += [self.untick]
         if len(self.labels) < 3:
             doing += [self.spawn, self.spawn]
         if running:
@@ -474,6 +479,12 @@ class Walk:
         self.say(f"choose {model}")
         self.fleet.tick(model, self.dice.choice(["low", "high"]))
         self.fleet.later(self.dice.choice([1, 60]))
+
+    def untick(self) -> None:
+        self.say("untick")
+        if CLAUDE in load_config().agents.one_model:
+            self.fleet.untick()
+            self.fleet.later(self.dice.choice([1, 60]))
 
     def time(self) -> None:
         self.say("time")
@@ -533,6 +544,14 @@ def test_whatever_happens_no_agent_is_lost_nor_switched_for_ever(fleet: Fleet, s
     for label in set(walk.labels) - walk.stopped - running:  # killed there again and again
         assert f"{label} exited (0): {fleet_service.HANDOVER_FAILED}" in said, walk.steps
     assert "switching" not in {look.state for look in _looks().values()}
+    for row in walk.live():  # nobody at rest is left on its way back, whatever the choice says
+        kind = recorded_adapter(row.agent)
+        with store_session() as store:
+            look = one_model._Looking(store, _now()).to_move(row, kind) if kind else None
+            kept = one_model._agent(store, row)
+        still = look is not None and look.state == "back" and kept.may(look.key, _now(), back=True)
+        waits = fleet.session(row.label).state == "waiting"
+        assert not (still and waits), (row.label, kept, walk.steps)
     # Once onto the choice and once back, and the same for the one newer model there is.
     most = walk.switched.most_common(1)
     assert not most or most[0][1] <= 4, (most, walk.steps)

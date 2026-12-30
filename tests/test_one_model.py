@@ -98,12 +98,46 @@ def test_a_model_changed_and_changed_back_is_as_if_nothing_was_clicked(fleet: Fl
     assert "keeps Sonnet 5.6: you chose it for that agent." in fleet.line()
 
 
-def test_an_agent_restarted_while_a_click_can_be_undone_stays_on_what_it_ran(fleet: Fleet) -> None:
+def test_what_a_person_starts_follows_the_page_as_it_stands(fleet: Fleet) -> None:
+    """The time to undo a click in is for the agents that run: one that a person restarts within
+    it starts on what they picked, and one that an agent restarts then is started as it ran."""
     label = fleet.spawn(model="sonnet", effort="low").label
     fleet.turn(label, SONNET)
     fleet.tick("opus", "high")
-    fleet_service.restart(fleet.project, label)
+    fleet_service.restart(fleet.project, label, spawned_by="agent")
     assert fleet.launched()[1] == "low" and "sonnet" in (fleet.launched()[0] or "")
+    fleet_service.restart(fleet.project, label)
+    assert fleet.launched() == ("opus", "high")
+
+
+@pytest.mark.parametrize("seconds", [0, 3, 17])
+def test_a_start_after_unticking_never_uses_the_choice_taken_away(
+    fleet: Fleet, seconds: float
+) -> None:
+    """Restarted within ten seconds of it, an agent came up on the model that was just taken
+    away, and stayed there: one that never ran it too."""
+    label = fleet.spawn(model="sonnet", effort="low").label
+    fleet.turn(label, SONNET)
+    fleet.tick("fable", "high")
+    fleet.later()
+    fleet.begin(fleet.row(label))  # in a turn: it is not switched
+    assert fleet.work() == 0
+    fleet.untick()
+    fleet.later(seconds)
+    fleet_service.restart(fleet.project, label)
+    assert "sonnet" in (fleet.launched()[0] or "") and fleet.launched()[1] == "low"
+    fleet.spawn(model="haiku", effort="low")
+    assert fleet.launched() == ("haiku", "low")
+
+
+def test_a_start_after_another_pick_uses_that_one_at_once(fleet: Fleet) -> None:
+    label = fleet.spawn(model="sonnet", effort="low").label
+    fleet.turn(label, SONNET)
+    fleet.tick("fable", "high")
+    fleet.later()
+    fleet.tick("opus", "medium")
+    fleet_service.restart(fleet.project, label)
+    assert fleet.launched() == ("opus", "medium")
 
 
 # --- never at a bad moment -----------------------------------------------------------------------
@@ -718,6 +752,22 @@ def test_what_an_agent_wrote_before_its_switch_says_nothing_of_its_account(fleet
     assert fleet.work() == 1 and fleet.launched() == ("sonnet", "high")
     fleet.turn(other, SONNET)
     assert fleet.line() == "2 agents run Sonnet 5.6 at high effort."
+
+
+def test_a_turn_that_ends_with_no_reply_on_disk_yet_says_nothing_either(fleet: Fleet) -> None:
+    """Its record still ends with the old model's reply: that is of the agent before it."""
+    label = fleet.spawn(model="sonnet", effort="low").label
+    fleet.turn(label, SONNET)
+    fleet.tick("opus", "high")
+    fleet.later()
+    assert fleet.work() == 1
+    agent = fleet.row(label)
+    fleet.begin(agent)
+    fleet.hook("stop", agent, last_assistant_message="Done.")
+    assert fleet.work() == 0 and fleet.row(label).id == agent.id
+    assert "cannot use" not in fleet.line()
+    fleet.turn(label, OPUS)
+    assert fleet.work() == 0 and fleet.line() == "1 agent runs Opus 5.6 at high effort."
 
 
 def test_agents_never_tried_stay_where_an_earlier_choice_left_them(fleet: Fleet) -> None:

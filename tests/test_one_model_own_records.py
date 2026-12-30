@@ -133,6 +133,27 @@ def test_an_account_that_runs_another_sends_it_back_once(fleet: Fleet, home: str
 
 
 @pytest.mark.parametrize("home", HOMES)
+def test_unticked_before_its_first_reply_it_still_goes_back_once(fleet: Fleet, home: str) -> None:
+    """The move was rlx's: no agent stays on a model that nobody chose for it."""
+    due = Due(fleet, home)
+    assert fleet.work() == 1
+    fleet.untick(due.agent)
+    due.turns.turn(due.label, due.had)
+    assert fleet.work() == 1 and due.on() == due.had
+    due.turns.turn(due.label, due.had)
+    due.rests()
+
+
+@pytest.mark.parametrize("home", HOMES)
+def test_unticked_one_that_runs_the_choice_stays_on_it(fleet: Fleet, home: str) -> None:
+    due = Due(fleet, home)
+    assert fleet.work() == 1
+    fleet.untick(due.agent)
+    due.turns.turn(due.label, due.choice)
+    due.rests()
+
+
+@pytest.mark.parametrize("home", HOMES)
 def test_a_record_that_says_nothing_judges_nothing(
     fleet: Fleet, home: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

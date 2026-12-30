@@ -32,7 +32,7 @@ New agents start on your choice at once. An agent already running is restarted o
 conversation, when all of this holds:
 
 - 10 seconds have passed since your last change. Until then `Ctrl+Z` on the page takes a wrong click
-  back, and nothing has switched.
+  back, and nothing has switched. An agent you restart yourself follows the page at once.
 - Its turn has ended, and it waits at an empty prompt: none of your unsent text is there.
 - It asked you nothing, no message is queued for it, and no work of its own is still running.
 - It is not in plan mode, and you have not changed its permission mode since it started: a restart
@@ -92,8 +92,13 @@ refused, and an agent's `rlx config reset` leaves your choice as it is.
 
 ## Turning it off
 
-Untick it. No running agent changes: the next ones start on their role's own model again. The model
-and effort stay picked for the next time.
+Untick it. No running agent changes, and one that you restart later goes on with the model it runs.
+New agents start on their role's own model again. The model and effort stay picked for the next
+time.
+
+One exception: an agent that rlx had just switched, and whose account turns out not to run the
+model, still goes back to what it was started with. It does so too when you pick another model
+meanwhile and the account cannot run that one either.
 
 An rlx from before this setting ignores it and keeps it in your `config.toml`, under
 `[agents.one_model.<agent>]`.

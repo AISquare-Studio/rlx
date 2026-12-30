@@ -22771,6 +22771,9 @@ GONE_SINCE = "its row is gone since it was shown"
 PROJECT_FORGOTTEN = "its project was forgotten"
 """Why a restart by :func:`bulk` leaves a running agent of a forgotten project: the spawn of
 its replacement is a deliberate add, and would bring the project back to every listing."""
+JUST_SWITCHED = "just restarted on the one model for every agent"
+"""Why a restart by :func:`bulk` leaves an agent that rlx itself restarted since it was shown
+(UM1): that was its restart."""
 NOT_PAUSED = "not paused"
 """Why a resume by :func:`bulk` leaves a row: running, or exited (💤) without a pause — only
 the agents a ``fleet pause`` stopped come back."""
@@ -23077,11 +23080,14 @@ def bulk_plan(
     unread: list[tuple[ProjectInfo, str]] = []
     dead_teams: dict[str, tuple[FleetAgentStatus, ...]] = {}
     paused_of: dict[str, frozenset[str]] = {}
+    switching = one_model.being_switched() if action != "resume" else None
     for project in covered:
         if project.id not in with_rows:
             continue  # no agent of it was ever started: its signal is all there is to it
         try:
             statuses = list_agents(project)
+            if switching is not None and switching.project_id == project.id:
+                statuses = _with_the_switched(statuses, switching)
             label_heads = heads_of.get(project.id, {}) if action == "restart" else {}
             if action == "restart":
                 statuses = [*statuses, *_dead_heads(statuses, label_heads)]
@@ -23164,6 +23170,21 @@ def bulk_plan(
         owners,
         manager,
     )
+
+
+def _with_the_switched(
+    statuses: Sequence[FleetAgentStatus], switching: FleetAgent
+) -> list[FleetAgentStatus]:
+    """``statuses`` with the agent that rlx is restarting on the one model for every agent this
+    moment (UM1) as the running agent it is, though its row reads as stopped, or is not listed
+    any more: a *Stop all* confirmed from this list is of that one too (:func:`_as_shown`)."""
+    if any(
+        status.state in PROCESS_STATES and status.agent.label == switching.label
+        for status in statuses
+    ):
+        return list(statuses)  # not stopped yet, or back already
+    here = FleetAgentStatus(agent=switching, state="waiting", detail="rlx is switching its model")
+    return [*(one for one in statuses if one.agent.id != switching.id), here]
 
 
 def fleet_paused_projects(store: ContextStore, projects: Sequence[ProjectInfo]) -> frozenset[str]:
@@ -23505,7 +23526,17 @@ def bulk(
         action, "resuming"
     )
     where = "before anything was done"
+
+    def covers(agent: FleetAgent) -> bool:
+        return (
+            (only is None or agent.project_id in only)
+            and (manager is None or agent.manager == manager)
+            and (agent.is_manager or not managers_only)
+        )
+
     try:
+        if action in ("stop", "pause"):
+            one_model.stays_down(covers, paused=action == "pause")
         now = bulk_plan(
             action,
             managers_only=managers_only,
@@ -23703,6 +23734,10 @@ def _as_shown(shown: BulkPlan, now: BulkPlan) -> list[BulkRow]:
     A project ``now`` could not list (``now.unread``) is left out, rows and all: nobody
     looked at its agents, so none is "already exited" (review of #266, round 2), and the
     report names the project and why, as it does with no dialog.
+
+    An agent that rlx itself restarted since, on the one model for every agent (UM1), is still
+    the one that was shown: a stop or a pause is of what runs in its place, which a person who
+    chose *Stop all* did not leave out; a restart leaves it (:data:`JUST_SWITCHED`).
     """
     current = {row.agent.id: row for row in now.rows}
     unread = {project.id for project, _ in now.unread}
@@ -23711,7 +23746,12 @@ def _as_shown(shown: BulkPlan, now: BulkPlan) -> list[BulkRow]:
         found = current.get(row.agent.id)
         if row.project.id in unread:
             continue
-        if row.skip is not None:
+        switched = _switched_since(row, now) if row.skip is None and found is None else None
+        if switched is not None and shown.action in ("stop", "pause"):
+            rows.append(switched)
+        elif switched is not None and shown.action == "restart":
+            rows.append(replace(row, skip=JUST_SWITCHED))
+        elif row.skip is not None:
             rows.append(row)  # left when it was drawn, and left now for the reason it was shown
         elif shown.action == "resume" and (found is None or found.status.state != "paused"):
             # Resumed or stopped meanwhile: only a paused agent is the resume's.
@@ -23726,6 +23766,23 @@ def _as_shown(shown: BulkPlan, now: BulkPlan) -> list[BulkRow]:
             # again as a dead one is. The new read's reason to leave it stands.
             rows.append(found)
     return rows
+
+
+def _switched_since(row: BulkRow, now: BulkPlan) -> BulkRow | None:
+    """The agent that runs in place of ``row``'s since rlx switched it to the one model for every
+    agent: its label, with its conversation."""
+    return next(
+        (
+            one
+            for one in now.rows
+            if one.project.id == row.project.id
+            and one.agent.label == row.agent.label
+            and one.agent.spawned_by == one_model.SPAWNER
+            and one.agent.session_id == row.agent.session_id
+            and not one.dead
+        ),
+        None,
+    )
 
 
 def _bulk_one(

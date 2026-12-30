@@ -34,8 +34,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   they are, and *Try again* has that account asked once more. No choice restarts an agent
   more than once each way. Only you change the choice: an agent that tries is refused. A
   Claude Code account on Kimi or Amazon Ergo keeps its own model. Untick it and no running
-  agent changes: from then on each role uses its own model again, which rlx kept. An older
-  rlx ignores the setting and keeps it in your file.
+  agent changes, but for one still on its way back from a model its account lacks: new
+  agents use their role's own model again, which rlx kept. An older rlx ignores the setting
+  and keeps it in your file.
 
 ## [0.10.6] - 2026-12-30
 

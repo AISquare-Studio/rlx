@@ -121,3 +121,16 @@ def test_the_person_sets_it_in_a_terminal(chosen: None) -> None:
     result = _rlx("config", "set", f"agents.one_model.{CLAUDE}.on", "false")
     assert result.exit_code == 0, result.output
     assert _held().on is False
+
+
+def test_a_terminal_ticks_it_in_a_home_that_never_had_it() -> None:
+    """The page writes the table as it saves it; until then its keys were "unknown"."""
+    key = f"agents.one_model.{CLAUDE}.on"
+    assert _rlx("config", "get", key).output.strip() == f"{key} = false"
+    assert load_config().agents.one_model == {}, "asked for, it is not chosen"
+    assert _rlx("config", "unset", key).exit_code == 0
+    result = _rlx("config", "set", key, "true")
+    assert result.exit_code == 0, result.output
+    assert _held().on is True and ("agents", "one_model", CLAUDE, "model") not in held_keys()
+    for unknown in ("agents.one_model.nobody.on", f"agents.one_model.{CLAUDE}.colour"):
+        assert "unknown config key" in _rlx("config", "set", unknown, "true").output

@@ -348,18 +348,24 @@ def _pressed(fleet: Fleet, during: str, press: Callable[[], None]) -> Iterator[N
     assert not person.is_alive()
 
 
+ALL_OF_THEM: tuple[fleet_service.BulkAction, ...] = ("stop", "pause", "restart")
+
+
 @no_shared_lock
-@pytest.mark.parametrize("action", ["stop", "pause", "restart"])
+@pytest.mark.parametrize("during", ["_stop_row", "_respawn"])
+@pytest.mark.parametrize("action", ALL_OF_THEM)
 def test_what_is_done_to_every_agent_waits_for_the_one_that_is_being_switched(
-    fleet: Fleet, action: fleet_service.BulkAction
+    fleet: Fleet, action: fleet_service.BulkAction, during: str
 ) -> None:
-    """*Stop all* found no agent between its stop and its start, and it came up after that."""
+    """*Stop all* found no agent between its stop and its start, and it came up after that. As
+    the switch stopped it, rlx's own ``/exit`` was read as its person's unsent text."""
     fleet.tmux.box_at_once = True  # a stop types /exit there
     agent, reports = _due(fleet), list[fleet_service.BulkReport]()
-    with _pressed(fleet, "_respawn", lambda: reports.append(fleet_service.bulk(action))):
+    with _pressed(fleet, during, lambda: reports.append(fleet_service.bulk(action))):
         assert fleet.work() == 1
     [report] = reports
-    assert [receipt.agent.label for receipt in report.receipts] == [agent.label]
+    [receipt] = report.receipts
+    assert (receipt.agent.label, receipt.outcome, receipt.why) == (agent.label, "done", None)
     assert len(_live(fleet)) == (1 if action == "restart" else 0)
     if action == "restart":
         assert fleet.launched() == ("opus", "high")
@@ -367,6 +373,89 @@ def test_what_is_done_to_every_agent_waits_for_the_one_that_is_being_switched(
         with store_session() as store:
             [head] = store.fleet_label_heads()
         assert head.paused_at is not None and head.label == agent.label
+
+
+def _ends_as(fleet: Fleet, action: fleet_service.BulkAction, plan: fleet_service.BulkPlan) -> None:
+    """``action`` on the ``plan`` its person confirmed is of the agent that rlx switched since."""
+    label = plan.targets[0].agent.label
+    now = fleet.row(label)
+    [receipt] = fleet_service.bulk(action, shown=plan).receipts
+    if action == "restart":
+        assert (receipt.outcome, receipt.why) == ("skipped", fleet_service.JUST_SWITCHED)
+        assert fleet.row(label).id == now.id, "that was its restart"
+        return
+    assert (receipt.agent.id, receipt.outcome) == (now.id, "done")
+    assert _live(fleet) == [] and _paused(now) == (action == "pause")
+
+
+@pytest.mark.parametrize("action", ALL_OF_THEM)
+def test_a_list_confirmed_after_a_switch_is_of_the_agent_that_was_shown(
+    fleet: Fleet, action: fleet_service.BulkAction
+) -> None:
+    """*Stop all* said "already exited" of it, and it ran on: its row is another since."""
+    fleet.tmux.box_at_once = True
+    _due(fleet)
+    plan = fleet_service.bulk_plan(action)
+    assert fleet.work() == 1
+    _ends_as(fleet, action, plan)
+
+
+@no_shared_lock
+@pytest.mark.parametrize("action", ALL_OF_THEM)
+def test_a_list_read_during_a_switch_has_its_agent_as_running(
+    fleet: Fleet, action: fleet_service.BulkAction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Restart all* had it as "stopped on purpose", and it was back a moment later."""
+    fleet.tmux.box_at_once = True
+    agent, plans = _due(fleet), list[fleet_service.BulkPlan]()
+    respawn = fleet_service._respawn
+
+    def listed_now(*args: Any, **kwargs: Any) -> Any:
+        plans.append(fleet_service.bulk_plan(action))
+        return respawn(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fleet_service, "_respawn", listed_now)
+        assert fleet.work() == 1
+    [plan] = plans
+    assert [(row.agent.id, row.skip) for row in plan.rows] == [(agent.id, None)]
+    _ends_as(fleet, action, plan)
+
+
+def test_an_agent_a_person_started_since_is_not_the_one_that_was_shown(fleet: Fleet) -> None:
+    fleet.tmux.box_at_once = True
+    label = _due(fleet).label
+    plan = fleet_service.bulk_plan("stop")
+    fleet_service.restart(fleet.project, label)
+    [receipt] = fleet_service.bulk("stop", shown=plan).receipts
+    assert (receipt.outcome, receipt.why) == ("skipped", fleet_service.ALREADY_EXITED)
+    assert fleet.row(label)
+
+
+def test_stop_all_is_of_an_agent_that_a_cut_off_switch_left_too(fleet: Fleet) -> None:
+    """It was started again a moment after everything had been stopped."""
+    _due(fleet)
+    _killed_in(fleet, "_respawn")
+    fleet_service.bulk("stop")
+    assert _left() is None and one_model.switch_waiting() is False
+    assert fleet.work() == 0 and _live(fleet) == []
+
+
+def test_pause_all_is_of_an_agent_that_a_cut_off_switch_left_too(fleet: Fleet) -> None:
+    agent = _due(fleet)
+    _killed_in(fleet, "_respawn")
+    fleet_service.bulk("pause")
+    assert _left() is None and _paused(agent) and fleet.work() == 0
+    _resumes(fleet, agent)
+
+
+def test_a_stop_of_others_leaves_that_agent_to_be_brought_back(fleet: Fleet) -> None:
+    agent = _due(fleet)
+    _killed_in(fleet, "_respawn")
+    fleet_service.bulk("stop", managers_only=True)
+    assert _left() is not None
+    fleet.work()
+    assert fleet.row(agent.label).session_id == agent.session_id
 
 
 @no_shared_lock

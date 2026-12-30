@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from aisquare.core import config as core_config
 from aisquare.core import paths
 from aisquare.core import program as prog
+from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.config import (
     DONT_ASK_STOP,
     ICON_STYLES,
@@ -494,7 +495,20 @@ def anything_to_reset() -> bool:
 
 def get_value(key: str) -> str:
     """Return one configuration value as a string. Raises ``KeyError`` if unknown."""
-    return _format(_navigate(list_values().model_dump(mode="json"), key))
+    return _format(_navigate(_with_its_choice(list_values().model_dump(mode="json"), key), key))
+
+
+def _with_its_choice(data: dict[str, Any], key: str) -> dict[str, Any]:
+    """``data`` with the one model for every agent (UM1) as it is until somebody chooses one,
+    where ``key`` is of an agent that takes part in it and the file says nothing of it yet: off,
+    and so a setting that ``config get`` and ``config set`` know."""
+    path = key_path(key)
+    if path[:2] == ONE_MODEL and len(path) > 2:
+        kind = recorded_adapter(path[2])
+        if kind is not None and kind.id == path[2] and kind.model_list is not None:
+            held = data["agents"]["one_model"]
+            held.setdefault(kind.id, OneModelSettings().model_dump(mode="json"))
+    return data
 
 
 def set_value(key: str, value: str) -> str:
@@ -507,7 +521,7 @@ def set_value(key: str, value: str) -> str:
     :class:`NotTheOwners` from a fleet agent's environment (PS1, UM1).
     """
     _owners_key(key)
-    data = load_config().model_dump(mode="json")
+    data = _with_its_choice(load_config().model_dump(mode="json"), key)
     _assign(data, key, value)
     _stop_set_in_step(data, key)
     try:
@@ -568,14 +582,14 @@ def unset_value(key: str) -> str:
     :class:`NotTheOwners` for a ``power_saver`` key, ``fleet.kill_guard`` or
     ``agents.one_model`` from a fleet agent's environment (PS1, UM1)."""
     _owners_key(key)
-    defaults = AppConfig().model_dump(mode="json")
+    defaults = _with_its_choice(AppConfig().model_dump(mode="json"), key)
     _navigate(defaults, key)
     if written_whole_for_old_builds(key_path(key)):
         raise ValueError(
             f"{key} is in a role's table, which every save writes whole: it cannot be unset; "
             f"`config set {key} <value>` sets it"
         )
-    data = load_config().model_dump(mode="json")
+    data = _with_its_choice(load_config().model_dump(mode="json"), key)
     _navigate(data, key)
     keys: tuple[str, ...] = (key,)
     if key == "ui.dont_ask":
@@ -603,8 +617,9 @@ def reads_the_default(key: str) -> bool:
     """Whether ``key`` reads as its system default now, as loaded (``experimental.remote``
     undecided, before ``list_values`` resolves it): what ``config unset`` checks before it
     says the key follows the default. ``KeyError`` for a key that is not a setting."""
-    defaults = AppConfig().model_dump(mode="json")
-    return bool(_navigate(load_config().model_dump(mode="json"), key) == _navigate(defaults, key))
+    defaults = _with_its_choice(AppConfig().model_dump(mode="json"), key)
+    now = _with_its_choice(load_config().model_dump(mode="json"), key)
+    return bool(_navigate(now, key) == _navigate(defaults, key))
 
 
 TURNED_OFF = {
