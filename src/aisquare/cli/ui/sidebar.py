@@ -113,7 +113,7 @@ from aisquare.cli.ui.theme import (
     theme_tones,
 )
 from aisquare.cli.ui.views.accounts import agent_mark
-from aisquare.core import experimental
+from aisquare.core import experimental, role_names
 from aisquare.core.agent_adapters import adapters, default_binary, recorded_adapter
 from aisquare.core.config import DEFAULT_MANAGER_LINE, PowerSaverSettings
 from aisquare.core.version import PRODUCT_LOGO
@@ -578,6 +578,12 @@ def ordered_agents(statuses: Iterable[FleetAgentStatus]) -> list[FleetAgentStatu
     )
 
 
+def row_name(agent: FleetAgent) -> str:
+    """What an agent's row calls it: its label; Bossman, of whom a project has one, by the name
+    a person sees that role by."""
+    return role_names.shown(agent.role) if agent.is_bossman else agent.label
+
+
 LABEL_WIDTH = 13
 """The cells an agent row gives its label when there is room, so the chips line up on rows
 that fit: every icon and every chip is one cell (``ui.icons``, IC1). A row that would not fit
@@ -702,7 +708,7 @@ def agent_row_text(
     whole = width
     if after is not None and width is not None:
         width -= after.cell_len  # what a folded manager's row says of its agents, held whole
-    label = Text(agent.label, style=words if status.done and not on_bar else "")
+    label = Text(row_name(agent), style=words if status.done and not on_bar else "")
     if wakes.cell_len and (
         width is None
         or width

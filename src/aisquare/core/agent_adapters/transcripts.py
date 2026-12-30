@@ -22,7 +22,7 @@ import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import islice
 from pathlib import Path
@@ -271,6 +271,9 @@ class Prompted:
     as it was sent, which may be long before. ``None``: the transcript does not say."""
     waits: bool = False
     """It was sent into a running turn, and the agent has not read it yet."""
+    words: str | None = field(default=None, compare=False, repr=False)
+    """The prompt itself, for who looks up what a person said in it (``services.bossman``).
+    ``None``: the transcript does not say, or it is too long to read."""
 
     @property
     def is_unread(self) -> bool:
@@ -352,7 +355,7 @@ class _Seen:
         return [time for time in times if time is not None]
 
     def said(self) -> Prompted:
-        return Prompted(self.by, self.opened, self.read, self.waits)
+        return Prompted(self.by, self.opened, self.read, self.waits, self.text)
 
     def is_settled(self) -> bool:
         """Whether the lines after it have no more to say of it."""

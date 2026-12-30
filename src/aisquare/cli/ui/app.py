@@ -107,6 +107,7 @@ from aisquare.cli.ui.managers import (
     MANAGER_ROLE,
     ManagerSeat,
     grouped,
+    is_up,
     not_up,
     running_of,
     seat_of,
@@ -4048,14 +4049,15 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         session to attach to at once, not "no live tmux session" until the next tick
         (review of #267, 7). Not a frame whose fleet read failed open, as
         :meth:`_feed_open_views` does not push one."""
+        snapshot = self.snapshot
         view = ProjectView(
             project,
             id=view_id,
             usage=self.shown_usage,
             named=self.agents_named,
             seats=self.sidebar.managers.get(project.id, ()),
+            bossman_up=snapshot is not None and is_up(snapshot.agents.get(project.id, ())),
         )
-        snapshot = self.snapshot
         if snapshot is not None and snapshot.notices.get(project.id) is None:
             view.refresh_status(
                 snapshot.agents.get(project.id, []),
@@ -4161,7 +4163,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         await self.on_project_selected(ProjectSelected(event.project_id))
         view = self.current_view()
         if isinstance(view, ProjectView) and view.project.id == event.project_id:
-            view.active = view.home_tab
+            view.active = "tab-board"
             board = next(iter(view.query(BoardPanel)), None)
             if board is not None:
                 # The page's own screen: a dialog may be up by then, whose keyboard this is not.
@@ -6123,7 +6125,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
     async def on_app_settings_selected(self, event: AppSettingsSelected) -> None:
         """The hub's *App settings*: the machine-wide settings, under *⚙ Settings*, on the
         tab the link names (*Remote control*'s, *Captain*'s), else as it was left."""
-        await self._show("app-settings", lambda: AppSettingsView(id="app-settings"))
+        several = any(grouped(seats) for seats in self.sidebar.managers.values())
+        await self._show(
+            "app-settings",
+            lambda: AppSettingsView(id="app-settings", several_managers=several),
+        )
         self.query_one("#app-settings", AppSettingsView).show_tab(event.tab)
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("app-settings")

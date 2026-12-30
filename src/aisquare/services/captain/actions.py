@@ -1046,8 +1046,12 @@ def _paste(target: ProjectInfo, label: str, text: str, submit: bool = False) -> 
         raise Refused(f"{label}: {unsafe} — nothing pasted")
     try:  # one bracketed paste: its newlines submit nothing
         with _passed_on(text):  # its prompt once it is sent, now or by a later `press`
+            with store_session() as store:
+                managers.tell_waits(store, agent, text)
             delivery.paste(srv, agent.pane_id, text, agent=agent.agent)
     except delivery.TypedCommand as exc:  # Kimi Code's `/auto`, its `!` shell (#110)
+        with store_session() as store:
+            managers.tell_is_over(store, agent.session_id, text)
         raise Refused(f"{label}: {exc} — nothing pasted") from exc
     if submit:
         try:

@@ -92,9 +92,11 @@ def _roles(
     ui_tester: str,
     validator: str,
     remote: str,
+    bossman: str,
 ) -> dict[str, str]:
     """A set's role table, in the contract's order; a planner a manager's, a runner a tester's."""
     return {
+        "bossman": bossman,
         "manager": manager,
         "planner": manager,
         "coder": coder,
@@ -131,7 +133,7 @@ East-Asian width is ambiguous, as the sets' ◇, □ and ♪ are."""
 SETS: dict[str, IconSet] = {
     "A": IconSet(
         name="Solid",
-        roles=_roles("◆", "■", "▲", "◉", "◧", "◈", "◎"),
+        roles=_roles("◆", "■", "▲", "◉", "◧", "◈", "◎", "❖"),
         custom="◇",
         group="▣",
         project="□",
@@ -143,7 +145,7 @@ SETS: dict[str, IconSet] = {
     ),
     "B": IconSet(
         name="Outline",
-        roles=_roles("◇", "□", "△", "◎", "◫", "◈", "⊙"),
+        roles=_roles("◇", "□", "△", "◎", "◫", "◈", "⊙", "❖"),
         custom="⋄",
         group="▤",
         project="▢",
@@ -155,7 +157,7 @@ SETS: dict[str, IconSet] = {
     ),
     "C": IconSet(
         name="Symbols",
-        roles=_roles("✦", "λ", "✓", "◉", "⊡", "◈", "⊕"),
+        roles=_roles("✦", "λ", "✓", "◉", "⊡", "◈", "⊕", "❖"),
         custom="◇",
         group="▤",
         project="▢",
@@ -167,7 +169,7 @@ SETS: dict[str, IconSet] = {
     ),
     "D": IconSet(
         name="Bar",
-        roles=_roles("▎", "▎", "▎", "▎", "▎", "▎", "▎"),
+        roles=_roles("▎", "▎", "▎", "▎", "▎", "▎", "▎", "▎"),
         custom="▎",
         group="",
         project="",

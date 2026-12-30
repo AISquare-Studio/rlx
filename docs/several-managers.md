@@ -13,11 +13,17 @@ looks and works as it always has.
 - **One board they share.** The project's own board has the tasks and notes that concern more than
   one manager. Click the project's name to open it.
 
+## Talking to all of them
+
+You can talk to each manager yourself: click its row. Or open the *Bossman* tab on the project's
+page and say there what you want. [Bossman](bossman.md) passes it to the right manager, asks them
+for you, and brings their answers back in one message.
+
 ## Adding one
 
-Pick *Add a manager…* in the project's menu, or *Add manager* on the project's board. Say what it
-works on, and give it a name. It starts empty, or split off from a manager that is running, with a
-brief that you or that manager writes. From a shell:
+Pick *Add a manager…* in the project's menu or, once there are two, *Add manager* on the project's
+board. Say what it works on, and give it a name. It starts empty, or split off from a manager that
+is running, with a brief that you or that manager writes. From a shell:
 
 ```sh
 rlx fleet spawn manager --label docs --work "the user guide"

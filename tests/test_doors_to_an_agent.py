@@ -22,7 +22,7 @@ from aisquare.core.agent_adapters import kimi_transcript
 from aisquare.core.agent_adapters.transcripts import Prompted
 from aisquare.core.tmux import TmuxServer
 from aisquare.services import delivery
-from tests.claude_talk import fires, started, taken_in, writes
+from tests.claude_talk import fires, stamp, started, taken_in, writes
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "aisquare"
 
@@ -85,10 +85,10 @@ RLX_TYPES: dict[str, Door] = {
     "services/fleet.py::_stop_row": Door(RLXS, "the agent's exit command"),
     "services/tmux_panes.py::adopt": Door(RLXS, "the agent's exit command"),
     "services/fleet.py::attach_persona": Door(RLXS, "a persona's briefing"),
-    "services/fleet.py::wrap_up": Door(RLXS, "what a manager told to wrap up does"),
-    "services/fleet.py::carry_on": Door(RLXS, "that it carries on"),
+    "services/fleet.py::_tell_for_a_person": Door(
+        RLXS, "what a manager is told to do: to wrap up, to carry on, to give a part away"
+    ),
     "services/wrap_up.py::say_it_was_not_stopped": Door(RLXS, "that it was not stopped"),
-    "services/fleet.py::_tell_the_split": Door(RLXS, "the question for a part of its work"),
     "services/fleet.py::_codename_changed": Door(RLXS, "a new name"),
     "services/power_saver.py::_note_to_manager": Door(RLXS, "what the power saver did"),
     "services/explainability_ops.py::put_back_project_key": Door(RLXS, "a key put back"),
@@ -123,6 +123,7 @@ RLX_TYPES: dict[str, Door] = {
     "services/fleet.py::_tell_a_parked_agent.filed": Door(PASSES, "the same: it was not woken"),
     "services/fleet.py::_type_at_its_start": Door(PASSES, "a first prompt that was not typed"),
     "services/managers.py::note_came": Door(PASSES, "what a note may answer"),
+    "services/managers.py::tell_waits": Door(PASSES, "what is typed for an agent, until it came"),
     "services/fleet.py::_queue_message": Door(PASSES, "a tell to an agent with a queue"),
     "services/fleet.py::_typed_prompt": Door(PASSES, "a first message that is typed"),
     "services/fleet.py::type_then_enter": Door(PASSES, "delivery's own, with the fleet's pause"),
@@ -333,6 +334,41 @@ def _theirs(agent: str, prompt: str, talk: Path | None) -> bool:
     ran = AT + timedelta(seconds=0.2)
     said = adapter.transcript_reader.who_typed(talk, ran, 0)
     return said.by_a_person is True
+
+
+def _rollout(text: str, at: datetime) -> Record:
+    """A ``user`` message as Codex writes it to its rollout."""
+    content = [{"type": "input_text", "text": text}]
+    payload = {"type": "message", "role": "user", "content": content}
+    return {"timestamp": stamp(at), "type": "response_item", "payload": payload}
+
+
+@pytest.mark.parametrize(
+    ("agent", "record"),
+    [
+        ("claude-code", lambda text, at: started(text, "typed", at)),
+        ("codex", _rollout),
+        (
+            "kimi",
+            lambda text, at: {
+                **_kimi(True, "user").records[0],
+                "time": int(at.timestamp() * 1000),
+                "input": [{"type": "text", "text": text}],
+            },
+        ),
+    ],
+)
+def test_what_a_person_typed_is_read_back_in_their_words(
+    agent: str, record: Any, tmp_path: Path
+) -> None:
+    """As Bossman passes them on: those of that prompt, and of no other near it."""
+    talk = tmp_path / "talk.jsonl"
+    others = [(AT - timedelta(minutes=1), "Not yet."), (AT + timedelta(minutes=1), "Never.")]
+    writes(talk, *(record(text, at) for at, text in sorted([*others, (AT, TEXT)])))
+    reader = agent_adapters.get_adapter(agent).transcript_reader
+    assert reader is not None
+    said = reader.who_typed(talk, AT + timedelta(seconds=0.2), 0)
+    assert (said.by_a_person, said.words) == (True, TEXT)
 
 
 @pytest.mark.parametrize("way", ["notice", "peer"])

@@ -58,7 +58,7 @@ import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -72,7 +72,9 @@ from aisquare.core.agent_adapters.transcripts import (
     YOU,
     PendingTool,
     Prompted,
+    PromptLine,
     TranscriptTail,
+    asked_at,
     dim_note,
     first_question,
     head_records,
@@ -318,8 +320,13 @@ class CodexTranscript:
 
     def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
         """A person: Codex has no schedule of its own that starts a turn, and its rollout says
-        nothing of who did."""
-        return Prompted(True)
+        nothing of who did. Its words are the prompt's nearest that time."""
+        near = timedelta(seconds=20)  # nobody has measured how far its times are apart
+        asked = None
+        if file is not None:
+            asked = asked_at(file, size, at, _prompt_line, before=near, after=near)
+        its = asked.prompted if asked is not None else None
+        return Prompted(True, words=its.words if its is not None else None)
 
     def turns(self, file: Path, state: str | None, day_of: Callable[[str], str]) -> TurnsScan:
         """:meth:`usage`, cut at each prompt of the human's (:mod:`codex_usage`)."""
@@ -340,6 +347,21 @@ class CodexTranscript:
         """Its rollout's prompts, Stop-hook continuations, interrupts, approvals refused and
         patches applied (:func:`_rollout_facts`)."""
         return _rollout_facts(file, start)
+
+
+def _prompt_line(raw: bytes) -> PromptLine | None:
+    """A line as ``transcripts.asked_at`` asks for it: a ``user`` message that is not Codex's
+    own context, nor a hook's."""
+    record = parse_line(raw) if b'"user"' in raw and len(raw) <= MAX_LINE else None
+    payload = record.get("payload") if record is not None else None
+    if record is None or not isinstance(payload, dict) or record.get("type") != "response_item":
+        return None
+    if payload.get("type") != "message" or payload.get("role") != "user":
+        return None
+    text = _message_text(payload)
+    if not text.strip() or _own(text) or _HOOK_PROMPT.match(text):
+        return None
+    return PromptLine(record_time(record), "begins", text, by_a_person=True)
 
 
 _ROLLOUT_NAME = re.compile(r"^rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-(.+)\.jsonl$")

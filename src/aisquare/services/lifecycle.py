@@ -1334,7 +1334,7 @@ def _tools_regained() -> tuple[str, ...]:
         return ()
     regained: list[str] = []
     for role, settings in sorted(fleet.roles.items()):
-        profile = harness.ROLE_PROFILES.get(harness.base_role(role))
+        profile = harness.profile_of(role)
         if profile is None:
             continue
         kept, _rest = split_denied_tools(settings.extra_args)

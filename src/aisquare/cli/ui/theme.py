@@ -659,6 +659,7 @@ key of :func:`role_inks`, on the Stream's author chip. The team block, a Rich te
 variable, draws the same colour resolved (:func:`role_ink`, :func:`rich_ink`)."""
 
 ROLE_TONES: dict[str, str] = {
+    "bossman": "primary",
     "manager": "primary",
     "planner": "primary",
     "coder": "accent",
@@ -671,7 +672,7 @@ ROLE_TONES: dict[str, str] = {
 """The theme's tone a role's name is drawn in. The roles the Stream coloured keep theirs
 (``cli.watch._ROLE_STYLE``: cyan a planner, magenta a coder, green a tester or a runner, yellow a
 debugger or a remote); a manager and a reviewer, drawn in the text colour before, take the two no
-role had. Two roles share a tone only where they share a job: a manager and a planner (one icon),
+role had. Two roles share a tone only where they share a job: a manager, its Bossman and a planner,
 a tester and a runner, a debugger and a remote."""
 
 OTHER_ROLE = "other"

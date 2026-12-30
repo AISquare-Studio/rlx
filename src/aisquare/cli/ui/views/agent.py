@@ -68,6 +68,7 @@ from aisquare.cli.ui.sidebar import (
     SUSPENDED_WORD,
     StopAgent,
     persona_badge,
+    row_name,
     says_suspended,
     used_percent_text,
 )
@@ -216,7 +217,7 @@ def info_line(
     at a glance; every one is appended as data. ``mark_style``: the needs-you mark's, in its
     theme's ink (``theme.needs_you_style``, OA3), else the sidebar's ``STATE_CHIP`` style.
     """
-    label = Text(status.agent.label, style=LABEL_STYLE)
+    label = Text(row_name(status.agent), style=LABEL_STYLE)
     fields = (labels, usage, named, task, mark_style, role_style, word)
     text, essential = _info_line(status, label, *fields)
     if short and width is not None and essential + (text.cell_len > essential) > width:

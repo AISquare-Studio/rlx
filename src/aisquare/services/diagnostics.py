@@ -987,6 +987,10 @@ _TRIGGER_COSTS = {
         "without trigger team_task_manager a task an older rlx adds in a project with several "
         "managers is on no manager's board, so every manager's agents may take it"
     ),
+    "fleet_agent_bossman": (
+        "without trigger fleet_agent_bossman the agent that talks to every manager can be "
+        "written down as one manager's, whose wrap-up then waits for it"
+    ),
 }
 
 

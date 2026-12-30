@@ -30,7 +30,9 @@ __all__ = [
     "RailPart",
     "agents_of",
     "arranged",
+    "bossman_rows",
     "grouped",
+    "is_up",
     "keeps_running",
     "manager_id_of",
     "not_up",
@@ -114,8 +116,9 @@ class Place(NamedTuple):
 
 
 def manager_id_of(agent: FleetAgent) -> str | None:
-    """Whose agent it is (a manager's own row names itself); ``None`` where nothing says."""
-    return agent.manager
+    """Whose agent it is (a manager's own row names itself); ``None`` where nothing says, and for
+    Bossman, who is nobody's whatever its record says."""
+    return None if agent.is_bossman else agent.manager
 
 
 def running_of(rows: Iterable[FleetAgentStatus], name: str) -> int:
@@ -231,19 +234,37 @@ def grouped(seats: Sequence[ManagerSeat]) -> bool:
     return len(seats) > 1
 
 
+def bossman_rows(
+    agents: Sequence[FleetAgentStatus],
+) -> tuple[FleetAgentStatus | None, FleetAgentStatus | None]:
+    """The live Bossman among ``agents``, and its latest ended row while that is listed."""
+    rows = [status for status in agents if status.agent.is_bossman]
+    live = next((status for status in rows if status.agent.ended_at is None), None)
+    ended = [status for status in rows if status.agent.ended_at is not None]
+    return live, max(ended, key=lambda s: s.agent.ended_at or s.agent.created_at, default=None)
+
+
+def is_up(agents: Sequence[FleetAgentStatus]) -> bool:
+    """Whether Bossman runs, by a frame's rows: its tab is the project's home then."""
+    live, _ended = bossman_rows(agents)
+    return live is not None and live.state in PROCESS_STATES
+
+
 def arranged(
     statuses: Sequence[FleetAgentStatus],
     seats: Sequence[ManagerSeat],
     folded: Iterable[str] = (),
 ) -> list[Place]:
-    """``statuses`` (in the card's order) by manager: each manager, then its own agents, before
-    the next one, in ``seats``' order; the agents of no manager last. Of a ``folded`` manager's
-    group its own row alone is shown."""
+    """``statuses`` (in the card's order) by manager: Bossman, then each manager and its own
+    agents, before the next one, in ``seats``' order; the agents of no manager last. Of a
+    ``folded`` manager's group its own row alone is shown. Each agent once, whatever its record
+    says of its manager: two rows of one agent cannot be drawn."""
     if not grouped(seats):
         return [Place(status, None, None) for status in statuses]
     shut = set(folded)
     known = {seat.id for seat in seats}
-    places: list[Place] = []
+    # Who talks to all of them stands over them, on nobody's rail.
+    places = [Place(status, None, None) for status in statuses if status.agent.is_bossman]
     for seat in seats:
         own = [status for status in statuses if manager_id_of(status.agent) == seat.id]
         rows = [status for status in own if status.agent.role == MANAGER_ROLE]
@@ -263,7 +284,9 @@ def arranged(
                 part = "end"
             places.append(Place(status, seat.id, part))
     places += [
-        Place(status, None, None) for status in statuses if manager_id_of(status.agent) not in known
+        Place(status, None, None)
+        for status in statuses
+        if manager_id_of(status.agent) not in known and not status.agent.is_bossman
     ]
     return places
 

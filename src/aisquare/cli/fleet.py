@@ -105,14 +105,17 @@ and the text board say it. A manager reads ``fleet ls`` for who is blocked, so a
 prompt never reads as waiting."""
 
 
-def _refuse_anothers(project: ProjectInfo, label: str, as_session: str | None) -> None:
+def _refuse_anothers(
+    project: ProjectInfo, label: str, as_session: str | None, *, tells: bool = False
+) -> None:
     """Refuse a command of one of several managers, or of its agent, on the agent ``label`` of
-    another (``managers.refuse_agent``); a person's is never refused."""
+    another (``managers.refuse_agent``); a person's is never refused. ``tells``: it only writes
+    to it."""
     from aisquare.core.store import store_session
 
     try:
         with store_session() as store:
-            managers_service.refuse_agent(store, project.id, label, as_session)
+            managers_service.refuse_agent(store, project.id, label, as_session, tells=tells)
     except managers_service.NotYours as exc:
         _fail_fleet(exc)
 
@@ -328,7 +331,7 @@ def _whose_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> dict[
         return {}
     said = {
         status.agent.id: ""
-        if status.agent.is_manager
+        if status.agent.is_manager or status.agent.is_bossman
         else f"for {status.agent.manager or 'no manager'}"
         for status in agents
     }
@@ -938,17 +941,33 @@ def switch(
 
 @app.command("tell")
 def tell(
+    ctx: typer.Context,
     label: Annotated[str, typer.Argument(help="Agent label, e.g. coder-auth.")],
-    text: Annotated[str, typer.Argument(help="What to say.")],
+    text: Annotated[str | None, typer.Argument(help="What to say.")] = None,
+    quote: Annotated[
+        str | None,
+        typer.Option(
+            "--quote",
+            help="For the agent that talks to a project's managers for a person: that person's "
+            "own words, passed on as theirs. rlx looks them up in its conversation.",
+            metavar="WORDS",
+        ),
+    ] = None,
     project: ProjectRef = None,
     as_session: SessionRef = None,
 ) -> None:
     """Type a message into a waiting agent; a busy one gets it as a board note."""
+    from aisquare.services import bossman
+
+    if text is None and quote is None:
+        # As `stop` without a label: typer's own words for a required argument.
+        raise USAGE_ERROR("Missing argument 'text'.", ctx)
     target = _project(project)
-    _refuse_anothers(target, label, as_session)
+    _refuse_anothers(target, label, as_session, tells=True)
     try:
-        with _words_of(as_session, text):
-            result = fleet_service.tell(target, label, text, sender=as_session)
+        said = bossman.passed_on(target, label, text, quote=quote, session_ref=as_session)
+        with _words_of(as_session, said):
+            result = fleet_service.tell(target, label, said, sender=as_session)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:
@@ -1914,10 +1933,14 @@ def fleet_peek(
 def _kept_to(all_managers: bool) -> managers_service.Own | None:
     """The agents a command on every agent acts on, where one of several managers or its agent
     runs it (``managers.own_agents``); ``None``, all of them: a person's. ``--all-managers`` is
-    a person's alone (``managers.refuse_all_managers``)."""
+    a person's alone (``managers.refuse_all_managers``), and Bossman has no agents."""
     from aisquare.core.store import store_session
 
     with store_session() as store:
+        try:
+            managers_service.refuse_bossman(store, "clearing up after agents")
+        except managers_service.NotYours as exc:
+            fail(str(exc), error="not_yours")
         if all_managers:
             try:
                 managers_service.refuse_all_managers(store)
@@ -2291,7 +2314,7 @@ def adopt(
         fail("name the conversation (a session id or a .jsonl), or --list", error="usage")
     try:
         receipt = adopt_service.adopt(ref, role=role, label=label)
-    except fleet_service.FleetError as exc:
+    except (fleet_service.FleetError, managers_service.NotYours) as exc:
         _fail_fleet(exc)
     if get_state().json_output:
         typer.echo(
