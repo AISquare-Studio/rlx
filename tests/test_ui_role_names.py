@@ -724,7 +724,12 @@ def test_every_place_that_names_an_agent_says_the_name_its_row_has(
         page = app.current_view()
         assert page is not None
         seen["header"] = str(page.query_one("#agent-header", InfoLine).render())
-        seen["pane"] = page.query_one("#agent-pane", TerminalPane).label
+        pane = page.query_one("#agent-pane", TerminalPane)
+        seen["pane"] = [pane.label]
+        settings_service.set_names("sizes")
+        app.post_message(UiSettingsChanged(load_config().ui))
+        await settle(app)
+        seen["pane"].append(pane.label)
 
     run(go, seats=SEATS[:1], size=(170, 48))
     for label, name in GIVEN.items():
@@ -747,7 +752,7 @@ def test_every_place_that_names_an_agent_says_the_name_its_row_has(
         False,
     ]
     assert seen["header"].startswith("Kid 1") or " Kid 1 " in seen["header"][:20], seen["header"]
-    assert seen["pane"] == "Kid 1"
+    assert seen["pane"] == ["Kid 1", "M 1"], "what a paste or a stop says of it, at once too"
 
 
 async def open_the_agent(pilot: Pilot[None], label: str) -> None:
