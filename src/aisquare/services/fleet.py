@@ -13297,6 +13297,9 @@ class _Listing:
     wrapping: Mapping[str, str] = field(default_factory=dict)
     """The managers that wrap up (MM1), by row id, each with what it waits for
     (``wrap_up.waits_for``)."""
+    past_a_dialog: Mapping[str, str] = field(default_factory=dict)
+    """Of those that stand at a dialog, what each waits for once that is answered: its pane goes
+    on then, and its board says so only with its next hook."""
     net: NetRead | None = None
     """The network outage's record and the sessions' network-failure marks (NR1,
     ``net_back.NetRead``), read only when a turn failed: a row whose failure was the network's
@@ -13436,24 +13439,43 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         _not_restarted(store, agents, _now()),
         _parked_rows(store, agents),
         *_revive_reads(store, current, agents),
-        wrapping=_wrapping_up(store, agents),
+        *_wrapping_up(store, agents, {**by_id, **sessions}),
         net=_net_now(store) if failed_turns else None,
     )
 
 
-def _wrapping_up(store: ContextStore, agents: Iterable[FleetAgent]) -> dict[str, str]:
-    """What each manager that wraps up waits for (:attr:`_Listing.wrapping`). Nothing is
-    read in a project that has only had one manager: its row says no manager."""
+def _wrapping_up(
+    store: ContextStore,
+    agents: Iterable[FleetAgent],
+    sessions: Mapping[str, TeamSession | None],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """What each manager that wraps up waits for (:attr:`_Listing.wrapping`), and past the dialog
+    it stands at (:attr:`_Listing.past_a_dialog`). Nothing is read in a project that has only
+    had one manager: its row says no manager."""
     from aisquare.services import wrap_up as wrapping  # lazy: it imports this module
 
     found: dict[str, str] = {}
+    past: dict[str, str] = {}
     for row in agents:
         up = row.ended_at is None or row.paused_at is not None
         if up and row.is_manager and row.manager is not None:
             waits = wrapping.waits_for(store, row)
-            if waits is not None:
-                found[row.id] = waits
-    return found
+            if waits is None:
+                continue
+            found[row.id] = waits
+            session = sessions.get(row.session_id or "")
+            if session is not None and session.state == "attention":
+                past[row.id] = wrapping.waits_for(store, row, answered=True) or ""
+    return found, past
+
+
+def _waits_for(listing: _Listing, status: FleetAgentStatus) -> str | None:
+    """What the manager of ``status`` waits for as it wraps up; ``None`` where it does not. One
+    whose board has it at a dialog, and which works, has its answer to that."""
+    row = status.agent.id
+    if status.state == "working" and row in listing.past_a_dialog:
+        return listing.past_a_dialog[row]
+    return listing.wrapping.get(row)
 
 
 def _net_now(store: ContextStore) -> NetRead:
@@ -13630,7 +13652,7 @@ def _statuses(
         for status in statuses
     ]
     statuses = [
-        status.model_copy(update={"wrapping": listing.wrapping[status.agent.id]})
+        status.model_copy(update={"wrapping": _waits_for(listing, status)})
         if status.agent.id in listing.wrapping
         else status
         for status in statuses
@@ -15915,7 +15937,8 @@ def stop(
     after it died is stopped. So is a row recorded as died with no window left, its label's
     newest, which is all the stop does to it (``StopReceipt.marked_only``). One of several
     managers (MM1) that a hand-over stopped and could not start again is stopped by saying so on
-    the board: nothing asks for it any more, and its board may close. :func:`restart`
+    the board: nothing asks for it any more, and its board may close. That is its person's to
+    say (:func:`_the_owners`): an agent's stop finds nothing to stop there. :func:`restart`
     ends a vanished pane's row here as ``died``, and a row already ended is handed back to
     it as it is, window and all. ``paused`` is :func:`pause_agent`'s, under ``handover``: the
     row ends ``stopped`` with ``paused_at`` (v42) in the one statement that ends it.
@@ -15986,6 +16009,7 @@ def stop(
                     and ended.is_manager
                     and ended.manager is not None
                     and _replacement_failed(store, ended)
+                    and _the_owners(actor, store)
                 ):
                     _emit_exit(store, ended, actor=actor, reason=reason)
                     return StopReceipt(ended, [], marked_only=True)

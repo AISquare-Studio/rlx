@@ -102,6 +102,10 @@ class ConfirmActionScreen(ModalScreen[ResultT], Generic[ResultT]):
         """The question and what happens, as data; a subclass builds its own."""
         return self._question
 
+    def verb(self) -> str:
+        """The action's button's word."""
+        return verb_of(self.kind)
+
     def extra_buttons(self) -> list[Button]:
         """Buttons between the action's and Cancel: none here; Stop's *Force*."""
         return []
@@ -113,7 +117,7 @@ class ConfirmActionScreen(ModalScreen[ResultT], Generic[ResultT]):
             yield Checkbox("Don't ask again", False, id=self.dont_ask_id, classes="dont-ask")
             with Horizontal(classes="picker-buttons"):
                 yield Button(
-                    verb_of(self.kind),
+                    self.verb(),
                     id=f"{self.kind}-confirm",
                     variant="primary",
                     classes="action-confirm",

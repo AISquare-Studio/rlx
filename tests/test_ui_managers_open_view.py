@@ -2432,6 +2432,9 @@ def test_one_that_ended_with_no_agent_left_is_removed_from_its_line(
         assert kept is (how == "crashed"), "one that did not start again left none"
         assert ("could not be started again" in asks) is (how == "not restarted")
         assert stops == [], "it asks first"
+        confirm = app.screen.query_one("#stop-confirm", Button)
+        assert str(confirm.label) == "Remove", "the word that opened it"
+        assert "Remove takes it off the list" in asks and "Stop" not in asks
         await pilot.click("#stop-confirm")
         await until(pilot, lambda: bool(stops) and not isinstance(app.screen, StopAgentScreen))
         assert stops == [("docs", row.agent.id)]
@@ -2440,6 +2443,24 @@ def test_one_that_ended_with_no_agent_left_is_removed_from_its_line(
         assert "s Start again  m Board" in manager_lines(app)["docs"][1]
 
     run(go, size=size)
+
+
+@pytest.mark.parametrize("whose", ["an agent", "a manager that never had another beside it"])
+def test_an_exited_row_that_is_no_manager_of_several_is_asked_about_as_ever(whose: str) -> None:
+    label, role = ("coder-pages", "coder") if whose == "an agent" else ("manager", "manager")
+    row = owned(label, role, "docs" if role == "coder" else None, "exited")
+    seen: list[str] = []
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        project = in_store(two())
+        app.push_screen(StopAgentScreen(project, row))
+        await settle(app)
+        seen.append(str(app.screen.query_one("#stop-confirm", Button).label))
+        seen.append(str(app.screen.query_one("#stop-question", Static).render()))
+
+    run(go)
+    assert seen[0] == "Stop" and seen[1].endswith("Stop removes it from the list.")
 
 
 @pytest.mark.parametrize("how", ["not restarted", "crashed"])

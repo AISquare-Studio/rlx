@@ -24,6 +24,7 @@ __all__ = [
     "PROJECT_BOARD",
     "RAILS",
     "RAIL_CELLS",
+    "RAIL_NAMES",
     "ManagerSeat",
     "Place",
     "RailPart",
@@ -273,13 +274,17 @@ and chip stand where they do in a project with one manager."""
 
 RAILS: Mapping[str, Mapping[RailPart, str]] = {
     # A thin line that starts and stops at the middle of the row, so two groups never touch.
-    "rail": {"top": "╷ ", "middle": "│ ", "end": "╵ ", "alone": "  ", "folded": "▸ "},
+    "thin": {"top": "╷ ", "middle": "│ ", "end": "╵ ", "alone": "  ", "folded": "▸ "},
     # The same, its ends turned to the manager and to its last agent.
     "bracket": {"top": "╭╴", "middle": "│ ", "end": "╰╴", "alone": "  ", "folded": "▸ "},
     # A wider bar, in the manager's own soft colour.
     "colour": {"top": "▖ ", "middle": "▌ ", "end": "▘ ", "alone": "  ", "folded": "▸ "},
 }
-"""The rail's marks, by the row's place on it."""
+"""The rail's marks, by the row's place on it, for each ``[ui] manager_line``
+(``core.config.MANAGER_LINES``): the person's pick, in App settings ▸ Display."""
+
+RAIL_NAMES: Mapping[str, str] = {"thin": "Thin", "bracket": "Bracket", "colour": "Own colour"}
+"""Each line's name, as App settings ▸ Display offers it."""
 
 
 def agents_of(

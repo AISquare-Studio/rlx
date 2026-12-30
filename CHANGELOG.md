@@ -8,6 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A project can have several managers.** Each has its own part of the work, its own board and its
+  own agents, and one more board is shared by all of them. Add one from the project's menu or its
+  board, starting empty or split off from a manager that is running. The sidebar lists each
+  manager's agents under it. *Stop* on a manager with work left asks: *Wrap up* lets it finish what
+  it has and quit, *Stop now* stops it and its agents. A project with one manager works as before.
+- **You choose the line that joins a manager to its agents in the sidebar.** App settings ▸ Display
+  ▸ *Managers' line*, right under *Icons*, shows each choice as it looks: *Thin*, the default,
+  *Bracket*, or *Own colour*, a bar in each manager's own colour. It applies at once. `rlx config
+  set ui.manager_line thin`, `bracket` or `colour` does the same.
 - **Run every agent on one model and effort, with one tick.** On the Accounts page, tick *One
   model for every agent* and pick a model and an effort; with accounts of several coding
   agents, Claude Code, Codex and Kimi Code each have their own tick and list. It is off until
@@ -25,7 +34,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   agent changes: from then on each role uses its own model again, which rlx kept. An older rlx
   ignores the setting and keeps it in your file.
 
-## [0.10.6] - 2026-12-24
+## [0.10.6] - 2026-12-30
 
 **After upgrading, restart your agents once** (`Q` in the sidebar, then *Restart agents*): one
 already running keeps the instructions and rules it started with. If your Claude Code settings

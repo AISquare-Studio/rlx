@@ -49,7 +49,7 @@ from textual.widgets import Button, Checkbox
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.confirm_action import STOP, ConfirmActionScreen, ask_again_where
-from aisquare.cli.ui.managers import keeps_running
+from aisquare.cli.ui.managers import REMOVE, keeps_running
 from aisquare.cli.ui.sidebar import ALIVE_STATES
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -176,6 +176,12 @@ class StopAgentScreen(ConfirmActionScreen[FleetAgent | None]):
         """
         return self.status.state in ALIVE_STATES
 
+    def verb(self) -> str:
+        """*Stop*; for one of several managers that has ended, the word its line and its view
+        offer (``ManagerSeat.stops``)."""
+        ended = self.is_manager() and self.status.agent.manager is not None
+        return REMOVE if ended and self.status.state in ("exited", "lost") else super().verb()
+
     def exit_command(self) -> str:
         """What the stop types to end this row's session — asked of the service, never
         copied (``fleet_service.exit_command_for``, the very call ``fleet stop`` types): its
@@ -207,10 +213,8 @@ class StopAgentScreen(ConfirmActionScreen[FleetAgent | None]):
                 if self.is_manager() and self.status.not_restarted
                 else "The agent has exited; its last screen was kept so you could read it."
             )
-            text.append(
-                f"{how} Stop removes it from the list.",
-                style="dim",
-            )
+            does = "takes it off the list" if self.verb() == REMOVE else "removes it from the list"
+            text.append(f"{how} {self.verb()} {does}.", style="dim")
             return text
         text.append("Stop ")
         text.append(self.label, style="bold")
