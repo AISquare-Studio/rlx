@@ -97,13 +97,13 @@ def _row(
 
 def _task(store: Any, project: ProjectInfo, n: int, **fields: Any) -> TeamTask:
     at = datetime(2026, 11, 1, tzinfo=UTC) + timedelta(minutes=n)
-    task: TeamTask
-    task, _ = store.upsert_task(
+    stored: tuple[TeamTask, bool] = store.upsert_task(
         TeamTask(
             id=f"tsk_{n:05d}", project_id=project.id, key=f"k{n}", title=f"task {n}",
             created_at=at, updated_at=at,
         )
     )  # fmt: skip
+    task = stored[0]
     if fields:
         store._conn.execute(
             f"UPDATE team_task SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",

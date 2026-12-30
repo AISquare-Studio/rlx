@@ -471,13 +471,15 @@ def test_a_shards_job_name_says_its_leg_and_shard() -> None:
     assert name == "test (${{ matrix.leg }}, shard ${{ matrix.shard }}/${{ matrix.shards }})"
 
 
-def test_windows_has_more_shards_than_a_linux_leg() -> None:
-    """A test costs about 2.5 times as much on the Windows runner (ci.yml's header)."""
-    counts = {(leg["os"], leg["shards"]) for leg in jobs("test", lean=False)}
-    linux = {count for os_, count in counts if os_ == "ubuntu-latest"}
-    windows = {count for os_, count in counts if os_ == "windows-latest"}
-    assert len(linux) == 1 and len(windows) == 1, counts
-    assert windows.pop() > linux.pop()
+def test_windows_and_the_coverage_leg_have_more_shards_than_the_other_linux_legs() -> None:
+    """The suite takes about 1.6 times as long on Windows as on Linux, and under the py3.12
+    leg's coverage too; and a Windows shard's limit is the lower one (ci.yml's header)."""
+    full = jobs("test", lean=False)
+    counts = {leg["leg"]: leg["shards"] for leg in full}
+    linux = {leg["leg"] for leg in full if leg["os"] == "ubuntu-latest"}
+    assert len(linux) == 4 and set(counts) - linux == {"windows-py3.12"}, counts
+    assert counts["windows-py3.12"] > max(counts[leg] for leg in linux), counts
+    assert counts["py3.12"] > max(counts[leg] for leg in linux - {"py3.12"}), counts
 
 
 def test_the_shards_job_checks_every_shards_note() -> None:
@@ -503,7 +505,7 @@ def test_every_job_has_a_timeout() -> None:
         assert "timeout-minutes" in job, f"{name} has no timeout"
     test = str(workflow()["jobs"]["test"]["timeout-minutes"])
     # About twice a shard's time: Linux and Windows 35 (25 until 0.10.6, #47), the coverage leg
-    # (py3.12) 50 since 0.10.4, whose green shards take 22-32 minutes there and 35 cut one twice.
+    # (py3.12) 50 since 0.10.4. A suite that comes near them gets more shards, not more minutes.
     assert test == "${{ matrix.leg == 'py3.12' && 50 || 35 }}", test
 
 

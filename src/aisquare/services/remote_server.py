@@ -3920,14 +3920,14 @@ def _remote_ref_unknown(
         with contextlib.suppress(Exception):
             boards = reach()
             with store_session() as store:
-                for field, kind in named:
+                for sent_by, kind in named:
                     found = (
                         store.get_session(ref, project_ids=boards)
                         if kind == "session"
                         else store.get_task(ref, project_ids=boards)
                     )
                     if found is None:
-                        return field, kind
+                        return sent_by, kind
     return named[0]
 
 
