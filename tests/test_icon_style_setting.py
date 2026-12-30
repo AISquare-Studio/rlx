@@ -447,7 +447,7 @@ def test_a_new_app_starts_in_the_set_the_file_names(tmp_path: Path, script: Scri
 #: A set no release draws, every mark new: the state marks too, which the four real sets share.
 PROBE = icons.IconSet(
     name="Probe",
-    roles=dict(zip(icons.SETS["B"].roles, "αβγδεζηθι", strict=True)),
+    roles=dict(zip(icons.SETS["B"].roles, "αβγδεζηθιψ", strict=True)),
     custom="κ",
     group="ϖ",
     project="μ",

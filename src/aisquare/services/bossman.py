@@ -10,11 +10,12 @@ speaks (:func:`passed_on`): its person, in words rlx has looked up in its conver
 Bossman itself. It posts nothing else on the board (``managers.refuse_note``), and does to a
 manager only what its person asks for in that turn (``managers.refuse_agent``).
 
-**What wakes it.** Its person's message, and a post addressed to it (:func:`unread`). What else
-happens on the managers' boards it reads when its person asks.
+**What wakes it.** Its person's message, and a post addressed to it
+(:func:`unread_by_bossman`). What else happens on the managers' boards it reads when its person
+asks.
 
-**While it runs.** It starts as its tab is opened (:func:`start`), and rlx stops it, its
-conversation kept, once one manager is left (:func:`settle`).
+**While it runs.** It starts as its tab is opened (:func:`start_bossman`), and rlx stops it, its
+conversation kept, once one manager is left (:func:`settle_bossman`).
 """
 
 from __future__ import annotations
@@ -36,16 +37,16 @@ __all__ = [
     "BOSSMAN",
     "on_top",
     "passed_on",
-    "running",
-    "settle",
-    "start",
-    "unread",
-    "wake",
+    "running_bossman",
+    "settle_bossman",
+    "start_bossman",
+    "unread_by_bossman",
+    "wake_bossmen",
 ]
 
 RESTS: Final = "bossman-rests:"
 """``team_meta`` key prefix, then a fleet row's id: rlx stopped that Bossman, as one manager was
-left, and no person did (:func:`settle`)."""
+left, and no person did (:func:`settle_bossman`)."""
 
 A_TURN: Final = timedelta(minutes=30)
 """How long a turn that has said nothing since is waited for before it is stopped."""
@@ -54,18 +55,18 @@ A_TURN: Final = timedelta(minutes=30)
 # --- starting and stopping ---------------------------------------------------------------------
 
 
-def running(project: ProjectInfo) -> FleetAgent | None:
+def running_bossman(project: ProjectInfo) -> FleetAgent | None:
     """``project``'s Bossman, while it runs."""
     with store_session() as store:
-        return _live(store, project.id)
+        return _bossmans_row(store, project.id)
 
 
-def _live(store: ContextStore, project_id: str) -> FleetAgent | None:
+def _bossmans_row(store: ContextStore, project_id: str) -> FleetAgent | None:
     row = store.fleet_agent_by_label(project_id, BOSSMAN, live_only=True)
     return row if row is not None and row.is_bossman else None
 
 
-def start(
+def start_bossman(
     project: ProjectInfo, *, opened: bool = False, size: tuple[int, int] | None = None
 ) -> fleet_service.SpawnReceipt | fleet_service.RestartReceipt | None:
     """Start ``project``'s Bossman, with the conversation it had before if there is one. ``None``:
@@ -85,11 +86,11 @@ def start(
     return fleet_service.restart(project, BOSSMAN, size=size, agent_id=row.id)
 
 
-def settle(store: ContextStore, project_id: str, now: datetime) -> FleetAgent | None:
+def settle_bossman(store: ContextStore, project_id: str, now: datetime) -> FleetAgent | None:
     """``project_id``'s Bossman where it runs and one manager is left to talk to, for
-    :func:`stop_it`: that one's tab is the first again, and the person talks to it. Not in the
+    :func:`stop_bossman`: that one's tab is the first again, and the person talks to it. Not in the
     middle of a turn, which it may be ending with what became of the last of the others."""
-    row = _live(store, project_id) if len(store.manager_boards(project_id)) < 2 else None
+    row = _bossmans_row(store, project_id) if len(store.manager_boards(project_id)) < 2 else None
     session = store.get_session(row.session_id) if row is not None and row.session_id else None
     at_it = session is not None and session.state == "working"
     if session is not None and at_it and now - session.last_seen_at < A_TURN:
@@ -97,7 +98,7 @@ def settle(store: ContextStore, project_id: str, now: datetime) -> FleetAgent | 
     return row
 
 
-def stop_it(row: FleetAgent) -> None:
+def stop_bossman(row: FleetAgent) -> None:
     """Stop the Bossman ``row``, for want of a second manager: its conversation is kept, and goes
     on as its tab is opened once there are several again. Marked first: cut off here, it is still
     one that rlx stopped."""
@@ -133,10 +134,10 @@ def on_top(store: ContextStore, project_id: str) -> list[FleetAgent]:
 # --- what wakes it ------------------------------------------------------------------------------
 
 
-def unread(store: ContextStore, project_id: str) -> tuple[FleetAgent, TeamEvent] | None:
+def unread_by_bossman(store: ContextStore, project_id: str) -> tuple[FleetAgent, TeamEvent] | None:
     """``project_id``'s Bossman and the oldest post addressed to it that it has not read; ``None``
     where there is none, or it does not run."""
-    row = _live(store, project_id)
+    row = _bossmans_row(store, project_id)
     session = store.get_session(row.session_id) if row is not None and row.session_id else None
     if row is None or session is None or session.ended_at is not None:
         return None
@@ -152,13 +153,15 @@ def unread(store: ContextStore, project_id: str) -> tuple[FleetAgent, TeamEvent]
     return (row, posts[0]) if posts else None
 
 
-def wake(project_ids: Iterable[str]) -> int:
+def wake_bossmen(project_ids: Iterable[str]) -> int:
     """Wake each project's Bossman that waits at its prompt with a post for it unread
-    (:func:`unread`); how many were. One in a turn reads it as that ends. Never raises."""
+    (:func:`unread_by_bossman`); how many were. One in a turn reads it as that ends. Never
+    raises."""
     woken = 0
     try:
         with store_session() as store:
-            found = [one for one in (unread(store, each) for each in project_ids) if one]
+            asked = (unread_by_bossman(store, each) for each in project_ids)
+            found = [one for one in asked if one is not None]
         for row, post in found:
             woken += fleet_service.wake_for_answer(row, post.created_at)
     except Exception:
@@ -196,7 +199,7 @@ def passed_on(
             _refuse_as_another(store, text, quote, session_ref)
             return text or ""
         seat = store.fleet_agent_by_label(project.id, manager)
-        said = _said(store, row, quote) if quote is not None else None
+        said = _persons_line(store, row, quote) if quote is not None else None
     lines = [said] if said is not None else []
     more = (text or "").strip()
     if more:
@@ -222,11 +225,11 @@ def _refuse_as_another(
         raise fleet_service.FleetError(f"only {BOSSMAN} passes on what a person said: write as you")
 
 
-def _said(store: ContextStore, row: FleetAgent, quote: str) -> str:
+def _persons_line(store: ContextStore, row: FleetAgent, quote: str) -> str:
     """The line that passes on what its person said to Bossman, ``row``, with ``quote`` in it: their
     sentences whole, so that none loses its "not", and when they said it, where that was before
     the message this turn answers."""
-    wanted = _folded(quote).strip("\"' ")
+    wanted = _quote_folded(quote).strip("\"' ")
     if not wanted:
         raise fleet_service.FleetError("--quote takes your person's own words")
     session_id = row.session_id or ""
@@ -234,7 +237,7 @@ def _said(store: ContextStore, row: FleetAgent, quote: str) -> str:
     for wrote in managers.what_a_person_wrote(store, session_id):
         words = prompt_origin.HARNESS_BLOCK.sub(" ", wrote.words)
         for written, head in ((_PASTE.sub("\n", words), _PERSONS), (words, _PASTED_BY)):
-            whole = _whole(_PASTE.sub(r"\n\1\n", written), wanted)
+            whole = _whole_sentences(_PASTE.sub(r"\n\1\n", written), wanted)
             if whole is not None:
                 now = asked is not None and wrote.at >= asked
                 when = "" if now else f" ({event_time.stamp(wrote.at)})"
@@ -245,16 +248,16 @@ def _said(store: ContextStore, row: FleetAgent, quote: str) -> str:
     )
 
 
-def _folded(text: str) -> str:
+def _quote_folded(text: str) -> str:
     """``text`` as a quote of it is compared: its spaces, its case and its quote marks aside."""
     return " ".join(prompt_origin.as_kept(text).split()).translate(_MARKS).casefold()
 
 
-def _whole(words: str, wanted: str) -> str | None:
+def _whole_sentences(words: str, wanted: str) -> str | None:
     """The sentences of ``words`` that ``wanted``, folded, is in, as they were written; ``None``
     where it is not there."""
     sentences = [" ".join(one.split()) for one in _SENTENCE.split(words) if one.strip()]
-    folded = [_folded(one) for one in sentences]
+    folded = [_quote_folded(one) for one in sentences]
     found = re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", " ".join(folded))
     if found is None:
         return None

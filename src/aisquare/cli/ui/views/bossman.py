@@ -52,7 +52,7 @@ class BossmanTab(ManagerTab):
         return bossman_rows(agents)
 
     def its_agent(self) -> FleetAgent | None:
-        return bossman_service.running(self.project)
+        return bossman_service.running_bossman(self.project)
 
     def its_paused(self) -> FleetAgentStatus | None:
         return None  # the shell's next frame lists it
@@ -120,7 +120,7 @@ class BossmanTab(ManagerTab):
         size = self._pane_size()
         self.show_frame(self.agents or ())
         self.run_worker(
-            lambda: bossman_service.start(self.project, opened=opened, size=size),
+            lambda: bossman_service.start_bossman(self.project, opened=opened, size=size),
             name=SPAWN_WORKER,
             thread=True,
             exit_on_error=False,

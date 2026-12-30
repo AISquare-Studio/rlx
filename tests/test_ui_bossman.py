@@ -49,7 +49,7 @@ def starts(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     def start(_project: object, *, opened: bool = False, size: object = None) -> None:
         asked.append(opened)
 
-    monkeypatch.setattr(bossman_service, "start", start)
+    monkeypatch.setattr(bossman_service, "start_bossman", start)
     monkeypatch.setattr(bossman_view, "OPEN_WAIT", 0.01)
     return asked
 
@@ -157,7 +157,7 @@ def test_one_that_cannot_start_says_why_and_can_be_asked_again(
 
     async def go(pilot: Pilot[None]) -> None:
         view = await open_project(pilot)
-        monkeypatch.setattr(bossman_service, "start", refuse)
+        monkeypatch.setattr(bossman_service, "start_bossman", refuse)
         await opened(pilot, view)
         assert view.bossman_tab is not None
         words = " ".join(str(each.render()) for each in view.bossman_tab.query(Static))

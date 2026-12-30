@@ -25053,7 +25053,7 @@ def tend_managers() -> int:
             tended = store.projects_to_tend()
             for project_id in tended:
                 managers.settle(store, project_id, _now())
-                rests.append(bossman.settle(store, project_id, _now()))
+                rests.append(bossman.settle_bossman(store, project_id, _now()))
                 finished += wrap_up_service.due(store, project_id)
                 answered += wrap_up_service.unread_answers(store, project_id)
                 if project_id not in several:
@@ -25064,10 +25064,10 @@ def tend_managers() -> int:
             hooks.start_wrap_up_check(session_id)
         for agent, at in answered:
             wake_for_answer(agent, at)
-        sent += bossman.wake(tended)
+        sent += bossman.wake_bossmen(tended)
         for row in filter(None, rests):
             with contextlib.suppress(FleetError):  # another process's tick was first
-                bossman.stop_it(row)
+                bossman.stop_bossman(row)
     except Exception:
         return sent
     return sent

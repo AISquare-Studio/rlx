@@ -2033,7 +2033,7 @@ def _wake_bossman(board_id: str) -> None:
 
         with store_session() as store:
             projects = store.manager_projects(board_id)
-        bossman.wake(projects)
+        bossman.wake_bossmen(projects)
 
 
 def _nudge_manager(project_id: str, *, reason: str, board: str) -> None:

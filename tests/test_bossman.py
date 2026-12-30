@@ -84,16 +84,16 @@ def test_a_project_with_one_manager_has_none(
     fleet_service.spawn(project, "manager", worktree=False)
     code, said = _run(project, monkeypatch, "fleet", "spawn", BOSSMAN)
     assert code != 0 and "with several" in said, said
-    assert bossman.running(project) is None
+    assert bossman.running_bossman(project) is None
 
 
 def test_it_starts_as_its_tab_is_opened_and_once(pair: Pair) -> None:
-    assert bossman.running(pair.project) is None, "nothing is spent before"
-    receipt = bossman.start(pair.project, opened=True)
+    assert bossman.running_bossman(pair.project) is None, "nothing is spent before"
+    receipt = bossman.start_bossman(pair.project, opened=True)
     assert receipt is not None
-    row = bossman.running(pair.project)
+    row = bossman.running_bossman(pair.project)
     assert row is not None and (row.label, row.role, row.manager) == (BOSSMAN, BOSSMAN, None)
-    assert bossman.start(pair.project, opened=True) is None, "it runs already"
+    assert bossman.start_bossman(pair.project, opened=True) is None, "it runs already"
     code, said = _as(pair, "a person", "fleet", "spawn", BOSSMAN)
     assert code != 0 and BOSSMAN in said, said
 
@@ -103,15 +103,15 @@ def test_with_one_manager_left_it_stops_and_goes_on_with_the_same_conversation(
 ) -> None:
     _resumable(boss, tmp_path)
     _tick(pair)
-    assert bossman.running(pair.project) is not None, "there are two"
+    assert bossman.running_bossman(pair.project) is not None, "there are two"
     _close_docs(pair)
     _tick(pair)
     ended = pair.now()[BOSSMAN]
     assert ended.ended_at is not None
     assert pair.now()["manager"].ended_at is None, "the manager goes on"
     _open_docs(pair.project)
-    bossman.start(pair.project, opened=True)
-    again = bossman.running(pair.project)
+    bossman.start_bossman(pair.project, opened=True)
+    again = bossman.running_bossman(pair.project)
     assert again is not None and again.session_id == boss.session_id
 
 
@@ -121,10 +121,10 @@ def test_one_its_person_stopped_is_left_until_they_start_it(
     _resumable(boss, tmp_path)
     code, said = _as(pair, "a person", "fleet", "stop", BOSSMAN)
     assert code == 0, said
-    assert bossman.start(pair.project, opened=True) is None
-    assert bossman.running(pair.project) is None, "a look at its tab is no order"
-    assert bossman.start(pair.project) is not None
-    assert bossman.running(pair.project) is not None
+    assert bossman.start_bossman(pair.project, opened=True) is None
+    assert bossman.running_bossman(pair.project) is None, "a look at its tab is no order"
+    assert bossman.start_bossman(pair.project) is not None
+    assert bossman.running_bossman(pair.project) is not None
 
 
 # --- what it does, and does not ---------------------------------------------------------------
@@ -325,7 +325,7 @@ def test_an_answer_that_came_in_its_turn_wakes_it_after(pair: Pair, boss: FleetA
     assert code == 0, said
     assert pair.nudged() == []
     with store_session() as store:
-        found = bossman.unread(store, pair.project.id)
+        found = bossman.unread_by_bossman(store, pair.project.id)
     assert found is not None and found[1].text == "Tuesday holds."
 
 
