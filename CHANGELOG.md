@@ -39,9 +39,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [docs/bossman.md](https://github.com/AISquare-Studio/rlx/blob/main/docs/bossman.md).
 - **`rlx fleet tell --quote`** is how Bossman passes on a person's own words. No other agent can
   use it.
+- **You choose what your agents are called.** App settings ▸ Display ▸ *Names* has eight themes, each
+  shown with its names: *Plain*, the default, *Corporate*, *Family*, *Rides*, *Video game*, *School*,
+  *Space* and *Sizes*. With *Your own* you type a name for each role. The app's tabs, buttons and
+  rows say it at once: in Family, `coder-1` is *Kid 1*. An agent may answer to its name when you
+  speak with it. Only the names change: how agents work, what they write and what commands print
+  stay as they are. `rlx config set ui.names family` does the same. See [What you call your
+  agents](docs/names.md).
 
 ### Fixed
 
+- **rlx no longer grows with each page you open.** The keys in the footer are drawn anew with every
+  page, and each one drawn before stayed in memory: about a third of a megabyte a page, until the
+  window changed its width a lot or rlx was started again.
 - **The outcomes report counts a long message that one agent sends another as that agent's**, as it
   does a short one, and no longer as typed by a person.
 

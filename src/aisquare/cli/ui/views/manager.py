@@ -16,6 +16,7 @@ board, and Tab goes to the row of tabs and buttons, where ← and → change the
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any, ClassVar
 
 from rich.cells import cell_len
@@ -28,6 +29,7 @@ from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.board import BoardPanel, gone_words, lost_words
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.manager_dialogs import CarryOn, ProjectBoardWanted
@@ -45,8 +47,12 @@ from aisquare.services.claude_accounts import AccountKey
 
 SESSION = "session"
 BOARD = "board"
-TABS: tuple[tuple[str, str], ...] = ((SESSION, "Manager"), (BOARD, "Board"))
-"""The view's halves and their names: *Manager* and *Board*, as the Project view's tabs say."""
+
+
+def tabs() -> tuple[tuple[str, str], ...]:
+    """The view's halves and their names: *Manager* and *Board*, as the Project view's tabs say."""
+    return ((SESSION, names.called("manager")), (BOARD, "Board"))
+
 
 TIPS = {
     SESSION: "Its session",
@@ -84,7 +90,10 @@ class ViewTabs(Horizontal, can_focus=True):
     ViewTabs ViewTab.-shown:ansi { text-style: bold underline; }
     """
 
-    CELLS: ClassVar[int] = sum(cell_len(name) + 2 for _key, name in TABS) + 1
+    @staticmethod
+    def cells() -> int:
+        """What the tabs take of the bar's row."""
+        return sum(cell_len(name) + 2 for _key, name in tabs()) + 1
 
     class Picked(Message):
         """A tab, picked. ``goes_in``: the keyboard goes to what it shows, as a click there
@@ -100,15 +109,30 @@ class ViewTabs(Horizontal, can_focus=True):
         self.shown = SESSION
 
     def compose(self) -> ComposeResult:
-        for key, name in TABS:
+        for key, name in tabs():
             yield ViewTab(name, id=f"manager-tab-{key}", compact=True, tooltip=TIPS[key])
 
     def on_mount(self) -> None:
         self.show(SESSION)
+        self._name_keys()
+        names.follow(self, self._names_changed)
+
+    def _name_keys(self) -> None:
+        """The footer's name for ←, the tab's own."""
+        held = self._bindings.key_to_bindings
+        held["left"] = [
+            replace(key, description=names.called("manager")) for key in held.get("left", [])
+        ]
+
+    def _names_changed(self) -> None:
+        for key, name in tabs():
+            names.reword(name, self.query_one(f"#manager-tab-{key}", ViewTab))
+        self._name_keys()
+        self.refresh_bindings()
 
     def show(self, tab: str) -> None:
         self.shown = tab
-        for key, _name in TABS:
+        for key in (SESSION, BOARD):
             self.query_one(f"#manager-tab-{key}", ViewTab).set_class(key == tab, "-shown")
 
     @on(Button.Pressed)
@@ -149,17 +173,23 @@ class BoardLine(Horizontal):
         yield Static(self._words(), id="board-whose")
         yield Button(TO_PROJECT_BOARD, id="to-project-board", compact=True)
 
+    def on_mount(self) -> None:
+        names.follow(self, self._say_whose)
+
     def show(self, seat: ManagerSeat, state: str) -> None:
         """Whose it is by now, and ``state``, how that manager is where it has ended."""
         said = (seat.name, state, seat.work)
         if said != self.said:
             self.said = said
             if self.is_mounted:  # else it is composed with them
-                self.query_one("#board-whose", Static).update(self._words())
+                self._say_whose()
+
+    def _say_whose(self) -> None:
+        self.query_one("#board-whose", Static).update(self._words())
 
     def _words(self) -> Text:
         name, state, work = self.said
-        words = Text(f"{name}'s board", style="bold")
+        words = Text(f"{names.labelled(name, 'manager')}'s board", style="bold")
         if state:
             words.append(f" · {state}", style="not bold")
         if work:
@@ -223,7 +253,7 @@ class ManagerView(AgentView):
         yield ViewTabs(id="manager-tabs")
 
     def tabs_cells(self) -> int:
-        return ViewTabs.CELLS if self.several else 0
+        return ViewTabs.cells() if self.several else 0
 
     def compose_actions(self) -> ComposeResult:
         yield GuardedButton("Carry on", id="manager-carry-on", compact=True, variant="primary")
@@ -291,7 +321,8 @@ class ManagerView(AgentView):
         if now is not None and self._busy():
             return  # its own restart: the new row's view takes this one's place
         self.seat, self.wrapped = seat or self.seat, wrapped
-        words = over_words(self.status.agent.label, running, wrapped=wrapped, now=now)
+        called = names.shown_as(self.status.agent)
+        words = over_words(called, running, wrapped=wrapped, now=now)
         if (words, now) == (self.over, self.now):
             return
         self.over, self.now = words, now
@@ -304,7 +335,11 @@ class ManagerView(AgentView):
         if self.now is not None:
             return now_words(self.now)
         running = running_of(self._agents, self.seat.id)
-        room = self.size.width - BoardLine.BESIDE - cell_len(f"{self.seat.name}'s board · ")
+        room = (
+            self.size.width
+            - BoardLine.BESIDE
+            - cell_len(f"{names.labelled(self.seat.name, 'manager')}'s board · ")
+        )
         if self.status.state == "lost":
             return lost_words(running, room)
         if running:

@@ -12,6 +12,7 @@ import pytest
 from textual.pilot import Pilot
 from textual.widgets import Static, Tabs
 
+from aisquare.cli.ui import names as shown_names
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.managers import ManagerSeat, running_of
@@ -22,13 +23,13 @@ from aisquare.cli.ui.views import app_settings
 from aisquare.cli.ui.views.agent import AgentRestarted
 from aisquare.cli.ui.views.bossman import BossmanView
 from aisquare.cli.ui.views.project import ProjectView
-from aisquare.core import role_names
-from aisquare.core.config import FleetRoleSettings, FleetSettings
+from aisquare.core.config import FleetRoleSettings, FleetSettings, load_config
 from aisquare.models import BOSSMAN, DoctorCheck, FleetAgentStatus
 from aisquare.services import bossman as bossman_service
 from aisquare.services import diagnostics
 from aisquare.services import fleet as fleet_service
 from aisquare.services import managers as managers_service
+from aisquare.services import settings as settings_service
 from tests.test_tui_login import _found
 from tests.test_ui_managers import (
     SEATS,
@@ -366,6 +367,36 @@ def test_its_page_says_what_became_of_it(
     run(go)
 
 
+@pytest.mark.usefixtures("shop")
+def test_what_its_page_says_of_it_goes_by_the_name_its_row_has(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At once, too, where the names change while the page says it."""
+    monkeypatch.setattr(shown_names, "_drawn", shown_names.drawn())  # put back after the test
+    script[PID] = with_bossman()
+    row = script[PID][-1].agent
+    monkeypatch.setattr(managers_service, "gone_row", lambda _project, name: row)
+    monkeypatch.setattr(bossman_service, "is_resting", lambda _row: False)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.post_message(AgentSelected(PID, row.id))
+        await settle(app)
+        script[PID] = two()
+        app.refresh_data()
+        await settle(app)
+        page = app.current_view()
+        assert isinstance(page, BossmanView)
+        assert page.pane.placeholder.startswith("Bossman is stopped.")
+        for theme, name in (("family", "Mom"), ("space", "Sun"), ("plain", "Bossman")):
+            settings_service.set_names(theme)
+            app.post_message(app_settings.UiSettingsChanged(load_config().ui))
+            await settle(app)
+            assert page.pane.placeholder.startswith(f"{name} is stopped."), theme
+
+    run(go)
+
+
 @pytest.mark.usefixtures("shop", "starts")
 @pytest.mark.parametrize(
     ("how", "said"),
@@ -446,7 +477,8 @@ def test_its_name_on_screen_comes_from_one_place(
     script: Script,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setitem(role_names.PLAIN, BOSSMAN, "Chief")
+    monkeypatch.setattr(shown_names, "_drawn", shown_names.drawn())  # put back after the test
+    settings_service.set_names("own", {BOSSMAN: "Chief"})
     script[PID] = with_bossman()
 
     async def go(pilot: Pilot[None]) -> None:

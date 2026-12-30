@@ -66,6 +66,7 @@ from textual.widgets import Button, Input, Label, OptionList, Select, Static, Sw
 from textual.widgets.option_list import Option, OptionDoesNotExist
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.confirm_button import Arming
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.agent_adapters import (
@@ -221,11 +222,12 @@ def agent_persona(status: FleetAgentStatus) -> str | None:
 
 
 def agent_text(status: FleetAgentStatus) -> str:
-    """``coder-auth · coder · waiting · skeptic`` — the badge only when there is a persona."""
+    """``coder-auth · coder · waiting · skeptic``, the name its row has first: the badge only when
+    there is a persona."""
     agent = status.agent
     persona = agent_persona(status)
     badge = f" · {persona}" if persona else ""
-    return f"{agent.label} · {agent.role} · {status.state}{badge}"
+    return f"{names.shown_as(agent)} · {agent.role} · {status.state}{badge}"
 
 
 def account_text(status: ClaudeAccountStatus, *, agent: bool = False) -> str:

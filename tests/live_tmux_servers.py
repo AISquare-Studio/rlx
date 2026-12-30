@@ -17,12 +17,16 @@ KILL: int = getattr(signal, "SIGKILL", signal.SIGTERM)
 
 def servers(folder: str) -> dict[int, str]:
     """The tmux servers on a socket in ``folder``, by pid, each with its command line, which
-    names the socket: so with or without the socket's file, once the folder is gone."""
+    names the socket: so with or without the socket's file, once the folder is gone.
+
+    A pane's process is one of them from tmux's fork for it to its exec: until then it has the
+    server's command line. It is the test's own as well, and :func:`end` may end it."""
     listed = subprocess.run(
-        ["/bin/ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, check=False
+        ["/bin/ps", "-axww", "-o", "pid=,command="], capture_output=True, check=False
     ).stdout
     found: dict[int, str] = {}
-    for line in listed.splitlines():
+    # Any process of the machine may have bytes that are no UTF-8 on its command line.
+    for line in os.fsdecode(listed).splitlines():
         pid, _, command = line.strip().partition(" ")
         words = command.split()
         if (

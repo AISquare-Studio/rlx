@@ -32,7 +32,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, OptionList, Static
 from textual.widgets.option_list import Option
 
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.theme import icon_ink
 from aisquare.models import ProjectGroup, ProjectInfo
@@ -229,7 +229,7 @@ class ProjectMenu(RowMenu):
             )
         if resume:
             options.append(Option("▶ Resume agents…", id=RESUME))
-        options.append(Option(f"{icons.SPAWN_ICON} Add a manager…", id=ADD_MANAGER))
+        options.append(Option(f"{icons.SPAWN_ICON} Add {names.a('manager')}…", id=ADD_MANAGER))
         return options
 
     def compose(self) -> ComposeResult:

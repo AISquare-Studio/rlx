@@ -51,9 +51,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from aisquare.core import paths, prompt_origin
+from aisquare.core import paths, prompt_origin, role_names
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters.types import PaneText
+from aisquare.core.config import load_config
 from aisquare.core.state_file import StateUnwritableError
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
@@ -421,8 +422,9 @@ def _restarted(receipt: fleet.RestartReceipt, label: str) -> Callable[[TeamEvent
 def _live(target: ProjectInfo, label: str) -> FleetAgent:
     with store_session() as store:
         agent = store.fleet_agent_by_label(target.id, label, live_only=True)
+        known = "" if agent else fleet.called_that(store, target, label)
     if agent is None:
-        raise Refused(f"no live agent {label} in {_name(target)}")
+        raise Refused(f"no live agent {label} in {_name(target)}{known}")
     return _placed(agent)
 
 
@@ -1830,6 +1832,28 @@ def _names_another(
     return None
 
 
+def _by_role(utterance: str, project: ProjectInfo) -> str:
+    """The owner's words with each name they call a role by (``[ui] names``, NT1) as the role's own
+    word: "Stop Big Sis" is "Stop manager", "Restart the Senior Manager" is bossman's restart. The
+    gate reads these, so it takes and refuses under every theme what it does in the plain names.
+
+    An agent's label, a project's name and the gate's own words are no such name here."""
+    try:
+        picked = load_config(copy=False).called
+    except Exception:  # a file that cannot be read names nobody, as everywhere
+        return utterance
+    if not picked.names:
+        return utterance
+    home = captain_state.home_project().id
+    with store_session() as store:
+        rows = [*store.fleet_agents(project.id), *store.live_fleet_agents()]
+        others = [p for p in store.list_projects() if p.id != home]
+    named = [name for p in others for name in (p.root.name, p.codename or "", p.id)]
+    return role_names.in_role_words(
+        utterance, picked, {*(row.label for row in rows), *named, *words.NO_ONES_NAME}
+    )
+
+
 def _confirmation(
     utterance: str,
     *,
@@ -1850,13 +1874,12 @@ def _confirmation(
     other refusal keeps its question, and records it, so the owner's "yes" can answer it.
     """
     key = f"{action} [{project.id}]"
-    other = _names_another(utterance, label=label, role=role, project=project)
+    heard = _by_role(utterance, project)
+    other = _names_another(heard, label=label, role=role, project=project)
     # A role word names the target only in words that name no other agent or project:
     # the "coder" of "leave coder-2 alone" is coder-2's label, not this coder's role.
-    named_at = _named_at(
-        utterance, label=label, role=role if other is None else None, project=project
-    )
-    if words.refusal(utterance, tool=tool, named_at=named_at):
+    named_at = _named_at(heard, label=label, role=role if other is None else None, project=project)
+    if words.refusal(heard, tool=tool, named_at=named_at) or words.refusal(utterance, tool=tool):
         captain_state.answer_pending(key, _wall(), ttl=CONFIRM_TTL_S)  # cleared, never revived
         return Refused(
             f"the owner said no ({utterance.strip()[:80]!r}) — nothing done, and the question "
@@ -1912,16 +1935,19 @@ def _how_it_ends(
     """
     key = f"{words.ENDING_ASKED}{label} [{project.id}]"
     agents = left.agents if left is not None else ()
-    heard = _heard(utterance)
+    by_role = _by_role(utterance, project)
+    heard = _heard(by_role)
     named = [start for start, _ in _stands(heard, label)]
     its = [start for name in agents for start, _ in _stands(heard, name)]
     asked = captain_state.answer_pending(key, _wall(), ttl=CONFIRM_TTL_S)
-    if words.refusal(utterance, tool="stop", named_at=[*named, *its]):
+    if words.refusal(by_role, tool="stop", named_at=[*named, *its]) or words.refusal(
+        utterance, tool="stop"
+    ):
         raise Refused(
             f"the owner said no ({utterance.strip()[:80]!r}) — nothing done, and the question "
             f"of how {label} ends is closed; ask again only if they raise it again"
         )
-    other = _names_another(utterance, label=label, role=None, project=project, its=agents)
+    other = _names_another(by_role, label=label, role=None, project=project, its=agents)
     chosen = words.ending(utterance)
     if chosen == "now" and not asked:
         chosen = None

@@ -39,7 +39,7 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.dont_ask import PAUSE, RESTART, STOP
-from aisquare.cli.ui.sidebar import STOP_STATES
+from aisquare.cli.ui.sidebar import STOP_STATES, row_name
 from aisquare.cli.ui.views.agent import MOVE, OFFER_WORKER, WAIT, MoveOffer, move_offer, parked
 from aisquare.models import FleetAgentStatus
 
@@ -130,7 +130,7 @@ class AgentMenu(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="agent-menu"):
-            yield Static(Text(self.status.agent.label), id="agent-menu-title")
+            yield Static(Text(row_name(self.status.agent)), id="agent-menu-title")
             yield OptionList(
                 *agent_menu_options(
                     self.status, pausable=self.pausable, rename_refusal=self.rename_refusal

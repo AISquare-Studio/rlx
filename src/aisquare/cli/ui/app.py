@@ -68,6 +68,7 @@ from textual.worker_manager import WorkerManager
 
 from aisquare.cli.ui import (
     icons,
+    names,
     remote_workers,  # Remote's worker names alone: no Remote
 )
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
@@ -1204,6 +1205,21 @@ class ShellFooter(Footer):
         helps = [key for key in self.query_children(FooterKey) if key.action == "help"]
         if helps and self.children and self.children[0] is not helps[0]:
             self.move_child(helps[0], before=0)
+        self._let_go_of_old_keys()
+
+    def _let_go_of_old_keys(self) -> None:
+        """Free the keys of the composes before this one.
+
+        Each key follows the footer's ``compact``, and Textual (8.2.8) looks through a value's
+        followers for closed ones only as that value changes: here, as the window crosses
+        :data:`NARROW_BELOW`. A window left alone kept every key it had ever drawn, about 15 and
+        a third of a megabyte for each page opened. The list is Textual's own: where a version
+        has none, or another kind, the footer draws as before (and
+        ``tests/test_the_footer_lets_go_of_its_keys.py`` fails)."""
+        with contextlib.suppress(Exception):
+            followers = getattr(self, "__watchers")["compact"]
+            if isinstance(followers, list):
+                followers[:] = [each for each in followers if not each[0]._closing]
 
 
 class HelpScreen(ModalScreen[None]):
@@ -1294,7 +1310,11 @@ class HelpScreen(ModalScreen[None]):
             ("shift+↑ ↓", "move the highlighted row one place"),
             ("g p space", "group · pin · fold the highlighted row"),
             ("b", "on a manager's row: its board, in a project with several managers"),
-            ("← →", "on its view's tabs, which Tab from the sidebar goes to: Manager or Board"),
+            (
+                "← →",
+                "on its view's tabs, which Tab from the sidebar goes to: "
+                f"{names.called('manager')} or Board",
+            ),
             ("u ctrl+z", "undo the last arrangement; a toast says what"),
             ("m", "mark the highlighted card, as shift+click does"),
             ("shift+g", "group the marked cards; Esc clears the marks"),
@@ -1353,7 +1373,8 @@ class HelpScreen(ModalScreen[None]):
             # L1: home is the last-used project's Manager tab.
             (
                 "Home  r\\x",
-                "home, the last-used project's Manager tab: Home from the sidebar, Esc there "
+                f"home, the last-used project's {names.called('manager')} tab: Home from the "
+                "sidebar, Esc there "
                 "when nothing is marked, or a click on the logo",
             ),
             ("F1", "command palette"),
@@ -2199,6 +2220,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.bind(self.escape_key, "switch_pane", description="switch side", show=False)
         ui = settings_service.ui_settings()
         icons.draw_style(ui.icons)  # the person's set of marks (IC1), before anything is drawn
+        names.draw(settings_service.called_now())  # and what they call each role (NT1)
         self._power_saver_saves = 0
         """How many times this asq has saved power saver's switch (QT1: the bottom bar's toggle,
         App settings' switch): a fleet read begun before is older than the save
@@ -3278,6 +3300,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             home=home,
             fleet_paused=read.fleet_paused,
         )
+        if names.agents_are(row.agent.label for rows in agents.values() for row in rows):
+            self.icons_switched()
         sidebar.show_notice(None)
         sidebar.show_captain(captain, notice=captain_notice)
         sidebar.show_projects(
@@ -4309,7 +4333,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         name = event.manager
 
         def told(answer: fleet_service.CarriedOn) -> None:
-            said = f"{name} carries on" if answer else f"{name} was not wrapping up any more"
+            called = names.labelled(name, "manager")
+            said = f"{called} carries on" if answer else f"{called} was not wrapping up any more"
             self.notify(said, timeout=6, markup=False)
             if answer.said:  # which of its agents were stopped by then, and what brings them back
                 self.notify(answer.said, title=name, severity="warning", timeout=12, markup=False)
@@ -4327,7 +4352,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """*Wrap up*: the manager finishes what it has, and rlx quits it once it has."""
 
         def told(answer: fleet_service.WrappingUp) -> None:
-            said = f"{name} is wrapping up. It quits by itself when it has finished."
+            called = names.labelled(name, "manager")
+            said = f"{called} is wrapping up. It quits by itself when it has finished."
             self.notify(said, timeout=8, markup=False)
             if answer.waits:
                 self.notify(answer.waits, title=name, severity="warning", timeout=8, markup=False)
@@ -4343,6 +4369,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def _stop_with_its_agents(self, project: ProjectInfo, name: str) -> None:
         """*Stop now*: the manager and its running agents, their conversations kept."""
+        called = names.labelled(name, "manager")
 
         def stopped(answer: fleet_service.StoppedManager) -> None:
             from aisquare.cli.ui.stop import warn_release_failed
@@ -4358,11 +4385,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             if not ended:
                 self.refresh_data()
             elif itself is None:  # it had stopped before, and they ran on
-                said = f"✓ stopped {counted(len(ended), 'agent')} of {name}"
+                said = f"✓ stopped {counted(len(ended), 'agent')} of {called}"
                 self.stop_finished(ended[0], said=said)
             else:
                 agents = f" and {counted(len(ended) - 1, 'agent')}" if ended[1:] else ""
-                self.stop_finished(itself, said=f"✓ stopped {name}{agents}")
+                self.stop_finished(itself, said=f"✓ stopped {called}{agents}")
 
         self._of_a_manager(
             MANAGER_WORKER,
@@ -4370,7 +4397,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             lambda: fleet_service.stop_manager(project, name),
             stopped,
             f"{name} not stopped",
-            doing=f"stopping {name}, and its agents if any run …",
+            doing=f"stopping {called}, and its agents if any run …",
         )
 
     def on_stop_gone(self, event: StopGone) -> None:
@@ -4421,6 +4448,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """*Start again* on the project board, for a manager that has stopped: the restart its
         menu has while it has a row, its conversation with it."""
         project_id, name = event.project_id, event.manager
+        called = names.labelled(name, "manager")
 
         lost = next(  # one whose window is gone has not ended, for the store
             (
@@ -4433,10 +4461,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
         def found(agent: FleetAgent | None) -> None:
             if agent is None:  # the line is a frame old: another start brought it back
-                self.notify(f"{name} is not stopped any more", timeout=6, markup=False)
+                self.notify(f"{called} is not stopped any more", timeout=6, markup=False)
                 self.refresh_data()
                 return
-            self.notify(f"starting {name} …", timeout=4, markup=False)
+            self.notify(f"starting {called} …", timeout=4, markup=False)
             self._menu_start(agent, RESTART)
 
         self._of_a_manager(
@@ -4477,7 +4505,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             elif status is not None:
                 self._ask_to_stop(project, status, ask=ask)
             else:
-                self.notify(f"{seat.name} has no agent left running", timeout=6, markup=False)
+                called = names.labelled(seat.name, "manager")
+                self.notify(f"{called} has no agent left running", timeout=6, markup=False)
                 self.refresh_data()
 
         self._of_a_manager(
@@ -4588,7 +4617,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         receipt = event.receipt
         started = event.agent
         project = self.snapshot.project(started.project_id) if self.snapshot else None
-        named = agent_name(started.label, project)
+        named = agent_name(names.shown_as(started), project)
         if event.moved_to is None and isinstance(receipt, fleet_service.RestartReceipt):
             said = f"✓ {restart_word(receipt)} {named} — {receipt.how}"
         else:
@@ -4616,7 +4645,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 else "moved"  # a Move's switch (#14)
             )
             self.notify(
-                f"{started.label} {done} — its row appears on the next refresh",
+                f"{names.shown_as(started)} {done} — its row appears on the next refresh",
                 timeout=5,
                 markup=False,
             )
@@ -5444,7 +5473,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # Named as a restart's toast names it: no agent id, tmux session or pane, which are
         # nobody's words but tmux's (0.10.1's exploratory test).
         project = self.snapshot.project(agent.project_id) if self.snapshot else None
-        self.notify(f"✓ spawned {agent_name(agent.label, project)}", timeout=6, markup=False)
+        named = agent_name(names.shown_as(agent), project)
+        self.notify(f"✓ spawned {named}", timeout=6, markup=False)
         for note in receipt.notes:
             self.notify(note, severity="warning", timeout=8, markup=False)
         # Selected off a frame read after the spawn (``refresh_data(then=)``): the read is
@@ -5467,7 +5497,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return  # the user is elsewhere: nothing of theirs moves
         if self.snapshot is None or self.snapshot.agent(agent.project_id, agent.id) is None:
             self.notify(
-                f"{agent.label} spawned — its row appears on the next refresh",
+                f"{names.shown_as(agent)} spawned — its row appears on the next refresh",
                 timeout=5,
                 markup=False,
             )
@@ -5537,7 +5567,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         from aisquare.cli.ui.stop import start_stop
 
-        toast = Notification(f"stopping {agent.label} …", timeout=STOPPING_TOAST_CAP)
+        said = f"stopping {names.shown_as(agent)} …"
+        toast = Notification(said, timeout=STOPPING_TOAST_CAP)
         self.post_message(Notify(toast))
         self._quick_stops[start_stop(self, project, agent, force=False)] = (agent, toast)
 
@@ -5584,7 +5615,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """
         if agent is None:
             return
-        words = said or f"✓ stopped {agent.label} ({agent.id})"
+        words = said or f"✓ stopped {names.shown_as(agent)} ({agent.id})"
         self.notify(words, timeout=6, markup=False)
         self.refresh_data()
         view = self.current_view()
@@ -6413,7 +6444,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         Counted (:attr:`_ui_saves`): a fleet read begun before it is older than it."""
         self._ui_saves += 1
         self.confirm_stop = event.ui.confirm_stop
-        if icons.draw_style(event.ui.icons):
+        if icons.draw_style(event.ui.icons) | names.draw(settings_service.called_now()):
             self.icons_switched()
         for settings in self.query(AppSettingsView):
             settings.follow_ui(event.ui)  # a box's save: the reset's line reads it now
@@ -6436,8 +6467,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.check_release()
 
     def icons_switched(self) -> None:
-        """The person chose another set of marks (``[ui] icons``, IC1): everything drawn repaints
-        as for a theme change, by its own signal, which every surface that draws a mark follows
+        """The person chose another set of marks (``[ui] icons``, IC1), or other names for the
+        roles (``[ui] names``, NT1, read from ``names``): everything drawn repaints as for a theme
+        change, by its own signal, which every surface that draws a mark follows
         (the sidebar's rows, cards, groups and footer, the agent header, the Board's team
         block and Stream, the Settings hub and the Remote chip). Each reads the mark from
         ``icons`` as it paints, and its paint is keyed by the set drawn."""
@@ -6787,7 +6819,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         found = self._doctor_manager(event.cwd)
         if found is None:
             self.notify(
-                "no manager runs to ask — start one from a project's Manager tab",
+                "no manager runs to ask — start one from a project's "
+                f"{names.called('manager')} tab",
                 severity="warning",
                 markup=False,
             )
