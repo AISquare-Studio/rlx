@@ -24767,16 +24767,42 @@ def _renamed_hint(store: ContextStore, project: ProjectInfo, label: str) -> str:
     """`` (renamed: it is login-fix now)``, for a refusal by a label :func:`relabel` took from
     an agent; empty for any other. A paused agent is not an ended one: its row ended at the
     pause, and a resume brings it back under the new label (``which is paused``, R17's G: it
-    read ``which has since ended`` and sent the person looking for an agent that was gone)."""
+    read ``which has since ended`` and sent the person looking for an agent that was gone).
+
+    Or ``: that is coder-1``, where ``label`` is what the person calls it (:func:`called_that`)."""
     agent_id = _renamed_from(store, project, label)
     agent = store.get_fleet_agent(agent_id) if agent_id is not None else None
     if agent is None:
-        return ""
+        return called_that(store, project, label)
     if _paused_row(agent):
         return f" (renamed {agent.label}, which is paused)"
     if agent.ended_at is not None:
         return f" (renamed {agent.label}, which has since ended)"
     return f" (renamed: it is {agent.label} now)"
+
+
+def called_that(store: ContextStore, project: ProjectInfo, typed: str) -> str:
+    """``: that is coder-1``, for a refusal of ``typed`` where it is the name a person reads on an
+    agent's row (``[ui] names``, NT1); of a role's name, the agents of it: ``: that is coder-1 or
+    coder-2``. Empty for any other. A command takes the label, so its answer says the label. The
+    agents that run, else those that ended. NEVER raises: it is part of a refusal."""
+    try:
+        picked = load_config(copy=False).called
+        if not picked.names:
+            return ""
+        rows = [row for row in store.fleet_agents(project.id) if row.label[:1] != RETIRED_LABEL]
+        for some in ([row for row in rows if row.ended_at is None], rows):
+            labels = [*dict.fromkeys(picked.meant(typed, ((row.label, row.role) for row in some)))]
+            if labels:
+                more = ", …" if len(labels) > MEANT_SHOWN else ""
+                return f": that is {' or '.join(labels[:MEANT_SHOWN])}{more}"
+    except Exception:  # the names cannot be read: the refusal says what it always did
+        return ""
+    return ""
+
+
+MEANT_SHOWN = 3
+"""How many labels :func:`called_that` lists: a role's agents, ended ones too, can be dozens."""
 
 
 def pause(project: ProjectInfo, *, session_ref: str | None = None) -> None:

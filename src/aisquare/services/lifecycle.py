@@ -41,6 +41,7 @@ from aisquare.core.config import (
     ExplainabilitySettings,
     Key,
     PowerSaverSettings,
+    UiSettings,
     defaults_a_whole_file_reader_lacks,
     load_config,
     salvaged_remote,
@@ -166,6 +167,9 @@ def initialize(
     # owner's, as `rlx power-saver` and `config set` refuse them there (PS1).
     power_saver: PowerSaverSettings | None = None
     power_saver_keys: list[Key] = []  # each the person's, at the default too (CF1)
+    # And what the person calls their roles, for the same reason (NT1).
+    called: UiSettings | None = None
+    names_keys: list[Key] = []
     if reinit and paths.config_path().exists():
         try:
             loaded = load_config()
@@ -178,6 +182,9 @@ def initialize(
                 power_saver_keys = settings_service.power_saver_held(settings_service.held_keys())
                 if power_saver_keys:  # kept, and said, only when the file held some of it
                     power_saver = loaded.power_saver
+                names_keys = settings_service.role_names_held(settings_service.held_keys())
+                if names_keys:
+                    called = loaded.ui
         except Exception as exc:
             # Read from its text: the reset of a broken file must not lose an off (#33).
             with contextlib.suppress(OSError):
@@ -199,13 +206,15 @@ def initialize(
         fresh.experimental.remote = remote
         if power_saver is not None:
             fresh.power_saver = power_saver
+        if called is not None:
+            fresh.ui.names, fresh.ui.own_names = called.names, called.own_names
         # A start over: what the file held is not kept at the default (CF1's save keeps a
         # key the file holds), so no setting the person had reads as theirs after a reset.
         save_config(
             fresh,
             discard_unreadable=unreadable is not None,
             keep_held=False,
-            chosen=power_saver_keys,
+            chosen=[*power_saver_keys, *names_keys],
         )
 
     project: ProjectInfo | None = None
@@ -230,6 +239,10 @@ def initialize(
         from aisquare.services.settings import POWER_SAVER_KEPT
 
         notes.append(POWER_SAVER_KEPT)
+    if called is not None:
+        from aisquare.services.settings import NAMES_KEPT
+
+        notes.append(NAMES_KEPT)
     if discarded:
         # Consent was given, so the reset happened — but say what went, because
         # nothing downstream reports a missing targets table.

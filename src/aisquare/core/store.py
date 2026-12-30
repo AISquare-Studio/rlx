@@ -8415,7 +8415,7 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
 _SESSION_META_KINDS: tuple[str, ...] = (
     "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
     "net-wait", "checking", "prompts", "told", "wrap-up", "wrap-up-tried", "wrap-up-held",
-    "wrap-up-worker", "wrap-up-ends", "wrap-up-quits", "stop-now",
+    "wrap-up-worker", "wrap-up-ends", "wrap-up-quits", "stop-now", "names_told",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
@@ -8423,8 +8423,8 @@ its newest refusal and its latest arm (P1 WS-4), the fleet row a session was bef
 the row moved on (:data:`FLEET_HELD`), its turn that failed on the network (NR1,
 ``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), its newest prompts, back
 to a person's (:data:`PROMPTS`), what other agents told it that has not come yet (:data:`TOLD`),
-and what a manager's end keeps of it and of its agents
-(``services.wrap_up``)."""
+what a manager's end keeps of it and of its agents (``services.wrap_up``), and which names of the
+roles it was last told (NT1, ``team._names_told``)."""
 
 PROMPTS = "prompts:"
 """The ``team_meta`` key ``prompts:<session id>``: the session's newest prompts since one that a

@@ -16,10 +16,10 @@ from typing import Any, ClassVar
 
 from rich.text import Text
 
+from aisquare.cli.ui import names
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.managers import bossman_rows
 from aisquare.cli.ui.views.project import SPAWN_WORKER, ManagerTab
-from aisquare.core import role_names
 from aisquare.models import BOSSMAN, FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import bossman as bossman_service
 
@@ -46,7 +46,11 @@ class BossmanTab(ManagerTab):
 
     @property
     def called(self) -> str:
-        return role_names.shown(BOSSMAN)
+        """The name its person sees it by, on its tab and its button."""
+        return names.called(BOSSMAN)
+
+    def start_words(self) -> str:
+        return f"Start {self.called}"
 
     def its_rows(
         self, agents: Sequence[FleetAgentStatus]
@@ -63,25 +67,27 @@ class BossmanTab(ManagerTab):
         return False
 
     def words_without(self, unavailable: str | None, exited: FleetAgentStatus | None) -> Text:
-        name, project = self.called, self.project.root.name or self.project.id
+        """What the page says while nobody runs: sentences, so its plain name (NT1)."""
+        project = self.project.root.name or self.project.id
         text = Text()
         if exited is not None and exited.state == "paused":
-            text.append(f"{name} is paused.\n", style="bold")
+            text.append("Bossman is paused.\n", style="bold")
             text.append(
                 "Its conversation is kept. Resume agents brings it back, with every paused agent "
                 f"of {project}."
             )
             return text
         if exited is not None and not self.starting:
-            text.append(f"{name} {_how_it_ended(exited.agent)}. Its conversation is kept.\n\n")
-        text.append(f"{name} talks to all of {project}'s managers for you.\n", style="bold")
+            ended = _how_it_ended(exited.agent)
+            text.append(f"Bossman {ended}. Its conversation is kept.\n\n")
+        text.append(f"Bossman talks to all of {project}'s managers for you.\n", style="bold")
         text.append(
             "Say here what you want. It passes it to the right manager, asks them for you, and "
             "brings back what they say in one short message. You can still talk to any manager "
             "yourself."
         )
         if self.starting:
-            text.append(f"\n\nStarting {name}…", style="dim")
+            text.append("\n\nStarting Bossman…", style="dim")
         elif self.refused or unavailable:
             text.append(f"\n\n{self.refused or unavailable}", style="bold red")
         return text
@@ -91,13 +97,9 @@ class BossmanTab(ManagerTab):
         if self.status is not None:
             self.starting, self.refused, self._by_itself = False, None, True
         button = self.query_one("#start-manager", GuardedButton)
-        button.label = f"Start {self.called}"
+        names.reword(self.start_words(), button)
         if self.starting:
             button.display = False
-
-    def show_name(self) -> None:
-        """Draw the tab again, in the words its agent is called by now."""
-        self.show_frame(self.agents or ())
 
     def open(self) -> None:
         """Its person opened the tab, by a click or Enter: its agent starts, where it does not

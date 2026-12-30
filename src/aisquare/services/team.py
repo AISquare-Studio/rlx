@@ -42,6 +42,7 @@ from aisquare.core import (
     orchestrator,
     paths,
     procs,
+    role_names,
     workspace,
 )
 from aisquare.core import claude_accounts as claude_accounts_core
@@ -4464,11 +4465,14 @@ def hook_session_start(
             # would never answer. The captain has no task, so there is nothing to brief.
             _assignment(store, session.id, project.id, named=named)
             _settle_owed_persona(store, session)  # this start briefs the persona itself
+            named_as = _names_line(store, session) or ""
+            reserve += _names_over(named_as)
             # The captain's own briefing (T2, 13121): it has no shell, so no `aisquare
             # task …` protocol lines, and the home board's captain_action lines are the
             # OWNER's audit, not the captain's context.
             room = START_CAP - reserve - hook_size(collision)
-            return collision + _captain_briefing(project, session, persona_note, room=room)
+            briefed = _captain_briefing(project, session, persona_note, room=room)
+            return collision + _with_names(store, session, named_as, briefed)
         # Before the board is read below: the assignment may move this agent's
         # claims onto its new id, and a board read first still named the old one.
         # ``source`` plays no part — see rule 1 of the fleet-row section. The row the window
@@ -4478,16 +4482,19 @@ def hook_session_start(
         if known is None and source in (None, "startup"):
             session = _behind_notes_to_its_row(store, session)
         _settle_owed_persona(store, session)  # this start briefs the persona itself
+        named_as = _names_line(store, session) or ""
+        reserve += _names_over(named_as)
         fleet = _cycle_project(store, project, cwd, session.id, named=named)
         if session.role == BOSSMAN:
             room = START_CAP - reserve - hook_size(collision)
-            return collision + _bossmans_pack(
+            pack = _bossmans_pack(
                 store, project, session, persona_note=persona_note, fleet=fleet, cwd=cwd, room=room
             )
+            return collision + _with_names(store, session, named_as, pack)
         if base_role(session.role) == MANAGER_ROLE:
             # Every source: a compaction, a restart and a resume all start from this, not
             # from the board a new manager then re-read in full (P1 WS-4, #281).
-            return collision + _start_pack(
+            pack = _start_pack(
                 store,
                 project,
                 session,
@@ -4498,6 +4505,7 @@ def hook_session_start(
                 room=START_CAP - reserve - hook_size(collision),
                 named=named,
             )
+            return collision + _with_names(store, session, named_as, pack)
         # Presence is board state, not feed traffic: /clear cycles, resumes and
         # ephemeral `claude -p` children would otherwise spam join/left pairs.
         sessions, tasks = _own_board(store, project.id, session, named)
@@ -4533,13 +4541,98 @@ def hook_session_start(
         shown = rendered_within(room)
         linked = _requirements_block(store, session, assigned, room)
         if not linked:
-            return shown
+            return _with_names(store, session, named_as, shown)
         if hook_size(shown) + hook_size(linked) > room + hook_size(collision):
             shown = rendered_within(room - hook_size(linked))
             left = room + hook_size(collision) - hook_size(shown)
             if hook_size(linked) > left:
                 linked = _requirements_block(store, session, assigned, left)
-        return shown + linked
+        return _with_names(store, session, named_as, shown) + linked
+
+
+# --- what the person calls their agents (NT1) ---------------------------------------------
+#
+# Dressing, never behaviour: ONE line, the same start around it whatever the names are, and
+# nothing in the default ones. The words are ``core.role_names.agent_line``'s.
+
+_NAMES_ROOM: Final = 360
+"""What the line may take past :data:`START_CAP`, of the room :data:`HOOK_OUTPUT_CAP` leaves
+over it, so that it takes none from the rest of a start: every theme's is shorter. A longer one,
+of long names a person typed in a script of several bytes a letter, takes the excess from the
+lists."""
+
+
+def _names_told(session_id: str) -> str:
+    """The ``team_meta`` key of the line ``session_id`` was last told: a digest of it, so that no
+    name a person picked is in the store."""
+    return f"names_told:{session_id}"
+
+
+def _names_digest(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()[:16]
+
+
+def _names_line(store: ContextStore, session: TeamSession) -> str | None:
+    """What ``session`` is told of the names its person picked, ``""`` in the plain ones, and
+    ``None`` where the settings could not be read. With the label of the row it is recorded on,
+    which its person reads the name of (*Kid 1*): asked after :func:`_assignment`, which moves the
+    row onto this session. And beside every live agent's label, as the app's rows are, so that
+    both say the same name. NEVER raises: it is part of every start."""
+    try:
+        picked = load_config().called
+        if not picked.names:
+            return ""
+        label = board_name(session, fleet_labels(store, [session]))
+        picked = picked.among(agent.label for agent in store.live_fleet_agents())
+        return role_names.agent_line(base_role(session.role), picked, label)
+    except Exception:
+        _log.debug("could not read what session %s is called", session.id, exc_info=True)
+        return None
+
+
+def _names_over(line: str) -> int:
+    """What ``line`` takes from the room of the start it is in."""
+    return max(0, _lines_size([line]) - _NAMES_ROOM) if line else 0
+
+
+def _with_names(store: ContextStore, session: TeamSession, line: str, start: str) -> str:
+    """``start``, a session's first injection, with ``line`` under the one saying who it is, and
+    every other line as it was. In the plain names it is ``start``: a session resumed after it
+    was told other ones hears of that with its next message (:func:`_owed_names`)."""
+    if not line:
+        return start
+    before, tag, block = start.partition("<aisquare-team>\n")
+    who, newline, rest = block.partition("\n")
+    if not newline:
+        return start
+    try:
+        store.set_meta(_names_told(session.id), _names_digest(line))
+    except Exception:  # told again with its next message, which is no harm
+        _log.debug("could not record what session %s is called", session.id, exc_info=True)
+    return f"{before}{tag}{who}\n{line}\n{rest}"
+
+
+def _owed_names(store: ContextStore, session: TeamSession) -> str:
+    """The line for a session told another one, or none, since its person changed the names: once,
+    with the message that prompted this, so a change wakes nobody. Back in the plain names it is
+    told so. Only after the write that settles it held, as a persona owed is
+    (:func:`_owed_persona_briefing`), and NEVER raises."""
+    line = _names_line(store, session)
+    if line is None:
+        return ""
+    try:
+        key = _names_told(session.id)
+        told, now = store.get_meta(key) or "", _names_digest(line) if line else ""
+        if told == now:
+            return ""
+        if line:
+            store.set_meta(key, now)
+        else:
+            store.delete_meta(key)
+        return f"rlx: {line or role_names.BACK_TO_PLAIN}\n"
+    except Exception:
+        _log.debug("could not tell session %s what it is called", session.id, exc_info=True)
+        return ""
 
 
 def _own_board(
@@ -4769,7 +4862,8 @@ def hook_prompt_heartbeat(
             _settle_owed_persona(store, session)  # this injection briefs the persona itself
             sessions, tasks = _own_board(store, project.id, session, named)
             events = _briefing_events(store, project.id, session)
-            return _render_board(
+            named_as = _names_line(store, session) or ""
+            board = _render_board(
                 project,
                 sessions,
                 tasks,
@@ -4786,7 +4880,9 @@ def hook_prompt_heartbeat(
                 manager=managers_service.name_of(
                     named or store.fleet_agent_for_session(session.id)
                 ),
+                room=START_CAP - _names_over(named_as),
             )
+            return _with_names(store, session, named_as, board)
         session = agent_sessions.adopt_local_session(store, session)
         # What this turn runs with, where the start said nothing of it (Codex's effort).
         store.set_session_model(
@@ -4813,6 +4909,8 @@ def hook_prompt_heartbeat(
         briefing = "\n".join(_assignment_lines(late, session)) + "\n" if late is not None else ""
         # What `persona attach` owed an agent that was busy is handed over here, to it alone.
         briefing += _owed_persona_briefing(store, session)
+        # And what its person calls it, once after each change of theirs (NT1).
+        briefing += _owed_names(store, session)
         lease = _now() + timedelta(minutes=orchestrator.lease_minutes())
         store.renew_leases(session.id, lease)
         store.mark_prompted(session.id, _now(), agent_id=orchestrator.env_fleet_agent())
@@ -4908,7 +5006,8 @@ def _brief_when_a_team_forms(store: ContextStore, session: TeamSession, cwd: Pat
     assigned = _assignment(store, session.id, session.project_id, named=named)
     sessions = store.team_sessions(session.project_id)
     events = _briefing_events(store, session.project_id)
-    return _render_board(
+    named_as = _names_line(store, session) or ""
+    board = _render_board(
         project,
         sessions,
         store.team_tasks(session.project_id),
@@ -4919,7 +5018,9 @@ def _brief_when_a_team_forms(store: ContextStore, session: TeamSession, cwd: Pat
         labels=lambda: slot_labels_via(store),
         fleet=_cycle_project(store, project, cwd, session.id, named=named),
         standing=standing_by(store, sessions),
+        room=START_CAP - _names_over(named_as),
     )
+    return _with_names(store, session, named_as, board)
 
 
 def hook_stop(

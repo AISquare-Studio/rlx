@@ -31,6 +31,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, ClassVar, Self
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
@@ -40,7 +41,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Tab, TabbedContent, TabPane, Tabs
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.manager_dialogs import AddManager, CarryOn
@@ -69,6 +70,9 @@ if TYPE_CHECKING:
 
 SPAWN_WORKER = "spawn-manager"
 """Name of the worker that starts the manager; how its result is told apart."""
+
+SHARED_TABS = ("Project board", "Settings")
+"""The tabs after Bossman's, in a project with several managers."""
 
 
 def no_manager_line(project: ProjectInfo, *, exited: FleetAgentStatus | None = None) -> str:
@@ -106,8 +110,8 @@ def no_manager_text(
         )
     elif exited is not None:
         text.append(
-            "Start manager begins a new session. Restart on its sidebar row brings the same "
-            "session back (its last screen is still there).",
+            f"Start {names.said('manager')} begins a new session. Restart on its sidebar row "
+            "brings the same session back (its last screen is still there).",
         )
     else:
         text.append(
@@ -210,7 +214,10 @@ class ManagerTab(Vertical):
 
     HOLDS: ClassVar[str] = fleet_service.MANAGER_LABEL
     """The label of the agent whose tab this is."""
-    START: ClassVar[str] = "Start manager"
+
+    def start_words(self) -> str:
+        """Its button's words, by the name its person picked (NT1)."""
+        return f"Start {names.said('manager')}"
 
     def __init__(
         self,
@@ -259,7 +266,7 @@ class ManagerTab(Vertical):
             # Guarded (``click_guard``): they come up, and move, as an agent or a manager stops,
             # under a pointer that was aimed at its pane.
             yield GuardedButton(
-                self.START, id="start-manager", variant="primary", classes=ACTION_BUTTON
+                self.start_words(), id="start-manager", variant="primary", classes=ACTION_BUTTON
             )
             resume = GuardedButton(
                 "▶ Resume agents…", id="resume-manager", variant="primary", classes=ACTION_BUTTON
@@ -279,9 +286,16 @@ class ManagerTab(Vertical):
     def on_mount(self) -> None:
         self.watch(self.screen, "focused", self._keyboard_moved, init=False)
         self.watch(self.app, "app_focus", self._window_in_front, init=False)
+        names.follow(self, self._names_changed)
         if self.agents is None:
             self.refresh_from_service()
         else:  # handed before the mount, so its first paint is the frame's
+            self.show_frame(self.agents)
+
+    def _names_changed(self) -> None:
+        start = self.query_one("#start-manager", Button)
+        names.reword(self.start_words(), start)
+        if self.agents is not None:
             self.show_frame(self.agents)
 
     def show_frame(self, agents: Sequence[FleetAgentStatus]) -> None:
@@ -434,7 +448,7 @@ class ManagerTab(Vertical):
         self.labels.ask(self)
         button.display = False
         pane.display = True
-        pane.label = status.agent.label
+        pane.label = names.shown_as(status.agent)
         if (wanted := shown_pane(status)) != pane.pane_id:
             if wanted is not None:
                 # The row's own server, where its spawn said it listened: `-L` by the name
@@ -693,7 +707,7 @@ class ManagerTab(Vertical):
                 # Named as the Spawn dialog's toast names it (app.py's ``spawn_finished``): no
                 # agent id, tmux session or pane id, which are nobody's words but tmux's (Q2;
                 # finding 5 of #4295: with the Manager tab as home, this is the toast most see).
-                named = agent_name(receipt.agent.label, self.project)
+                named = agent_name(names.shown_as(receipt.agent), self.project)
                 self.notify(f"✓ spawned {named}", timeout=6, markup=False)
                 for note in receipt.notes:
                     done = note in receipt.shared
@@ -772,7 +786,7 @@ class ProjectView(TabbedContent):
         """Where a mouse button went down on the tabs' row."""
         panes = (
             *((self._bossman_pane(),) if grouped(seats) else ()),
-            TabPane("Manager", self.manager_tab, id="tab-manager"),
+            TabPane(names.called("manager"), self.manager_tab, id="tab-manager"),
             TabPane(
                 "Board",
                 BoardPanel(project, interval=refresh_seconds, id="board-panel"),
@@ -862,7 +876,8 @@ class ProjectView(TabbedContent):
             tab.show_named(named)
 
     def on_mount(self) -> None:
-        self.mount(Button(f"{icons.SPAWN_ICON} Add manager", id="add-manager", compact=True))
+        self.mount(Button(self._add_words(), id="add-manager", compact=True))
+        names.follow(self, self._names_changed)
         if self._pending is not None:
             pending, self._pending = self._pending, None
             self.refresh_status(pending, fleet_paused=self._fleet_paused)
@@ -870,14 +885,31 @@ class ProjectView(TabbedContent):
         seats, self.seats = self.seats, ()
         self.show_managers(seats)
 
+    @staticmethod
+    def _add_words() -> str:
+        return f"{icons.SPAWN_ICON} Add {names.said('manager')}"
+
+    def _names_changed(self) -> None:
+        self.get_tab("tab-manager").label = names.called("manager")
+        self.show_names()
+        self._place_add()
+
     def on_resize(self) -> None:
         self._place_add()
 
     def _place_add(self) -> None:
-        """*Add manager* on the tabs' row, at its right."""
-        for button in self.query("#add-manager"):
-            cells = len(str(button.label)) + 2  # type: ignore[attr-defined]
-            button.styles.offset = (max(0, self.size.width - cells), 0)
+        """*Add manager* on the tabs' row, at its right. Names a person picked can be long: there
+        it says less, so that it covers no tab, and its tooltip says the whole."""
+        whole = self._add_words()
+        shorter = (f"{icons.SPAWN_ICON} Add", icons.SPAWN_ICON) if names.drawn().names else ()
+        first = self.bossman_tab.called if self.bossman_tab is not None else ""
+        free = self.size.width - sum(cell_len(tab) + 2 for tab in (first, *SHARED_TABS))
+        fits = (words for words in (whole, *shorter) if cell_len(words) + 2 <= free)
+        words = next(fits, shorter[-1] if shorter else whole)
+        for button in self.query("#add-manager").results(Button):
+            names.reword(words, button)
+            button.tooltip = None if words == whole else f"Add {names.said('manager')}"
+            button.styles.offset = (max(0, self.size.width - cell_len(words) - 2), 0)
 
     @property
     def home_tab(self) -> str:
@@ -889,10 +921,9 @@ class ProjectView(TabbedContent):
         return "tab-bossman" if tab is not None and is_up(tab.agents or ()) else "tab-board"
 
     def show_names(self) -> None:
-        """Write again every role's name the page shows a person (``core.role_names``)."""
+        """Bossman's tab by the name its person picked; its page follows the names itself."""
         if self.bossman_tab is not None and self._drawn:
             self.get_tab("tab-bossman").label = self.bossman_tab.called
-            self.bossman_tab.show_name()
 
     def show_managers(self, seats: Sequence[ManagerSeat]) -> None:
         """The project's managers, from the shell's frame. With two or more the tabs are
@@ -910,7 +941,7 @@ class ProjectView(TabbedContent):
         if many == was:
             return
         self.set_class(many, "-managers")
-        self.get_tab("tab-board").label = "Project board" if many else "Board"
+        self.get_tab("tab-board").label = SHARED_TABS[0] if many else "Board"
         if many:
             if self.bossman_tab is None:
                 self.add_pane(self._bossman_pane(), before="tab-manager")
@@ -924,6 +955,7 @@ class ProjectView(TabbedContent):
                     self.active = "tab-manager"
                 self.bossman_tab = None
                 self.remove_pane("tab-bossman")
+        self._place_add()
 
     def _tab_at(self, event: events.MouseEvent) -> tuple[Widget, Tab] | None:
         """The tab ``event`` is on, by its name or by the line under it, and which of the two."""
