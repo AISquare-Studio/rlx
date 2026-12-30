@@ -8431,12 +8431,17 @@ def _just_past(prefix: str) -> str:
     return prefix[:-1] + chr(ord(prefix[-1]) + 1)
 
 
-_FLEET_LABEL_MOVES: tuple[str, ...] = ("before-limit:", "before-limit-warned:", "fleet-launched:")
+_FLEET_LABEL_MOVES: tuple[str, ...] = (
+    "before-limit:",
+    "before-limit-warned:",
+    "fleet-launched:",
+    "one-model-agent:",
+)
 """The ``ui_state`` keys kept per fleet label as ``<prefix><project id>:<label>``: the turn
 end that last started a before-limit move, the crossing a ``warn`` has named
-(``services.hooks``), and the row's model record (``services.model_memory``, #16). They are
-the agent's, so a relabel moves them to its new label
-(:meth:`SqliteStore.relabel_fleet_agent`)."""
+(``services.hooks``), the row's model record (``services.model_memory``, #16), and what the one
+model for every agent keeps of it (``services.one_model``, UM1). They are the agent's, so a
+relabel moves them to its new label (:meth:`SqliteStore.relabel_fleet_agent`)."""
 
 RETIRED_LABEL = "~"
 """Before a label, an ENDED row whose label a relabel gave another agent

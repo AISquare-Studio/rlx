@@ -180,6 +180,7 @@ from aisquare.services import (
     manager_seat,
     managers,
     model_memory,
+    one_model,
     pane_idle,
     quit_words,
     revive,
@@ -7097,6 +7098,19 @@ def spawn(
     # pick reads the model's family (#277). The role's ladder is no longer passed, nor its
     # `AISQUARE_MODEL_<ROLE>` pins (review r28 of #113, M1): another agent's choice is
     # validated below.
+    # Over all of it, the one model for every agent where it is on (UM1), but for a model a
+    # person names for this agent alone.
+    one = one_model.at_launch(
+        selected.adapter,
+        back=brings_back,
+        replay=spec is not None,
+        model=model,
+        effort=effort,
+        typed=selected.adapter.native_choice(extra) if spec is None else NativeChoice(),
+        a_person=lambda: _a_person_asks(spawned_by),
+        spawned_by=spawned_by,
+    )
+    notes.extend(one.notes)
     models = _model_choice(
         role,
         resolution.binary,
@@ -7104,9 +7118,10 @@ def spawn(
         extra,
         spec=spec,
         running=running,
-        model=model,
-        effort=effort,
+        model=one.model,
+        effort=one.effort,
         adapter=selected.adapter,
+        shared=one.shared,
     )
     role_args, extra = models.role_args, models.extra
     # The spawn's own arguments over the role's, each option once (`AgentAdapter.merged_args`):
@@ -7158,6 +7173,8 @@ def spawn(
             if added:
                 bound = harness.without_flag(bound, flag)
         bound = selected.adapter.merged_args(bound, [*role_args, *extra])
+        if one.shared is not None:
+            bound = _less_shared(selected.adapter, bound, one.shared)
         # A replay of an agent that keeps its own models starts what its spawn recorded, and a
         # restart's own pick over it (`_own_replay`), through its model slot (below): those
         # replace the binding's, as a recorded flag does Claude Code's above, wherever the slot
@@ -7239,6 +7256,9 @@ def spawn(
             # No model recorded and none this restart names: the replay starts the agent on
             # the model rlx starts it on in place of its own default, as its spawn did.
             replays_default = "model" not in recorded
+        if model_resolution is not None and one.shared is not None:
+            model_resolution = _over_the_slot(model_resolution, one.shared)
+            replays_default = replays_default and one.shared.model is None
         # Arguments that name a model are the caller's: a caller who chose the model chose
         # the effort too, and the ladder adds neither (#129 b).
         model_args = (
@@ -7546,6 +7566,34 @@ def spawn(
             prog.shell_advice("--account selects an account", app="an Account was chosen")
             + f", and {selected.adapter.label} has no account slots"
         )
+    if one.shared is not None:
+        # The one model as the account the window runs on takes it, now that it is chosen: that
+        # account's own model where another company's run on it, its default where it cannot.
+        decided, said = one_model.in_home(
+            selected.adapter,
+            one.shared,
+            account=choice.account,
+            home=(
+                claude_accounts_core.agent_config_dir(choice.account)
+                if choice.account is not None
+                else selected.config_dir
+            ),
+        )
+        if said is not None:
+            notes.append(said)
+        if decided is None:
+            effort_too = "" if one.shared.effort is not None else None
+            decided = one_model.Shared("", effort_too, one.shared.said)
+        models = _shared_choice(selected.adapter, models, decided)
+        if model_resolution is not None:
+            model_resolution = _over_the_slot(model_resolution, decided)
+            try:
+                if arguments.model is None:
+                    model_args = agent_launch.resolved_model_args(
+                        selected, model_resolution, arguments
+                    )
+            except ValueError as exc:
+                raise FleetError(str(exc)) from exc
     # The model is the one rlx starts the agent on in place of its own default
     # (`AgentAdapter.default_model`): nobody's pick, no pin, nothing a spawn recorded.
     starts_on_default = (
@@ -8330,8 +8378,11 @@ def spawn(
         # which `fleet stop <label>` and `tell` resolve by (review r8 of #113, finding 5).
         # Under the record's lock, beside what the agent's hook adds (review r9, 13).
         launch_seal.relabel(agent_id, stored.label)
-    if picks and spec is None and _the_owners_spawn(spawned_by):
+    with contextlib.suppress(Exception):  # the agent runs all the same
+        one_model.launched(stored, back=brings_back, named=one.named)
+    if picks and spec is None and one.shared is None and _the_owners_spawn(spawned_by):
         # The next spawn's pick, once this agent is up: a spawn refused on its way chose nothing.
+        # Under the one model for every agent, one named here is this agent's alone.
         try:
             model_memory.remember(
                 model=models.picked.model,
@@ -15039,17 +15090,126 @@ class _ModelChoice:
         ]
 
 
-SPAWN_SOURCES = ("picked", "native", "configured", "remembered", "default", "recorded", "running")
+SPAWN_SOURCES = (
+    "picked",
+    "native",
+    "configured",
+    "remembered",
+    "default",
+    "recorded",
+    "running",
+    "shared",
+)
 """The words :func:`_model_choice` says each of a spawn's model and effort came from: this
 spawn's pick (the Spawn dialog's fields, ``fleet restart … --model``), its arguments (the
 role's, its binding's, its own: ``native`` as ``team harness`` says of a flag), its
 ``[agents.models.<agent>]`` (``configured``), the user's last pick (``remembered``), the
 model rlx starts the agent on in place of its own default (``default``:
 ``AgentAdapter.default_model``, Kimi Code's K3.1 Pro); for a replay, what its spawn recorded,
-or what the agent runs now."""
+or what the agent runs now; and, over all but a person's own pick for the agent, the one model
+for every agent (``shared``, ``services.one_model``)."""
 
 
 def _model_choice(
+    role: str,
+    binary: str,
+    role_args: Sequence[str],
+    extra: Sequence[str],
+    *,
+    spec: LaunchSpec | None,
+    running: model_memory.Running | None,
+    model: str | None,
+    effort: str | None,
+    adapter: AgentAdapter | None = None,
+    shared: one_model.Shared | None = None,
+) -> _ModelChoice:
+    """The model and the effort a spawn of ``role`` runs: what the one model for every agent
+    decides of them (``shared``, ``one_model.at_launch``), and :func:`_own_choice` for the
+    rest."""
+    choice = _own_choice(
+        role,
+        binary,
+        role_args,
+        extra,
+        spec=spec,
+        running=running,
+        model=model,
+        effort=effort,
+        adapter=adapter,
+    )
+    kind = adapter or adapter_for_binary(binary)
+    return choice if shared is None or kind is None else _shared_choice(kind, choice, shared)
+
+
+def _less_shared(kind: AgentAdapter, args: Sequence[str], shared: one_model.Shared) -> list[str]:
+    """``args`` (a role's, its binding's, a spawn's own) less each option ``shared`` decides."""
+    if kind.capabilities.model_ladders:
+        kept = list(args)
+        if shared.model is not None:
+            kept = harness.without_flag(kept, harness.MODEL_FLAG)
+        if shared.effort is not None:
+            kept = harness.without_flag(kept, harness.EFFORT_FLAG)
+        return kept
+    # Its own spelling of each option: any value of it takes the option out.
+    level = next(iter(kind.effort_levels), None)
+    over = kind.model_args(
+        (shared.model or kind.id) if shared.model is not None else None,
+        (shared.effort or level) if shared.effort is not None else None,
+    )
+    return kind.merged_args(args, over)
+
+
+def _shared_choice(
+    kind: AgentAdapter, choice: _ModelChoice, shared: one_model.Shared
+) -> _ModelChoice:
+    """``choice`` with what the one model for every agent decides in place of its own: passed as
+    this spawn's flags for an agent of rlx's ladders, through its model slot for another
+    (:func:`_over_the_slot`). An empty value passes none, and nothing under it decides either."""
+    models, ladders = kind.model_list, kind.capabilities.model_ladders
+    decided: dict[str, str] = {}
+    if shared.model is not None:
+        # A name only an account can read (the first of its own list) is no model yet.
+        named = models.asked(shared.model, None) if models is not None and shared.model else ""
+        decided["model"] = named or ""
+    if shared.effort is not None:
+        decided["effort"] = shared.effort
+    given = {name: value or None for name, value in decided.items()}
+    none = dict.fromkeys(decided)
+    return replace(
+        choice,
+        role_args=_less_shared(kind, choice.role_args, shared),
+        extra=_less_shared(kind, choice.extra, shared),
+        added=replace(choice.added, **(given if ladders else none)),
+        runs=replace(choice.runs, **given),
+        picked=replace(choice.picked, **none),
+        kept=replace(choice.kept, **none),
+        why=replace(choice.why, **{n: "shared" if value else None for n, value in given.items()}),
+    )
+
+
+def _over_the_slot(
+    resolution: harness.ModelResolution, shared: one_model.Shared
+) -> harness.ModelResolution:
+    """``resolution``, what the model slot of an agent that keeps its own models is given, with
+    what the one model for every agent decides."""
+    update: dict[str, str] = {}
+    if shared.model is not None:
+        update |= {"model": shared.model, "source": "shared"}
+    if shared.effort is not None:
+        update |= {"effort": shared.effort, "effort_source": "shared"}
+    return resolution.model_copy(update=update)
+
+
+def _a_person_asks(spawned_by: str) -> bool:
+    """Whether a person asked for what a spawn or a restart names: they run it, or a manager
+    does in a turn that a person's own message started (``managers.asked_by_a_person``)."""
+    if _the_owners_spawn(spawned_by):
+        return True
+    with store_session() as store:
+        return managers.asked_by_a_person(store, _session_of(spawned_by))
+
+
+def _own_choice(
     role: str,
     binary: str,
     role_args: Sequence[str],
@@ -15484,6 +15644,18 @@ def spawn_choice(
         if kind is not None
         else list(settings.extra_args)
     )
+    one = one_model.Launch(model, effort)
+    if kind is not None:
+        typed = kind.native_choice(agent_args)
+        one = one_model.at_launch(
+            kind,
+            back=None,
+            replay=False,
+            model=model,
+            effort=effort,
+            typed=typed,
+            a_person=lambda: True,
+        )
     choice = _model_choice(
         role,
         binary,
@@ -15491,9 +15663,10 @@ def spawn_choice(
         agent_args,
         spec=None,
         running=None,
-        model=model,
-        effort=effort,
+        model=one.model,
+        effort=one.effort,
         adapter=kind,
+        shared=one.shared,
     )
     return choice.runs, choice.why
 
@@ -20592,6 +20765,7 @@ def restart(
     account: str | None = None,
     persona: str | None = None,
     before_stop: Callable[[], None] | None = None,
+    after_mark: Callable[[], None] | None = None,
     ack_wait: float = 0.0,
     team: Sequence[FleetAgentStatus] | None = None,
     to_agent: str | None = None,
@@ -20683,7 +20857,8 @@ def restart(
 
     ``before_stop`` is the caller's last check, as for :func:`switch`: asked
     once every refusal above has passed, before anything is stopped or
-    recorded, and it raises to refuse.
+    recorded, and it raises to refuse. ``after_mark``, as for :func:`switch`: asked of a
+    running agent once its session is marked handing over, right before it is stopped.
 
     A MANAGER's first message, resumed or fresh, ends with its dead team: each agent of the
     project that died and was not stopped on purpose, its state, its task and the command
@@ -20961,6 +21136,12 @@ def restart(
             # meanwhile leaves the stop one that worked (`_stop_row`), not a failure.
             if session is not None:
                 _mark_handing_over(project, agent, session, "restart", label)
+                if after_mark is not None:
+                    try:
+                        after_mark()
+                    except BaseException:
+                        _unmark_handing_over(session)
+                        raise
             try:
                 handed_over = stop(project, label, handover=True, agent_id=agent.id)
             finally:
@@ -21108,6 +21289,9 @@ def restart(
         # PK1: rlx's own, after a signal from outside rlx: the board says who restarted it.
         else "brought back by rlx (a signal from outside rlx ended it)"
         if spawned_by == revive.ACTOR
+        # UM1: rlx's own, onto the one model for every agent.
+        else "restarted on the one model for every agent"
+        if spawned_by == one_model.SPAWNER
         else "restarted"
     )
     # The suppression is entered FIRST, as in `switch`: a store that cannot be opened
@@ -21722,6 +21906,15 @@ def _fork_family(
             model=None,
             effort=None,
             adapter=forks,
+            shared=one_model.at_launch(
+                forks,
+                back=None,
+                replay=True,
+                model=None,
+                effort=None,
+                typed=NativeChoice(),
+                a_person=lambda: False,
+            ).shared,
         )
     except FleetError:
         return None
@@ -25237,6 +25430,8 @@ def retry_deferred_nudges(*, scheduled_only: bool = False) -> int:
             tend = tend_due(store)
     except Exception:
         return 0
+    if one_model.tick_due():
+        one_model.switch_waiting()  # agents that wait already, for the one model (UM1)
     return send_deferred_nudges(targets) + (tend_managers() if tend else 0)
 
 

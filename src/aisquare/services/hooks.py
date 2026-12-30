@@ -471,6 +471,7 @@ def turn_stopped(
                     detach=_detach,
                 )
         # The turn is over: a decision keeps it going, and mid-turn is no place to move it.
+        check_one_model(session_id, stopped=True)
         check_before_limit(session_id, transcript_path=transcript_path)
     return decision
 
@@ -570,6 +571,38 @@ def wrap_up_check(session_id: str) -> str:
     return wrap_up.check(session_id)
 
 
+def check_one_model(session_id: str, *, stopped: bool = False) -> None:
+    """The one model for every agent at a safe point (UM1), a turn's end or the idle notice:
+    what the agent really runs is read, and the worker started when some agent is to be
+    switched (``one_model.turn_ended``); ``stopped`` at a turn's end. An extra on the turn end,
+    never part of it."""
+    try:
+        from aisquare.services import one_model
+
+        if one_model.turn_ended(session_id, stopped=stopped):
+            start_one_model()
+    except Exception as exc:  # the turn ended all the same; a later one asks again
+        sys.stderr.write(
+            f"rlx: the one model for every agent was not looked at ({type(exc).__name__}: {exc}) "
+            f"— the agent stays on the model it runs; run: {prog.word()} doctor\n"
+        )
+
+
+def start_one_model() -> None:
+    """Start the worker that switches agents to the one model (``rlx hook one-model``)."""
+    _detach(selfcli.argv_for(["--quiet", "hook", "one-model"]))
+
+
+def _one_model_refused(session_id: str, error: str | None, message: str | None) -> None:
+    """A failed turn of the first agent an account runs the one model with: put back on what it
+    ran where it failed for its model (``one_model.turn_failed``). Never raises."""
+    with contextlib.suppress(Exception):
+        from aisquare.services import one_model
+
+        if one_model.turn_failed(session_id, error=error, message=message):
+            start_one_model()
+
+
 def auto_stop(session_id: str, *, after: float, token: str) -> str:
     """The auto-stop's worker (``aisquare hook auto-stop``): see :func:`autostop.check`."""
     from aisquare.services import autostop
@@ -600,6 +633,7 @@ def needs_attention(
             session_id, cwd, message, notification_type=notification_type
         )
         if team_service.is_idle_notice(notification_type, message):
+            check_one_model(session_id)
             check_before_limit(session_id, transcript_path=transcript_path)
 
 
@@ -698,6 +732,7 @@ def turn_failed(
     # hand-over: the first worker is at work, or has already moved the agent.
     if plan is not None and failure is not None and failure.limited and not failure.already_limited:
         _hand_over_if_configured(failure, plan)
+    _one_model_refused(session_id, error, message)
 
 
 def _provider_notice(

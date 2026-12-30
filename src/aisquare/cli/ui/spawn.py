@@ -78,6 +78,10 @@ binding's ``--arg``, which ``aisquare launch`` adds) a cleared field is no choic
 runs, the pick stays, and the blank says so (``(the reviewer's settings: haiku)``). The pick
 is the owner's: the dialog is asq's, run from the owner's shell.
 
+While the one model for every agent is on for the agent followed (``services.one_model``, UM1)
+the fields show that instead, over pin and pick, and blank runs it; a value changed here is
+this agent's alone, which keeps it until that choice changes, and is no next pick.
+
 **Presets** — ``SpawnDialog(project, persona=, role=, agent=, binary=, account=, label=,
 task_id=, prompt=, model=, effort=)`` — are applied at compose, never by poking widgets
 after mount: the persona-first flow (the target picker, P7) opens the dialog already filled
@@ -227,7 +231,7 @@ from aisquare.models import (
 )
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
-from aisquare.services import model_memory
+from aisquare.services import model_memory, one_model
 from aisquare.services import personas as personas_service
 from aisquare.services.project import display_name
 
@@ -1928,16 +1932,28 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     def _role_pin(self, role: str) -> model_memory.Pick:
         """What ``role``'s settings pin (``fleet.role_pin``); nothing when the config cannot be
-        read, which the spawn says itself."""
+        read, which the spawn says itself, nor while one model runs on every agent."""
+        if self._one_model() is not None:
+            return model_memory.Pick()
         try:
             return fleet_service.role_pin(role, self._fleet, agent=self._pick_agent)
         except Exception:  # a hint, never a reason to fail
             return model_memory.Pick()
 
+    def _one_model(self) -> one_model.Choice | None:
+        """The one model every agent of the kind followed runs, while that is on."""
+        kind = recorded_adapter(self._pick_agent or DEFAULT_AGENT)
+        return one_model.chosen(kind) if kind is not None else None
+
     def _blanks(self, role: str) -> tuple[str, str]:
-        """What a blank Model and a blank Effort run for ``role``, as the fields say it: the
-        role's own pin where its settings name one (a cleared field is no choice, and the
-        settings win over the pick, review of #441), else the account's own default."""
+        """What a blank Model and a blank Effort run for ``role``, as the fields say it: the one
+        model for every agent while it is on, the role's own pin where its settings name one (a
+        cleared field is no choice, and the settings win over the pick, review of #441), else
+        the account's own default."""
+        one = self._one_model()
+        if one is not None:
+            effort = f"{one.effort} effort" if one.effort else "the model's default"
+            return f"(one model for every agent: {one.model})", f"(every agent: {effort})"
         pin = self._role_pin(role)
         model = (
             f"(the {role}'s settings: {pin.model})"
@@ -1990,8 +2006,12 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         return level if level in effort_levels(self._pick_agent) else None
 
     def _shown_pick(self, role: str) -> model_memory.Pick:
-        """What Model and Effort show for ``role``: what its settings pin, else the owner's
-        last pick; an effort the field does not offer is none."""
+        """What Model and Effort show for ``role``: the one model for every agent while it is on,
+        else what its settings pin, else the owner's last pick; an effort the field does not
+        offer is none."""
+        one = self._one_model()
+        if one is not None:
+            return model_memory.Pick(one.model, self._offered(one.effort))
         pin, memory = self._role_pin(role), self._memory()
         return model_memory.Pick(
             pin.model or memory.model,

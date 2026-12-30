@@ -18,6 +18,7 @@ from aisquare.core.config import (
     AccountsSettings,
     AppConfig,
     Key,
+    OneModelSettings,
     PowerSaverSettings,
     RoleLaunchProfile,
     UiSettings,
@@ -234,6 +235,31 @@ def set_auto_usage(on: bool, *, unset: Collection[Key] = ()) -> AccountsSettings
     config.accounts.auto_usage = on
     save_config(config, chosen=[("accounts", "auto_usage")], unset=unset)
     return config.accounts
+
+
+def set_one_model(
+    agent: str,
+    *,
+    on: bool,
+    model: str,
+    effort: str | None,
+    unset: Collection[Key] = (),
+) -> OneModelSettings:
+    """One model and effort for every agent of one kind (``[agents.one_model.<agent>]``, UM1),
+    set on the Accounts page: saved alone, and as the file now holds it. ``effort`` ``None`` is
+    the model's own default. The roles' own models stay as they are: off, they apply again.
+    ``ValueError`` for a name that is no model's; ``unset``, and what else it raises, as
+    :func:`set_display_choice`."""
+    from aisquare.services.one_model import clean_name
+
+    config = load_config()
+    held = OneModelSettings(on=on, model=clean_name(model), effort=effort)
+    config.agents.one_model[agent] = held
+    at = ("agents", "one_model", agent)
+    gone = [(*at, "effort")] if effort is None else []
+    chosen = [(*at, "on"), (*at, "model"), *([(*at, "effort")] if effort is not None else [])]
+    save_config(config, chosen=[key for key in chosen if key not in unset], unset=[*unset, *gone])
+    return held
 
 
 def set_icon_style(style: str, *, unset: Collection[Key] = ()) -> UiSettings:

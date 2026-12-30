@@ -36,6 +36,7 @@ from aisquare.core.agent_adapters.types import (
     AgentEvent,
     AgentHookTrust,
     AgentMark,
+    AgentModelList,
     AgentScreen,
     AgentTranscript,
     BadEffortError,
@@ -410,6 +411,12 @@ class ClaudeCodeAdapter:
         included=claude_kimi.included_note,
         own_list=pricing.ergo_list,
     )
+
+    @property
+    def model_list(self) -> AgentModelList:
+        from aisquare.core.agent_adapters.claude_models import MODELS
+
+        return MODELS
 
     @property
     def transcript_reader(self) -> AgentTranscript:

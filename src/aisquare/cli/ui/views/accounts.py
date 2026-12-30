@@ -96,6 +96,7 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli.common import format_reset, local_time
 from aisquare.cli.ui import adopt_picker, icons, tui_login
+from aisquare.cli.ui.one_model_block import OneModelBlock
 from aisquare.cli.ui.save_model import UNDO_BINDING, SavesAsYouGo
 from aisquare.cli.ui.terminal import InPlaceField, TerminalPane
 from aisquare.cli.ui.theme import OutlinedCheckbox
@@ -2275,6 +2276,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                 disabled=True,
             )
             yield Static("", id="auto-usage-line")
+            yield OneModelBlock()
             with AccountsTable(id="accounts-table"):
                 yield AccountsHeader(id="accounts-header")
                 yield Vertical(id="account-rows")
@@ -2311,9 +2313,19 @@ class AccountsView(SavesAsYouGo, Vertical):
         core.forget_keychain_reads()
         self.refresh_readings()
         self.read_auto_usage()  # the file may have changed meanwhile (App settings)
+        self.query_one(OneModelBlock).watched = True
+        self.query_one(OneModelBlock).read_rows_again(self._kinds_signed_in())
 
     def on_hide(self) -> None:
         self._on_screen = False
+        self.query_one(OneModelBlock).watched = False
+
+    def _kinds_signed_in(self) -> list[str]:
+        """The agents with an account signed in, for the one model of every agent: not one whose
+        accounts all run another company's models, which keep their own."""
+        listed = self.overview.accounts if self.overview is not None else []
+        own = (each.account.agent for each in listed if each.signed_in and each.provider is None)
+        return list(dict.fromkeys(own))
 
     def on_unmount(self) -> None:
         """The page is leaving (``q``, usually): nothing transient may outlive it.
@@ -2390,6 +2402,9 @@ class AccountsView(SavesAsYouGo, Vertical):
             self.refresh_usage()
         if self._auto_usage and self._standing(overview) != listed:
             self.read_auto_usage()  # one added, disabled, removed or signed out: places anew
+        block = self.query_one(OneModelBlock)
+        if tuple(self._kinds_signed_in()) != block.kinds:
+            block.read_rows_again(self._kinds_signed_in())
 
     @staticmethod
     def _standing(overview: AccountsOverview | None) -> list[tuple[ClaudeAccount, bool]]:

@@ -25,6 +25,7 @@ from aisquare.core.agent_adapters.types import (
     AgentCapabilities,
     AgentEvent,
     AgentMark,
+    AgentModelList,
     AgentScreen,
     AgentTranscript,
     BadEffortError,
@@ -1258,6 +1259,13 @@ class CodexAdapter:
         return CodexTelemetry()
 
     price_table: PriceTable | None = PRICE_TABLE
+
+    @property
+    def model_list(self) -> AgentModelList:
+        from aisquare.core.agent_adapters.codex_models import CodexModels
+
+        # Its lowest level is one the picker shows for no model: a launch may still name it.
+        return CodexModels(REASONING_EFFORTS[1:], canonical_model)
 
     @property
     def transcript_reader(self) -> AgentTranscript:

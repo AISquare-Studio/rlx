@@ -197,6 +197,7 @@ from aisquare.core.config import (
 from aisquare.models import ClaudeAccount
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import one_model
 from aisquare.services import settings as settings_service
 
 PERMISSION_MODES: tuple[tuple[str, str], ...] = (
@@ -1058,6 +1059,8 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     AppSettingsView .tab-body { height: 1fr; scrollbar-gutter: stable; }
     AppSettingsView #settings-personas-unavailable { display: none; color: $warning; height: auto; }
     AppSettingsView #settings-personas-unavailable.shown { display: block; }
+    AppSettingsView #settings-one-model { display: none; color: $text-muted; height: auto; }
+    AppSettingsView #settings-one-model.shown { display: block; }
     AppSettingsView .launch-line { height: auto; }
     AppSettingsView #settings-config-error { color: $error; height: auto; }
     AppSettingsView .advanced { margin-top: 1; padding: 0; border: none; }
@@ -1382,6 +1385,8 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             id="settings-personas-unavailable",
             classes="shown" if self._personas_unavailable else "",
         )
+        one = one_model.settings_line()
+        yield Static(Text(one), id="settings-one-model", classes="shown" if one else "")
         for role in self._roles:
             settings = self.fleet.roles.get(role, FleetRoleSettings())
             binding = config.team.profiles.get(role, RoleLaunchProfile())
@@ -1843,6 +1848,10 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         )
 
     def _paint_launch_lines(self) -> None:
+        one = one_model.settings_line()
+        said = self.query_one("#settings-one-model", Static)
+        said.update(Text(one))
+        said.set_class(bool(one), "shown")
         for role in self._roles:
             try:
                 line = self.query_one(f"#{role_widget_id('launch', role)}", Static)

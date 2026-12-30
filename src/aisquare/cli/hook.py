@@ -29,6 +29,7 @@ from aisquare.core import experimental, paths
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters.types import GENERIC_HOOK, AgentAdapter
 from aisquare.services import hooks as hooks_service
+from aisquare.services import one_model as one_model_service
 from aisquare.services.team import ManagerWakeupError, TurnEndDeliveryError
 
 KIMI_ONLY_HOOKS = frozenset({"kimi-asks"})
@@ -307,6 +308,21 @@ def wrap_up(
     except Exception as exc:  # it stays up, wrapping up, and is looked at again
         _cost_of_failing_open("wrap-up", exc, cost="the manager was not ended")
         return
+
+
+@app.command("one-model", hidden=True)
+def one_model() -> None:
+    """The detached half of the one model for every agent (no output; started by ``stop`` and
+    ``notification``, and by whatever looks for agents that wait already).
+
+    Not a Claude Code hook: it restarts agents, one after the other, and the hook that started
+    it is a child of a window it may end. Silent like every hook; the board carries a switch
+    that could not be made.
+    """
+    try:
+        one_model_service.switch_ready()
+    except Exception as exc:  # the board carries a refusal; nothing else to disrupt
+        _cost_of_failing_open("one-model", exc, cost="agents were not switched to the one model")
 
 
 @app.command("compact-check", hidden=True)

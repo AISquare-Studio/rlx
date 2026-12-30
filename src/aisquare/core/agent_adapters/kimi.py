@@ -58,6 +58,7 @@ from aisquare.core.agent_adapters.types import (
     AgentHookTrust,
     AgentMark,
     AgentMcpRegistration,
+    AgentModelList,
     AgentPlugin,
     AgentScreen,
     AgentTranscript,
@@ -464,6 +465,12 @@ class KimiAdapter:
         switch_options=frozenset({"-y", "--yolo", "--yes", "--auto-approve", "--auto", "--plan"}),
         value_options=frozenset({"-m", "--model", "--add-dir", "--skills-dir", "--agent"}),
     )
+
+    @property
+    def model_list(self) -> AgentModelList:
+        from aisquare.core.agent_adapters.kimi_models import KimiModels
+
+        return KimiModels(CONFIG, DEFAULT_MODEL)
 
     @property
     def transcript_reader(self) -> AgentTranscript:

@@ -1163,10 +1163,25 @@ class AgentModelSettings(AgentModelDefault):
     roles: dict[str, AgentModelDefault] = Field(default_factory=dict)
 
 
+class OneModelSettings(AgentModelDefault):
+    """One model and effort for every agent of one kind (``[agents.one_model.<agent>]``, UM1),
+    the tick on the Accounts page: ``on``, every fleet agent of it runs ``model`` at ``effort``
+    in every project, managers and the captain included (``services.one_model``); off, each role
+    uses its own. ``model`` is a name the agent's list offers (``AgentAdapter.model_list``) or
+    any other it takes, ``None`` the one that list starts on; ``effort`` ``None`` is the
+    model's default."""
+
+    on: bool = False
+
+
 class AgentSettings(BaseModel):
+    """``models`` are each agent's own model and effort, by role too; ``one_model`` the one
+    choice for every agent of a kind, over them while it is on."""
+
     mcp: bool = False
     default: str | None = None
     models: dict[str, AgentModelSettings] = Field(default_factory=dict)
+    one_model: dict[str, OneModelSettings] = Field(default_factory=dict)
 
 
 class WatchSource(BaseModel):
