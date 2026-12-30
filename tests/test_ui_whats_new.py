@@ -19,27 +19,31 @@ from typing import Any, TypeVar
 import pytest
 from textual import events
 from textual.app import App
+from textual.color import Color
 from textual.pilot import Pilot
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 from textual.widgets._toast import Toast
 
-from aisquare.cli.ui import quit_menu, star_card, whats_new
+from aisquare.cli.ui import icons, quit_menu, star_card, whats_new, whats_new_scene
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.quit_menu import QuitMenu
 from aisquare.cli.ui.sidebar import SettingsSelected
 from aisquare.cli.ui.star_ask import StarAsk
 from aisquare.cli.ui.star_card import StarCard
+from aisquare.cli.ui.theme import contrast_ratio
 from aisquare.cli.ui.views import tmux_page
 from aisquare.cli.ui.views.app_settings import AppSettingsView
 from aisquare.cli.ui.views.settings_hub import SettingsHubView
 from aisquare.cli.ui.views.your_week import YourWeekView
 from aisquare.cli.ui.whats_new import PlaceLink, WhatsNewNotes, WhatsNewScreen
+from aisquare.cli.ui.whats_new_scene import Scene
+from aisquare.core.config import PowerSaverSettings
 from aisquare.core.store import store_session
 from aisquare.services import quit_choices, star, updates
 from aisquare.services import settings as settings_service
 from aisquare.services import whats_new as service
-from aisquare.services.whats_new import Highlight, News, Notes
+from aisquare.services.whats_new import Frame, Highlight, News, Notes
 from tests.test_ui_shell import (  # noqa: F401
     Script,
     no_real_tmux,
@@ -131,7 +135,9 @@ def seen() -> str | None:
 
 
 def texts(screen: ModalScreen[Any]) -> list[str]:
-    return [shown(one) for one in screen.query(Static).results(Static) if type(one) is Static]
+    """Every word of the dialog on the screen, from the top; not the scene's."""
+    there = [one for one in screen.query(Static).results(Static) if type(one) is Static]
+    return [said for one in there if one.region.area and (said := shown(one))]
 
 
 # --- it opens once ----------------------------------------------------------------------------
@@ -158,9 +164,11 @@ def test_it_opens_as_rlx_starts_closes_with_one_key_and_never_comes_back(
         await stays_away(app, pilot)
 
     words = drive(go)
-    assert words[:4] == [
+    assert words[:6] == [
         "// new in rlx 0.10.6",
         "Everyone comes back",
+        "↑ ↓ look at each",
+        "▸",
         "Quit, and your agents come back",
         "Quit with your agents. Open rlx again and each is back where it was.",
     ]
@@ -463,6 +471,27 @@ def test_what_comes_up_as_it_is_written_down_goes_first_and_the_notes_stay_due(
     assert seen() == "0.10.6"
 
 
+def test_rlx_quit_while_it_waits_or_as_it_is_written_down_leaves_it_due(updated: Path) -> None:
+    """A look or a claim that lands once the screens are gone shows nothing, breaks nothing, and
+    the next start asks again."""
+
+    async def go(pilot: Pilot[None], app: FleetApp) -> tuple[whats_new.WhatsNew, News]:
+        engine = app._whats_new
+        assert engine is not None
+        await settle_until(app, lambda: engine._news)
+        news = engine._news
+        assert news is not None
+        return engine, news
+
+    engine, news = drive(go, size=(80, 15))
+    assert not engine.app.screen_stack
+    engine._look()
+    assert engine.held_by() == "rlx is closing"
+    engine._claim(news)
+    assert seen() is None and not engine.shown
+    assert service.due() is not None
+
+
 def test_a_key_already_on_its_way_does_not_close_it(
     updated: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -527,21 +556,39 @@ def test_every_place_and_key_a_highlight_can_name_opens_something(
     assert {name for name, did in moved.items() if not did} == set()
 
 
+def links(screen: ModalScreen[Any]) -> list[PlaceLink]:
+    """The links on the screen."""
+    return [link for link in screen.query(PlaceLink) if link.region.area]
+
+
+@pytest.mark.parametrize("size", [(140, 40), (80, 24)])
 @pytest.mark.parametrize("by", ["keys", "click"])
-def test_a_highlight_s_link_closes_it_and_opens_the_place(updated: Path, by: str) -> None:
-    async def go(pilot: Pilot[None], app: FleetApp) -> list[str]:
+def test_a_highlight_s_link_closes_it_and_opens_the_place(
+    updated: Path, by: str, size: tuple[int, int]
+) -> None:
+    """Beside the whole list each one's link; under the names the chosen one's."""
+
+    async def go(pilot: Pilot[None], app: FleetApp) -> list[list[str]]:
         screen = await opened(app)
-        links = list(screen.query(PlaceLink))
+        said = [[str(link.label) for link in links(screen)]]
+        plain = links(screen)[0].styles.text_style
+        await pilot.press(*["down"] * 4)
+        await settle_until(app, lambda: laid_out(app))
+        said.append([str(link.label) for link in links(screen)])
         if by == "click":
-            await pilot.click(links[1])
+            await pilot.click(links(screen)[-1])
         else:
-            links[1].focus()
+            while screen.focused is not links(screen)[-1]:
+                await pilot.press("tab")
+            assert links(screen)[-1].styles.text_style != plain, "the keyboard's place shows"
             await pilot.press("enter")
         await settle_until(app, lambda: isinstance(app.current_view(), YourWeekView))
         assert dialog(app) is None
-        return [str(link.label) for link in links]
+        return said
 
-    assert drive(go) == ["Quit… (Q) \u203a", "Settings ▸ Your week \u203a"]
+    quit_, week = "Quit… (Q) \u203a", "Settings ▸ Your week \u203a"
+    whole = size == (140, 40)
+    assert drive(go, size=size) == ([[quit_, week]] * 2 if whole else [[quit_], [week]])
 
 
 def test_the_key_s_link_opens_what_the_key_opens(
@@ -558,9 +605,14 @@ def test_the_key_s_link_opens_what_the_key_opens(
     drive(go)
 
 
-def test_the_arrows_go_through_the_links_and_the_buttons(updated: Path) -> None:
+def test_without_scenes_the_arrows_go_through_the_links_and_the_buttons(updated: Path) -> None:
+    plain = _plain(service.read_file(EXAMPLE))
+
     async def go(pilot: Pilot[None], app: FleetApp) -> list[str]:
+        whats_new.show_news(app, News(plain), by_itself=False)
         screen = await opened(app)
+        assert screen.query_one(WhatsNewNotes).look == whats_new.LIST
+        assert not screen.query_one(Scene).display and not screen.query_one(Scene).moving
         went = []
         for key in ("down", "down", "up", "up"):
             await pilot.press(key)
@@ -568,8 +620,8 @@ def test_the_arrows_go_through_the_links_and_the_buttons(updated: Path) -> None:
             went.append(str(screen.focused.label))
         return went
 
-    links = ["Quit… (Q) \u203a", "Settings ▸ Your week \u203a"]
-    assert drive(go) == [*links, links[0], "Got it"]
+    there = ["Quit… (Q) \u203a", "Settings ▸ Your week \u203a"]
+    assert drive(go, whats_new=False) == [*there, there[0], "Got it"]
 
 
 @pytest.mark.parametrize("on", [True, False])
@@ -581,8 +633,8 @@ def test_remote_s_link_shows_only_while_remote_is_on(updated: Path, on: bool) ->
     async def go(pilot: Pilot[None], app: FleetApp) -> int:
         app.remote_on = on
         whats_new.show_news(app, news, by_itself=False)
-        await settle_until(app, lambda: dialog(app) is not None and laid_out(app))
-        return len(app.screen.query(PlaceLink))
+        screen = await opened(app)
+        return len(links(screen))
 
     assert drive(go, whats_new=False) == (2 if on else 0)
 
@@ -741,12 +793,227 @@ def test_the_star_ask_leaves_an_update_s_start_to_it(updated: Path) -> None:
     assert drive(go, whats_new=False) is False
 
 
+# --- its scenes -------------------------------------------------------------------------------
+
+QUICK = (Frame(("one",), 0.02), Frame(("two",), 0.02), Frame(("three",), 0.02))
+"""A scene over in a moment."""
+
+
+def _acted(*scenes: tuple[Frame, ...]) -> News:
+    """Notes with a highlight a scene."""
+    listed = tuple(Highlight(f"H{at}", "Words.", scene=scene) for at, scene in enumerate(scenes))
+    return News(Notes("0.10.6", "T", listed))
+
+
+@pytest.fixture
+def steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What every scene drew, a first row a drawing."""
+    drew: list[str] = []
+    real = Scene.update
+
+    def update(self: Scene, content: Any = "", *, layout: bool = True) -> None:
+        drew.append(str(content).split("\n", maxsplit=1)[0].strip())
+        real(self, content, layout=layout)
+
+    monkeypatch.setattr(Scene, "update", update)
+    return drew
+
+
+def in_order(drew: list[str]) -> list[str]:
+    """``drew`` without a drawing again of what showed."""
+    return [row for at, row in enumerate(drew) if not at or drew[at - 1] != row]
+
+
+def test_a_scene_plays_once_and_rests_on_its_last_frame(updated: Path, steps: list[str]) -> None:
+    async def go(pilot: Pilot[None], app: FleetApp) -> None:
+        whats_new.show_news(app, _acted(QUICK), by_itself=False)
+        scene = (await opened(app)).query_one(Scene)
+        await settle_until(app, lambda: not scene.moving)
+        rested = len(steps)
+        await pilot.pause(0.3)
+        assert len(steps) == rested and scene.at == 2
+        assert "three" in shown(scene)
+
+    drive(go, whats_new=False)
+    assert in_order(steps) == ["one", "two", "three"]
+
+
+@pytest.mark.parametrize("why", ["power saver", "no animation"])
+def test_nothing_moves_with_power_saver_on_or_animation_off(
+    updated: Path, steps: list[str], why: str
+) -> None:
+    async def go(pilot: Pilot[None], app: FleetApp) -> None:
+        if why == "power saver":
+            app.sidebar.show_power_saver(PowerSaverSettings(enabled=True))
+        else:
+            app.animation_level = "none"
+        whats_new.show_news(app, _acted(QUICK, QUICK), by_itself=False)
+        scene = (await opened(app)).query_one(Scene)
+        assert not scene.moving
+        await pilot.press("down")
+        assert not scene.moving
+
+    drive(go, whats_new=False)
+    assert in_order(steps) == ["three"]
+
+
+def test_closed_midway_it_costs_nothing_more(updated: Path, steps: list[str]) -> None:
+    slow = tuple(replace(frame, seconds=0.1) for frame in QUICK * 5)
+
+    async def go(pilot: Pilot[None], app: FleetApp) -> int:
+        whats_new.show_news(app, _acted(slow), by_itself=False)
+        scene = (await opened(app)).query_one(Scene)
+        assert scene.moving
+        await pilot.press("escape")
+        await settle_until(app, lambda: dialog(app) is None)
+        drew = len(steps)
+        await pilot.pause(0.4)
+        return len(steps) - drew
+
+    assert drive(go, whats_new=False) == 0
+
+
+@pytest.mark.parametrize("size", [(140, 40), (80, 24)])
+def test_up_and_down_choose_a_highlight_and_its_scene_and_enter_still_closes(
+    updated: Path, size: tuple[int, int]
+) -> None:
+    example = service.read_file(EXAMPLE)
+
+    async def go(pilot: Pilot[None], app: FleetApp) -> None:
+        screen = await opened(app)
+        notes, scene = screen.query_one(WhatsNewNotes), screen.query_one(Scene)
+        for key, at in [("up", 0), ("down", 1), ("down", 2), ("up", 1), *[("down", 4)] * 4]:
+            before = notes.chosen
+            await pilot.press(key)
+            if at == 4 and notes.chosen < 4:
+                continue
+            assert notes.chosen == at, (key, before)
+            assert scene.frames == example.highlights[at].scene
+            assert screen.focused is screen.query_one("#whats-new-ok")
+        await settle_until(app, lambda: laid_out(app))
+        words = texts(screen)
+        assert words[words.index("▸") + 1] == "Your week"
+        if size == (80, 24):  # its words alone, under the names
+            assert example.highlights[4].text in words and example.highlights[0].text not in words
+        await pilot.press("enter")
+        await settle_until(app, lambda: dialog(app) is None)
+
+    drive(go, size=size)
+
+
+@pytest.mark.parametrize("by", ["click", "tab"])
+def test_a_click_on_a_highlight_or_the_keyboard_on_its_link_chooses_it(
+    updated: Path, by: str
+) -> None:
+    async def go(pilot: Pilot[None], app: FleetApp) -> int:
+        screen = await opened(app)
+        notes = screen.query_one(WhatsNewNotes)
+        if by == "click":
+            await pilot.click(screen.query(".whats-new-text")[3])
+            await settle_until(app, lambda: notes.chosen)
+        else:
+            links(screen)[-1].focus()
+            await settle_until(app, lambda: notes.chosen)
+        return notes.chosen
+
+    assert drive(go) == (3 if by == "click" else 4)
+
+
+def test_a_highlight_without_a_scene_leaves_its_place_empty(updated: Path) -> None:
+    async def go(pilot: Pilot[None], app: FleetApp) -> None:
+        whats_new.show_news(app, _acted(QUICK, (), QUICK), by_itself=False)
+        screen = await opened(app)
+        scene, box = screen.query_one(Scene), screen.query_one(WhatsNewNotes)
+        assert scene.visible
+        before = box.region
+        await pilot.press("down")
+        assert not scene.visible and not scene.moving
+        await pilot.press("down")
+        assert scene.visible and box.region == before
+
+    drive(go, whats_new=False)
+
+
+def test_a_window_made_smaller_moves_the_scene_and_does_not_start_it_again(updated: Path) -> None:
+    async def go(pilot: Pilot[None], app: FleetApp) -> None:
+        screen = await opened(app)
+        scene, box = screen.query_one(Scene), screen.query_one(WhatsNewNotes)
+        await pilot.press("down")
+        scene.stop()
+        scene.at = 3
+
+        async def resized(width: int, height: int, look: str) -> None:
+            await pilot.resize_terminal(width, height)
+            await settle_until(app, lambda: box.look == look and laid_out(app))
+
+        for width, height, look in ((80, 24, whats_new.NAMES), (140, 40, whats_new.WIDE)):
+            await resized(width, height, look)
+            assert (scene.at, box.chosen) == (3, 1)
+        await resized(74, 40, whats_new.LIST)
+        assert not scene.moving and not scene.region.area
+
+    drive(go)
+
+
+def test_a_scene_is_drawn_in_every_theme_and_in_the_person_s_own_icons(updated: Path) -> None:
+    """Each colour a frame can name is one every theme has, the terminal's own 16 too, and what
+    stands for a state or a word reads on the dialog's ground."""
+
+    async def go(pilot: Pilot[None], app: FleetApp) -> dict[str, list[str]]:
+        faint: dict[str, list[str]] = {}
+        frame = Frame(tuple(f"[{name}]word[/] ▶ λ █" for name in whats_new_scene.names()), 1)
+        for name in app.available_themes:
+            app.theme = name
+            colours = whats_new_scene.inks(app)
+            assert set(colours) == set(whats_new_scene.names())
+            whats_new_scene.drawn(frame, colours).render_segments(app.screen.visual_style)
+            ground = Color.parse(star_card.star_card_inks(app.current_theme).ground)
+            if app.current_theme.ansi:
+                continue
+            low = [
+                ink
+                for ink in ("text", "muted", "accent", "good", "bad", "manager", "coder", "tester")
+                if contrast_ratio(Color.parse(colours[ink]), ground) < 3
+            ]
+            if low:
+                faint[name] = low
+        return faint
+
+    assert drive(go, whats_new=False) == {}
+
+
+def test_a_role_s_mark_is_the_icon_the_person_chose(monkeypatch: pytest.MonkeyPatch) -> None:
+    colours = dict.fromkeys(whats_new_scene.names(), "red")
+    frame = Frame((" ✦ manager ▶", " [good]✓[/] merged"), 1)
+
+    def rows() -> list[str]:
+        return [row.rstrip() for row in str(whats_new_scene.drawn(frame, colours)).split("\n")][:2]
+
+    monkeypatch.setattr(icons, "ROLE_ICON", icons.SETS["C"].roles)
+    assert rows() == [" ✦ manager ▶", " ✓ merged"]
+    monkeypatch.setattr(icons, "ROLE_ICON", icons.SETS["A"].roles)
+    assert rows() == [" ◆ manager ▶", " ✓ merged"], "a tick in a colour of its own stays a tick"
+
+
 # --- it fits ----------------------------------------------------------------------------------
 
-LONGEST = " ".join(["words"] * 24)  # two full lines of 72
 MOST = Notes(
-    "0.10.7", "x" * 40, tuple(Highlight(f"Highlight {at} " + "x" * 30, LONGEST) for at in range(5))
+    "0.10.7",
+    "x" * 40,
+    tuple(
+        Highlight(
+            f"Highlight {at} ".ljust(whats_new.NAME_AT_MOST, "x"),
+            " ".join(["words"] * (24 if at else 12)),  # two full lines, beside its link too
+            place=None if at else "preferences",
+            scene=service.read_scene("bars-grow"),
+        )
+        for at in range(5)
+    ),
 )
+
+
+def _plain(notes: Notes) -> Notes:
+    return replace(notes, highlights=tuple(replace(one, scene=()) for one in notes.highlights))
 
 
 def _cases() -> dict[str, tuple[News, bool]]:
@@ -756,6 +1023,8 @@ def _cases() -> dict[str, tuple[News, bool]]:
         "example": (News(example), False),
         "example, all of it": (News(example, since="0.10.2", skipped=skipped), True),
         "one": (News(replace(example, highlights=example.highlights[:1])), True),
+        "no scenes": (News(_plain(MOST)), False),
+        "no scenes, all of it": (News(_plain(MOST), since="0.10.2", skipped=("y" * 40,) * 6), True),
         "most": (News(MOST), False),
         "most, all of it": (News(MOST, since="0.10.2", skipped=("y" * 40,) * 6), True),
     }
@@ -774,7 +1043,7 @@ def _measured(
             shown(one)
             for one in box.query(Static).results(Static)
             if type(one) is Static
-            and one.display
+            and one.region.area
             and one.size.height < max(1, one.visual.get_height({}, one.size.width))
         ]
         buttons = [button.region for button in box.query("#whats-new-buttons Button")]
@@ -785,25 +1054,48 @@ def _measured(
             "focusable": scroll.can_focus,
             "cut": cut,
             "buttons": buttons,
+            "scene": screen.query_one(Scene).region,
+            "look": box.look,
             "skipped": [shown(one) for one in box.query("#whats-new-skipped").results(Static)],
         }
 
     return drive(go, size=size, whats_new=False)
 
 
-@pytest.mark.parametrize("size", [(80, 24), (160, 48)])
+@pytest.mark.parametrize("size", [(80, 24), (100, 34), (160, 48)])
 @pytest.mark.parametrize("case", list(_cases()))
 def test_it_shows_whole_with_nothing_cut(updated: Path, case: str, size: tuple[int, int]) -> None:
-    """The most a release can say, with every line that can come with it, at 80x24 too."""
+    """The most a release can say, with every line that can come with it, at 80x24 too, and its
+    scene whole beside it."""
     news, restart = _cases()[case]
     seen_there = _measured(news, restart, size)
-    assert seen_there["screen"].contains_region(seen_there["box"]), seen_there
+    box, scene = seen_there["box"], seen_there["scene"]
+    assert seen_there["screen"].contains_region(box), seen_there
     assert (seen_there["scrolls"], seen_there["cut"]) == (0, [])
-    setting = whats_new.setting_for(news, restart, *size)
-    assert setting is not None
-    assert seen_there["box"].height == whats_new.room_for(news, restart, 78, setting).rows
-    assert seen_there["box"].width == 78
-    assert (setting == whats_new.ROOMY) or size == (80, 24)
+    layout = whats_new.layout_for(news, restart, *size)
+    assert layout is not None
+    looks = {80: whats_new.NAMES, 100: whats_new.NAMES, 160: whats_new.WIDE}
+    look = whats_new.LIST if "no scenes" in case else looks[size[0]]
+    assert layout.look == seen_there["look"] == look
+    assert box.height == whats_new.room_for(news, restart, layout).rows
+    assert box.width == layout.width == (118 if layout.look == whats_new.WIDE else 78)
+    assert (layout.setting == whats_new.ROOMY) or size == (80, 24)
+    if layout.look != whats_new.LIST:
+        assert box.contains_region(scene)
+        assert scene.size == (whats_new_scene.BOX_WIDTH, whats_new_scene.BOX_ROWS)
+
+
+def test_the_window_picks_how_it_is_set() -> None:
+    example, _ = _cases()["example"]
+
+    def look(width: int, height: int) -> str | None:
+        layout = whats_new.layout_for(example, True, width, height)
+        return None if layout is None else layout.look
+
+    assert (look(118, 40), look(117, 40)) == (whats_new.WIDE, whats_new.NAMES)
+    assert (look(78, 40), look(77, 40)) == (whats_new.NAMES, whats_new.LIST)
+    assert look(160, 18) == whats_new.WIDE and look(80, 18) == whats_new.LIST
+    assert look(80, 16) is None
 
 
 @pytest.mark.parametrize("size", [(80, 14), (50, 20), (60, 16)])

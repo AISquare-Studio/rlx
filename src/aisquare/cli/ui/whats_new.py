@@ -18,6 +18,12 @@ again by itself, and it leaves no mark behind (docs/relax-principle.md).
 what was pressed; :class:`WhatsNewScreen` puts it in a dialog, and :func:`show_news` is the one
 place that picks the dialog. Another look (a page, a card) is another holder there.
 
+Where a highlight has a scene (``whats_new_scene``), it plays beside the list for the highlight
+chosen, the first one, then whichever ↑ and ↓ or a click choose. :func:`layout_for` sets it all by
+the window: the whole list with the scene beside it; in a smaller one, 80x24 too, the names with
+the scene beside them and the chosen one's words under both; and the list alone where neither
+fits, or where no highlight has a scene.
+
 A highlight may name the key or the place where the thing is (:func:`places`): it shows at the end
 of its line and opens it. :func:`problems` says what is wrong with a file's notes; the tests ask it
 of every file in the package, and ``python -m aisquare.cli.ui.whats_new <file>`` shows a file as
@@ -46,8 +52,9 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static, TextArea
 
-from aisquare.cli.ui import star_card
+from aisquare.cli.ui import star_card, whats_new_scene
 from aisquare.cli.ui.click_guard import GuardedButton
+from aisquare.cli.ui.whats_new_scene import Scene
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.services import whats_new
 from aisquare.services.whats_new import Highlight, News, Notes
@@ -66,6 +73,8 @@ GOT_IT = "Got it"
 RESTART = "Restart agents…"
 WHY_RESTART = "Restart your agents once so they get this too; each resumes its work."
 """Over *Restart agents…*, while one runs that the last release started."""
+CHOOSE = "↑ ↓ look at each"
+"""Beside the title, where a scene follows the highlight chosen."""
 
 BOX_WIDTH = 78
 """The dialog's width, borders in: the widest that 80 columns hold with a cell to spare."""
@@ -73,6 +82,15 @@ SIDE = 2
 """Cells between its border and its words."""
 INNER = BOX_WIDTH - 2 - 2 * SIDE
 """The cells its words have there."""
+MARK = 2
+"""Cells before a highlight's name where one is chosen: the chosen one's ``▸`` stands there."""
+SCENE_GAP = 2
+"""Cells between the names and the scene."""
+WIDE_GAP = 3
+"""The same beside the whole list."""
+WIDE_BOX = BOX_WIDTH + 40
+"""The dialog's width with the scene beside the whole list, whose words then have as many cells
+as alone: :data:`INNER`, and one more."""
 
 NARROWEST = 70
 """The narrowest window it opens in by itself: under it one side of the app shows at a time
@@ -80,8 +98,10 @@ NARROWEST = 70
 
 TITLE_AT_MOST = 40
 """A title's most cells: with the release before it, two still fit the line of skipped ones."""
+NAME_AT_MOST = INNER - MARK - SCENE_GAP - whats_new_scene.BOX_WIDTH
+"""A highlight's name's most cells: one row beside the scene."""
 TEXT_ROWS = 2
-"""The most rows a highlight's text takes at :data:`INNER` cells."""
+"""The most rows a highlight's text takes at :data:`INNER` cells, less where it points."""
 
 LOOK_EVERY = 0.5
 """Seconds between looks at whether the moment has come."""
@@ -200,11 +220,12 @@ def problems(notes: Notes) -> list[str]:
             found.append(f"{one.name!r}: no key {one.key!r} opens anything ({', '.join(keys())})")
         if one.place is not None and place is None:
             found.append(f"{one.name!r}: no place {one.place!r} ({', '.join(places())})")
-        room = INNER if place is None else INNER - LINK_GAP - cell_len(link_words(place))
-        if cell_len(one.name) > room:
-            found.append(f"{one.name!r} is {cell_len(one.name)} long: {room} at most here")
-        if _rows(one.text, INNER) > TEXT_ROWS:
-            found.append(f"{one.name!r}: its text takes more than {TEXT_ROWS} lines of {INNER}")
+        if cell_len(one.name) > NAME_AT_MOST:
+            found.append(f"{one.name!r} is {cell_len(one.name)} long: {NAME_AT_MOST} at most")
+        room = INNER - _beside(place)
+        if _rows(one.text, room) > TEXT_ROWS:
+            found.append(f"{one.name!r}: its text takes more than {TEXT_ROWS} lines of {room}")
+        found += [f"{one.name!r}, scene: {said}" for said in whats_new_scene.problems(one.scene)]
     return found
 
 
@@ -213,10 +234,22 @@ def problems(notes: Notes) -> list[str]:
 LINK_GAP = 2
 """Cells between a highlight's name and where it points."""
 
+
+def _beside(place: Place | None) -> int:
+    """The cells ``place``'s link takes from the words before it."""
+    return 0 if place is None else LINK_GAP + cell_len(link_words(place))
+
+
+LIST, WIDE, NAMES = "list", "wide", "names"
+"""How the highlights are set: all their words; the same with the scene beside them; and their
+names alone, with the scene beside and the chosen one's words under."""
+
 ROOMY, SHORT, TIGHT, TIGHTEST = range(4)
-"""How the dialog is set: with air around it; without; with none between the highlights; and with
-none over the line about the agents. The first that fits the window is taken."""
+"""How much air it has: around it; none there; none between the highlights; and none over the line
+about the agents. The first that fits the window is taken."""
 _CLASSES = ("-short", "-tight", "-tightest")
+AROUND = 2
+"""The rows of the app that show over and under it before it takes air of its own."""
 
 
 def _rows(text: str, width: int) -> int:
@@ -250,20 +283,50 @@ def skipped_words(news: News, width: int = INNER) -> str:
     return ""
 
 
-def room_for(news: News, restart: bool, width: int, setting: int) -> Room:
-    """The rows it takes at ``width`` cells, borders in, set as ``setting``."""
-    inner = width - 2 - 2 * SIDE
+@dataclass(frozen=True)
+class Layout:
+    """How the dialog is set in a window (:func:`layout_for`)."""
+
+    look: str
+    """:data:`LIST`, :data:`WIDE` or :data:`NAMES`."""
+    setting: int
+    """:data:`ROOMY` to :data:`TIGHTEST`."""
+    width: int
+    """Its cells, borders in."""
+
+    @property
+    def inner(self) -> int:
+        """The cells its words have."""
+        return self.width - 2 - 2 * SIDE
+
+    @property
+    def list_width(self) -> int:
+        """The cells the highlights have, beside the scene where it shows."""
+        gap = {LIST: 0, WIDE: WIDE_GAP, NAMES: SCENE_GAP}[self.look]
+        return self.inner - (gap + whats_new_scene.BOX_WIDTH if gap else 0)
+
+
+def room_for(news: News, restart: bool, layout: Layout) -> Room:
+    """The rows it takes, set as ``layout``."""
+    inner, setting = layout.inner, layout.setting
     between = 0 if setting >= TIGHT else 1
-    notes = 0
-    for at, one in enumerate(news.notes.highlights):
-        place = place_of(one)
-        beside = 0 if place is None else cell_len(link_words(place)) + LINK_GAP
-        notes += (between if at else 0) + _rows(one.name, inner - beside) + _rows(one.text, inner)
-    skipped = skipped_words(news, inner)
-    if skipped:
-        notes += between + _rows(skipped, inner)
+    each = layout.list_width - (0 if layout.look == LIST else MARK)
+    highlights = news.notes.highlights
+    notes = between * (len(highlights) - 1)
+    for one in highlights:
+        if layout.look == NAMES:
+            notes += _rows(one.name, each)
+        else:
+            notes += _rows(one.name, each - _beside(place_of(one))) + _rows(one.text, each)
     # The borders; the release and the title, the row under them; the buttons, the row over them.
     rest = 2 + 1 + _rows(news.notes.title, inner) + 1 + 2
+    if layout.look != LIST:
+        notes = max(notes, whats_new_scene.BOX_ROWS)
+    if layout.look == NAMES:
+        rest += 1 + chosen_rows(news, inner)
+    skipped = skipped_words(news, inner)
+    if skipped:
+        rest += between + _rows(skipped, inner)
     if setting == ROOMY:
         rest += 3  # over and under it all, and between the release and the title
     if restart:
@@ -271,12 +334,25 @@ def room_for(news: News, restart: bool, width: int, setting: int) -> Room:
     return Room(notes, rest)
 
 
-def setting_for(news: News, restart: bool, width: int, height: int) -> int | None:
-    """The airiest setting that holds all of it in ``width`` by ``height``; ``None`` for none."""
-    box = min(BOX_WIDTH, width)
-    return next(
-        (at for at in range(TIGHTEST + 1) if room_for(news, restart, box, at).rows <= height), None
-    )
+def chosen_rows(news: News, inner: int) -> int:
+    """The rows for the chosen one's words under the names: the most any of them takes, so that
+    nothing moves as another is chosen."""
+    return max(_rows(one.text, inner - _beside(place_of(one))) for one in news.notes.highlights)
+
+
+def layout_for(news: News, restart: bool, width: int, height: int) -> Layout | None:
+    """The best way to set all of it in ``width`` by ``height``: with its scenes where they fit,
+    beside as many words as fit, and with the most air. ``None`` where nothing holds it whole."""
+    looks = [(LIST, min(BOX_WIDTH, width))]
+    if any(one.scene for one in news.notes.highlights):
+        looks = [(WIDE, WIDE_BOX), (NAMES, BOX_WIDTH), *looks]
+    for look, box in looks:
+        for setting in range(TIGHTEST + 1):
+            layout = Layout(look, setting, box)
+            spare = AROUND if setting == ROOMY else 0
+            if box <= width and room_for(news, restart, layout).rows + spare <= height:
+                return layout
+    return None
 
 
 # --- the look -------------------------------------------------------------------------------
@@ -294,16 +370,36 @@ class PlaceLink(GuardedButton):
     """Where a highlight's thing is, at the end of its line: a press opens it."""
 
     DEFAULT_CSS = """
-    PlaceLink { min-width: 0; height: 1; margin-left: 2; background: transparent;
-                text-style: none; }
+    PlaceLink { min-width: 0; height: 1; margin-left: 2; background: transparent; }
+    PlaceLink.-style-default { text-style: none; }
+    PlaceLink.-style-default:focus { text-style: $button-focus-text-style; }
     """
 
-    def __init__(self, place: Place) -> None:
+    def __init__(self, place: Place, *, name: str | None = None) -> None:
         said = link_words(place)
-        super().__init__(Content(said), compact=True)
+        super().__init__(Content(said), name=name, compact=True)
         self.place = place
         self.styles.line_pad = 0
         self.styles.width = cell_len(said)
+
+
+class HighlightItem(Vertical):
+    """One highlight in the list: a click on it, or the keyboard on its link, chooses it."""
+
+    class Chosen(Message):
+        def __init__(self, at: int) -> None:
+            super().__init__()
+            self.at = at
+
+    def __init__(self, at: int) -> None:
+        super().__init__(classes="whats-new-item" + ("" if at else " -first"))
+        self.at = at
+
+    def on_click(self) -> None:
+        self.post_message(self.Chosen(self.at))
+
+    def on_descendant_focus(self) -> None:
+        self.post_message(self.Chosen(self.at))
 
 
 class WhatsNewNotes(Vertical):
@@ -312,9 +408,14 @@ class WhatsNewNotes(Vertical):
 
     DEFAULT_CSS = """
     WhatsNewNotes { height: auto; padding: 1 2; }
-    WhatsNewNotes #whats-new-title { height: auto; margin-top: 1; }
-    WhatsNewNotes #whats-new-highlights { height: auto; margin-top: 1;
-                                          scrollbar-size-vertical: 1; }
+    WhatsNewNotes #whats-new-head { height: auto; margin-top: 1; }
+    WhatsNewNotes #whats-new-title { width: 1fr; height: auto; }
+    WhatsNewNotes #whats-new-choose { width: auto; height: 1; margin-left: 2; }
+    WhatsNewNotes #whats-new-body { height: auto; margin-top: 1; }
+    WhatsNewNotes #whats-new-highlights { height: auto; scrollbar-size-vertical: 1; }
+    WhatsNewNotes .whats-new-mark { width: 2; height: 1; }
+    WhatsNewNotes #whats-new-chosen { height: auto; margin-top: 1; }
+    WhatsNewNotes #whats-new-chosen-text { width: 1fr; height: auto; }
     WhatsNewNotes .whats-new-item { height: auto; margin-top: 1; }
     WhatsNewNotes .whats-new-item.-first { margin-top: 0; }
     WhatsNewNotes .whats-new-head { height: auto; }
@@ -328,10 +429,18 @@ class WhatsNewNotes(Vertical):
     WhatsNewNotes #whats-new-restart { min-width: 0; width: auto; margin-left: 2; }
     WhatsNewNotes #whats-new-again { width: 1fr; height: 1; text-align: right; }
     WhatsNewNotes.-short { padding: 0 2; }
-    WhatsNewNotes.-short #whats-new-title { margin-top: 0; }
+    WhatsNewNotes.-short #whats-new-head { margin-top: 0; }
     WhatsNewNotes.-tight .whats-new-item { margin-top: 0; }
     WhatsNewNotes.-tight #whats-new-skipped { margin-top: 0; }
     WhatsNewNotes.-tightest #whats-new-why { margin-top: 0; }
+    WhatsNewNotes.-list .whats-new-mark { display: none; }
+    WhatsNewNotes.-list #whats-new-choose { display: none; }
+    WhatsNewNotes.-list Scene { display: none; }
+    WhatsNewNotes #whats-new-chosen { display: none; }
+    WhatsNewNotes.-names #whats-new-chosen { display: block; }
+    WhatsNewNotes.-names .whats-new-text { display: none; }
+    WhatsNewNotes.-names .whats-new-head PlaceLink { display: none; }
+    WhatsNewNotes.-wide .whats-new-text { padding-left: 2; }
     """
 
     class Answered(Message):
@@ -348,21 +457,42 @@ class WhatsNewNotes(Vertical):
         """Whether it offers *Restart agents…*: one runs that the last release started."""
         self.again = again
         """Whether it says where to find it later: not to someone who just did."""
+        self.chosen = 0
+        """The highlight whose scene shows."""
+        self.layout_now: Layout | None = None
+
+    @property
+    def look(self) -> str:
+        """How the highlights are set now: :data:`LIST` before it knows its window."""
+        return LIST if self.layout_now is None else self.layout_now.look
 
     def compose(self) -> ComposeResult:
+        highlights = self.news.notes.highlights
+        places = [place_of(one) for one in highlights]
+        links = [place if place and place.there(self.app) else None for place in places]
         yield Static(id="whats-new-release")
-        yield Static(id="whats-new-title")
-        with VerticalScroll(id="whats-new-highlights", can_focus=False):
-            for at, one in enumerate(self.news.notes.highlights):
-                with Vertical(classes="whats-new-item" + ("" if at else " -first")):
-                    with Horizontal(classes="whats-new-head"):
-                        yield Static(classes="whats-new-name")
-                        place = place_of(one)
-                        if place is not None and place.there(self.app):
-                            yield PlaceLink(place)
-                    yield Static(classes="whats-new-text")
-            if self.news.skipped:
-                yield Static(id="whats-new-skipped")
+        with Horizontal(id="whats-new-head"):
+            yield Static(id="whats-new-title")
+            if len(highlights) > 1:
+                yield Static(id="whats-new-choose")
+        with Horizontal(id="whats-new-body"):
+            with VerticalScroll(id="whats-new-highlights", can_focus=False):
+                for at, link in enumerate(links):
+                    with HighlightItem(at):
+                        with Horizontal(classes="whats-new-head"):
+                            yield Static(classes="whats-new-mark")
+                            yield Static(classes="whats-new-name")
+                            if link is not None:
+                                yield PlaceLink(link)
+                        yield Static(classes="whats-new-text")
+            yield Scene(id="whats-new-scene")
+        with Horizontal(id="whats-new-chosen"):
+            yield Static(id="whats-new-chosen-text")
+            for at, link in enumerate(links):
+                if link is not None:
+                    yield PlaceLink(link, name=str(at))
+        if self.news.skipped:
+            yield Static(id="whats-new-skipped")
         if self.restart:
             yield Static(id="whats-new-why")
         with Horizontal(id="whats-new-buttons"):
@@ -392,12 +522,23 @@ class WhatsNewNotes(Vertical):
             )
         )
         say(self.query_one("#whats-new-title", Static), notes.title, f"bold {inks.text}")
-        names, texts = self.query(".whats-new-name"), self.query(".whats-new-text")
-        for one, name, text in zip(
-            notes.highlights, names.results(Static), texts.results(Static), strict=True
+        marks, names, texts = (
+            self.query(f".whats-new-{part}").results(Static) for part in ("mark", "name", "text")
+        )
+        for at, (one, mark, name, text) in enumerate(
+            zip(notes.highlights, marks, names, texts, strict=True)
         ):
-            say(name, one.name, inks.text)
+            here = at == self.chosen and self.look != LIST
+            say(mark, "▸" if here else "", inks.eyebrow)
+            say(name, one.name, f"bold {inks.text}" if here else inks.text)
             say(text, one.text, inks.muted)
+        chosen = notes.highlights[self.chosen]
+        say(self.query_one("#whats-new-chosen-text", Static), chosen.text, inks.muted)
+        for link in self.query("#whats-new-chosen PlaceLink"):
+            link.display = link.name == str(self.chosen)
+        for widget in self.query("#whats-new-choose").results(Static):
+            say(widget, CHOOSE, inks.muted)
+        self.query_one(Scene).paint()
         for link in self.query(PlaceLink):
             link.styles.color = Color.parse(inks.eyebrow)
         for widget in self.query("#whats-new-skipped").results(Static):
@@ -409,25 +550,54 @@ class WhatsNewNotes(Vertical):
 
     @property
     def _inner(self) -> int:
-        return min(BOX_WIDTH, self.app.size.width) - 2 - 2 * SIDE
+        return INNER if self.layout_now is None else self.layout_now.inner
 
     def fit(self, width: int, height: int) -> None:
-        """Set for a window of ``width`` by ``height``: the airiest setting that holds it all, and
-        where none does the tightest, its highlights scrolling so the buttons stay in sight."""
-        box = min(BOX_WIDTH, width)
-        found = setting_for(self.news, self.restart, width, height)
-        setting = TIGHTEST if found is None else found
-        self.styles.width = box
+        """Set for a window of ``width`` by ``height`` (:func:`layout_for`); where nothing holds it
+        all, the tightest list, its highlights scrolling so the buttons stay in sight."""
+        found = layout_for(self.news, self.restart, width, height)
+        layout = found or Layout(LIST, TIGHTEST, min(BOX_WIDTH, width))
+        before, self.layout_now = self.look, layout
+        self.styles.width = layout.width
         for at, name in enumerate(_CLASSES, 1):
-            self.set_class(setting >= at, name)
-        room = room_for(self.news, self.restart, box, setting)
+            self.set_class(layout.setting >= at, name)
+        for look in (LIST, WIDE, NAMES):
+            self.set_class(layout.look == look, f"-{look}")
+        room = room_for(self.news, self.restart, layout)
         scroll = self.query_one("#whats-new-highlights", VerticalScroll)
+        scroll.styles.width = layout.list_width
         scroll.styles.max_height = max(1, height - room.rest) if found is None else None
         scroll.can_focus = found is None  # the keyboard scrolls it where it must be scrolled
+        self.query_one("#whats-new-chosen-text").styles.min_height = chosen_rows(
+            self.news, layout.inner
+        )
+        scene = self.query_one(Scene)
+        beside = layout.inner - layout.list_width - whats_new_scene.BOX_WIDTH
+        over = (room.notes - whats_new_scene.BOX_ROWS) // 2 if layout.look == WIDE else 0
+        scene.styles.margin = (max(0, over), 0, 0, max(0, beside))
         buttons = 10 + (2 + cell_len(RESTART) + 2 if self.restart else 0)
         for hint in self.query("#whats-new-again"):
-            hint.display = buttons + 2 + cell_len(AGAIN) <= self._inner
+            hint.display = buttons + 2 + cell_len(AGAIN) <= layout.inner
+        if (before == LIST) != (layout.look == LIST):  # its place came, or went
+            self._play()
         self.paint()
+
+    def _play(self) -> None:
+        shows = self.look != LIST
+        self.query_one(Scene).play(self.news.notes.highlights[self.chosen].scene if shows else ())
+
+    def choose(self, at: int) -> None:
+        """Show the scene of highlight ``at``, and its words where they show for one alone."""
+        if self.look == LIST or at == self.chosen or not 0 <= at < len(self.news.notes.highlights):
+            return
+        self.chosen = at
+        self._play()
+        self.paint()
+
+    @on(HighlightItem.Chosen)
+    def _item_chosen(self, event: HighlightItem.Chosen) -> None:
+        event.stop()
+        self.choose(event.at)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -484,8 +654,11 @@ class WhatsNewScreen(ModalScreen[Answer]):
         self.query_one("#whats-new-ok", Button).focus()
 
     def action_step(self, by: int) -> None:
-        """↑/↓: the link or button before or after."""
-        if by > 0:
+        """↑/↓: the highlight before or after, where its scene follows; else the link or button."""
+        notes = self.query_one(WhatsNewNotes)
+        if notes.look != LIST:
+            notes.choose(notes.chosen + by)
+        elif by > 0:
             self.focus_next(Button)
         else:
             self.focus_previous(Button)
@@ -532,16 +705,17 @@ def _may_restart() -> bool:
     return quit_choices.people_only_line() is None and quit_choices.no_restart_line() is None
 
 
-def _off_ui(app: App[Any], work: Callable[[], None]) -> None:
+def _off_ui(app: App[Any], work: Callable[[], object]) -> None:
     app.run_worker(
         work, name=WHATS_NEW_WORKER, group=WHATS_NEW_WORKER, thread=True, exit_on_error=False
     )
 
 
-def _on_ui(app: App[Any], then: Callable[..., object], *args: object) -> None:
-    """``then(*args)`` on the UI thread; nothing once the app has gone."""
+def _on_ui(app: App[Any], then: Callable[..., object], *args: object) -> object:
+    """``then(*args)`` on the UI thread, and what it answers; ``None`` once the app has gone."""
     with contextlib.suppress(RuntimeError):
-        app.call_from_thread(then, *args)
+        return app.call_from_thread(then, *args)
+    return None
 
 
 def open_again(app: App[Any]) -> None:
@@ -594,6 +768,8 @@ class WhatsNew:
         from aisquare.services import needs
 
         app, news = self.app, self._news
+        if not app.screen_stack:
+            return "rlx is closing"
         if len(app.screen_stack) > 1:
             return "a dialog is open"
         if app.screen.query(star_card.StarCorner):
@@ -608,7 +784,7 @@ class WhatsNew:
                 return "a key was just pressed"
         width, height = app.size
         # As with the agents' line, which may come with it: whole either way.
-        if width < NARROWEST or news is None or setting_for(news, True, width, height) is None:
+        if width < NARROWEST or news is None or layout_for(news, True, width, height) is None:
             return "the window is too small"
         return None
 
@@ -626,24 +802,27 @@ class WhatsNew:
         if time.monotonic() > self._until or not self._wanted():
             self._news = None  # not in this run: nothing is written down, the next start asks
         elif self.held_by() is not None:
-            self.app.set_timer(LOOK_EVERY, self._look)
+            if self.app.screen_stack:
+                self.app.set_timer(LOOK_EVERY, self._look)
         else:
-            _off_ui(self.app, lambda: _on_ui(self.app, self._claimed, whats_new.claim(news)))
+            _off_ui(self.app, lambda: self._claim(news))
 
-    def _claimed(self, ours: bool) -> None:
-        news = self._news
-        if not ours or news is None:  # another window shows them
+    def _claim(self, news: News) -> None:
+        """Off the UI thread: write down that this window shows them, then show them."""
+        if not whats_new.claim(news):  # another window does
             self._news = None
-        elif self.held_by() is None:
-            self._news, self.shown = None, True
-            show_news(self.app, news, by_itself=True)
-        else:  # something came up as it was written down: not shown, so not on record
+        elif not _on_ui(self.app, self._show, news):
+            # Something came up as it was written down, or rlx was quit: not shown, not on record.
+            whats_new.give_back(news)
+            _on_ui(self.app, self._look)
 
-            def undo() -> None:
-                whats_new.give_back(news)
-                _on_ui(self.app, self._look)
-
-            _off_ui(self.app, undo)
+    def _show(self, news: News) -> bool:
+        """Whether it shows them: the moment may have gone."""
+        if self.held_by() is not None:
+            return False
+        self._news, self.shown = None, True
+        show_news(self.app, news, by_itself=True)
+        return True
 
 
 # --- a look at a file -----------------------------------------------------------------------

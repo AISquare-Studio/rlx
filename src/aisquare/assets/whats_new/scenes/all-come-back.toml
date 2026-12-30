@@ -1,0 +1,193 @@
+# rlx quits with its agents, and they come back working.
+
+[[frame]]
+seconds = 1
+rows = '''
+ shop          [muted]4[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ▶ │ ● ────── ───
+ λ coder-cart  ▶ │   ──────── ─
+ λ coder-pay   ▶ │ ● ─────────
+ ✓ tester-cart ▶ │   ───── ────
+                 │ ● ──── ─────
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]3[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ▶ │ ● ────── ───
+ λ coder-cart  ▶ │   ──────── ─
+ λ coder-pay   ▶ │ ● ─────────
+                 │   ───── ────
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]2[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ▶ │ ● ────── ───
+ λ coder-cart  ▶ │   ──────── ─
+                 │
+                 │
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]1[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ▶ │
+                 │
+                 │
+                 │
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]0[/] │ ❯ [muted]ship it[/]
+                 │
+                 │
+                 │
+                 │
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.8
+rows = '''
+ [muted]$[/]
+'''
+
+[[frame]]
+seconds = 0.18
+rows = '''
+ [muted]$[/] r
+'''
+
+[[frame]]
+seconds = 0.18
+rows = '''
+ [muted]$[/] rl
+'''
+
+[[frame]]
+seconds = 0.6
+rows = '''
+ [muted]$[/] rlx
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]0[/] │ ❯ [muted]ship it[/]
+                 │
+                 │
+                 │
+                 │
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]1[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ◦ │
+                 │
+                 │
+                 │
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]2[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ◦ │
+ λ coder-cart  ◦ │
+                 │
+                 │
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]3[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ◦ │
+ λ coder-cart  ◦ │
+ λ coder-pay   ◦ │
+                 │
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]4[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ◦ │
+ λ coder-cart  ◦ │
+ λ coder-pay   ◦ │
+ ✓ tester-cart ◦ │
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]4[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ▶ │ ● ────── ───
+ λ coder-cart  ◦ │   ──────── ─
+ λ coder-pay   ◦ │
+ ✓ tester-cart ◦ │
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]4[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ▶ │ ● ────── ───
+ λ coder-cart  ▶ │   ──────── ─
+ λ coder-pay   ◦ │ ● ─────────
+ ✓ tester-cart ◦ │
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 0.3
+rows = '''
+ shop          [muted]4[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ▶ │ ● ────── ───
+ λ coder-cart  ▶ │   ──────── ─
+ λ coder-pay   ▶ │ ● ─────────
+ ✓ tester-cart ◦ │   ───── ────
+                 │
+                 │ ❯
+'''
+
+[[frame]]
+seconds = 1.3
+rows = '''
+ shop          [muted]4[/] │ ❯ [muted]ship it[/]
+ ✦ manager     ▶ │ ● ────── ───
+ λ coder-cart  ▶ │   ──────── ─
+ λ coder-pay   ▶ │ ● ─────────
+ ✓ tester-cart ▶ │   ───── ────
+                 │ ● ──── ─────
+                 │ ❯
+'''

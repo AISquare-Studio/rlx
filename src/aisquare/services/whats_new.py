@@ -1,9 +1,9 @@
 """*What's new* (WN1): the few things worth knowing about a release, shown once after an update.
 
 A release's notes are one small file in the package, ``assets/whats_new/<version>.toml``: a title
-and one to five highlights (docs/whats-new.md says how to write one). A release without a file is
-a normal release: nothing opens, and nothing is read but the folder's list of names. Nothing here
-asks the network.
+and one to five highlights, each with a small scene that acts it out where it has one
+(docs/whats-new.md says how to write them). A release without a file is a normal release: nothing
+opens, and nothing is read but the folder's list of names. Nothing here asks the network.
 
 **When notes are due** (:func:`due`). The home remembers two things in the store's ``ui_state``:
 the release that ran before this one, and since when this one does (``updates.BEFORE_KEY``,
@@ -37,6 +37,9 @@ from aisquare.services import first_run_mark, install_route, updates
 FOLDER = Path(__file__).resolve().parents[1] / "assets" / "whats_new"
 """Where the package keeps the notes, a file a release. No folder at all: no release has any."""
 
+SCENES = FOLDER / "scenes"
+"""The ready scenes, a file each: what a highlight's ``scene`` names."""
+
 SUFFIX = ".toml"
 
 SEEN_KEY = "whats_new.seen"
@@ -51,6 +54,15 @@ class NotesError(ValueError):
 
 
 @dataclass(frozen=True)
+class Frame:
+    """One picture of a scene, as its file has it (``cli.ui.whats_new_scene`` draws it)."""
+
+    rows: tuple[str, ...]
+    seconds: float
+    """How long it stays before the next; the last one stays for good."""
+
+
+@dataclass(frozen=True)
 class Highlight:
     """One thing worth knowing."""
 
@@ -60,6 +72,8 @@ class Highlight:
     """The key that opens it, as the app shows it (``Q``), or ``None``."""
     place: str | None = None
     """Where in the app it is (``your-week``), or ``None``. Never beside a key."""
+    scene: tuple[Frame, ...] = ()
+    """The frames that act it out, or none."""
 
 
 @dataclass(frozen=True)
@@ -117,10 +131,7 @@ def read_notes(version: str, folder: Path | None = None) -> Notes:
 
 def read_file(path: Path) -> Notes:
     """The notes in ``path``, named by their version."""
-    try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:  # not there, not UTF-8, or no TOML
-        raise NotesError(f"{path.name}: {exc}") from exc
+    data = _toml(path)
     _only(path.name, data, {"title", "highlight"})
     listed = data.get("highlight")
     if not isinstance(listed, list) or not listed:
@@ -132,18 +143,66 @@ def read_file(path: Path) -> Notes:
     )
 
 
+def _toml(path: Path) -> dict[str, Any]:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:  # not there, not UTF-8, or no TOML
+        raise NotesError(f"{path.name}: {exc}") from exc
+
+
 def _highlight(where: str, data: object) -> Highlight:
     if not isinstance(data, dict):
         raise NotesError(f"{where}: not a [[highlight]] table")
-    _only(where, data, {"name", "text", "key", "place"})
+    _only(where, data, {"name", "text", "key", "place", "scene", "frame"})
     if "key" in data and "place" in data:
         raise NotesError(f"{where}: a key or a place, not both")
+    if "scene" in data and "frame" in data:
+        raise NotesError(f"{where}: a ready scene or frames of its own, not both")
     return Highlight(
         _words(where, data, "name"),
         _words(where, data, "text"),
         _words(where, data, "key") if "key" in data else None,
         _words(where, data, "place") if "place" in data else None,
+        read_scene(_words(where, data, "scene"), where)
+        if "scene" in data
+        else _frames(where, data["frame"])
+        if "frame" in data
+        else (),
     )
+
+
+def scenes() -> list[str]:
+    """The ready scenes' names."""
+    return sorted(path.stem for path in SCENES.glob(f"*{SUFFIX}"))
+
+
+def read_scene(name: str, where: str = "scene") -> tuple[Frame, ...]:
+    """The ready scene ``name``: a file of ``[[frame]]`` tables."""
+    if name not in scenes():
+        raise NotesError(f"{where}: no scene {name!r} ({', '.join(scenes())})")
+    path = SCENES / f"{name}{SUFFIX}"
+    data = _toml(path)
+    _only(path.name, data, {"frame"})
+    return _frames(path.name, data.get("frame"))
+
+
+def _frames(where: str, listed: object) -> tuple[Frame, ...]:
+    if not isinstance(listed, list) or not listed:
+        raise NotesError(f"{where}: no frames")
+    found = []
+    for at, one in enumerate(listed, 1):
+        frame = f"{where}, frame {at}"
+        if not isinstance(one, dict):
+            raise NotesError(f"{frame}: not a table")
+        _only(frame, one, {"rows", "seconds"})
+        rows, seconds = one.get("rows"), one.get("seconds")
+        if not isinstance(rows, str) or not rows.strip():
+            raise NotesError(f"{frame}: no rows")
+        if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+            raise NotesError(f"{frame}: no seconds")
+        lines = rows.removesuffix("\n").split("\n")
+        found.append(Frame(tuple(line.rstrip() for line in lines), float(seconds)))
+    return tuple(found)
 
 
 def _only(where: str, data: Mapping[str, Any], known: set[str]) -> None:

@@ -1,7 +1,8 @@
 """WN1: a release's notes, and when they are due (``services.whats_new``).
 
 Every notes file in the package is checked here (:func:`test_every_notes_file_can_ship`): its
-version, its length, and that each key and place it names is one the app has. docs/whats-new.md is
+version, its length, its scenes, and that each key and place it names is one the app has; and every
+ready scene (:func:`test_every_ready_scene_can_ship`). docs/whats-new.md is
 for the person writing one. The rest is the rules: once per person and release, nothing on a fresh
 install or after going back, the newest notes for someone who skipped some.
 """
@@ -19,10 +20,11 @@ from pathlib import Path
 import pytest
 
 from aisquare.cli.ui import whats_new as look
+from aisquare.cli.ui import whats_new_scene as scene
 from aisquare.core.store import store_session
 from aisquare.core.version import __version__
 from aisquare.services import first_run_mark, install_route, updates, whats_new
-from aisquare.services.whats_new import Highlight, News, Notes, NotesError
+from aisquare.services.whats_new import Frame, Highlight, News, Notes, NotesError
 from tests.test_ui_shell import status
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,9 +75,16 @@ def test_the_notes_are_in_the_package() -> None:
 
 
 def test_every_notes_file_can_ship() -> None:
-    files = sorted(PACKAGED.iterdir()) if PACKAGED.is_dir() else []
+    files = [path for path in sorted(PACKAGED.iterdir()) if path != whats_new.SCENES]
     assert [path.name for path in files if path.suffix != ".toml"] == [], "notes are .toml files"
     assert {path.name: wrong_with(path) for path in files if wrong_with(path)} == {}
+
+
+def test_every_ready_scene_can_ship() -> None:
+    assert {path.suffix for path in whats_new.SCENES.iterdir()} == {".toml"}
+    wrong = {name: scene.problems(whats_new.read_scene(name)) for name in whats_new.scenes()}
+    assert {name: found for name, found in wrong.items() if found} == {}
+    assert {"all-come-back", "bars-grow", "message-waits"} <= set(wrong)
 
 
 def test_the_example_can_ship() -> None:
@@ -89,14 +98,22 @@ def test_the_example_can_ship() -> None:
         None,
         "your-week",
     ]
+    assert all(one.scene for one in notes.highlights)
 
 
 def test_the_file_the_docs_show_can_ship(tmp_path: Path) -> None:
+    """Its notes, and the frames it shows for a scene of one's own."""
     page = (ROOT / "docs" / "whats-new.md").read_text(encoding="utf-8")
-    (shown,) = re.findall(r"^```toml\n(.*?)^```", page, flags=re.MULTILINE | re.DOTALL)
+    shown, frames = re.findall(r"^```toml\n(.*?)^```", page, flags=re.MULTILINE | re.DOTALL)
     path = tmp_path / f"{__version__}.toml"
-    path.write_text(shown, encoding="utf-8")
+    path.write_text(f'{shown}\n[[highlight]]\nname = "N"\ntext = "W."\n{frames}', encoding="utf-8")
     assert wrong_with(path) == []
+    scenes = [len(one.scene) for one in whats_new.read_file(path).highlights]
+    assert scenes[0] > 2 and scenes[-1] == 2
+    listed = re.search(r"ready scenes: (.*?)\. ", page.replace("\n", " "))
+    assert listed is not None
+    named = re.findall(r"`([a-z-]+)`", listed[1])
+    assert len(named) >= 5 and set(named) <= set(whats_new.scenes())
 
 
 @pytest.mark.parametrize("name", ["0.17.0", "0.10.60", "9.9.9"])
@@ -121,7 +138,22 @@ GOOD = 'title = "T"\n[[highlight]]\nname = "N"\ntext = "Words."\n'
         ('title = "T"\n[[highlight]]\ntext = "W"\n', "highlight 1: no name"),
         (GOOD + '[[highlight]]\nname = "N"\n', "highlight 2: no text"),
         (GOOD + 'key = "Q"\nplace = "doctor"\n', "a key or a place, not both"),
-        (GOOD + 'link = "https://example.com"\n', "unknown link (known: key, name, place, text)"),
+        (
+            GOOD + 'link = "https://example.com"\n',
+            "unknown link (known: frame, key, name, place, scene, text)",
+        ),
+        (GOOD + 'scene = "nothing"\n', "highlight 1: no scene 'nothing' (all-come-back, "),
+        (GOOD + 'scene = "../0.10.6"\n', "no scene '../0.10.6'"),
+        (
+            GOOD + 'scene = "bars-grow"\n[[highlight.frame]]\nrows = "x"\nseconds = 1\n',
+            "a ready scene or frames of its own, not both",
+        ),
+        (GOOD + "frame = []\n", "highlight 1: no frames"),
+        (GOOD + 'frame = ["x"]\n', "highlight 1, frame 1: not a table"),
+        (GOOD + "[[highlight.frame]]\nseconds = 1\n", "highlight 1, frame 1: no rows"),
+        (GOOD + '[[highlight.frame]]\nrows = "x"\n', "highlight 1, frame 1: no seconds"),
+        (GOOD + '[[highlight.frame]]\nrows = "x"\nseconds = "1"\n', "frame 1: no seconds"),
+        (GOOD + '[[highlight.frame]]\nrows = "x"\nsecond = 1\n', "unknown second"),
         ('tilte = "T"\n' + GOOD, "unknown tilte"),
         ("title = \n", "Invalid value"),
     ],
@@ -134,9 +166,15 @@ def test_a_file_that_does_not_read_says_what_is_wrong(tmp_path: Path, text: str,
     assert str(raised.value).startswith("0.10.6.toml")
 
 
-def _notes(version: str = "0.10.6", title: str = "T", **fields: str) -> Notes:
-    one = {"name": "Name", "text": "Words.", **fields}
-    return Notes(version, title, (Highlight(**one),))
+def _notes(
+    version: str = "0.10.6",
+    title: str = "T",
+    name: str = "Name",
+    text: str = "Words.",
+    key: str | None = None,
+    place: str | None = None,
+) -> Notes:
+    return Notes(version, title, (Highlight(name, text, key, place),))
 
 
 @pytest.mark.parametrize(
@@ -146,9 +184,9 @@ def _notes(version: str = "0.10.6", title: str = "T", **fields: str) -> Notes:
         (_notes(version="v0.10.6"), "is not a release's version"),
         (_notes(title="x" * 41), "the title is 41 long: 40 at most"),
         (replace(_notes(), highlights=_notes().highlights * 6), "6 highlights: 5 at most"),
-        (_notes(name="x" * 73), "is 73 long: 72 at most here"),
-        (_notes(name="x" * 60, place="your-week"), "is 60 long: 48 at most here"),
+        (_notes(name="x" * 35), "is 35 long: 34 at most"),
         (_notes(text="word " * 40), "its text takes more than 2 lines of 72"),
+        (_notes(text="word " * 24, place="your-week"), "more than 2 lines of 48"),
         (_notes(key="Z"), "no key 'Z' opens anything (F1, ?, Q, w,"),
         (_notes(key="q"), "no key 'q'"),
         (_notes(place="nowhere"), "no place 'nowhere' (app-settings,"),
@@ -161,8 +199,54 @@ def test_notes_that_cannot_ship_say_why(notes: Notes, said: str) -> None:
 
 def test_notes_at_every_limit_can_ship() -> None:
     text = " ".join(["words"] * 24)  # 143 cells: two lines of 72, full
-    notes = Notes("0.10.7", "x" * 40, (Highlight("x" * 72, text),) * 5)
+    frames = (Frame(("x" * 32,) * 7, 10 / 23),) * 24
+    notes = Notes("0.10.7", "x" * 40, (Highlight("x" * 34, text, scene=frames),) * 5)
     assert look.problems(notes) == []
+
+
+def test_a_name_at_its_longest_fits_beside_every_link() -> None:
+    every = {**look.places(), **look.keys()}
+    longest = max(len(look.link_words(place)) for place in every.values())
+    assert look.NAME_AT_MOST + look.LINK_GAP + longest <= look.INNER
+
+
+def _frames(*rows: str, seconds: float = 1) -> tuple[Frame, ...]:
+    """A frame of one row each."""
+    return tuple(Frame((row,), seconds) for row in rows)
+
+
+@pytest.mark.parametrize(
+    ("frames", "said"),
+    [
+        (_frames("a") * 25, "25 frames: 24 at most"),
+        (_frames("a") * 12, "it takes 11.0 seconds: 10 at most"),
+        (_frames("a", seconds=0.1), "frame 1 stays 0.1 seconds: 0.15 at least"),
+        ((Frame(("a",) * 8, 1),), "frame 1 has 8 rows: 7 at most"),
+        (_frames("ok", "x" * 33), "frame 2, row 1 is 33 long: 32 at most"),
+        (_frames("[gren]go[/]"), "frame 1, row 1: no colour gren (text, muted, line, accent, "),
+        (_frames("[x] done"), "a colour is written [good]words[/]"),
+        (_frames("[good]go"), "a colour is written [good]words[/]"),
+        (_frames("a tab\there"), "not one cell wide: '\\t'"),
+        (_frames("done 🎉"), "not one cell wide: '\\U0001f389'"),
+        (_frames("e\u0301"), "not one cell wide: '\\u0301'"),
+        (_frames("a", " ", "a", seconds=0.3), "it blinks: row 1, column 1 changes and is back"),
+        (_frames(" ", "a", " ", seconds=0.3), "it blinks"),
+    ],
+)
+def test_a_scene_that_cannot_ship_says_why(frames: tuple[Frame, ...], said: str) -> None:
+    found = scene.problems(frames)
+    assert any(said in problem for problem in found), found
+    notes = Notes("0.10.6", "T", (Highlight("Name", "Words.", scene=frames),))
+    assert f"'Name', scene: {found[0]}" in look.problems(notes)
+
+
+def test_a_scene_may_count_type_and_go_for_good() -> None:
+    assert scene.problems(_frames("41 h", "42 h", "41 h", seconds=0.2)) == []
+    assert scene.problems(_frames("sh", "shi", "ship", seconds=0.2)) == []
+    assert scene.problems(_frames("on", " ", "on", seconds=0.5)) == []
+    assert scene.problems(_frames("[good]x" + "[/]" + "y" * 31)) == [], (
+        "a colour's name takes no cell"
+    )
 
 
 # --- when they are due ------------------------------------------------------------------------

@@ -10,7 +10,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **What's new, shown once after an update.** The first time rlx opens after an update, a small
   dialog shows the few things worth knowing about the release, with a link to each one's place in
-  the app. Escape or *Got it* closes it, and it never comes back by itself. It waits while another
+  the app. Beside them a tiny rlx acts each one out: it plays once and rests, and does not move
+  while power saver is on. Escape or *Got it* closes it, and it never comes back by itself. It waits while another
   dialog is open, an agent waits for you or you type, and a release without notes opens nothing.
   While agents run that were started before the update, it offers *Restart agents…*, the one under
   `Q`. See it again under Settings ▸ *What's new* or in the command palette; turn it off under App
@@ -20,7 +21,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A release's notes are one small file**, `src/aisquare/assets/whats_new/<version>.toml`.
   [What's new](docs/whats-new.md) says how to write one and when to leave it out, and
-  `tests/test_whats_new.py` checks each file's version, length, keys and places.
+  `tests/test_whats_new.py` checks each file's version, length, keys, places and scenes. A scene is
+  a few frames of text, a ready one or your own.
 
 ## [0.10.6] - 2026-12-30
 
