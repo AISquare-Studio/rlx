@@ -26,9 +26,9 @@ import threading
 import time
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from rich.cells import cell_len
@@ -36,6 +36,7 @@ from rich.cells import cell_len
 from aisquare.cli.ui import app as ui_app
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import netcheck
+from aisquare.core import store as store_module
 from aisquare.core.agent_adapters import claude_provider
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, LaunchSpec, TeamSession
@@ -428,12 +429,19 @@ def board(tmp_path: Path) -> Iterator[str]:
     yield project.id
 
 
+AHEAD = timedelta(days=1)
+"""How far :func:`clock` starts ahead of the store's own clock. The store stamps a session's last
+hook from the real time, and a failure older than that hook is not waited on: a lead of two
+seconds was used up by a slow runner between the fixture and the hook, and the test then saw an
+agent that had moved on."""
+
+
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
     """One clock for the tick and the hooks (``net_back._now``, ``team._now``), moved by the
-    test: ``clock[0]``. It starts two seconds ahead of the store's own, so a failure the hooks
+    test: ``clock[0]``. It starts :data:`AHEAD` of the store's own, so a failure the hooks
     write is newer than its session's last hook, as the fleet's rule reads it."""
-    now = [datetime.now(UTC) + timedelta(seconds=2)]
+    now = [datetime.now(UTC) + AHEAD]
     monkeypatch.setattr(net_back, "_now", lambda: now[0])
     monkeypatch.setattr(team_service, "_now", lambda: now[0])
     return now
@@ -1122,6 +1130,29 @@ class Panes:
 def _notices(project_id: str) -> list[str]:
     with store_session() as store:
         return [e.text for e in store.events_since(project_id, 0) if e.kind == "notice"]
+
+
+def test_a_slow_setup_leaves_the_failure_newer_than_the_session_s_last_hook(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """:func:`clock` on a slow runner: the store stamps the session's hook ten minutes after the
+    fixture read the time. The failure is still the newer of the two, and the agent is told."""
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return super().now(tz) + timedelta(minutes=10)
+
+    monkeypatch.setattr(store_module, "datetime", Later)
+    panes = Panes(monkeypatch)
+    one = _agent(board, 1)
+    _fails(one)
+    with store_session() as store:
+        session = store.get_session(one)
+    assert session is not None and session.last_seen_at > datetime.now(UTC) + timedelta(minutes=9)
+    clock[0] += timedelta(seconds=5)
+    assert net_back.tick_net_back(check=Counting(netcheck.OK)).told == ["coder-1"]
+    assert panes.typed == [("coder-1", netcheck.CONTINUE_LINE)]
 
 
 def test_only_the_agent_left_waiting_on_the_network_is_told_and_only_once(
