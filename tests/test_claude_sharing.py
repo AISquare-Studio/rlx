@@ -174,6 +174,13 @@ def test_a_worktree_is_trusted_as_its_main_checkout_inside_or_outside_it(tmp_pat
         assert scope.covering == (root, _key(worktree))
 
 
+def _rewrite(file: Path, text: str) -> None:
+    """``text`` in place of what git wrote in ``file``, a new file: git for Windows hides a
+    worktree's ``.git``, and Windows refuses to write a hidden file from nothing."""
+    file.unlink()
+    file.write_text(text, encoding="utf-8")
+
+
 def _copied(repo: Path, tree: Path) -> Path:
     """A worktree's folder copied beside it: its ``.git`` names the first one's place."""
     copy = tree.with_name("copy")
@@ -258,7 +265,7 @@ def test_a_worktree_is_its_repositorys_however_the_two_name_each_other(
             (own / "gitdir", "", tree / ".git"),
         ):
             said = Path(os.path.relpath(named, file.parent)).as_posix()
-            file.write_text(f"{before}{said}\n", encoding="utf-8")
+            _rewrite(file, f"{before}{said}\n")
         _git("status", cwd=tree)
     scope = sharing.trust_scope(tree)
     assert scope.key == _key(repo) and scope.covering == (_key(repo), _key(tree))
@@ -294,10 +301,10 @@ def test_a_worktree_written_in_another_way_is_still_its_repositorys(
     (own,) = (repo / ".git" / "worktrees").iterdir()  # by git's own name for it
     if where in ("in the list", "in both"):
         listed = (written(tree) / ".git").as_posix()
-        (own / "gitdir").write_text(f"{listed}\n", encoding="utf-8")
+        _rewrite(own / "gitdir", f"{listed}\n")
     if where in ("in the worktree", "in both"):
         named = (written(repo) / ".git" / "worktrees" / own.name).as_posix()
-        (tree / ".git").write_text(f"gitdir: {named}\n", encoding="utf-8")
+        _rewrite(tree / ".git", f"gitdir: {named}\n")
     scope = sharing.trust_scope(written(tree) if where == "as asked" else tree)
     assert os.path.samefile(scope.key, repo), "the repository's yes covers it"
     if os.name == "nt":
