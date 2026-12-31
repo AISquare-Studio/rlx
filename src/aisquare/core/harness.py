@@ -59,7 +59,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from pydantic import BaseModel, Field
 
@@ -1596,6 +1596,11 @@ def _auto_stop_roles() -> list[str]:
     return list(fleet.auto_stop_roles) if fleet.auto_stop_finished else []
 
 
+TEACH_AUTO_MODE: Final = 'Claude Code\'s "Teach auto mode about your environment?"'
+"""How :func:`_teach_auto_mode_line` names the question: the line a full start goes without first
+(``services.team._start_pack``), as rlx closes that question by itself."""
+
+
 def _teach_auto_mode_line(whose: str, sid: str, fleet: FleetCommand) -> list[str]:
     """For a manager and Bossman (TA1): the one question in an agent's window that they may close,
     and that every other stays with their person. Not said while ``[fleet] close_teach_auto_mode``
@@ -1608,7 +1613,7 @@ def _teach_auto_mode_line(whose: str, sid: str, fleet: FleetCommand) -> list[str
     except Exception:
         return []
     return [
-        f'{whose} stands at Claude Code\'s "Teach auto mode about your environment?"? rlx closes '
+        f"{whose} stands at {TEACH_AUTO_MODE}? rlx closes "
         f"it within a minute. If not, `{fleet('dismiss')} <label> --as {sid}` does (Esc: nothing "
         "is read), and say so in one line. Only this question: permissions, plans, folder trust "
         "and any other are your person's."

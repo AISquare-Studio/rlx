@@ -7402,13 +7402,17 @@ def _start_pack(
         *_agent_lists(home, me, agents, sessions, numbers),
         *_rules_lists(home.root),
     ]
+    least = _STATE_LEAST + sum(one.least() for one in lists)
+    if _lines_size([*pack, "</aisquare-team>"]) + least > room:
+        # Full to the last line that gives way: first goes the one on what rlx does by itself.
+        pack = [line for line in pack if harness.TEACH_AUTO_MODE not in line]
     room -= _lines_size([*pack, "</aisquare-team>"])
     persona = _persona_lines(
         me,
         persona_note,
         fleet,
         cwd,
-        room=room - _STATE_LEAST - sum(one.least() for one in lists),
+        room=room - least,
     )
     room -= _lines_size(persona)
     shown = _fit(lists, room - _STATE_LEAST)
