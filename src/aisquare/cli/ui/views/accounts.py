@@ -297,11 +297,16 @@ class UsageRead(Message):
 class SignInLanded(Message):
     """A Claude Code sign-in the page watched landed and was wired: ``slot`` holds it, and
     ``ref`` names it (``codex:5`` where two agents' accounts hold the number). The shell
-    goes back to where it was started from, or names the next step (#286)."""
+    goes back to where it was started from, or names the next step (#286). ``held`` is the
+    account where no launch takes it by itself until it is enabled (``core.needs_opt_in``):
+    that comes first, and the page posts this again, without it, once it is done."""
 
-    def __init__(self, slot: int, ref: str | None = None) -> None:
+    def __init__(
+        self, slot: int, ref: str | None = None, *, held: ClaudeAccount | None = None
+    ) -> None:
         self.slot = slot
         self.ref = ref if ref is not None else str(slot)
+        self.held = held
         super().__init__()
 
 
@@ -321,6 +326,15 @@ class NextStep:
     text: str
     welcome: bool = False
     """Whether the step is Welcome's: the line offers *Go to Welcome*."""
+    enable: SignInLanded | None = None
+    """The sign-in whose account is to be enabled first: the line offers *Enable*."""
+
+
+def enable_step(landed: SignInLanded) -> NextStep:
+    """The step after the sign-in of an account that waits to be enabled: without it, *Start
+    manager* and *Spawn agent* pass it by. In two lines, which leave room for its button in an
+    80-column window."""
+    return NextStep("Next: enable it, or rlx starts\nno agent on it by itself", enable=landed)
 
 
 def next_step(projects: Sequence[ProjectInfo], managed: Collection[str]) -> NextStep:
@@ -1451,6 +1465,15 @@ def _host(url: str) -> str:
 # --- transient state -------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class _Arranged:
+    """What a write of :meth:`AccountsView.arrange_accounts` ends with: its notice, and what the
+    page then posts."""
+
+    done: str
+    then: Message | None = None
+
+
 @dataclass
 class _ClaudeLogin:
     """A sign-in window that is open right now (Claude Code's own, or ``codex login``)."""
@@ -2207,6 +2230,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     AccountsView #accounts-notice { height: auto; margin-top: 1; }
     AccountsView #accounts-next-row { height: auto; }
     AccountsView #accounts-next { width: auto; height: auto; padding-top: 1; }
+    AccountsView #accounts-next-enable { margin: 1 0 0 2; min-width: 10; }
     AccountsView #accounts-next-welcome { margin-left: 2; }
     AccountsView #login-box { height: 1fr; min-height: 12; border-top: solid $primary; }
     AccountsView #login-header { height: auto; padding: 0 1; }
@@ -2236,6 +2260,10 @@ class AccountsView(SavesAsYouGo, Vertical):
         """Whether this page has the AISquare section. Off, :attr:`session` stays ``None``,
         which is what keeps the credits unread (:meth:`refresh_credits`)."""
         self.overview: AccountsOverview | None = None
+        self._step: NextStep | None = None
+        """The step :meth:`show_next_step` shows, until a notice takes its place."""
+        self._missing: str | None = None
+        """The agent the notice shown says is not installed, until a frame has it installed."""
         self.session: iam.Session | None = None
         self._credits_for: iam.Session | None = None
         """The session the credits line was drawn (or emptied) for."""
@@ -2338,6 +2366,7 @@ class AccountsView(SavesAsYouGo, Vertical):
             yield Static("", id="accounts-notice")
             with Horizontal(id="accounts-next-row"):
                 yield Static("", id="accounts-next")
+                yield Button("Enable", id="accounts-next-enable", variant="primary", compact=True)
                 yield Button("Go to Welcome (w)", id="accounts-next-welcome", compact=True)
         with Vertical(id="login-box"):
             yield Static("", id="login-header")
@@ -2446,14 +2475,21 @@ class AccountsView(SavesAsYouGo, Vertical):
             return
         self._paint_aisquare()
         self._paint_claude(overview)
+        if (
+            self._missing is not None
+            and install_words(self._missing, overview.installs.get(self._missing))[0]
+        ):
+            self._notice(f"{core.agent_label(self._missing)} is installed now: add the account")
         if self.session != previous:
             self.refresh_credits()
         signed_in = {account_key(each.account) for each in overview.accounts if each.signed_in}
         self._asked &= signed_in  # one that left or signed out is asked again on its return
         if signed_in - self._asked:
             self.refresh_usage()
-        if self._auto_usage and self._standing(overview) != listed:
-            self.read_auto_usage()  # one added, disabled, removed or signed out: places anew
+        if self._standing(overview) != listed:
+            self._keep_enable_in_view()  # the new account's row pushed it down
+            if self._auto_usage:
+                self.read_auto_usage()  # one added, disabled, removed or signed out: places anew
         block = self.query_one(OneModelBlock)
         if tuple(self._kinds_signed_in()) != block.kinds:
             block.read_rows_again(self._kinds_signed_in())
@@ -2764,6 +2800,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     def _notice(self, text: str, tone: str = "dim") -> None:
         self.query_one("#accounts-notice", Static).update(Text(text, style=_TONES.get(tone, "dim")))
         self.query_one("#accounts-next-row", Horizontal).display = False  # said since
+        self._step = self._missing = None
 
     def _aisquare_notice(self, text: str, tone: str = "dim") -> None:
         """What the AISquare *Sign in* or *Sign out* came to, beside its buttons.
@@ -2777,9 +2814,20 @@ class AccountsView(SavesAsYouGo, Vertical):
 
     def show_next_step(self, step: NextStep) -> None:
         """Under the notice of a sign-in that landed: the one step after it (#286)."""
+        self._step = step
         self.query_one("#accounts-next", Static).update(Text(step.text, style="bold"))
+        self.query_one("#accounts-next-enable", Button).display = step.enable is not None
         self.query_one("#accounts-next-welcome", Button).display = step.welcome
         self.query_one("#accounts-next-row", Horizontal).display = True
+        self._keep_enable_in_view()
+
+    def _keep_enable_in_view(self) -> None:
+        """A step that offers *Enable* is scrolled to: it is at the page's foot, below the edge of
+        a small window. It does not take the keyboard: an Enter meant for the sign-in that just
+        closed would enable the account."""
+        if self._step is not None and self._step.enable is not None:
+            row = self.query_one("#accounts-next-row", Horizontal)
+            self.call_after_refresh(row.scroll_visible, animate=False)
 
     def next_step_shown(self) -> str | None:
         """The next step's text while it is shown, else ``None`` (what a test reads)."""
@@ -2793,6 +2841,12 @@ class AccountsView(SavesAsYouGo, Vertical):
             button = self.query_one("#accounts-next-welcome", Button)
             return bool(self.query_one("#accounts-next-row", Horizontal).display and button.display)
         return True
+
+    @on(Button.Pressed, "#accounts-next-enable")
+    def _enable_the_new_one(self) -> None:
+        landed = self._step.enable if self._step is not None else None
+        if landed is not None and landed.held is not None:
+            self._take_out_of_picks(landed.ref, landed.held, False)
 
     @on(Button.Pressed, "#accounts-next-welcome")
     def action_go_welcome(self) -> None:
@@ -3124,8 +3178,12 @@ class AccountsView(SavesAsYouGo, Vertical):
             _remember_add_kind(kind)
             self._paint_add()
 
+        def kinds_in(overview: AccountsOverview) -> list[AccountKind]:
+            self.show(overview)  # what is chosen there is added by this page's frame
+            return account_kinds(overview, chosen=self._add_kind)
+
         kinds = account_kinds(self.overview, chosen=self._add_kind)
-        self.app.push_screen(AddAccountMenu(near, kinds), add_menu_closed)
+        self.app.push_screen(AddAccountMenu(near, kinds, kinds_in=kinds_in), add_menu_closed)
 
     @on(Button.Pressed, ".own-home-add")
     def _add_beside_own(self, event: Button.Pressed) -> None:
@@ -3156,6 +3214,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                 or f"{core.agent_label(needs)} is not installed — {install_hint(needs)}, then "
                 "add the account again"
             )
+            self._missing = needs if found is None or not found.installed else None
             return False
         if kind in KEY_KINDS:
             self.open_key_box(ERGO_NAME if kind == ERGO else claude_provider.KIMI)
@@ -3296,21 +3355,30 @@ class AccountsView(SavesAsYouGo, Vertical):
             )
         elif what == "toggle":
             held = row.status.account.disabled or not core.auto_selectable(row.status.account)
-            disabling = not held
-            outcome = "disabled — never picked automatically" if disabling else "enabled"
-            if not disabling:
-                from aisquare.core.agent_adapters import claude_provided
+            self._take_out_of_picks(ref, row.status.account, not held)
 
-                if core.needs_opt_in(row.status.account):  # as `accounts enable` says
-                    outcome += f" — {claude_provided.enabled_note(row.status.account)}"
-            self.arrange_accounts(
-                lambda: accounts_service.set_disabled(ref, disabling),
-                done=f"✓ slot {ref} {outcome}",
-            )
+    def _take_out_of_picks(self, ref: str, account: ClaudeAccount, disabling: bool) -> None:
+        """*Disable* the account ``ref`` names, or *Enable* it, by its row or by the step after
+        its sign-in, which goes on to the next one then."""
+        outcome = "disabled — never picked automatically" if disabling else "enabled"
+        if not disabling:
+            from aisquare.core.agent_adapters import claude_provided
+
+            if core.needs_opt_in(account):  # as `accounts enable` says
+                outcome += f" — {claude_provided.enabled_note(account)}"
+        shown = self._step.enable if self._step is not None else None
+        waited = None if disabling or shown is None or shown.ref != ref else shown
+        self.arrange_accounts(
+            lambda: accounts_service.set_disabled(ref, disabling),
+            done=f"✓ slot {ref} {outcome}",
+            then=None if waited is None else SignInLanded(waited.slot, waited.ref),
+        )
 
     # --- arranging (#145): order, disabled ----------------------------------------------
 
-    def arrange_accounts(self, change: Callable[[], object], *, done: str) -> None:
+    def arrange_accounts(
+        self, change: Callable[[], object], *, done: str, then: Message | None = None
+    ) -> None:
         """Run one registry write off the UI thread, then let the shell re-read the page.
 
         The write is a local SQLite statement, but the store's busy timeout is
@@ -3329,13 +3397,13 @@ class AccountsView(SavesAsYouGo, Vertical):
         quick ▲ clicks ran two read-then-write ``move`` calls at once and one
         step was lost, and the cancelled worker's notice never showed (review of
         the #205 fold, round 1). The lock takes the writes in turn instead, and
-        each worker reports its own ``done``.
+        each worker reports its own ``done``, and posts its own ``then``.
         """
 
-        def work() -> str:
+        def work() -> _Arranged:
             with self._arranging:
                 change()
-            return done
+            return _Arranged(done, then)
 
         self.run_worker(
             work,
@@ -3346,8 +3414,11 @@ class AccountsView(SavesAsYouGo, Vertical):
         )
 
     def _arrange_finished(self, worker: Worker[Any], state: WorkerState) -> None:
-        if state is WorkerState.SUCCESS and isinstance(worker.result, str):
-            self._notice(worker.result, "ok")
+        arranged = worker.result if state is WorkerState.SUCCESS else None
+        if isinstance(arranged, _Arranged):
+            self._notice(arranged.done, "ok")
+            if arranged.then is not None:
+                self.post_message(arranged.then)
         elif state is WorkerState.ERROR:
             self._notice(f"✗ {worker.error}", "error")
         self.post_message(AccountsChanged())
@@ -3722,7 +3793,11 @@ class AccountsView(SavesAsYouGo, Vertical):
             self._notice(f"✓ {name}: {who}{hooks}", "ok" if status.hooks_installed else "warn")
             if status.detail:
                 self._notice(status.detail, "warn")
-            self.post_message(SignInLanded(status.account.slot, self._ref_of(status.account)))
+            account = status.account
+            waits = core.needs_opt_in(account) and not core.auto_selectable(account)
+            self.post_message(
+                SignInLanded(account.slot, self._ref_of(account), held=account if waits else None)
+            )
         elif state is WorkerState.ERROR:
             self._notice(_hooks_did_not_install(worker.error, self._completing), "warn")
             self.post_message(SignInAbandoned())

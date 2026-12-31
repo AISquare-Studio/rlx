@@ -7050,6 +7050,23 @@ def usable_accounts(
     ]
 
 
+def not_enabled_yet() -> list[ClaudeAccount]:
+    """The accounts a launch could run on once the person enables them (``core.needs_opt_in``):
+    new ones, signed in, their agent installed here and switched on. For the words of a launch
+    that found none; the pick stays theirs."""
+    offered = core.account_agents()
+    return [
+        account
+        for account in _read_arranged()[0]
+        if account.agent in offered
+        and not account.disabled
+        and core.needs_opt_in(account)
+        and not core.auto_selectable(account)
+        and shutil.which(get_adapter(account.agent).binary) is not None
+        and core.signed_in(account)
+    ]
+
+
 def choose_any(
     *,
     exclude: Iterable[AccountKey] = (),

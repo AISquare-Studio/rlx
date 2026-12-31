@@ -15,7 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   add in rlx, never on your own opencode: *Add account* on the Accounts page, or `rlx accounts add
   --agent opencode`, signs in with an OpenCode account or a provider's key, which opencode keeps
   and rlx never sees. Where opencode is not installed yet, *Add account* says so, and where to get
-  it. rlx picks such an account by itself only once you enable it.
+  it. rlx picks such an account by itself only once you enable it, which the page offers next.
   The Accounts page shows how much of an OpenCode Go limit is used, or what a key's sessions cost.
   Doctor says which opencode is installed, whether it is new enough, and whether this machine's
   settings keep rlx out of it. rlx starts nothing on an older opencode, and names the command that

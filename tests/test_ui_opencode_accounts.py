@@ -7,6 +7,7 @@ made-up sign-ins (:mod:`tests.opencode_account`); no request leaves the machine.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from collections.abc import Mapping
@@ -21,6 +22,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli import accounts as accounts_cli
 from aisquare.cli.app import app
+from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
 from aisquare.cli.ui.sidebar import AgentHeadroom, status_line_text
 from aisquare.cli.ui.views.accounts import AccountsView, OwnHome, account_cells
@@ -144,6 +146,156 @@ def test_adding_opencode_asks_how_it_signs_in_and_opens_that_sign_in(
     (slot,) = _slots()
     assert said == f"✓ account {slot.slot}: Anthropic key", "no word of hooks: it takes none"
     assert button == "+ Add opencode account"
+
+
+async def _signed_in(pilot: Pilot[None], view: AccountsView) -> ClaudeAccount:
+    """A new opencode account, its sign-in landed."""
+    await add_account_of(pilot, AGENT)
+    await _ways(pilot)
+    await pilot.press("enter")
+    await settle(fleet_app(pilot))
+    (slot,) = _slots()
+    sign_in(slot.config_dir, "opencode", account())
+    view._poll_login()
+    await settle(fleet_app(pilot))
+    return slot
+
+
+@RUNS_HERE
+@pytest.mark.parametrize("by", ["the step", "the row"])
+@pytest.mark.parametrize("back", [None, "welcome"])
+def test_a_new_account_is_to_be_enabled_before_anything_else(
+    machine: list[dict[str, Any]], back: str | None, by: str
+) -> None:
+    """Else *Start manager*, or Welcome by itself, passes it by: a person who has only opencode
+    was sent there and told to install Claude Code."""
+
+    async def go(pilot: Pilot[None]) -> tuple[Any, ...]:
+        fleet = fleet_app(pilot)
+        fleet._accounts = accounts_service.overview
+        view = await open_accounts(pilot)
+        fleet.after_sign_in = ReturnTo("welcome") if back else None
+        slot = await _signed_in(pilot, view)
+        first, on = view.next_step_shown(), fleet.content.current
+        enable, welcome = (
+            view.query_one(f"#accounts-next-{name}", Button) for name in ("enable", "welcome")
+        )
+        assert enable.display and not welcome.display
+        assert not core.auto_selectable(slot), "it is the person's to enable"
+        if by == "the step":
+            await press(pilot, "#accounts-next-enable")
+        else:
+            view.act_on_row(row(view, slot.slot), "toggle")
+        await settle(fleet)
+        assert core.auto_selectable(slot)
+        return first, on, notice(view), view.next_step_shown(), fleet.content.current
+
+    first, on, said, then, there = drive(go, overview=accounts_service.overview())
+    assert (first, on) == ("Next: enable it, or rlx starts\nno agent on it by itself", "accounts")
+    assert said.endswith("enabled — it runs on opencode, and is now in automatic selection")
+    if back is None:
+        assert (then, there) == ("Next: add a project (+ at the top-left)", "accounts")
+    else:
+        assert (then, there) == (None, "welcome"), "where the sign-in was asked for"
+
+
+@RUNS_HERE
+@pytest.mark.parametrize("size", [(80, 24), (120, 40)], ids=lambda s: f"{s[0]}x{s[1]}")
+def test_the_button_that_enables_it_is_on_the_screen_and_has_not_the_keyboard(
+    machine: list[dict[str, Any]], size: tuple[int, int]
+) -> None:
+    """Whole, in a small window too, with the new account's row there. An Enter more than the
+    sign-in took presses nothing."""
+
+    async def run() -> None:
+        fleet = FleetApp(
+            refresh_seconds=3600, doctor=lambda: [], accounts=accounts_service.overview
+        )
+        async with fleet.run_test(size=size) as pilot:
+            await settle(fleet)
+            view = await open_accounts(pilot)
+            slot = await _signed_in(pilot, view)
+            fleet.refresh_accounts()
+            await settle(fleet)
+            assert row(view, slot.slot).is_mounted
+            enable, words = (
+                view.query_one("#accounts-next-enable"),
+                view.query_one("#accounts-next"),
+            )
+            page = view.query_one("#accounts-body").content_region
+            for shown_whole in (enable, words):
+                assert page.contains_region(shown_whole.region), (page, shown_whole.region)
+            await pilot.press("enter")
+            await settle(fleet)
+            assert not core.auto_selectable(slot)
+            await pilot.click(enable)
+            await settle(fleet)
+            assert core.auto_selectable(slot)
+
+    asyncio.run(run())
+
+
+@RUNS_HERE
+def test_one_that_the_spawn_dialog_names_needs_no_enabling(
+    monkeypatch: pytest.MonkeyPatch, machine: list[dict[str, Any]]
+) -> None:
+    async def go(pilot: Pilot[None]) -> tuple[list[str], str | None]:
+        fleet, reopened = fleet_app(pilot), list[str]()
+        monkeypatch.setattr(fleet, "_reopen_spawn", lambda back, slot: reopened.append(slot))
+        view = await open_accounts(pilot)
+        fleet.after_sign_in = ReturnTo("spawn", "prj_alpha")
+        await _signed_in(pilot, view)
+        return reopened, view.next_step_shown()
+
+    reopened, step = drive(go, overview=accounts_service.overview())
+    assert (reopened, step) == ([str(_slots()[0].slot)], None)
+
+
+def test_one_installed_while_the_page_is_open_is_said_to_be(
+    monkeypatch: pytest.MonkeyPatch, machine: list[dict[str, Any]]
+) -> None:
+    """In the open menu, which adds it then, and in what the page said of it."""
+    monkeypatch.setattr(agent_core, "_outside_wsl", lambda: False)
+    there = accounts_service.overview()
+    missing = there.model_copy(
+        update={"installs": {**there.installs, AGENT: ClaudeInstall(installed=False)}}
+    )
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], list[str], str | None, bool]:
+        fleet = fleet_app(pilot)
+        view = await open_accounts(pilot)
+        await add_account_of(pilot, AGENT)
+        said = [notice(view)]
+        fleet.refresh_accounts()  # a frame that has it missing still
+        await settle(fleet)
+        said.append(notice(view))
+        fleet._accounts = lambda: there
+        fleet.refresh_accounts()
+        await settle(fleet)
+        said.append(notice(view))
+        fleet._accounts = lambda: missing
+        fleet.refresh_accounts()
+        await settle(fleet)
+        await press(pilot, "#accounts-add-kinds")
+        menu = fleet.screen.query_one("#accounts-add-options", OptionList)
+        kinds = [option.id for option in menu.options]
+        menu.highlighted = kinds.index(AGENT)
+        texts = [str(menu.get_option(AGENT).prompt)]
+        fleet._accounts = lambda: there
+        fleet.refresh_accounts()
+        await settle(fleet)
+        texts.append(str(menu.get_option(AGENT).prompt))
+        cursor = menu.highlighted_option
+        await pilot.press("enter")
+        await settle(fleet)
+        asks = bool(fleet.screen.query("#account-sign-in-options"))
+        return said, texts, cursor.id if cursor is not None else None, asks
+
+    said, listed, cursor, asks = drive(go, overview=missing)
+    assert said[0].startswith("opencode is not installed — install it from") and said[1] == said[0]
+    assert said[2] == "opencode is installed now: add the account"
+    assert "not installed" in listed[0] and "2.7.0 · /opt/bin/opencode" in listed[1]
+    assert (cursor, asks) == (AGENT, True)
 
 
 @pytest.mark.parametrize("why", [None, "opencode 1.17.20 is too old: rlx drives 2.7.0"])
