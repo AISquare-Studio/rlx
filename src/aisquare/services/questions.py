@@ -110,6 +110,13 @@ def read_mark(raw: str | None) -> Mark | None:
         return None
 
 
+def _is_over(mark: Mark, session: TeamSession | None) -> bool:
+    """Whether ``mark`` is of a panel that a message has ended since. The same blocked call draws
+    the same panel again, which is another question."""
+    prompted = session.prompted_at if session is not None else None
+    return mark.panel and prompted is not None and prompted >= mark.since
+
+
 class Refused(RuntimeError):
     """Nothing was answered, or the answer did not take. ``code`` is one word for a program,
     ``asked`` the question that stands there now."""
@@ -221,8 +228,7 @@ def _asks(status: FleetAgentStatus, marked: Mapping[str, str]) -> bool:
     if status.state == "attention":
         return status.detail is None
     mark = read_mark(marked.get(status.agent.id)) if status.state == "waiting" else None
-    prompted = status.session.prompted_at
-    return mark is not None and mark.panel and (prompted is None or prompted < mark.since)
+    return mark is not None and mark.panel and not _is_over(mark, status.session)
 
 
 def _as_shown(
@@ -339,7 +345,7 @@ def _look_at_one(
                 # Esc in the window answered it, which no hook tells of: it waits, as its box says.
                 store.replace_session_state(session.id, "attention", "waiting")
         return False
-    if mark is not None and mark.id == question.id:
+    if mark is not None and mark.id == question.id and not _is_over(mark, session):
         return False
     from aisquare.services import fleet
 
@@ -493,14 +499,16 @@ def _claim(row: FleetAgent, question: Question) -> str | None:
     with store_session() as store:
         raw = store.get_meta(key)
         mark = read_mark(raw)
-        if mark is not None and mark.id == question.id and mark.answered:
+        session = store.get_session(row.session_id) if row.session_id else None
+        same = mark is not None and mark.id == question.id and not _is_over(mark, session)
+        if mark is not None and same and mark.answered:
             raise Refused(
                 "answered",
-                f"{row.label}'s question {question.id} was answered before and still stands: it is "
-                "your person's to answer",
+                f"{row.label}'s question {question.id} has had its answer, so nothing was pressed. "
+                "If it still stands in a moment, it is your person's to answer",
                 question,
             )
-        since = mark.since if mark is not None and mark.id == question.id else _utc()
+        since = mark.since if mark is not None and same else _utc()
         mine = Mark(question.id, since, panel=question.no is None, answered=True).as_stored()
         taken = _set(store, key, raw, mine)
     if not taken:

@@ -801,6 +801,18 @@ def test_at_the_panel_a_long_text_is_a_note_which_wakes_it(answers: Answers) -> 
     assert answers.typed() == [fleet_service.NUDGE_TEXT], "its wake is the next message, so the no"
 
 
+def test_the_same_panel_again_is_another_question(answers: Answers) -> None:
+    """The same blocked call draws the same panel. It was taken for the one that a message had
+    ended: its manager was not told, and could not answer it."""
+    row = answers.asks(rows=_panel(), hook=False)
+    assert answers.look() == 1
+    answers.no(WORDS)
+    with store_session() as store:
+        store.mark_prompted(row.session_id or "", datetime.now(tz=UTC))
+    assert answers.look() == 1 and len(answers.told()) == 2
+    assert answers.no("Leave it, please.")["answer"] == "no"
+
+
 def test_another_question_by_then_is_printed_and_nothing_pressed(answers: Answers) -> None:
     answers.asks()
     old = str(answers.shown()["id"])
