@@ -116,9 +116,12 @@ that mode, Claude Code's classifier, not you, approves each tool call.
 - **Plan usage.** Wherever rlx shows or checks a Claude account's plan
   usage, or picks an account by headroom, it reads that usage from Anthropic with the
   account's own sign-in.
-- **Signing in.** After `rlx login`, which sends this machine's hostname,
-  rlx calls the AISquare API with your session. Choosing where a project's
-  traces go mints an ingest key named after this machine and the project.
+- **Signing in.** `rlx login` signs you in at AISquare's sign-in service, at the
+  address of your environment (or `AISQUARE_ISSUER`), and sends it this machine's
+  hostname and the services the sign-in is for. It keeps who you are from the
+  sign-in's first answer. After that, rlx calls the AISquare API with your
+  session. Choosing where a project's traces go mints an ingest key named after
+  this machine and the project.
 - **Explainability, when on.** Your sessions go to its gateway. Through
   AISquare's hosted proxy, Claude Code's requests, with its Anthropic
   credential, and the responses pass through AISquare's server. Through the

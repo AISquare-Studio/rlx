@@ -1,14 +1,15 @@
 """The AISquare identity provider, spoken with the standard library.
 
-This is the ONE module that talks to ``/o/`` and the ONE reader of the
+This is the ONE module that talks to the sign-in service and the ONE reader of the
 ``iam_*`` credential keys (``tests/test_iam_single_reader.py`` pins both).
 Everything else asks it for a session or a token and never touches the file.
 
-It is a standards client, not an AISquare-specific one: it reads the OpenID
-discovery document and follows the endpoints it advertises, signs in with the
-RFC 8628 device grant, identifies the user through userinfo and signs out
-through RFC 7009 revocation. The contract it follows is
-``docs/plans/aisquare-login.md``.
+It is a standards client, not an AISquare-specific one. The sign-in service has an address
+of its own, its OpenID issuer (:func:`sign_in_for`); the API keeps its address, which stays
+the name of the environment. It reads the issuer's OpenID discovery document and follows
+the endpoints it advertises, signs in with the RFC 8628 device grant and asks for a token
+for each service of the environment (RFC 8707), knows who signed in from the ``id_token``
+of the first answer (OpenID Connect Core 1.0) and signs out through RFC 7009 revocation.
 
 Every network import lives inside a function. ``cli/root.py`` imports the
 auth service at module scope, and the CLI's import-cost ratchet
@@ -34,19 +35,26 @@ from aisquare.core.config import load_config
 from aisquare.core.version import __version__
 
 CLIENT_ID = "rlx"
-"""The client a sign-in starts as: the server sends the person to its own ``/rlx`` page."""
+"""The client every sign-in starts as: the server sends the person to its own ``/rlx`` page."""
 FALLBACK_CLIENT_ID = "aisquare-cli"
-"""The client a server that does not know ``rlx`` yet still serves, at its ``/cli`` page.
-Also the client of every session stored before 0.10.1: 0.7.0 to 0.10.0 recorded it."""
-UNKNOWN_CLIENT_STATUSES = frozenset({400, 401})
-"""The statuses with which an ``invalid_client`` start means "this server does not know rlx":
-401, as production and staging answer, and 400, which RFC 6749 allows where no client
-authentication is used. Either falls back to :data:`FALLBACK_CLIENT_ID`."""
-SCOPE = "openid profile email aisquare"
+"""The client of every session stored before 0.10.1: 0.7.0 to 0.10.0 recorded it, and such a
+session is revoked as it. No sign-in starts as it any more: the sign-in service has no such
+program, and a second start costs one more of the starts it allows each hour."""
+SCOPE = "openid profile email"
+"""Who you are: the scopes of every sign-in. A service is not a scope: each is one
+``resource`` (RFC 8707), from the environment's :attr:`SignIn.services`."""
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+ID_TOKEN_LEEWAY_SECONDS = 300
+"""How far this machine's clock may be behind the sign-in service's before an ``id_token``
+reads as out of date."""
+DEVICE_NAME_LIMIT = 64
+"""The longest machine name the sign-in service takes, on one line."""
 
 TOKEN_ENV_VAR = "AISQUARE_TOKEN"
 API_URL_ENV_VAR = "AISQUARE_API_URL"
+ISSUER_ENV_VAR = "AISQUARE_ISSUER"
+"""The sign-in service's address, ahead of the one the table of environments names: for an
+environment it names none for, or a stack of your own."""
 
 HTTP_TIMEOUT_SECONDS = 10.0
 DISCOVERY_TTL_SECONDS = 24 * 3600
@@ -62,6 +70,11 @@ KEY_SUB = "iam_sub"
 KEY_EMAIL = "iam_email"
 KEY_NAME = "iam_name"
 KEY_CLIENT_ID = "iam_client_id"
+KEY_ISSUER = "iam_issuer"
+KEY_TOKEN_PRINT = "iam_token_print"
+"""A print of the token the keys from 0.10.7 on were written with (:func:`_token_print`). An
+rlx of 0.10.6 that signs in after this one replaces only the keys it knows, and would leave
+:data:`KEY_ISSUER` beside a token it did not issue; read beside another token, it is not read."""
 CREDENTIAL_KEYS = (
     KEY_API_URL,
     KEY_TOKEN,
@@ -71,6 +84,8 @@ CREDENTIAL_KEYS = (
     KEY_EMAIL,
     KEY_NAME,
     KEY_CLIENT_ID,
+    KEY_ISSUER,
+    KEY_TOKEN_PRINT,
 )
 
 
@@ -123,13 +138,34 @@ class HttpResult:
 
 @dataclass(frozen=True)
 class Endpoints:
-    """What discovery told us. URLs are absolute."""
+    """What discovery told us. URLs are absolute, and each is on the issuer's own origin.
+
+    ``userinfo`` and ``revocation`` are ``None`` where the document names none: OpenID
+    Connect Discovery only recommends the first, and RFC 8414 makes the second optional.
+    """
 
     issuer: str
     device_authorization: str
     token: str
-    userinfo: str
-    revocation: str
+    userinfo: str | None
+    revocation: str | None
+
+
+@dataclass(frozen=True)
+class SignIn:
+    """Where an environment signs people in, and what a sign-in there asks for."""
+
+    issuer: str
+    """The sign-in service's address: its OpenID issuer, the prefix of its discovery
+    document's address."""
+    services: tuple[str, ...] = ()
+    """The ``resource`` values the token is asked for (RFC 8707), one for each service."""
+    scopes: tuple[str, ...] = ()
+    """The scopes asked for beyond :data:`SCOPE`."""
+
+    @property
+    def scope(self) -> str:
+        return " ".join((*SCOPE.split(), *(s for s in self.scopes if s not in SCOPE.split())))
 
 
 @dataclass(frozen=True)
@@ -175,6 +211,16 @@ class Session:
     """The client the token was issued to, and the one that revokes it. A stored session
     that does not say is ``aisquare-cli``'s, as every session before 0.10.1 was.
     ``AISQUARE_TOKEN``'s does not say either, and nothing here revokes it."""
+    issuer: str = ""
+    """The sign-in service that issued the token, and the only one it is ever sent back to
+    (:attr:`issued_by`). ``AISQUARE_TOKEN``'s is not known, and nothing here sends it back."""
+
+    @property
+    def issued_by(self) -> str:
+        """The issuer of this session's token. One that does not say was made at its API's
+        own ``/o``, as every sign-in before the move was: a token is never handed to a sign-in
+        service that did not issue it."""
+        return self.issuer or default_issuer(self.api_url)
 
     def expires_in_days(self, now: datetime | None = None) -> int | None:
         if self.expires_at is None:
@@ -197,18 +243,51 @@ class Session:
 def resolve_api_url(explicit: str | None = None) -> str:
     """``--api-url``, then ``AISQUARE_API_URL``, then ``config.toml``. Validated."""
     raw = explicit or os.environ.get(API_URL_ENV_VAR) or load_config().api_url
+    return _https_url(raw, "api_url_not_https")
+
+
+def _https_url(raw: str, code: str) -> str:
+    """``raw`` without a trailing slash, when credentials may go there: https, or plain http
+    to the loopback. Anything else is refused with ``code``."""
     url = raw.strip().rstrip("/")
     parsed = urlparse(url)
     loopback = parsed.scheme == "http" and (parsed.hostname or "") in LOOPBACK_HOSTS
     if parsed.scheme != "https" and not loopback:
         raise IamError(
-            "api_url_not_https",
+            code,
             f"Refusing to send credentials over plain http to {url}. "
             "Use https, or localhost for development.",
         )
     if not parsed.hostname:
-        raise IamError("api_url_not_https", f"{url} is not a URL.")
+        raise IamError(code, f"{url} is not a URL.")
     return url
+
+
+def default_issuer(api_url: str) -> str:
+    """The sign-in service of an API the table names none for: the API itself, at ``/o``,
+    where every sign-in was made before the sign-in had an address of its own."""
+    return f"{api_url.rstrip('/')}/o"
+
+
+def sign_in_for(api_url: str) -> SignIn:
+    """Where the environment of ``api_url`` signs people in, and what a sign-in asks for.
+
+    The address is ``AISQUARE_ISSUER``, else the one the table of environments records for
+    the API's host (``core.environments``), else the API's own (:func:`default_issuer`).
+    The services and scopes are always the table's: a sign-in service that does not serve
+    one refuses the whole sign-in, so only the table, which is reviewed with the code, says
+    which. Validated as :func:`resolve_api_url` validates the API's address.
+    """
+    from aisquare.core.environments import environment_for
+
+    environment = environment_for(api_url)
+    named = os.environ.get(ISSUER_ENV_VAR, "").strip()
+    raw = named or (environment.issuer if environment else None) or default_issuer(api_url)
+    return SignIn(
+        issuer=_https_url(raw, "issuer_not_https"),
+        services=environment.services if environment else (),
+        scopes=environment.scopes if environment else (),
+    )
 
 
 def user_agent() -> str:
@@ -218,9 +297,12 @@ def user_agent() -> str:
 
 
 def device_name() -> str:
+    """This machine's name as the sign-in service shows it: one line of printable signs, at
+    most :data:`DEVICE_NAME_LIMIT` of them."""
     import socket
 
-    return socket.gethostname()[:63]
+    name = "".join(sign for sign in socket.gethostname() if sign.isprintable()).strip()
+    return name[: DEVICE_NAME_LIMIT - 1] or "rlx"
 
 
 # --------------------------------------------------------------------------- HTTP
@@ -230,7 +312,7 @@ def _http(
     method: str,
     url: str,
     *,
-    form: dict[str, str] | None = None,
+    form: dict[str, str] | list[tuple[str, str]] | None = None,
     json_body: Any | None = None,
     headers: dict[str, str] | None = None,
     timeout: float = HTTP_TIMEOUT_SECONDS,
@@ -244,7 +326,8 @@ def _http(
 
     The provider's own endpoints take form bodies (RFC 8628); the API behind the
     session takes JSON — ``json_body`` is for those (#142), and the two are
-    exclusive by construction: a call names one shape.
+    exclusive by construction: a call names one shape. A form is a dict, or a list of
+    pairs where a name comes more than once (``resource``, RFC 8707).
 
     A transport error is ``IamError("unreachable")`` whatever layer raised it.
     ``http.client`` raises its own ``HTTPException`` subclasses, which are not
@@ -326,32 +409,39 @@ def _parse(raw: bytes) -> Any:
 # --------------------------------------------------------------------------- discovery
 
 
-def _discovery_cache_path(api_url: str) -> Path:
-    parsed = urlparse(api_url)
+def _discovery_cache_path(issuer: str) -> Path:
+    """One file for each issuer: its host, its port and its path, as a file name."""
+    parsed = urlparse(issuer)
     host = (parsed.hostname or "unknown").replace(":", "_")
     port = f"-{parsed.port}" if parsed.port else ""
-    return paths.oidc_cache_dir() / f"{host}{port}.json"
+    path = "".join(c if c.isalnum() else "_" for c in parsed.path.strip("/"))
+    return paths.oidc_cache_dir() / f"{host}{port}{'_' + path if path else ''}.json"
 
 
-def discover(api_url: str, *, refresh: bool = False) -> Endpoints:
-    """The endpoints ``{api_url}/o/.well-known/openid-configuration`` advertises, cached a day."""
-    cache_file = _discovery_cache_path(api_url)
+def discover(issuer: str, *, refresh: bool = False) -> Endpoints:
+    """The endpoints ``{issuer}/.well-known/openid-configuration`` advertises, cached a day.
+
+    ``issuer`` is the sign-in service's address (:attr:`SignIn.issuer`), never the API's: the
+    document is at the issuer's own address (OpenID Connect Discovery 1.0, section 4).
+    """
+    issuer = issuer.rstrip("/")
+    cache_file = _discovery_cache_path(issuer)
     if not refresh and cache_file.exists():
         try:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
             if time.time() - float(cached.get("fetched_at", 0)) < DISCOVERY_TTL_SECONDS:
-                return _endpoints_from(cached["document"], api_url)
+                return _endpoints_from(cached["document"], issuer)
         except (OSError, ValueError, KeyError, TypeError, IamError):
-            pass  # a damaged cache is refetched, never trusted
+            pass  # a damaged cache, or one for another issuer, is refetched, never trusted
 
-    result = _http("GET", f"{api_url}/o/.well-known/openid-configuration")
+    result = _http("GET", f"{issuer}/.well-known/openid-configuration")
     if result.status != 200 or not isinstance(result.body, dict):
         raise IamError(
             "unsupported_server",
-            f"{api_url} does not offer device sign-in (no OpenID discovery document).",
+            f"{issuer} does not offer device sign-in (no OpenID discovery document).",
             detail=f"HTTP {result.status}",
         )
-    endpoints = _endpoints_from(result.body, api_url)
+    endpoints = _endpoints_from(result.body, issuer)
     try:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         cache_file.write_text(
@@ -365,27 +455,36 @@ def discover(api_url: str, *, refresh: bool = False) -> Endpoints:
     return endpoints
 
 
-def _endpoints_from(document: dict[str, Any], api_url: str) -> Endpoints:
-    """Read the discovery document, refusing any endpoint off the API's origin.
+def _endpoints_from(document: dict[str, Any], issuer: str) -> Endpoints:
+    """Read the discovery document of ``issuer``, refusing one for another issuer and any
+    endpoint off the issuer's origin.
 
-    ``resolve_api_url`` only lets https (or loopback http) through the front
-    door; a document, from the server or from the on-disk cache, must not be
-    able to point the device code and then the bearer somewhere else.
+    ``sign_in_for`` only lets https (or loopback http) through; a document, from the server
+    or from the on-disk cache, must not be able to point the device code and then the bearer
+    somewhere else. Its ``issuer`` must be the address it was asked at (OpenID Connect
+    Discovery 1.0, section 4.3), or a server could answer for another.
     """
-    required = ("device_authorization_endpoint", "token_endpoint", "userinfo_endpoint")
+    said = str(document.get("issuer") or "")
+    if said.rstrip("/") != issuer.rstrip("/"):
+        raise IamError(
+            "unsupported_server",
+            f"{issuer} answered as another sign-in service ({said or 'no issuer'}). "
+            "Refusing to sign in there.",
+        )
+    required = ("device_authorization_endpoint", "token_endpoint")
     missing = [key for key in required if not document.get(key)]
     if missing:
         raise IamError(
             "unsupported_server",
-            f"{api_url} does not offer device sign-in (discovery lacks {', '.join(missing)}).",
+            f"{issuer} does not offer device sign-in (discovery lacks {', '.join(missing)}).",
         )
-    revocation = document.get("revocation_endpoint") or f"{api_url}/o/revoke_token/"
+    userinfo, revocation = document.get("userinfo_endpoint"), document.get("revocation_endpoint")
     return Endpoints(
-        issuer=str(document.get("issuer", api_url)),
-        device_authorization=_same_origin(document["device_authorization_endpoint"], api_url),
-        token=_same_origin(document["token_endpoint"], api_url),
-        userinfo=_same_origin(document["userinfo_endpoint"], api_url),
-        revocation=_same_origin(revocation, api_url),
+        issuer=issuer,
+        device_authorization=_same_origin(document["device_authorization_endpoint"], issuer),
+        token=_same_origin(document["token_endpoint"], issuer),
+        userinfo=_same_origin(userinfo, issuer) if userinfo else None,
+        revocation=_same_origin(revocation, issuer) if revocation else None,
     )
 
 
@@ -395,17 +494,17 @@ def _safe_scheme(url: str) -> bool:
     return bool(parsed.hostname) and (parsed.scheme == "https" or loopback)
 
 
-def _same_origin(value: Any, api_url: str) -> str:
-    """An endpoint credentials will be sent to: https (or loopback) AND the API's own origin."""
+def _same_origin(value: Any, issuer: str) -> str:
+    """An endpoint credentials will be sent to: https (or loopback) AND the issuer's origin."""
     url = str(value)
-    parsed, api = urlparse(url), urlparse(api_url)
+    parsed, home = urlparse(url), urlparse(issuer)
     if not _safe_scheme(url) or (parsed.scheme, parsed.netloc.lower()) != (
-        api.scheme,
-        api.netloc.lower(),
+        home.scheme,
+        home.netloc.lower(),
     ):
         raise IamError(
             "unsupported_server",
-            f"{api_url} advertises an endpoint on another server ({url}). "
+            f"{issuer} advertises an endpoint on another server ({url}). "
             "Refusing to send credentials there.",
         )
     return url
@@ -456,34 +555,34 @@ def _reject_common(result: HttpResult, what: str) -> None:
         raise IamError("unreachable", f"The server could not {what} (HTTP {result.status}).")
 
 
-def start_device_authorization(endpoints: Endpoints) -> DeviceAuthorization:
-    """Start the device grant as ``rlx``, or as ``aisquare-cli`` on a server that does not know rlx.
+def start_device_authorization(
+    endpoints: Endpoints, sign_in: SignIn | None = None
+) -> DeviceAuthorization:
+    """Start the device grant as ``rlx``, for the services and scopes ``sign_in`` names.
 
-    Such a server answers ``invalid_client``, and the grant starts again as ``aisquare-cli``,
-    whose ``/cli`` page signs the person in just the same: a normal fallback, so nothing is
-    said about it. Production and staging answer HTTP 401, ``{"error": "invalid_client",
-    "error_description": "Unknown client_id."}`` (cedar-swan, live, 2026-11-18); a 400 with
-    it falls back too, which RFC 6749 allows where no client authentication is used (R26a,
-    the final review of #503, M2). The error is read from the parsed JSON body. Any other
-    answer is the server's answer, said as it always was, and never a reason to try the other
-    client: ``unauthorized_client``, and the two a server gives before it checks the client,
-    its rate limit (429) and its kill switch (503), said with when to try again
-    (:func:`_reject_common`).
+    ``sign_in`` is the environment's (:func:`sign_in_for`); without one the grant asks for
+    :data:`SCOPE` and names no service. The form carries one ``resource`` for each service
+    (RFC 8707) and this machine's name (:func:`device_name`). A server that does not know rlx
+    answers ``invalid_client``, and that is said, once: no sign-in starts again as another
+    program. One that does not serve a service named answers ``invalid_target``. The two a
+    server gives before it looks at the request, its rate limit (429) and its kill switch
+    (503), are said with when to try again (:func:`_reject_common`).
 
     The links come from the response, never from here: the page lives on the web app's
-    host, which differs per environment and is not the API's.
+    host, which differs per environment and is neither the API's nor the sign-in's.
     """
-    client_id = CLIENT_ID
-    result = _start_as(endpoints, client_id)
-    if result.status in UNKNOWN_CLIENT_STATUSES and result.error == "invalid_client":
-        client_id = FALLBACK_CLIENT_ID
-        result = _start_as(endpoints, client_id)
+    asks = sign_in or SignIn(issuer=endpoints.issuer)
+    result = _start_as(endpoints, CLIENT_ID, asks)
     _reject_common(result, "start a sign-in")
     if result.status != 200 or not isinstance(result.body, dict):
+        why = {
+            "invalid_client": ": it does not know rlx yet. Try again later",
+            "invalid_target": ": it does not serve every service this rlx asks for",
+        }.get(result.error or "", "")
         raise IamError(
             "unsupported_server",
             f"{endpoints.issuer} refused to start a device sign-in "
-            f"({result.error or 'HTTP ' + str(result.status)}).",
+            f"({result.error or 'HTTP ' + str(result.status)}){why}.",
         )
     body = result.body
     try:
@@ -496,7 +595,7 @@ def start_device_authorization(endpoints: Endpoints) -> DeviceAuthorization:
             ),
             expires_in=int(body.get("expires_in", 900)),
             interval=int(body.get("interval", 5)),
-            client_id=client_id,
+            client_id=CLIENT_ID,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise IamError(
@@ -504,13 +603,10 @@ def start_device_authorization(endpoints: Endpoints) -> DeviceAuthorization:
         ) from exc
 
 
-def _start_as(endpoints: Endpoints, client_id: str) -> HttpResult:
-    return _http(
-        "POST",
-        endpoints.device_authorization,
-        form={"client_id": client_id, "scope": SCOPE},
-        headers={"X-Device-Name": device_name()},
-    )
+def _start_as(endpoints: Endpoints, client_id: str, sign_in: SignIn) -> HttpResult:
+    form = [("client_id", client_id), ("scope", sign_in.scope), ("device_name", device_name())]
+    form += [("resource", service) for service in sign_in.services]
+    return _http("POST", endpoints.device_authorization, form=form)
 
 
 def poll_token(endpoints: Endpoints, grant: DeviceAuthorization) -> PollOutcome:
@@ -551,7 +647,69 @@ def poll_token(endpoints: Endpoints, grant: DeviceAuthorization) -> PollOutcome:
     )
 
 
+def who_signed_in(
+    endpoints: Endpoints, token_response: dict[str, Any], *, client_id: str = CLIENT_ID
+) -> dict[str, Any]:
+    """Who the token answer is for: the claims of its ``id_token`` (:func:`id_token_claims`),
+    with no second call. A server that sends none is asked at its userinfo endpoint where it
+    has one; with neither, nothing can say who signed in, and nothing is stored."""
+    id_token = token_response.get("id_token")
+    if isinstance(id_token, str) and id_token:
+        return id_token_claims(id_token, issuer=endpoints.issuer, client_id=client_id)
+    if endpoints.userinfo:
+        return fetch_userinfo(endpoints, str(token_response["access_token"]))
+    raise IamError(
+        "unsupported_server",
+        f"{endpoints.issuer} did not say who signed in (no ID token, no userinfo). "
+        "Nothing was stored.",
+    )
+
+
+def id_token_claims(
+    id_token: str, *, issuer: str, client_id: str, now: float | None = None
+) -> dict[str, Any]:
+    """The claims of an ``id_token``, checked as OpenID Connect Core 1.0, section 3.1.3.7,
+    asks: from ``issuer``, for ``client_id`` (and given to it, where it names who it was
+    given to), and not out of date. Anything else is ``invalid_id_token``.
+
+    The signature is not checked. The token came straight from the token endpoint over TLS
+    (plain http only to the loopback), and item 6 of that section lets a client take the TLS
+    check in place of the signature then. So this reads an ``id_token`` from the token
+    endpoint's answer, and from nowhere else.
+    """
+    import base64
+
+    def refuse(why: str) -> IamError:
+        return IamError("invalid_id_token", f"{issuer} sent an ID token {why}. Nothing was stored.")
+
+    parts = id_token.split(".")
+    if len(parts) != 3:
+        raise refuse("that is not a JSON Web Token")
+    try:
+        padded = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (ValueError, UnicodeError) as exc:
+        raise refuse("that cannot be read") from exc
+    if not isinstance(claims, dict):
+        raise refuse("that cannot be read")
+    if str(claims.get("iss") or "").rstrip("/") != issuer.rstrip("/"):
+        raise refuse(f"from another issuer ({claims.get('iss')})")
+    audience = claims.get("aud")
+    audiences = [audience] if isinstance(audience, str) else audience
+    if not isinstance(audiences, list) or client_id not in audiences:
+        raise refuse("for another program")
+    if claims.get("azp") not in (None, client_id):
+        raise refuse("given to another program")
+    expires = claims.get("exp")
+    current = time.time() if now is None else now
+    if not isinstance(expires, int | float) or expires + ID_TOKEN_LEEWAY_SECONDS < current:
+        raise refuse("that is out of date")
+    return claims
+
+
 def fetch_userinfo(endpoints: Endpoints, token: str) -> dict[str, Any]:
+    if not endpoints.userinfo:
+        raise IamError("unsupported_server", f"{endpoints.issuer} has no userinfo endpoint.")
     result = _http("GET", endpoints.userinfo, headers={"Authorization": f"Bearer {token}"})
     if result.status == 401:
         raise IamError(
@@ -568,8 +726,11 @@ def fetch_userinfo(endpoints: Endpoints, token: str) -> dict[str, Any]:
 def revoke(endpoints: Endpoints, session: Session) -> bool:
     """RFC 7009, as the client ``session``'s token was issued to.
 
-    ``True`` when the server answered; a network failure is ``False``.
+    ``True`` when the server answered; a network failure is ``False``, and so is a server
+    that offers no revocation.
     """
+    if not endpoints.revocation:
+        return False
     form = {"token": session.token, "client_id": session.client_id}
     try:
         result = _http("POST", endpoints.revocation, form=form)
@@ -599,6 +760,11 @@ def stored_session() -> Session | None:
         # 0.7.0 to 0.10.0 recorded aisquare-cli and never read it back. A file without
         # the key is read as theirs, which is what it was before this line read it.
         client_id=data.get(KEY_CLIENT_ID) or FALLBACK_CLIENT_ID,
+        # Up to 0.10.6 no issuer was recorded: such a sign-in was made at its API's /o
+        # (Session.issued_by), and its token goes back there and nowhere else. An issuer
+        # beside another token than the one it was written with is an older rlx's sign-in
+        # over this one's: not read.
+        issuer=data.get(KEY_ISSUER, "") if data.get(KEY_TOKEN_PRINT) == _token_print(token) else "",
     )
 
 
@@ -636,7 +802,10 @@ def store_session(
     scope: str,
     claims: dict[str, Any],
     client_id: str,
+    issuer: str = "",
 ) -> Session:
+    """Store a sign-in as this file's one session. ``issuer`` is the sign-in service that
+    issued ``token``; empty for a token whose issuer is not known."""
     expires_at = datetime.now(UTC) + timedelta(seconds=int(expires_in)) if expires_in else None
     values = {
         KEY_API_URL: api_url,
@@ -649,6 +818,9 @@ def store_session(
         # The client the token was issued to, read back to revoke it as that client.
         # Still one session per file: a sign-in as either client replaces the other's.
         KEY_CLIENT_ID: client_id,
+        # Where the token goes back to, and the only place it ever goes back to.
+        KEY_ISSUER: issuer,
+        KEY_TOKEN_PRINT: _token_print(token),
     }
     # store() merges only non-empty values. Replace this session's keys first
     # so an unknown expiry or omitted claim cannot survive from the old token —
@@ -675,7 +847,16 @@ def store_session(
         name=values[KEY_NAME],
         unrestricted=not restricted,
         client_id=client_id,
+        issuer=issuer,
     )
+
+
+def _token_print(token: str) -> str:
+    """The first 16 hex signs of the token's SHA-256: enough to tell two tokens apart, and
+    nothing to sign in with."""
+    import hashlib
+
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
 
 
 def unrestricted_warning(*, signed_out: bool = False) -> str:

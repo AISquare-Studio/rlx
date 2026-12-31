@@ -31,7 +31,7 @@ from typer.testing import CliRunner
 import aisquare
 from aisquare.cli import auth as auth_cli
 from aisquare.cli.app import app
-from aisquare.core import paths
+from aisquare.core import environments, paths
 from aisquare.core.config import AppConfig, ExplainabilityTarget, load_config, save_config
 from aisquare.core.store import ContextStore, SqliteStore, store_session
 from aisquare.core.workspace import pin_project, project_id_for
@@ -1052,7 +1052,7 @@ def test_a_fix_for_a_projects_deployment_followed_moves_no_other_project(
     # proxy it was told to set was never checked (review of the #203 final-review
     # fixes, M1).
     monkeypatch.setattr(
-        dest,
+        environments,
         "ENVIRONMENTS",
         tuple(
             replace(e, proxy_url="https://stg-explainability.api.aisquare.studio:9443")
@@ -1267,7 +1267,7 @@ def test_use_on_a_host_it_does_not_know_says_where_its_gateway_goes(
     otherwise the machine's; with none known it now says where to set one — the config
     entry, never ``enable --target``, which would make it the whole machine's target."""
     monkeypatch.setattr(
-        dest, "ENVIRONMENTS", tuple(e for e in dest.ENVIRONMENTS if e.name != "local")
+        environments, "ENVIRONMENTS", tuple(e for e in dest.ENVIRONMENTS if e.name != "local")
     )
     config = load_config()
     config.explainability.gateway_url = "https://explainability-api.aisquare.studio"
