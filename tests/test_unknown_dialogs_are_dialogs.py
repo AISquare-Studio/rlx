@@ -69,7 +69,7 @@ def _the_persons_to_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     """How a question reads that is left to the person: rlx's own closing of Claude Code's
     auto-mode one, which reads as no need meanwhile, is switched off here
     (``tests/test_teach_auto_mode.py`` has it)."""
-    monkeypatch.setattr(teach_auto_mode, "switched_on", lambda: False)
+    monkeypatch.setattr(teach_auto_mode, "closing_is_on", lambda: False)
 
 
 TEACH = claude_screen.TEACH_AUTO_MODE_SAID

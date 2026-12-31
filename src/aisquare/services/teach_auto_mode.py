@@ -12,7 +12,7 @@ answers a permission with no, stops a turn, and clears what a person was typing.
 :func:`close_waiting` looks every :data:`EVERY` seconds, from the pass that sends held-back nudges:
 the rlx service's, or asq's where no service runs. A look costs one ``list-panes`` per server, and
 one capture per change of a pane, none while it prints or where asq's listing has read it. The key
-goes only when all of this holds (:func:`_why_not`, :func:`_press`):
+goes only when all of this holds (:func:`_holds_the_key`, :func:`_press_once`):
 
 - the agent is Claude Code, in its own pane's foreground;
 - its screen shows this question whole, where Claude Code draws it (``claude_screen.
@@ -82,11 +82,11 @@ class Mark(NamedTuple):
     state: str
     at: datetime
 
-    def dumps(self) -> str:
+    def as_stored(self) -> str:
         return f"{self.state} {self.at.isoformat()}"
 
 
-def _mark(raw: str | None) -> Mark | None:
+def _read_mark(raw: str | None) -> Mark | None:
     state, _, at = (raw or "").partition(" ")
     try:
         return Mark(state, datetime.fromisoformat(at))
@@ -115,7 +115,7 @@ _since: dict[str, datetime] = {}
 the window is resized or an arrow key is pressed, is not a new one."""
 
 
-def switched_on() -> bool:
+def closing_is_on() -> bool:
     """``[fleet] close_teach_auto_mode``; off where the config cannot be read, as then nobody can
     say that the person wants a key pressed."""
     try:
@@ -132,7 +132,7 @@ def close_waiting() -> int:
         return 0
     _next_look = time.monotonic() + EVERY
     try:
-        if not switched_on():
+        if not closing_is_on():
             return 0
         return _look_at_all()
     except Exception:
@@ -167,7 +167,7 @@ def _look_at_all() -> int:
         if last is None:
             continue  # tmux did not say: how still the pane is, nobody knows
         try:
-            seen = _look(placement, last, marks.get(MARK + placement.row.id))
+            seen = _look_at_one(placement, last, marks.get(MARK + placement.row.id))
         except Exception:  # one pane that will not be read keeps none of the others waiting
             _log.debug("%s's pane was not looked at", placement.row.label, exc_info=True)
             continue
@@ -186,12 +186,12 @@ def _is_claude_code(agent: FleetAgent) -> bool:
     return adapter is not None and fleet.claude_box_of(adapter)
 
 
-def _look(placement: Placed, last: datetime, raw: str | None) -> str | None:
+def _look_at_one(placement: Placed, last: datetime, raw: str | None) -> str | None:
     """One look at ``placement``'s pane, which last printed at ``last``, with its mark as stored:
     :data:`PRESSED` when the key went, :data:`CLOSED` when a pressed one is seen gone."""
     from aisquare.services import fleet
 
-    row, mark = placement.row, _mark(raw)
+    row, mark = placement.row, _read_mark(raw)
     now = datetime.now(tz=UTC)
     if raw is None and (
         now - last <= fleet.ACTIVITY_WINDOW
@@ -205,9 +205,9 @@ def _look(placement: Placed, last: datetime, raw: str | None) -> str | None:
         return _seen_gone(placement, lines, raw, mark)
     if raw is not None and not _is_a_new_one(row, raw, mark, now):
         return None
-    if now - last <= fleet.ACTIVITY_WINDOW or _why_not(placement, last) is not None:
+    if now - last <= fleet.ACTIVITY_WINDOW or _holds_the_key(placement, last) is not None:
         return None
-    return PRESSED if _press(placement, last, None) else None
+    return PRESSED if _press_once(placement, last, None) else None
 
 
 def _is_a_new_one(row: FleetAgent, raw: str, mark: Mark | None, now: datetime) -> bool:
@@ -221,7 +221,7 @@ def _is_a_new_one(row: FleetAgent, raw: str, mark: Mark | None, now: datetime) -
     with store_session() as store:
         if mark is not None and mark.state == CLOSED and now - mark.at >= SAME:
             return store.delete_meta(key, expected=raw)
-        store.compare_meta(key, raw, Mark(STANDS, now).dumps())
+        store.compare_meta(key, raw, Mark(STANDS, now).as_stored())
     return False
 
 
@@ -240,14 +240,14 @@ def _seen_gone(
             store.delete_meta(MARK + row.id, expected=raw)
         return None
     with store_session() as store:
-        closed = Mark(CLOSED, datetime.now(tz=UTC)).dumps()
+        closed = Mark(CLOSED, datetime.now(tz=UTC)).as_stored()
         if not store.compare_meta(MARK + row.id, raw, closed):
             return None
     _say_and_wake(placement.agent)
     return CLOSED
 
 
-def _why_not(placement: Placed, last: datetime) -> str | None:
+def _holds_the_key(placement: Placed, last: datetime) -> str | None:
     """What keeps rlx from pressing a key in ``placement``'s pane, whose screen was read since it
     last printed at ``last``: ``person_typing``, ``screen_moved`` or ``not_showing``."""
     from aisquare.services import delivery, fleet
@@ -263,12 +263,12 @@ def _why_not(placement: Placed, last: datetime) -> str | None:
     return "screen_moved" if facts.last_output != last else None
 
 
-def _press(placement: Placed, last: datetime, raw: str | None) -> bool:
+def _press_once(placement: Placed, last: datetime, raw: str | None) -> bool:
     """Take the question for this process, over its mark ``raw``, and press the key: whether it
     went. A mark whose key tmux held back is given back; one that tmux did not answer about stays,
     as the key may have gone."""
     key = MARK + placement.row.id
-    mine = Mark(PRESSED, datetime.now(tz=UTC)).dumps()
+    mine = Mark(PRESSED, datetime.now(tz=UTC)).as_stored()
     with store_session() as store:
         taken = (
             store.set_meta_once(key, mine) if raw is None else store.compare_meta(key, raw, mine)
@@ -301,7 +301,7 @@ def _say_and_wake(agent: FleetAgent) -> None:
         return
     with store_session() as store:
         session = store.get_session(agent.session_id)
-        waits = _unread(store, agent)
+        waits = _note_not_read(store, agent)
     if session is None:
         return
     team_service.hook_notice(
@@ -311,7 +311,7 @@ def _say_and_wake(agent: FleetAgent) -> None:
         fleet.wake_for_answer(agent, waits)
 
 
-def _unread(store: ContextStore, agent: FleetAgent) -> datetime | None:
+def _note_not_read(store: ContextStore, agent: FleetAgent) -> datetime | None:
     """When the oldest note addressed to ``agent`` by its name was written that it has not read."""
     from aisquare.services import team as team_service
 
@@ -339,7 +339,7 @@ def still_closing(agent: FleetAgent, printed: datetime | None, now: datetime) ->
     yet: rlx may still close it. Not once its key went and the question stayed, nor
     :data:`QUIET_FOR` after it came up, whatever kept rlx from it (a person who types there, a
     draft in the box, no rlx service and no asq to look)."""
-    if printed is None or not _is_claude_code(agent) or not switched_on():
+    if printed is None or not _is_claude_code(agent) or not closing_is_on():
         return False
     since = _since.setdefault(agent.id, printed)
     if since > printed:
@@ -348,7 +348,7 @@ def still_closing(agent: FleetAgent, printed: datetime | None, now: datetime) ->
         return False
     try:
         with store_session() as store:
-            mark = _mark(store.get_meta(MARK + agent.id))
+            mark = _read_mark(store.get_meta(MARK + agent.id))
     except Exception:
         return False
     return mark is None or mark.state != STANDS
@@ -369,7 +369,7 @@ def close_question(project: ProjectInfo, label: str, *, by_an_agent: bool = Fals
     manager or Bossman asked, who leave it alone while the person has this switched off."""
     from aisquare.services import fleet
 
-    if by_an_agent and not switched_on():
+    if by_an_agent and not closing_is_on():
         raise Refused(
             "off",
             f"your person has switched this off: {label}'s question is theirs to answer",
@@ -379,8 +379,8 @@ def close_question(project: ProjectInfo, label: str, *, by_an_agent: bool = Fals
         raise Refused("not_showing", f"{label} is not Claude Code, and has no such question")
     last = _wait_until_still(placement, label)
     raw = _raw_mark(placement.row)
-    why = _why_not(placement, last)
-    if why is None and not _press(placement, last, raw):
+    why = _holds_the_key(placement, last)
+    if why is None and not _press_once(placement, last, raw):
         why = "screen_moved"
     if why is not None:
         raise Refused(why, _NOT_PRESSED[why].format(label=label))
@@ -390,11 +390,11 @@ def close_question(project: ProjectInfo, label: str, *, by_an_agent: bool = Fals
         lines = placement.pane.captured()
         if not claude_screen.teach_auto_mode_stands(lines):
             pressed = _raw_mark(placement.row)
-            _seen_gone(placement, lines, pressed, _mark(pressed))
+            _seen_gone(placement, lines, pressed, _read_mark(pressed))
             return placement.agent
     now = datetime.now(tz=UTC)
     with store_session() as store:
-        store.set_meta(MARK + placement.row.id, Mark(STANDS, now).dumps())
+        store.set_meta(MARK + placement.row.id, Mark(STANDS, now).as_stored())
     raise Refused(
         "still_showing",
         f"Esc was pressed in {label}'s window and the question is still there: it is your "

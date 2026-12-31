@@ -191,7 +191,7 @@ def _look(monkeypatch: pytest.MonkeyPatch) -> int:
 
 
 def _switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(closing, "switched_on", lambda: False)
+    monkeypatch.setattr(closing, "closing_is_on", lambda: False)
 
 
 def _status(project: ProjectInfo) -> FleetAgentStatus:
@@ -286,7 +286,7 @@ def test_the_next_question_is_closed_too(
     panes.draw(agent.pane_id, PAGES["the-question"], ago=10)
     panes.after[agent.pane_id] = shots.REAL_IDLE
     _look(monkeypatch), _look(monkeypatch)
-    old = closing.Mark(closing.CLOSED, datetime.now(tz=UTC) - timedelta(minutes=5)).dumps()
+    old = closing.Mark(closing.CLOSED, datetime.now(tz=UTC) - timedelta(minutes=5)).as_stored()
     with store_session() as store:
         store.set_meta(closing.MARK + agent.id, old)
     panes.draw(agent.pane_id, PAGES["the-form"], ago=10)
@@ -480,7 +480,7 @@ def test_two_lookers_press_one_key(panes: Panes, agent: FleetAgent) -> None:
 
     def press() -> None:
         ready.wait(10)
-        went.append(closing._press(placement, last, None))
+        went.append(closing._press_once(placement, last, None))
 
     lookers = [threading.Thread(target=press) for _ in range(4)]
     for looker in lookers:
@@ -543,13 +543,13 @@ def test_switched_off_the_question_is_the_persons_as_before(
 
 
 def test_the_setting_is_read_and_is_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert closing.switched_on() is True and FleetSettings().close_teach_auto_mode is True
+    assert closing.closing_is_on() is True and FleetSettings().close_teach_auto_mode is True
 
     def unreadable() -> None:
         raise OSError("no config")
 
     monkeypatch.setattr(closing, "load_config", unreadable)
-    assert closing.switched_on() is False, "no key where nobody can say it is wanted"
+    assert closing.closing_is_on() is False, "no key where nobody can say it is wanted"
 
 
 def test_the_service_and_an_asq_without_one_look_and_rlx_watch_does_not(
