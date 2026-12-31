@@ -312,6 +312,7 @@ from aisquare.services import (
     project_groups,
     revive,
     service_host,
+    teach_auto_mode,
 )
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fresh as fresh_service
@@ -1013,6 +1014,7 @@ def _read_fleet(
                 fleet_service.tend_managers()
             if one_model.tick_due():  # agents that wait already, for the one model (UM1)
                 one_model.switch_waiting()
+            teach_auto_mode.close_waiting()  # Claude Code's one question rlx answers (TA1)
     return _FleetRead(
         capturing,
         projects,

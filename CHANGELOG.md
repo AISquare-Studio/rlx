@@ -76,6 +76,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   running, wakes none of those that wait, as before. Two agents that keep answering each other come
   to rest after 30 such turns in an hour (`rlx config set fleet.max_continuations_per_hour`).
   `rlx config set fleet.deliver_notes_at_turn_end false` turns the waking off too.
+- **No agent waits for you any more at "Teach auto mode about your environment?".** Claude Code asks
+  that by itself at the end of a turn, and an agent stood there, its messages unread, until you
+  closed it. rlx now starts Claude Code with that offer switched off. Where it still comes up, as in
+  an agent that was already running, rlx closes it within a minute with Esc: nothing is read,
+  scanned or saved. The board says it in one line, nothing rings, and the messages that waited reach
+  the agent. rlx answers no other question for you, and presses nothing where you are typing or have
+  text in the box. `rlx fleet dismiss <agent>` closes the same question by hand, and managers and
+  Bossman may use it for their agents. In an agent that rlx started, `/auto-mode-setup` is not there
+  meanwhile. `rlx config set fleet.close_teach_auto_mode false` leaves all of it to you.
 
 ## [0.10.7] - 2026-12-30
 

@@ -299,6 +299,25 @@ TEACH_AUTO_MODE_ASKS = re.compile(
 )
 """What its first step says, one row or more: its title, or, the title out of a short pane, the
 sentence under it."""
+TEACH_AUTO_MODE_WORDS = "Teach auto mode"
+"""The words of its title that tmux itself is asked to find on the screen as the key is pressed
+(``PlacedPane.press_if_still``): one row's, however narrow the pane."""
+_CHOICE = rf"(?:{PROMPT_MARK} )?"
+TEACH_AUTO_MODE_WHOLE = re.compile(
+    TEACH_AUTO_MODE.pattern
+    + rf" Auto mode .+ {_CHOICE}1\. Yes {_CHOICE}2\. Not now {_CHOICE}3\. Don.t show again"
+    + r" .*\besc to cancel",
+    re.IGNORECASE,
+)
+""":data:`TEACH_AUTO_MODE`'s first step, all its rows as one: title, sentence, its three answers
+and its keys, and nothing after them (:func:`teach_auto_mode_stands`)."""
+TEACH_AUTO_MODE_FORM = re.compile(
+    TEACH_AUTO_MODE.pattern
+    + rf" Claude Code reads .+ {_CHOICE}Also scan shell history .+ {_CHOICE}Continue"
+    + r"(?: .*\besc to cancel)?",
+    re.IGNORECASE,
+)
+"""Its form, read the same way. A short pane cuts its keys off."""
 TITLE_ROWS = 4
 """How many rows :data:`TEACH_AUTO_MODE`'s title may wrap onto, in a pane 20 columns wide."""
 MARKED_CHOICE = re.compile(r"^\s+" + PROMPT_MARK + r"\s*(?=\S)")
@@ -1735,6 +1754,32 @@ def teach_auto_mode(lines: Sequence[str]) -> bool:
         None,
     )
     return titled is not None and any(CONTINUE_ACTION.match(row) for row in rows[titled + 1 :])
+
+
+def teach_auto_mode_stands(lines: Sequence[str]) -> bool:
+    """Whether :data:`TEACH_AUTO_MODE` is what the pane asks now, whole and where Claude Code draws
+    it, so that Esc closes it and nothing else (``services.teach_auto_mode``). ``lines`` as
+    captured, with their escapes.
+
+    Stricter than :func:`teach_auto_mode` and :func:`modal_showing`, which say where a line must
+    not be typed and may be wrong on the safe side: a permission prompt for a command that quotes
+    the form reads as the form there, and an Esc would refuse the permission. Here the form
+    stands under a panel's edge in the screen's first column, every row below it indented, its
+    words from its title to its keys and none after them; the question stands right above an input
+    box that holds nothing (:func:`question_above`), its words likewise. In other words, or cut
+    off at the top, it is not this one, and is the person's."""
+    asked = question_above(lines)
+    if asked is not None:
+        whole = TEACH_AUTO_MODE_WHOLE.fullmatch(" ".join(" ".join(asked).split()))
+        return whole is not None and composer_text(lines) == ""
+    if _boxed(lines):
+        return False
+    rows = [row.rstrip() for row in strip_escapes(lines)]
+    edge = next((at for at in range(len(rows) - 1, -1, -1) if _at_margin(rows[at])), None)
+    if edge is None or not PANEL_EDGE.match(rows[edge]):
+        return False
+    form = " ".join(" ".join(rows[edge + 1 :]).split())
+    return TEACH_AUTO_MODE_FORM.fullmatch(form) is not None
 
 
 def boxed_chooser(rows: Sequence[str]) -> bool:

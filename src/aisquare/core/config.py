@@ -1161,6 +1161,11 @@ class FleetSettings(BaseModel):
     as an agent starts: one already running keeps what it started with. Its role still tells it to
     stop processes by PID. Only the owner turns it off (``services.settings``), never an agent,
     whose ``config reset`` puts it back on."""
+    close_teach_auto_mode: bool = True
+    """Whether rlx keeps Claude Code's question "Teach auto mode about your environment?" away
+    from its agents, and closes it unanswered where it comes up all the same (Claude Code's own
+    switch in an agent's launch settings, ``ClaudeCodeAdapter.tool_policy``). Off, it stays up in
+    an agent's window until you answer it."""
 
 
 class AgentModelDefault(BaseModel):

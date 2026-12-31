@@ -71,6 +71,10 @@ No other agent can write to a manager as if it passed on your words, in a messag
 message of an agent it starts, or on the board: rlx refuses a text that has a line which begins as
 those above do.
 
+In an agent's window it answers one thing: Claude Code's question "Teach auto mode about your
+environment?", which rlx closes by itself. If one still stands, Bossman closes it with `rlx fleet
+dismiss <label>` and says so in a line. Every other question in a window is yours.
+
 ## What wakes it
 
 Your message, and a post addressed to it (`rlx note "…" --to bossman`). A manager's routine news
