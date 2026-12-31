@@ -9180,12 +9180,12 @@ def _not_enabled_yet(
         return None
     first = waiting[0]
     ref = claude_accounts_service.ref_for(first)
-    enable = f"enable it: {prog.word()} accounts enable {ref}"
+    named = f", or name it: --account {ref}" if account_flag else ""
     return FleetError(
         f"{selected.binary.binary!r} is not on your PATH ({_chosen_by(selected.binary.source)}), "
         f"and {staged_label(get_adapter(first.agent))} account {first.slot} is not enabled yet — "
         + prog.shell_advice(
-            f"{enable}, or name it: --account {ref}" if account_flag else enable,
+            f"enable it: {prog.word()} accounts enable {ref}{named}",
             app="press Enable on its row on the Accounts page, and rlx starts its agents on it",
         )
     )

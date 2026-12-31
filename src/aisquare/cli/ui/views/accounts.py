@@ -3183,7 +3183,7 @@ class AccountsView(SavesAsYouGo, Vertical):
             return account_kinds(overview, chosen=self._add_kind)
 
         kinds = account_kinds(self.overview, chosen=self._add_kind)
-        self.app.push_screen(AddAccountMenu(near, kinds, again=kinds_in), add_menu_closed)
+        self.app.push_screen(AddAccountMenu(near, kinds, kinds_in=kinds_in), add_menu_closed)
 
     @on(Button.Pressed, ".own-home-add")
     def _add_beside_own(self, event: Button.Pressed) -> None:

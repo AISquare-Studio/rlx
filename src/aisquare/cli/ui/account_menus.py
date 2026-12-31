@@ -248,8 +248,8 @@ class _AnchoredMenu(ModalScreen[str | None]):
 
 class AddAccountMenu(_AnchoredMenu):
     """The ▾ beside the page's add button: one entry per :class:`AccountKind`, Claude Code first,
-    the cursor on the default. Answers the chosen entry's ``kind``. ``again`` gives the entries
-    of a newer frame (:meth:`show_frame`)."""
+    the cursor on the default. Answers the chosen entry's ``kind``. ``kinds_in``
+    gives the entries of a newer frame (:meth:`show_frame`)."""
 
     TITLE = "Add an account"
     BOX_ID = "accounts-add-menu"
@@ -260,10 +260,10 @@ class AddAccountMenu(_AnchoredMenu):
         anchor: Region,
         kinds: Sequence[AccountKind],
         *,
-        again: Callable[[AccountsOverview], Sequence[AccountKind]] | None = None,
+        kinds_in: Callable[[AccountsOverview], Sequence[AccountKind]] | None = None,
     ) -> None:
         self.kinds = list(kinds)
-        self.again = again
+        self.kinds_in = kinds_in
         super().__init__(
             anchor,
             self._entries(room=None),
@@ -288,9 +288,9 @@ class AddAccountMenu(_AnchoredMenu):
     def show_frame(self, overview: AccountsOverview) -> None:
         """The entries as ``overview`` has them: an agent installed while the menu is open can be
         added from it. The cursor stays on its entry."""
-        if self.again is None or not self.is_mounted:
+        if self.kinds_in is None or not self.is_mounted:
             return
-        kinds = list(self.again(overview))
+        kinds = list(self.kinds_in(overview))
         if kinds == self.kinds:
             return
         self.kinds = kinds
