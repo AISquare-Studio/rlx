@@ -363,7 +363,12 @@ def _look_at_one(
         taken = _set(store, key, raw, fresh)
     if not taken:
         return False  # another looker's
-    _tell(project, placement.agent, session, to, question)
+    try:
+        _tell(project, placement.agent, session, to, question)
+    except Exception:  # nobody was told: the next look asks again, and the person is called soon
+        with store_session() as store:
+            store.delete_meta(key, expected=fresh)
+        raise
     return True
 
 

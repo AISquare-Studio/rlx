@@ -30,6 +30,7 @@ from aisquare.models import BOSSMAN, FleetAgent, FleetAgentStatus, ProjectInfo, 
 from aisquare.services import autostop, delivery, managers, needs, questions, remote_needs
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
+from aisquare.services import team as team_service
 from tests import captain_screens as shots
 from tests import test_delivery_guards as guards
 from tests import test_fleet_service as fleet_suite
@@ -562,6 +563,25 @@ def test_the_panel_is_found_told_and_the_persons_when_nobody_answers(asking: Ask
     assert (late.state, late.detail) == ("attention", questions.RUN_ANYWAY)
     assert needs.waiting_said(late) == "coder-1 asks to run what was blocked: open it to answer"
     assert _phone(asking, late) != []
+
+
+def test_a_line_that_could_not_be_written_leaves_the_question_untold(
+    asking: Asking, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else it reads as its manager's for ten minutes, and nobody knows of it."""
+    asking.asks()
+
+    def fails(*_: object, **__: object) -> None:
+        raise RuntimeError("the store is locked")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(team_service, "add_note", fails)
+        assert asking.look() == 0
+    with store_session() as store:
+        assert questions.marks(store) == {}
+    assert asking.need(later=1) is not None, "the person's within the minute"
+
+    assert asking.look() == 1 and len(asking.told()) == 1
 
 
 def test_the_panel_is_over_with_the_next_message(asking: Asking) -> None:
