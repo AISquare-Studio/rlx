@@ -42,7 +42,8 @@ rlx accounts add --agent opencode --provider anthropic   # a key of a provider
 An account uses its own sign-in and no other: a provider's key in your shell's environment is not
 used by an agent on it.
 
-**An account is picked only when you name it, until you turn it on:**
+**An account is picked only when you name it, until you turn it on.** The Accounts page offers
+*Enable* once the sign-in is through; in a terminal:
 
 ```sh
 rlx accounts list
@@ -182,7 +183,7 @@ What you type after the slot is opencode's own, with these differences:
 | Doctor: a policy "keeps rlx's plugin out" | An administrator's settings on this machine deny opencode plugins. Ask them to allow rlx's, with the whole path of your rlx folder: `…/.rlx/accounts/opencode/*/rlx-plugin/*`. Until then rlx starts no opencode agent |
 | An agent's row says opencode "took rlx's plugin out" | The agent works on, but rlx no longer checks its commands or reaches it. Restart it |
 | "there is no opencode account yet" | Add one (step 2) |
-| "out of automatic selection until opted in" | Name the account, or enable it |
+| "out of automatic selection until opted in", or "is not enabled yet" | Name the account, or enable it |
 | The account reads *not signed in* | Press *Log in* on its row, or run the command `rlx accounts list` shows |
 
 ## 6. Going back, and removing it

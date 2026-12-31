@@ -107,6 +107,7 @@ from aisquare.core.agent_adapters.types import (
     fleet_extra_args,
     option_values,
     screen_of,
+    staged_label,
     stepped_down,
 )
 from aisquare.core.config import (
@@ -7406,7 +7407,9 @@ def spawn(
                     app="install it, or choose another Model or Agent",
                 )
             )
-        raise _not_on_path(resolution, bin_flag=bin_flag)
+        raise _not_enabled_yet(selected, account_flag=bin_flag) or _not_on_path(
+            resolution, bin_flag=bin_flag
+        )
     if wrapper is None:
         _refuse_a_release_too_old(selected)
     _refuse_an_env_file_it_cannot_read(role)
@@ -9154,6 +9157,37 @@ def _not_on_path(resolution: harness.BinaryResolution, *, bin_flag: bool) -> Fle
     )
     return FleetError(
         f"{resolution.binary!r} is not on your PATH ({_chosen_by(resolution.source)}) — " + way_out
+    )
+
+
+_NAMED_BY_NOTHING = ("inherited", "operator", "user", "default")
+"""The rungs of ``agent_launch.resolve`` below the accounts': an account enabled goes first."""
+
+
+def _not_enabled_yet(
+    selected: agent_launch.ResolvedAgent, *, account_flag: bool
+) -> FleetError | None:
+    """The refusal of a default agent that is not installed, where an account of another one
+    waits only to be enabled: a person who has opencode alone was told to install Claude Code
+    (TW8). ``None`` where none waits, or something named the agent or its program."""
+    if selected.source not in _NAMED_BY_NOTHING or selected.binary.source != "default":
+        return None
+    try:
+        waiting = claude_accounts_service.not_enabled_yet()
+    except Exception:  # only words: what is said without them stands
+        return None
+    if not waiting:
+        return None
+    first = waiting[0]
+    ref = claude_accounts_service.ref_for(first)
+    enable = f"enable it: {prog.word()} accounts enable {ref}"
+    return FleetError(
+        f"{selected.binary.binary!r} is not on your PATH ({_chosen_by(selected.binary.source)}), "
+        f"and {staged_label(get_adapter(first.agent))} account {first.slot} is not enabled yet — "
+        + prog.shell_advice(
+            f"{enable}, or name it: --account {ref}" if account_flag else enable,
+            app="press Enable on its row on the Accounts page, and rlx starts its agents on it",
+        )
     )
 
 

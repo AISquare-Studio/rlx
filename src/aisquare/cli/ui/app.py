@@ -233,6 +233,7 @@ from aisquare.cli.ui.views.accounts import (
     SignInLanded,
     UsageRead,
     WelcomeRequested,
+    enable_step,
     marks_shown,
     next_step,
 )
@@ -3461,6 +3462,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._show_agents_named(marks_shown(overview.accounts))
             for view in self.query(AccountsView):
                 view.show(overview)
+            if len(self.screen_stack) > 1:  # the page's add menu, which covers the page
+                from aisquare.cli.ui.account_menus import AddAccountMenu
+
+                if isinstance(self.screen, AddAccountMenu):
+                    self.screen.show_frame(overview)
         # The read owed first: an AccountsChanged that landed while this read was in flight
         # asked for the frame AFTER the change, and the headroom it is due waits for that
         # frame — spent on this one, the ⚠ lagged a sign-out by a minute (review of #261, N1).
@@ -5722,9 +5728,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     async def on_sign_in_landed(self, event: SignInLanded) -> None:
         """A sign-in landed: back to where it was started from, used once — or, from
-        nowhere in particular, the one step after it on the Accounts page (#286)."""
+        nowhere in particular, the one step after it on the Accounts page (#286). An account
+        that waits to be enabled has that step first, unless the picker or the Spawn dialog
+        names it: *Start manager* and Welcome's start name none."""
         back, self.after_sign_in = self.after_sign_in, None
-        if back is None:
+        if event.held is not None and (back is None or back.kind == "welcome"):
+            self.after_sign_in = back
+            self.query_one("#accounts", AccountsView).show_next_step(enable_step(event))
+        elif back is None:
             self._say_next_step()
         elif back.kind == "welcome":
             await self.action_welcome()

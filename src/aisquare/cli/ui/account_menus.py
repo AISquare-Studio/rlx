@@ -20,7 +20,7 @@ They open under what was pressed, as the sidebar's ``+`` menu does (``ui.add_men
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import ClassVar, NamedTuple
 
 from rich.cells import cell_len
@@ -35,7 +35,7 @@ from textual.widgets.option_list import Option
 
 from aisquare.core import experimental, kimi_accounts
 from aisquare.core.agent_adapters import claude_provider
-from aisquare.models import SignIn
+from aisquare.models import AccountsOverview, SignIn
 
 KIMI_KEY = "kimi-key"
 """The add menu's entry for a Claude Code account on a Kimi Code key: not an agent of its own,
@@ -195,8 +195,14 @@ class _AnchoredMenu(ModalScreen[str | None]):
             )
 
     def on_mount(self) -> None:
-        box = self.query_one(f"#{self.BOX_ID}", Vertical)
+        self._place()
         options = self.query_one(OptionList)
+        options.highlighted = self.first
+        options.focus()
+
+    def _place(self) -> None:
+        """The box as wide as its widest option, where all of it is on the screen."""
+        box = self.query_one(f"#{self.BOX_ID}", Vertical)
         screen_width, rows = self.app.size
         widest = max(
             (Text(words).cell_len if isinstance(words, str) else words.cell_len)
@@ -210,8 +216,6 @@ class _AnchoredMenu(ModalScreen[str | None]):
             max(0, min(x, screen_width - width)),
             max(0, min(self.near.y + 1, rows - height)),
         )
-        options.highlighted = self.first
-        options.focus()
 
     def _lines(self, width: int) -> int:
         """How many lines the options take ``width`` cells wide: one each, and more for one
@@ -244,14 +248,22 @@ class _AnchoredMenu(ModalScreen[str | None]):
 
 class AddAccountMenu(_AnchoredMenu):
     """The ▾ beside the page's add button: one entry per :class:`AccountKind`, Claude Code first,
-    the cursor on the default. Answers the chosen entry's ``kind``."""
+    the cursor on the default. Answers the chosen entry's ``kind``. ``again`` gives the entries
+    of a newer frame (:meth:`show_frame`)."""
 
     TITLE = "Add an account"
     BOX_ID = "accounts-add-menu"
     OPTIONS_ID = "accounts-add-options"
 
-    def __init__(self, anchor: Region, kinds: Sequence[AccountKind]) -> None:
+    def __init__(
+        self,
+        anchor: Region,
+        kinds: Sequence[AccountKind],
+        *,
+        again: Callable[[AccountsOverview], Sequence[AccountKind]] | None = None,
+    ) -> None:
         self.kinds = list(kinds)
+        self.again = again
         super().__init__(
             anchor,
             self._entries(room=None),
@@ -266,9 +278,30 @@ class AddAccountMenu(_AnchoredMenu):
         # The screen's width is known now: the name column fits it (`name_column`), where
         # native Kimi Code is on. Off, the menu is 0.10.5's at every width, its column the
         # widest name (n1 of the review of #993): no entry there is wide enough to wrap one.
-        if experimental.kimi_enabled():
-            self.options = self._entries(room=self.app.size.width - MENU_FRAME)
+        self._fit()
         yield from super().compose()
+
+    def _fit(self) -> None:
+        wide = experimental.kimi_enabled()
+        self.options = self._entries(room=self.app.size.width - MENU_FRAME if wide else None)
+
+    def show_frame(self, overview: AccountsOverview) -> None:
+        """The entries as ``overview`` has them: an agent installed while the menu is open can be
+        added from it. The cursor stays on its entry."""
+        if self.again is None or not self.is_mounted:
+            return
+        kinds = list(self.again(overview))
+        if kinds == self.kinds:
+            return
+        self.kinds = kinds
+        self._fit()
+        options = self.query_one(OptionList)
+        at = options.highlighted_option.id if options.highlighted_option is not None else None
+        options.clear_options()
+        options.add_options(Option(words, id=entry) for entry, words in self.options)
+        ids = [entry for entry, _words in self.options]
+        options.highlighted = ids.index(at) if at in ids else 0
+        self._place()
 
 
 class SignInMenu(_AnchoredMenu):
