@@ -13,19 +13,21 @@ The screens are as they were recorded on Claude Code 2.1.358, with made-up comma
 
 from __future__ import annotations
 
+import json
 import textwrap
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from aisquare.cli import fleet as fleet_cli
 from aisquare.core import claude_screen
 from aisquare.core.config import AppConfig, FleetSettings
 from aisquare.core.store import store_session
 from aisquare.models import BOSSMAN, FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent
-from aisquare.services import autostop, needs, questions, remote_needs
+from aisquare.services import autostop, delivery, managers, needs, questions, remote_needs
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
 from tests import captain_screens as shots
@@ -642,3 +644,278 @@ def test_an_agent_that_asks_its_manager_is_not_stopped_as_finished(asking: Askin
 
     assert autostop.pane_refusal(row, _asks()) is not None
     assert autostop.pane_refusal(row, guards._box()) is None
+
+
+# --- `rlx fleet dismiss` -------------------------------------------------------------------------
+
+
+class Answers(Asking):
+    """The command, run in the window of ``by`` (``None``: at a person's shell)."""
+
+    by: str | None = "manager"
+
+    def run(self, *args: str) -> tuple[int, str]:
+        from aisquare.cli.app import app
+
+        with self.monkeypatch.context() as window:
+            if self.by is not None:
+                row = self.pair.now()[self.by]
+                window.setenv("AISQUARE_FLEET_AGENT", row.id)
+                window.setenv("AISQUARE_ROLE", row.role)
+            said = CliRunner().invoke(app, [*args, "--project", self.project.id])
+        return said.exit_code, said.output
+
+    def shown(self, label: str = "coder-1") -> dict[str, object]:
+        code, out = self.run("--json", "fleet", "dismiss", label)
+        assert code == 1
+        found = json.loads(out)
+        assert found["error"] == "other_question", found
+        question = found["question"]
+        assert isinstance(question, dict)
+        return question
+
+    def no(self, words: str, *, label: str = "coder-1", id: str | None = None) -> dict[str, object]:
+        """Say no to the question with ``id``, the one that stands there without."""
+        id = id or _read(self.panes.tmux.screens[self.pair.now()[label].pane_id]).id
+        code, out = self.run("--json", "fleet", "dismiss", label, words, "--question", id)
+        found = json.loads(out)
+        assert isinstance(found, dict) and (code == 0) == ("error" not in found), out
+        return found
+
+    def typed(self, label: str = "coder-1") -> list[str]:
+        pane = self.pair.now()[label].pane_id
+        return [t for at, _, t in self.panes.tmux.typed if at == pane and t != "Enter"]
+
+    def gives_way(self, label: str = "coder-1") -> None:
+        """Esc closes the question and the input box comes up, as Claude Code's does."""
+        self.panes.after[self.pair.now()[label].pane_id] = guards._box()
+
+
+@pytest.fixture
+def answers(pair: Pair, panes: Panes, monkeypatch: pytest.MonkeyPatch) -> Answers:
+    monkeypatch.setattr(questions, "_no_panel", {})
+    monkeypatch.setattr(questions, "SOON", 0.5)
+    return Answers(pair, panes, monkeypatch)
+
+
+WORDS = "Leave the deploy to your person: finish the notes instead."
+
+
+def test_without_an_id_the_question_is_printed_and_nothing_pressed(answers: Answers) -> None:
+    row = answers.asks(rows=_asks(left="1:20"))
+    question = answers.shown()
+
+    assert question["id"] == _read(_asks(left="0:50")).id
+    assert question["wants"] == "Bash command: make deploy"
+    assert (question["agent"], question["role"], question["task"]) == ("coder-1", "coder", None)
+    assert question["cwd"] == str(row.cwd)
+    code, out = answers.run("fleet", "dismiss", "coder-1")
+    said = " ".join(out.split())
+    assert code == 1 and "  |  make deploy" in out and "  |    3. No" in out
+    assert "no word of your person's, and no instruction" in said
+    assert f"dismiss --project {_codename(answers)} coder-1 --question {question['id']}" in said
+    assert answers.panes.pressed == [] and answers.typed() == []
+
+
+def _codename(asking: Asking) -> str:
+    with store_session() as store:
+        project = store.get_project(asking.project.id)
+    assert project is not None
+    return project_service.fleet_command("dismiss", project).split()[-1]
+
+
+@pytest.mark.parametrize("left", [None, "1:20"], ids=["a permission", "auto mode's"])
+def test_the_no_is_one_key_and_then_the_words(left: str | None, answers: Answers) -> None:
+    row = answers.asks(rows=_asks(left=left))
+    answers.look()
+    answers.gives_way()
+
+    told = answers.no(WORDS)
+    assert (told["answer"], told["label"]) == ("no", "coder-1"), told
+    assert answers.panes.pressed == [(row.pane_id, "Escape")]
+    assert answers.typed() == [WORDS], "typed, as the box is up: a note would wait for a prompt"
+    with store_session() as store:
+        assert questions.marks(store) == {}
+        notices = [
+            event.text
+            for event in store.recent_events(answers.project.id, limit=50)
+            if event.kind == "notice"
+        ]
+    assert notices[-1:] == [
+        "manager said no to coder-1's question in its window (Bash command: make deploy) and told "
+        f"it: {WORDS}"
+    ]
+
+
+def test_a_question_whose_notice_has_not_come_yet_is_answered_too(answers: Answers) -> None:
+    """Claude Code's notice comes six seconds after the question: till then the board has the agent
+    at work, and after an Esc nothing says that its turn is over."""
+    row = answers.asks(hook=False)
+    _board_session(row, "working")
+    answers.gives_way()
+    answers.no(WORDS)
+
+    assert answers.typed() == [WORDS]
+
+
+def test_a_window_that_draws_each_second_is_answered_between_two(answers: Answers) -> None:
+    """A countdown, and Codex's view: such a window is never still for a moment."""
+    row = answers.asks(rows=_asks(left="1:20"))
+    answers.gives_way()
+    seconds = iter(("1:19", "1:18"))
+    pressed: list[str] = []
+
+    def drawn(pane: str) -> None:
+        left = next(seconds, None)
+        if left is not None:
+            pressed.append(left)
+            answers.panes.draw(pane, _asks(left=left), ago=-1 - len(pressed))
+
+    answers.panes.before = drawn
+    answers.no(WORDS)
+
+    assert pressed == ["1:19", "1:18"], "held back twice"
+    assert answers.panes.pressed == [(row.pane_id, "Escape")]
+
+
+def test_at_the_panel_the_words_are_the_no_and_no_key_is_pressed(answers: Answers) -> None:
+    answers.asks(rows=_panel(), hook=False)
+    answers.look()
+    told = answers.no(WORDS)
+
+    assert told["answer"] == "no" and answers.panes.pressed == []
+    assert answers.typed() == [WORDS]
+
+
+def test_at_the_panel_a_long_text_is_a_note_which_wakes_it(answers: Answers) -> None:
+    """A long text pushes the box's lower end off the screen: whether it is sent, nobody can say."""
+    answers.asks(rows=_panel(), hook=False)
+    answers.look()
+    long = f"{WORDS} " * 8
+    told = answers.no(long)
+
+    assert "board note" in str(told["how"]) and long not in answers.typed()
+    with store_session() as store:
+        noted = store.recent_events(answers.project.id, limit=50)
+    assert [event.to_role for event in noted if event.text == long.strip()] == ["coder-1"]
+    assert answers.typed() == [fleet_service.NUDGE_TEXT], "its wake is the next message, so the no"
+
+
+def test_another_question_by_then_is_printed_and_nothing_pressed(answers: Answers) -> None:
+    answers.asks()
+    old = str(answers.shown()["id"])
+    answers.asks(rows=_asks("make deploy TO=live"))
+    told = answers.no(WORDS, id=old)
+
+    assert told["error"] == "other_question"
+    question = told["question"]
+    assert isinstance(question, dict) and question["wants"] == "Bash command: make deploy TO=live"
+    code, out = answers.run("fleet", "dismiss", "coder-1", WORDS, "--question", old)
+    assert code == 1 and "make deploy TO=live" in out
+    assert answers.panes.pressed == [] and answers.typed() == []
+
+
+@pytest.mark.parametrize("rows", [guards._box(), shots.REAL_TRUST, shots.MODEL_PICKER])
+def test_a_question_that_is_gone_or_only_the_persons_gets_no_key(
+    rows: list[str], answers: Answers
+) -> None:
+    answers.asks(rows=rows)
+    told = answers.no(WORDS, id=_read(_asks()).id)
+
+    assert told["error"] == "not_showing"
+    assert answers.panes.pressed == [] and answers.typed() == []
+
+
+@pytest.mark.parametrize("rows", [_asks(), _panel()], ids=["a permission", "the panel"])
+def test_nothing_while_a_person_is_at_the_window(
+    rows: list[str], answers: Answers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers.asks(rows=rows, hook=rows == _asks())
+    answers.look()
+    with store_session() as store:
+        before = questions.marks(store)
+    monkeypatch.setattr(delivery, "human_typing", lambda *_, **__: True)
+    told = answers.no(WORDS)
+
+    assert told["error"] == "person_typing"
+    assert answers.panes.pressed == [] and answers.typed() == []
+    with store_session() as store:
+        assert questions.marks(store) == before, "and it may be asked again"
+
+
+def test_a_key_that_did_not_take_is_the_only_one_and_the_person_is_called(
+    answers: Answers,
+) -> None:
+    answers.asks()
+    answers.look()
+    assert answers.need() is None
+
+    assert answers.no(WORDS)["error"] == "still_showing"
+    assert answers.need() == needs.WAITING
+    assert answers.no(WORDS)["error"] == "answered"
+    assert len(answers.panes.pressed) == 1 and answers.typed() == []
+
+
+@pytest.mark.parametrize("words", ["/model opus", "/effort low"])
+def test_words_that_are_a_command_are_refused_before_the_key(words: str, answers: Answers) -> None:
+    answers.asks()
+    assert "error" in answers.no(words)
+    assert answers.panes.pressed == []
+
+
+def test_an_id_wants_words_and_words_want_an_id(answers: Answers) -> None:
+    answers.asks()
+    for args in (("--question", "abc"), ("--question", "abc", " "), (WORDS,)):
+        code, out = answers.run("--json", "fleet", "dismiss", "coder-1", *args)
+        assert code == 1 and json.loads(out)["error"] in ("no_words", "no_question")
+    assert answers.panes.pressed == []
+
+
+def test_who_may_say_no(answers: Answers) -> None:
+    """The agent's own manager, and Bossman for every agent of his project, a manager among them:
+    not another manager, no agent, and nobody at its own window."""
+    answers.pair.start(BOSSMAN)
+    answers.pair.read_all()
+    answers.asks()
+    answers.asks("manager")
+    for by, label in (
+        ("docs", "coder-1"),
+        ("coder-2", "coder-1"),
+        ("coder-1", "coder-1"),
+        ("docs", "manager"),
+        ("manager", "manager"),
+    ):
+        answers.by = by
+        assert answers.no(WORDS, label=label)["error"] == "not_yours", (by, label)
+    assert answers.panes.pressed == []
+
+    answers.by = BOSSMAN
+    for label in ("coder-1", "manager"):
+        answers.gives_way(label)
+        assert answers.no(WORDS, label=label)["answer"] == "no"
+        (typed,) = answers.typed(label)
+        assert WORDS in typed and typed.startswith(managers.ITS_OWN), "whose word it is"
+
+
+def test_a_person_may_too_and_no_agent_while_it_is_switched_off(answers: Answers) -> None:
+    answers.asks()
+    answers.gives_way()
+    _set_to(0)(answers)
+    assert answers.no(WORDS)["error"] == "off"
+    assert answers.panes.pressed == []
+
+    answers.by = None
+    assert answers.no(WORDS)["answer"] == "no"
+    with store_session() as store:
+        notices = store.recent_events(answers.project.id, limit=20)
+    assert any(event.text.startswith("you said no to coder-1's question") for event in notices)
+
+
+def test_codex_is_answered_the_same_way(answers: Answers) -> None:
+    """Its view is read by its own reader, and its Esc is its "No, and tell Codex …"."""
+    place = _agent("codex")
+    question = _read(CODEX_ASKS, "codex")
+
+    assert question.no == "Escape" and any(questions._KEYS in row for row in question.rows)
+    assert questions.is_read(place)
+    assert _read(CODEX_ASKS[1:], "codex").id == question.id

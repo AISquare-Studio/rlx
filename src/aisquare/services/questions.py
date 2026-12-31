@@ -43,6 +43,7 @@ from aisquare.models import (
     ProjectInfo,
     RedactionLevel,
     TeamSession,
+    TeamTask,
 )
 from aisquare.services import managers
 
@@ -395,44 +396,83 @@ def _tell(
 # --- `rlx fleet dismiss --question` --------------------------------------------------------------
 
 
+class Asked(NamedTuple):
+    """A question that stands in an agent's window now, and what its manager wants to know."""
+
+    agent: FleetAgent
+    question: Question
+    showing: str
+    """What stands there, in the words the closing of another question refuses it with."""
+    task: TeamTask | None
+
+
 class Answered(NamedTuple):
     agent: FleetAgent
     question: Question
-    told: bool
-    """Whether the words were typed; else they wait as a note to the agent."""
     how: str
+    """How the words reached the agent (``fleet.tell``)."""
 
 
-def asked_now(project: ProjectInfo, label: str) -> tuple[FleetAgent, Question] | None:
+def asked_now(project: ProjectInfo, label: str) -> Asked | None:
     """``label``'s question as its window shows it now, nothing pressed; ``None`` for none that is
     read here."""
     from aisquare.services import fleet
+    from aisquare.services.captain import screen as pane_screen
 
     placement = fleet.placed_agent(project, label)
-    question = read(placement.agent, placement.pane.captured())
-    return (placement.agent, question) if question is not None else None
+    if not is_read(placement.agent):
+        return None
+    lines = placement.pane.captured()
+    question = read(placement.agent, lines)
+    if question is None:
+        return None
+    showing = pane_screen.modal_showing(placement.agent, lines) or question.wants
+    row = placement.row
+    with store_session() as store:
+        task = store.get_task(row.task_id) if row.task_id is not None else None
+    return Asked(placement.agent, question, showing, task)
 
 
 def answer_no(
-    project: ProjectInfo, label: str, asked: str, words: str, *, sender: str | None = None
+    project: ProjectInfo,
+    label: str,
+    asked: str,
+    words: str,
+    *,
+    said: str | None = None,
+    sender: str | None = None,
+    by_an_agent: bool = False,
 ) -> Answered:
     """Answer the question ``asked`` in ``label``'s window with a no, and tell the agent ``words``,
-    how to go on. :class:`Refused`, nothing pressed, where another question stands there now, or
-    none, where a person typed there within the last minute, and where it was answered before."""
-    from aisquare.services import fleet
+    how to go on (``said``: as it reads there, ``bossman.passed_on``). :class:`Refused`, nothing
+    pressed, where another question stands there now, or none, where a person is at the window, and
+    where it was answered before. ``by_an_agent``: a manager or Bossman asked, who leave it alone
+    while the person has this switched off."""
+    from aisquare.services import delivery, fleet
 
+    if by_an_agent and manager_answers() is None:
+        raise Refused(
+            "off", f"your person has switched this off: {label}'s question is theirs to answer"
+        )
     placement = fleet.placed_agent(project, label)
+    said = said or words
+    fleet._refuse_an_agents_setting_command(project, label, said, sender)  # before any key
+    command = delivery.typed_command(placement.agent.agent, said)
+    if command is not None:
+        raise Refused("command", f"not told to {label}: {command}. Nothing was pressed")
     question = read(placement.agent, placement.pane.captured())
     question = _the_one(question, asked, label)
     raw = _claim(placement.row, question)
+    try:
+        _press(placement, question, label)
+    except BaseException:
+        _give_back(placement.row, raw)
+        raise
     if question.no is not None:
-        try:
-            _press(placement, question, label)
-        except BaseException:
-            _give_back(placement.row, raw)
-            raise
         _wait_until_gone(placement, question, label)
-    return _go_on(project, placement, question, words, sender)
+    how = _go_on(project, placement, question, said, sender)
+    _record(placement.row, question, words, sender)
+    return Answered(placement.agent, question, how)
 
 
 def _the_one(question: Question | None, asked: str, label: str) -> Question:
@@ -485,29 +525,35 @@ def _give_back(row: FleetAgent, raw: str | None) -> None:
             store.set_meta(MARK + row.id, raw)
 
 
+_A_PERSON_IS_THERE: Final = {
+    "person_typing": "someone typed in {label}'s window within the last minute: nothing was "
+    "pressed. It is theirs to answer",
+    "scrolled_back": "{label}'s window was left scrolled back, where no key reaches the agent: "
+    "nothing was pressed. Once someone presses q there, ask again",
+}
+
+
 def _press(placement: Placed, question: Question, label: str) -> None:
-    """The question's own no, once. A window that keeps drawing (a countdown, Codex's view) is
-    never still, so it is read and pressed at back to back: tmux presses only where nothing was
-    printed since the read, to the second. At worst the key falls on what follows the question,
-    which it answers with a no as well, or on the turn, which it stops; the words come after."""
+    """The question's own no, once; nothing for the panel, which has none. A window that keeps
+    drawing (a countdown, Codex's view) is never still, so it is read and pressed at back to back:
+    tmux presses only where nothing was printed since the read, to the second. At worst the key
+    falls on what follows the question, which it answers with a no as well, or on the turn, which
+    it stops; the words come after."""
     from aisquare.services import teach_auto_mode
 
     pane = placement.pane
-    assert question.no is not None
     for _ in range(TRIES):
         facts = pane.facts()
         last = facts.last_output if facts is not None else None
         _the_one(read(placement.agent, pane.captured()), question.id, label)
-        if last is None:
-            raise Refused("not_showing", f"tmux shows no window of {label}'s: nothing was pressed")
-        why = teach_auto_mode._holds_the_key(placement, last)
-        if why == "person_typing":
-            raise Refused(
-                why,
-                f"someone typed in {label}'s window within the last minute: nothing was pressed. "
-                "It is theirs to answer",
-                question,
-            )
+        why = "not_showing" if last is None else teach_auto_mode._holds_the_key(placement, last)
+        if why in _A_PERSON_IS_THERE:
+            raise Refused(why, _A_PERSON_IS_THERE[why].format(label=label), question)
+        if why == "not_showing":
+            raise Refused(why, f"tmux shows no agent in {label}'s window: nothing was pressed")
+        if question.no is None:
+            return
+        assert last is not None
         if why is None and pane.press_if_still(question.no, since=last, showing=_KEYS):
             return
         time.sleep(0.2)
@@ -537,13 +583,13 @@ def _wait_until_gone(placement: Placed, question: Question, label: str) -> None:
 
 
 def _go_on(
-    project: ProjectInfo, placement: Placed, question: Question, words: str, sender: str | None
-) -> Answered:
-    """Tell the agent ``words`` once its input box is up. No hook fires after an Esc, so the board
-    still holds the agent at its question, and a tell would be filed and read by nobody: the box
-    on the screen says that it waits. What cannot be typed is a note, which wakes it."""
+    project: ProjectInfo, placement: Placed, question: Question, said: str, sender: str | None
+) -> str:
+    """Tell the agent ``said``, and how that went. After a key its input box comes up first. No
+    hook fires after an Esc, so the board still has the agent at its question, or at work, and a
+    tell would be filed and read by nobody: the box on the screen says that it waits. What cannot
+    be typed is a note to it, which wakes it."""
     from aisquare.services import fleet
-    from aisquare.services import team as team_service
     from aisquare.services.captain import screen as pane_screen
 
     row = placement.row
@@ -551,28 +597,29 @@ def _go_on(
     while question.no is not None and time.monotonic() < until:
         if pane_screen.ready(placement.agent, placement.pane.captured()):
             with store_session() as store:
-                if row.session_id is not None:
-                    store.replace_session_state(row.session_id, "attention", "waiting")
+                for held in ("attention", "working"):
+                    store.replace_session_state(row.session_id or "", held, "waiting")
             break
         time.sleep(0.2)
-    if question.no is None and len(words) > SHORT:
-        fleet._file_note(project, row.label, words, sender, agent=placement.agent)
-        told, how = False, "as a note, which wakes it: too long to type under that panel"
-    else:
-        result = fleet.tell(project, row.label, words, sender=sender, agent_id=row.id)
-        told, how = result.delivered, result.how
+    if question.no is None and len(said) > SHORT:
+        return fleet._file_note(project, row.label, said, sender, agent=placement.agent)
+    told = fleet.tell(project, row.label, said, sender=sender, agent_id=row.id, passed_on=True)
     if question.no is not None:
         with store_session() as store:
             store.delete_meta(MARK + row.id)
-    if row.session_id is not None:
-        with store_session() as store:
-            session = store.get_session(row.session_id)
-            by = store.fleet_agent_for_session(sender) if sender is not None else None
-        if session is not None:
-            team_service.hook_notice(
-                session.project_id,
-                f"{by.label if by is not None else 'you'} said no to {row.label}'s question in its "
-                f"window ({question.wants}) and told it: {' '.join(words.split())}",
-                session_id=session.id,
-            )
-    return Answered(placement.agent, question, told, how)
+    return told.how
+
+
+def _record(row: FleetAgent, question: Question, words: str, sender: str | None) -> None:
+    """One line on the board for the person: who said no to what, and what they told the agent."""
+    from aisquare.services import fleet
+    from aisquare.services import team as team_service
+
+    with store_session() as store:
+        by = managers.acting(store, sender)
+    team_service.hook_notice(
+        fleet._board_of_row(row),
+        f"{by.label if by is not None else 'you'} said no to {row.label}'s question in its window "
+        f"({question.wants}) and told it: {' '.join(words.split())}",
+        session_id=row.session_id,
+    )
