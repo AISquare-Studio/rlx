@@ -16,6 +16,8 @@ import contextlib
 import json
 import sqlite3
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -136,6 +138,57 @@ def test_a_merged_tasks_three_agents_leave_the_list_and_one_line_says_so(
     assert _marks() == {}, "nothing is left to look for"
     _tick()
     assert len(_lines(project)) == 1, "said once"
+
+
+@pytest.mark.parametrize("looks", ["before the command does", "while the command does"])
+def test_the_command_says_who_left_whenever_the_watcher_looks(
+    looks: str, tmux: FakeTmux, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The watcher took them first, and the command said *done* and no more."""
+    task, agents = _three(project, tmux)
+    ticks: list[str] = []
+
+    def look() -> None:
+        if not ticks:
+            ticks.append(looks)
+            _tick()
+
+    finish, stop = team_service.finish_task, fleet_service.stop
+
+    def finished(*args: Any, **how: Any) -> TeamTask:
+        closed = finish(*args, **how)
+        look()
+        return closed
+
+    def stopped(*args: Any, **how: Any) -> Any:
+        look()
+        return stop(*args, **how)
+
+    if looks == "before the command does":
+        monkeypatch.setattr(team_service, "finish_task", finished)
+    else:
+        monkeypatch.setattr(fleet_service, "stop", stopped)
+    out = " ".join(_done(task, "--merged").split())
+    labels = ", ".join(agent.label for agent in agents)
+    assert ticks == [looks] and _listed(project) == {}
+    assert f"retired {labels}: #{task.number} is merged" in out
+    assert [line.text for line in _lines(project)] == [
+        f"#{task.number} is merged: retired its 3 agents, {labels}"
+    ]
+    assert _marks() == {}
+
+
+def test_a_close_whose_command_never_looked_is_the_watchers_after_a_minute(
+    tmux: FakeTmux, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task, agents = _three(project, tmux)
+    team_service.finish_task(task.id, merged=True)  # and the command was killed
+    _tick()
+    assert len(_listed(project)) == len(agents) and _lines(project) == []
+    monkeypatch.setattr(retire, "_now", lambda: datetime.now(UTC) + timedelta(seconds=61))
+    _tick()
+    assert _listed(project) == {} and _marks() == {}
+    assert len(_lines(project)) == 1
 
 
 def test_a_manager_may_say_it_and_no_other_agent(

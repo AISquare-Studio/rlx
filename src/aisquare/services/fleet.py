@@ -128,6 +128,7 @@ from aisquare.core.process_table import PaneProcesses
 from aisquare.core.spawn import TMP_KEY_ENV, git_env, untraced_env
 from aisquare.core.store import (
     FLEET_RENAMED,
+    FLEET_RETIRED_META,
     RETIRED_LABEL,
     AmbiguousIdError,
     ContextStore,
@@ -7115,6 +7116,7 @@ def spawn(
     press: PersonsPress | None = None,
     manager: str | None = None,
     part: managers.Part | None = None,
+    rlxs_line: bool = False,
 ) -> SpawnReceipt:
     """Start an agent for ``project`` in the fleet's tmux server and record it.
 
@@ -7125,6 +7127,9 @@ def spawn(
     its own, for the work ``part`` says (:func:`add_manager`). ``owner_asked``: the caller has
     heard a person ask for this start in their own words, as the captain has, so a manager that
     was stopped may come back (``managers.BACK_IS_A_PERSONS``).
+
+    ``rlxs_line``: ``prompt`` is rlx's own line to an agent that it starts again, and nobody's word
+    (``prompt_origin.starts_again``).
 
     THE FIRST MESSAGE (P0-W1a, #122) is ``prompt``, and with ``task_id`` and ``kickoff`` a
     kickoff before it that names the task as the agent's ASSIGNED TO YOU block does
@@ -8209,6 +8214,7 @@ def spawn(
         session_id=identity.session_id,
         statuses=statuses,
     )
+    own_line = first if rlxs_line else None
     way = (
         delivery.first_prompt_way(
             on_line=selected.adapter.capabilities.prompt_on_line,
@@ -8221,7 +8227,7 @@ def spawn(
     if first is not None and way == "argv":
         # Written before the window opens, so its launch finds it; named to the launch by
         # path, so the command tmux carries and the row records never holds the text.
-        with prompt_origin.sent_by(_spawn_author(spawned_by)):
+        with prompt_origin.sent_by(_spawn_author(spawned_by)), prompt_origin.starts_again(own_line):
             prompt_file = delivery.write_prompt_file(agent_id, first)
         flags += [delivery.FIRST_PROMPT_FLAG, str(prompt_file)]
     with prompt_origin.sent_by(_spawn_author(spawned_by)):
@@ -8820,7 +8826,7 @@ def spawn(
     if first is not None and way == "argv":
         typed = "yes"  # handed over with the launch: nothing to type, no Enter to lose
     elif first is not None:
-        with prompt_origin.sent_by(_spawn_author(spawned_by)):
+        with prompt_origin.sent_by(_spawn_author(spawned_by)), prompt_origin.starts_again(own_line):
             typed, acked = _type_prompt(
                 started,
                 first,
@@ -13820,7 +13826,8 @@ def _forget_park(store: ContextStore, agent_id: str) -> None:
 def _done_detail(store: ContextStore, agent: FleetAgent, *, refused: bool) -> str:
     """What the list says of the auto-parked ``agent`` (AR1): the task it waits for and how that
     stands, ``done · #12 in review``, so a person sees who is still needed. Of several, one that
-    is open, another it judged among them; without any, that it wakes when told. ``refused``:
+    is open, another it judged among them; with none open, one that nobody said is merged, which
+    is what keeps it; without any, that it wakes when told. ``refused``:
     :func:`wake_refusal` has found none open, which is not looked for again."""
     park = auto_parked(store, agent) or {}
     ids = [agent.task_id, park.get("on"), *(park.get("tasks") or ())]
@@ -13831,12 +13838,17 @@ def _done_detail(store: ContextStore, agent: FleetAgent, *, refused: bool) -> st
                 known[task_id] = task
     if not known:
         return DONE_DETAIL
+    from aisquare.services import retire  # lazy, as in wake_refusal
+
     tasks = list(known.values())
     task = next((each for each in tasks if each.status not in CLOSED_STATUSES), None)
     if task is None and not refused:
-        from aisquare.services import retire  # lazy, as in wake_refusal
-
         task = retire.open_task_of(store, agent)
+    if task is None:
+        merged = store.tasks_said_merged(tasks[0].project_id, list(known))
+        task = next((t for t in tasks if t.status == "done" and t.id not in merged), None)
+        if task is None and merged:
+            task = retire.unmerged_task_of(store, agent)
     task = task or tasks[0]
     return f"done · #{task.number} {_DONE_WORDS.get(task.status, 'open')}"
 
@@ -20698,6 +20710,7 @@ def _respawn(
     admit: bool | None = None,
     auto_admit: bool = True,
     press: PersonsPress | None = None,
+    wakes: bool = False,
     moves_home: bool = False,
     goes: _Goes | None = None,
 ) -> tuple[SpawnReceipt, bool, list[str]]:
@@ -20757,6 +20770,12 @@ def _respawn(
     conversation moves between agents, so it starts fresh, its first message the hand-off
     brief (:func:`_brief_prompt`), and as today's config launches the role on that agent,
     since the recorded launch was the other agent's.
+
+    Its first message is rlx's own line, and its turn says so (:func:`spawn`'s ``rlxs_line``):
+    nobody gave the agent anything (``services.retire``). Not where it ``wakes`` one that had
+    finished, with a tell's text or because somebody wants it, nor for a take-over as another
+    role: that one is there for something else than the closed task of the row before it, whose
+    record it is not given either.
     """
     notes: list[str] = []
     # Read again after the stop, which can outlast its agent's last hook: the replay
@@ -20838,6 +20857,7 @@ def _respawn(
         # window starts, so its first hook already reads it.
         with store_session() as store:
             store.set_session_persona(session.id, chosen or None)
+    same_work = not wakes and (role is None or role == record.role)
     receipt = spawn(
         project,
         record.role if replay or role is None else role,
@@ -20912,12 +20932,19 @@ def _respawn(
         model=model,
         effort=effort,
         picks=False,  # a replacement is no new choice of the owner's (3386)
+        # Not where it holds what somebody sent the one before it, still on the same work.
+        rlxs_line=same_work and (goes is None or not goes.unsaid),
     )
     # A woken agent's replacement is one still (`autostop.finished`): its result is from before
-    # the wake, and unmarked, a restart or a switch of it kept its seat for good again.
+    # the wake, and unmarked, a restart or a switch of it kept its seat for good again. One that
+    # goes on after its task closed is still that task's: nothing else says what it was spawned
+    # for. One that is woken is not, and `revive` brings it back when it is killed.
     with contextlib.suppress(Exception), store_session() as store:
         if store.get_meta(f"{AUTO_WOKEN}{agent.id}") is not None:
             store.set_meta(f"{AUTO_WOKEN}{receipt.agent.id}", agent.id)
+        closed = store.get_meta(f"{FLEET_RETIRED_META}{agent.id}") if same_work else None
+        if closed is not None:
+            store.set_meta(f"{FLEET_RETIRED_META}{receipt.agent.id}", closed)
     # Said once the replacement is up, for what it really took from the record: a
     # recorded binary that has left the PATH was replaced by today's resolution, which
     # the spawn's own note names, and "the binary is the recorded one" beside it said
@@ -22430,6 +22457,7 @@ def restart(
             moves_home=moves_home,
             goes=goes,
             press=press,
+            wakes=parked,
             permission_mode=permission_mode,
             role=role,
             persona=persona,
