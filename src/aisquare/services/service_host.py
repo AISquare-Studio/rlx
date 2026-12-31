@@ -27,8 +27,8 @@ The service is one more instance in the registry (``core.instances``, kind ``ser
 version gate counts it, a quit request stops it, and :func:`stop` and :func:`start` are what
 the home migration and ``rlx upgrade`` call. Beside its record it keeps ``<home>/service/``:
 ``service.lock``, held while it runs (one service per home), and ``status.json``, what
-``rlx service status`` reads, rewritten every :data:`STATUS_SECONDS`. Its log is
-``<logs>/service.log``.
+``rlx service status`` reads: looked at every :data:`STATUS_SECONDS`, and written when something
+in it changed, or for its times alone about once a minute. Its log is ``<logs>/service.log``.
 
 POSIX only in 0.10.2 (macOS, Linux, and Windows through WSL, where the fleet runs); rlxd
 brings native Windows in 0.10.3.
