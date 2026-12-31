@@ -287,8 +287,11 @@ def test_another_tasks_agents_are_not_looked_at(tmux: FakeTmux, project: Project
     coder, task = _coder_in_review(project, tmux)
     other = _coder_in_review_of(project, tmux, "something else")
     _park_all(project, coder, other)
-    # Plain talk about a task is not work on it, though nothing else keeps this one.
-    team_service.add_note("looks fine", task_ref=task.id, session_ref=other.session_id)
+    # Talk about a task is not work on it, though nothing else keeps this one.
+    for kind in ("note", "question"):
+        team_service.add_note(
+            "looks fine?", kind=kind, task_ref=task.id, session_ref=other.session_id
+        )
     with store_session() as store:
         for each in store.team_tasks(project.id):
             if each.id != task.id:

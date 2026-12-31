@@ -3846,8 +3846,6 @@ def _finish_task(
             # Rule 3 of the fleet-row section: the rows spawned for this task
             # have nothing left to be told about it.
             store.retire_fleet_assignments(updated.id)
-        if merged:
-            retire.note_merged(store, updated, session.id if session else None)
         text = updated.title if note is None else f"{updated.title} — {note}"
         event = _emit(
             store,
@@ -3860,6 +3858,8 @@ def _finish_task(
             if merged
             else _launch_meta(session),
         )
+        if merged:
+            retire.note_merged(store, updated, session.id if session else None)
         _route_up(store, event)
         board = _board_of(store, updated.project_id)
         waiting = (

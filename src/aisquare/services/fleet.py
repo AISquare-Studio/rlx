@@ -13290,10 +13290,11 @@ def _forget_park(store: ContextStore, agent_id: str) -> None:
         store.delete_meta(auto_parked_key(agent_id))
 
 
-def _done_detail(store: ContextStore, agent: FleetAgent) -> str:
+def _done_detail(store: ContextStore, agent: FleetAgent, *, refused: bool) -> str:
     """What the list says of the auto-parked ``agent`` (AR1): the task it waits for and how that
     stands, ``done · #12 in review``, so a person sees who is still needed. Of several, one that
-    is open; without any, that it wakes when told."""
+    is open, another it judged among them; without any, that it wakes when told. ``refused``:
+    :func:`wake_refusal` has found none open, which is not looked for again."""
     park = auto_parked(store, agent) or {}
     ids = [agent.task_id, park.get("on"), *(park.get("tasks") or ())]
     known: dict[str, TeamTask] = {}
@@ -13304,7 +13305,12 @@ def _done_detail(store: ContextStore, agent: FleetAgent) -> str:
     if not known:
         return DONE_DETAIL
     tasks = list(known.values())
-    task = next((each for each in tasks if each.status not in CLOSED_STATUSES), tasks[0])
+    task = next((each for each in tasks if each.status not in CLOSED_STATUSES), None)
+    if task is None and not refused:
+        from aisquare.services import retire  # lazy, as in wake_refusal
+
+        task = retire.open_task_of(store, agent)
+    task = task or tasks[0]
     return f"done · #{task.number} {_DONE_WORDS.get(task.status, 'open')}"
 
 
@@ -13320,7 +13326,8 @@ def kept_for(root: Path, tree: Path) -> str | None:
 def wake_refusal(store: ContextStore, agent: FleetAgent) -> str | None:
     """Why the auto-parked ``agent`` may not be woken, or ``None``: its task closed since it
     was parked (AS1: never one whose task is closed). A task it held is read from the park,
-    the task it was spawned for from its row."""
+    the task it was spawned for from its row. Not while another open task still needs it
+    (``retire.open_task_of``): that keeps its seat, for a round it could not be woken for."""
     park = auto_parked(store, agent) or {}
     ids = [agent.task_id] if agent.task_id else []
     ids += [each for each in park.get("tasks") or () if isinstance(each, str) and each not in ids]
@@ -13335,8 +13342,11 @@ def wake_refusal(store: ContextStore, agent: FleetAgent) -> str | None:
         if task is not None:
             tasks.append(task)
     if tasks and all(task.status in CLOSED_STATUSES for task in tasks):
-        first = tasks[0]
-        return f"its task #{first.number} is {first.status}"
+        from aisquare.services import retire  # lazy: it imports auto-stop, which imports this
+
+        if retire.open_task_of(store, agent) is None:
+            first = tasks[0]
+            return f"its task #{first.number} is {first.status}"
     return None
 
 
@@ -13730,13 +13740,11 @@ def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str,
     if not paused:
         return {}
     marked = auto_parked_ids(store) & paused.keys()
-    return {
-        row_id: (
-            _done_detail(store, paused[row_id]),
-            wake_refusal(store, paused[row_id]) is not None,
-        )
-        for row_id in marked
-    }
+    found = {}
+    for row_id in marked:
+        refused = wake_refusal(store, paused[row_id]) is not None
+        found[row_id] = (_done_detail(store, paused[row_id], refused=refused), refused)
+    return found
 
 
 def _statuses(

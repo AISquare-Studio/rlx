@@ -6091,19 +6091,19 @@ class SqliteStore:
 
     def tasks_said_merged(self, project_id: str, task_ids: Collection[str]) -> set[str]:
         """Those of ``task_ids`` that were closed as merged (``task done --merged``, which its
-        ``task_done`` line keeps) and not reopened since: a second round is another pull
-        request."""
+        ``task_done`` line keeps) and not taken up again since (:data:`_ANOTHER_ROUND`): a second
+        round is another pull request."""
         asked = sorted(set(task_ids))
         merged: set[str] = set()
         for start in range(0, len(asked), 500):  # well under SQLite's bound on parameters
             chunk = asked[start : start + 500]
             for row in self._conn.execute(
                 "SELECT task_id, kind, meta FROM team_event WHERE project_id = ? "
-                "AND kind IN ('task_done', 'task_reopened') "
+                f"AND kind IN ('task_done', {', '.join('?' * len(_ANOTHER_ROUND))}) "
                 f"AND task_id IN ({', '.join('?' * len(chunk))}) ORDER BY seq",
-                (project_id, *chunk),
+                (project_id, *_ANOTHER_ROUND, *chunk),
             ).fetchall():
-                if row["kind"] == "task_reopened":
+                if row["kind"] in _ANOTHER_ROUND:
                     merged.discard(str(row["task_id"]))
                 elif row["meta"] and json.loads(row["meta"]).get("merged") is True:
                     merged.add(str(row["task_id"]))
@@ -8604,6 +8604,10 @@ handed that session without a claim, as a JSON list (MS1 round 2). A tester or a
 claims what it checks, so its ``relevant`` board read nothing of the task until it wrote on it
 itself: the coder's new head and the reviewer's FAIL went by unseen. It goes with the session
 (:data:`_SESSION_META_KINDS`)."""
+
+_ANOTHER_ROUND = ("task_reopened", "task_claimed", "task_review", "task_blocked", "task_released")
+"""The lines that say a task closed as merged is worked on again. ``task review`` and ``task
+block`` are taken on a done task, with no reopen before."""
 
 _CHECKING_KEPT = 8
 """How many of a session's :data:`CHECKING` tasks are kept: one is its own, and a pool tester

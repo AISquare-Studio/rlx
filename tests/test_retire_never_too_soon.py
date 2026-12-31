@@ -8,9 +8,12 @@ Driven as ``test_retire_merged`` drives a merge.
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -23,7 +26,15 @@ from aisquare.services import autostop, managers, retire
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests import test_retire_merged as merged_suite
-from tests.test_fleet_autostop_done import _coder_in_review, _park, _parked, _read_up, _row, _worker
+from tests.test_fleet_autostop_done import (
+    _coder_in_review,
+    _park,
+    _parked,
+    _read_up,
+    _resumable,
+    _row,
+    _worker,
+)
 from tests.test_fleet_service import FakeTmux
 from tests.test_retire_merged import (
     _checker,
@@ -464,3 +475,121 @@ def test_a_mark_with_no_time_ends_nobody(
     _tick()
     assert set(_listed(project)) == {coder.label} and _marks() == {}
     assert autostop.never_stopped(coder) is False
+
+
+# --- the second look at #1082 ------------------------------------------------------------------
+
+
+def _reviewed_again(task: TeamTask, coder: FleetAgent) -> None:
+    team_service.review_task(task.id, note="PR #3 is up", session_ref=coder.session_id)
+
+
+def _blocked_since(task: TeamTask, coder: FleetAgent) -> None:
+    team_service.block_task(task.id, reason="CI is red on main", session_ref=coder.session_id)
+
+
+def _claimed_since(task: TeamTask, coder: FleetAgent) -> None:
+    """As an older rlx, or the phone, leaves it: the status moved, and only the claim wrote."""
+    with store_session() as store:
+        store.set_task_status(task.id, "todo")
+    team_service.claim_task(task.id, session_ref=coder.session_id)
+
+
+@pytest.mark.parametrize("again", [_reviewed_again, _blocked_since, _claimed_since])
+def test_a_second_round_begun_without_a_reopen_is_not_merged_yet(
+    again: Callable[[TeamTask, FleetAgent], None], tmux: FakeTmux, project: ProjectInfo
+) -> None:
+    """``task review`` is taken on a done task, and its tester closes it with a plain done."""
+    coder, first = _coder_in_review(project, tmux)
+    second = _task_in_review(project, "the second pull request", by=coder)
+    _done(second, "--merged")
+    again(second, coder)
+    _done(second, "--note", "verified: PASS")
+    _read_up(coder)
+    _park(project, coder)
+    _done(first, "--merged")
+    _tick()
+    assert _parked(_row(coder)), "the pull request of its second round is open"
+    assert f"#{second.number} is closed, not said to be merged" in _said(project)
+    _done(second, "--merged")
+    assert _listed(project) == {}
+
+
+def test_a_question_it_asked_on_another_open_task_waits_for_its_answer(
+    tmux: FakeTmux, project: ProjectInfo
+) -> None:
+    """Told to look at the second, it asked, and has no verdict there: only the question ties it."""
+    first = _task_in_review(project, "wire the auth flow")
+    reviewer = _checker(project, tmux, "reviewer", first, assigned=True)
+    second = _task_in_review(project, "the second pull request")
+    team_service.add_note(
+        "which browser?", kind="question", task_ref=second.id, session_ref=reviewer.session_id
+    )
+    _read_up(reviewer)
+    _park(project, reviewer)
+    _done(first, "--merged")
+    _tick()
+    assert _parked(_row(reviewer)), "the answer would have reached nobody"
+    assert f"{reviewer.label} stays: #{second.number} is still open" in _said(project)
+    _done(second)  # what it asked about is over, and it was never on it
+    _tick()
+    assert _listed(project) == {}
+
+
+def test_one_that_an_open_task_still_needs_can_be_woken_for_it(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Its own task is closed, which refused every wake: a seat kept, and of no use."""
+    tester, (first, second) = _on_two(project, tmux, "tester")
+    _resumable(tester, tmp_path)
+    _done(first, "--merged")
+    assert _listed(project) == {tester.label: f"done · #{second.number} blocked"}
+    with store_session() as store:
+        store.set_task_status(second.id, "done")
+        assert fleet_service.wake_refusal(store, _row(tester)) is not None, "nothing is left"
+        store.set_task_status(second.id, "review")
+    assert _listed(project) == {tester.label: f"done · #{second.number} in review"}
+
+    team_service.add_note("the second round is up", to_role=tester.label, cwd=project.root)
+    [woken] = autostop.wake_waiting()
+    assert woken.started is not None and woken.started.label == tester.label
+
+
+def test_a_look_between_the_close_and_its_line_forgets_nobody(
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tree: list[tuple[int, int, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coder, task = _coder_in_review(project, tmux)
+    _runs_tests(tmux, coder, tree)
+    emit = team_service._emit
+
+    def looked_first(*args: Any, **how: Any) -> Any:
+        if args[2] == "task_done":
+            retire.retire_waiting_agents()
+        return emit(*args, **how)
+
+    monkeypatch.setattr(team_service, "_emit", looked_first)
+    _done(task, "--merged")
+    tree.clear()
+    _tick()
+    assert _listed(project) == {}, "it was not forgotten"
+
+
+def test_a_store_that_is_locked_after_the_close_costs_a_look_and_no_traceback(
+    tmux: FakeTmux, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coder, task = _coder_in_review(project, tmux)
+    _park(project, coder)
+
+    def locked() -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as busy:
+        busy.setattr(retire, "store_session", locked)
+        out = " ".join(_done(task, "--merged").split())
+    assert "its agents could not be looked at: they go at the watcher's next look" in out
+    assert _parked(_row(coder))
+    _tick()
+    assert _listed(project) == {}

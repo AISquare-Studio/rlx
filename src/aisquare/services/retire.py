@@ -18,7 +18,8 @@ thing, one ended too soon loses the next round of its other task. So one stays t
 
 - is still needed (:func:`_need_of`): it held, was spawned for, was handed or judged another task,
   in whatever session it ran as then, and that task is open, or was closed by a word that did not
-  say it is merged (a tester's, before the merge); or a line addressed to it is unread;
+  say it is merged (a tester's, before the merge); or it asked something on one that is open; or
+  a line addressed to it is unread;
 - was given something since (:func:`_given_since`): a prompt, a line addressed to it, a question
   of its own. What the merge ends is the work there was. The merge itself starts no turn of theirs.
 
@@ -138,6 +139,8 @@ class Retirement:
     """Those that have not finished: the watcher's tick retires them once they are parked."""
     off: bool = field(default=False)
     """``[fleet] auto_stop_finished`` is off: nothing is retired."""
+    unread: bool = field(default=False)
+    """The store could not be read: the watcher's next look retires them."""
 
 
 def refuse_unless_its_to_say(store: ContextStore, session: TeamSession | None) -> None:
@@ -171,12 +174,14 @@ def retirement_payload(done: Retirement) -> dict[str, object]:
         "kept": [{"label": label, "why": why} for label, why in done.kept],
         "still_running": list(done.running),
         "auto_stop_off": done.off,
+        "unread": done.unread,
     }
 
 
 def note_merged(store: ContextStore, task: TeamTask, by: str | None) -> None:
     """Leave the mark that ``task``, just closed by the session ``by``, is merged, naming the
-    agents on it now."""
+    agents on it now. After the close's own line, which has the word: a look in between found a
+    mark with no word to it, and took it for a second round's."""
     if not _retiring_is_on():
         return
     agents = tuple(row.session_id for row in _agents_on_merged(store, task, by) if row.session_id)
@@ -236,8 +241,11 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
     running: list[str] = []
     waiting: list[str] = []
     said: dict[str, str] = {}
-    with store_session() as store:
-        mark = _read_merged_mark(store.get_meta(f"{MERGED}{task.id}"))
+    try:
+        with store_session() as store:
+            mark = _read_merged_mark(store.get_meta(f"{MERGED}{task.id}"))
+    except Exception:  # locked: the mark is there, and the next tick looks
+        return Retirement(task, unread=True)
     for session_id in mark.agents:
         try:
             with store_session() as store:
@@ -308,6 +316,8 @@ def retirement_said(done: Retirement) -> list[str]:
     """``done`` for the person or manager who closed the task, a line each."""
     if done.off:
         return ["auto-stop is off: its agents stay until you stop them"]
+    if done.unread:
+        return ["its agents could not be looked at: they go at the watcher's next look"]
     lines = []
     if done.retired:
         lines.append(f"retired {', '.join(done.retired)}: {_merged_task_name(done.task)} is merged")
@@ -448,8 +458,8 @@ def _agents_on_merged(store: ContextStore, task: TeamTask, by: str | None) -> li
             continue
         if autostop.never_stopped(row) or (only is not None and not only.has(row)):
             continue
-        named, wrote = _tasks_of(store, row, task.project_id)
-        if task.id in named or task.id in {each for each, _ in wrote}:
+        its = _tasks_of(store, row)
+        if task.id in its.named | its.held | its.judged:
             found[row.id] = row
     return list(found.values())
 
@@ -463,45 +473,71 @@ def _spawned_for_closed(store: ContextStore, row: FleetAgent) -> str | None:
         return None
 
 
-def _tasks_of(
-    store: ContextStore, row: FleetAgent, board: str
-) -> tuple[set[str], set[tuple[str, str]]]:
-    """The tasks ``row`` is on by its own record (it was spawned for them, held them when it was
-    parked, or was handed them to check), and those it wrote on, each with the kind of the
-    line, as any session it has run as: a ``/clear`` moves its claims to the new one, not what
-    it wrote."""
+@dataclass(frozen=True)
+class _Tasks:
+    """The tasks an agent has to do with, by id, as any session it has run as: a ``/clear`` moves
+    its claims to the new one, not what it wrote."""
+
+    sessions: tuple[str, ...]
+    named: frozenset[str]
+    """By its own record: it was spawned for them, held them when it was parked, or was handed
+    them to check."""
+    held: frozenset[str]
+    judged: frozenset[str]
+    asked: frozenset[str]
+    """Those it asked something on: no work of its own, but the answer is for it."""
+
+
+def _tasks_of(store: ContextStore, row: FleetAgent) -> _Tasks:
     from aisquare.services import fleet
 
     park = fleet.auto_parked(store, row) or {}
     sessions = store.sessions_of_fleet_agent(row.id)
     named = {row.task_id, _spawned_for_closed(store, row), *(park.get("tasks") or ())} - {None}
     handed = {each for session_id in sessions for each in store.checking(session_id)}
-    wrote = store.tasks_written_to(board, sessions, _HELD_KINDS | autostop.VERDICT_KINDS)
-    return {str(each) for each in named} | handed, wrote
+    kinds = _HELD_KINDS | autostop.VERDICT_KINDS | {"question"}
+    wrote = store.tasks_written_to(fleet.board_of_row(row), sessions, kinds)
+    return _Tasks(
+        tuple(sessions),
+        frozenset({str(each) for each in named} | handed),
+        frozenset(each for each, kind in wrote if kind in _HELD_KINDS),
+        frozenset(each for each, kind in wrote if kind in autostop.VERDICT_KINDS),
+        frozenset(each for each, kind in wrote if kind == "question"),
+    )
+
+
+def _on_now(store: ContextStore, row: FleetAgent) -> list[TeamTask]:
+    """The tasks ``row`` is on, open or done, by number. One that another agent has claimed since
+    is that one's, unless ``row`` judged or was handed it; one it only asked about is no longer
+    its concern once closed; a dropped one is nobody's."""
+    its = _tasks_of(store, row)
+    found = []
+    for task_id in its.named | its.held | its.judged | its.asked:
+        task = store.get_task(task_id)
+        if task is None or task.status == "dropped":
+            continue
+        if (
+            task.id in its.named | its.judged
+            or (task.id in its.held and task.claimed_by in (None, *its.sessions))
+            or (task.id in its.asked and task.status not in CLOSED_STATUSES)
+        ):
+            found.append(task)
+    return sorted(found, key=lambda task: (task.number or 0, task.id))
+
+
+def open_task_of(store: ContextStore, row: FleetAgent) -> TeamTask | None:
+    """The first open task that still needs the parked ``row``, or ``None``. What keeps its seat
+    is what may wake it (``fleet.wake_refusal``), and what the list names."""
+    return next((task for task in _on_now(store, row) if task.status not in CLOSED_STATUSES), None)
 
 
 def _need_of(store: ContextStore, row: FleetAgent, merged: TeamTask) -> _Need:
     """What the parked ``row`` is still needed for besides ``merged``. Another task frees it only
     when it was dropped, or closed as merged: its tester says done before the merge, with the
-    pull request open. One another agent has claimed since is that one's, unless ``row`` judged
-    or was handed it."""
+    pull request open."""
     from aisquare.services import fleet
 
-    sessions = store.sessions_of_fleet_agent(row.id)
-    named, wrote = _tasks_of(store, row, merged.project_id)
-    named |= {each for each, kind in wrote if kind in autostop.VERDICT_KINDS}
-    held = {each for each, kind in wrote if kind in _HELD_KINDS}
-    on = [
-        task
-        for task in store.team_tasks(merged.project_id)
-        if task.id != merged.id
-        and task.status != "dropped"
-        and (
-            task.id in named
-            or task.claimed_by in sessions
-            or (task.id in held and task.claimed_by is None)
-        )
-    ]
+    on = [task for task in _on_now(store, row) if task.id != merged.id]
     still_open = next((task for task in on if task.status not in CLOSED_STATUSES), None)
     if still_open is not None:
         return _Need(f"{_merged_task_name(still_open)} is still open")
