@@ -70,7 +70,7 @@ from collections.abc import Sequence
 from itertools import pairwise
 from typing import NamedTuple
 
-from aisquare.core.agent_adapters.types import PaneText, ScreenPrompt
+from aisquare.core.agent_adapters.types import AskedQuestion, PaneText, ScreenPrompt
 
 PANE_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 """Every escape a captured pane row can carry — CSI with any parameters (colon ones
@@ -1585,6 +1585,38 @@ def run_anyway(lines: Sequence[str]) -> ScreenPrompt | None:
     shown = [*([titled.group(1)] if titled is not None else []), *rows[top:keys]]
     whole = " ".join(" ".join(row.replace("│", " ") for row in shown).split())
     return ScreenPrompt("dialog", titled.group(1) if titled else "Run anyway?", None, None, whole)
+
+
+_INNER_RULE = re.compile(r"\s*╌{8,}\s*")
+"""The line above and below a permission question's command."""
+_DRAWN = re.compile(r"[\s╌─━▔│]*")
+"""A row that holds nothing but the drawing."""
+
+
+def question_asked(lines: Sequence[str]) -> AskedQuestion | None:
+    """The question on a pane's screen that a no answers (:class:`AskedQuestion`, QM1): a permission
+    chooser, or the panel "Run anyway?" (:func:`run_anyway`), whose no is the next message.
+
+    The chooser is found as ever, by its last rows (:func:`prompt_showing`), and then read from the
+    last rule down: those rows alone lose the beginning of a long command."""
+    panel = run_anyway(lines)
+    if panel is not None:
+        rows = (panel.question, panel.whole.removeprefix(panel.question).strip())
+        return AskedQuestion(rows, panel.whole, panel.whole, None)
+    prompt = prompt_showing(lines)
+    if prompt is None or prompt.shape != "chooser" or prompt.no_key is None:
+        return None
+    if picker_opened(lines):
+        return None
+    region = [row.rstrip() for row in dialog_region(lines)]
+    shown = tuple(row for row in region if not _DRAWN.fullmatch(row))
+    said = " ".join(" ".join(shown).replace(PROMPT_MARK, " ").split())
+    around = [at for at, row in enumerate(region) if _INNER_RULE.fullmatch(row)]
+    wants = prompt.question
+    if len(around) >= 2:
+        title = next((row for row in region[: around[0]] if row.strip()), "")
+        wants = " ".join([f"{title}:", *region[around[0] + 1 : around[1]]])
+    return AskedQuestion(shown, " ".join(wants.split()), COUNTDOWN.sub("", said), prompt.no_key)
 
 
 def modal_showing(lines: Sequence[str]) -> str | None:

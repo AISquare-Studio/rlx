@@ -193,6 +193,7 @@ from aisquare.services import (
     one_model,
     pane_idle,
     project_trust,
+    questions,
     quit_words,
     revive,
     suspended,
@@ -14146,6 +14147,8 @@ class _Listing:
     ``net_back.NetRead``), read only when a turn failed: a row whose failure was the network's
     says what the newest check of its own API's host found, or that rlx's continue sits in its
     box (``net_back.row_net``: ``FleetAgentStatus.net`` and its ``detail``)."""
+    asked: Mapping[str, str] = field(default_factory=dict)
+    """The question each agent stands at, by row id, as stored (``services.questions``, QM1)."""
 
 
 NOT_RESTARTED_WINDOW = timedelta(hours=1)
@@ -14282,6 +14285,7 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         *_revive_reads(store, current, agents),
         *_wrapping_up(store, agents, {**by_id, **sessions}),
         net=_net_now(store) if failed_turns else None,
+        asked=questions.marks(store),
     )
 
 
@@ -14507,9 +14511,10 @@ def _statuses(
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
     statuses = _with_revives(statuses, listing, now)
     statuses = _with_suspended(statuses, placements, views)
-    return _with_first_prompts(
+    statuses = _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+    return questions.with_their_managers(statuses, listing.asked, now)
 
 
 def _with_revives(
@@ -26938,6 +26943,7 @@ def retry_deferred_nudges(*, scheduled_only: bool = False) -> int:
         one_model.switch_waiting()  # agents that wait already, for the one model (UM1)
     if not scheduled_only:  # the service's pass; asq's frame looks by itself (TA1)
         teach_auto_mode.close_waiting()
+        questions.look()
     return send_deferred_nudges(targets) + (tend_managers() if tend else 0)
 
 

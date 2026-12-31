@@ -363,6 +363,8 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "continue_after_outage": True,
             "kill_guard": True,
             "close_teach_auto_mode": True,
+            # A question in an agent's window is its manager's to answer first (QM1).
+            "manager_answers_minutes": 10.0,
             "first_prompt": "argv",
             "prompt_ack_seconds": 45.0,
             "busy_quiet_seconds": 30,

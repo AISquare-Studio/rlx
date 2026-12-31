@@ -2699,6 +2699,7 @@ def test_the_screen_is_one_optional_reader_of_twenty_one_parts() -> None:
         "prompt_on_screen",
         "unhooked_dialog",
         "picker_on_screen",
+        "question_on_screen",
         "suspended_on_screen",  # CZ1
         "background_on_screen",  # AS1
         "input_on_screen",  # TL1

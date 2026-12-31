@@ -85,7 +85,7 @@ from aisquare.core import netcheck
 from aisquare.core.agent_adapters import claude_provider, claude_screen
 from aisquare.core.claude_accounts import format_reset
 from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, Silence
-from aisquare.services import managers
+from aisquare.services import managers, questions
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
@@ -273,6 +273,8 @@ def waiting_said(status: FleetAgentStatus) -> str:
         return f"{label} shows Security notes: open it to go on"
     if detail.startswith(fleet_service.AT_A_DIALOG):
         return f"{label} is at a dialog: open it to answer"
+    if detail == questions.RUN_ANYWAY:
+        return f"{label} asks to run what was blocked: open it to answer"
     if detail.startswith(fleet_service.UNREAD_DIALOG):
         return _unread_dialog_said(label, detail.removeprefix(fleet_service.UNREAD_DIALOG))
     if fleet_service.UNSEEN in detail:
@@ -468,6 +470,7 @@ SHORTER = {
     " missed its message": " missed a message",
     " asks to teach auto mode": " is at a dialog",
     " is at a dialog rlx doesn't know": " is at a dialog",
+    " asks to run what was blocked": " is at a dialog",
 }
 """What happened, said shorter in a short form, where the words of :func:`waiting_said` are
 too long for the lane at 70 columns even without what the action is for (RA8, RA9): the
