@@ -27,7 +27,7 @@ from rich.text import Text
 from textual.color import Color, rgb_to_lab
 from textual.geometry import Region
 from textual.pilot import Pilot
-from textual.widgets import Button, Static, TabbedContent
+from textual.widgets import Button, Checkbox, Static, TabbedContent
 
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp, HelpScreen
@@ -368,6 +368,7 @@ def test_remote_control_opens_the_remote_page_and_captain_app_settings_last_tab(
         box = view.query_one(ExperimentalSection)  # the captain's box's section since #46
         agent = view.query_one("#agent-settings")
         seen["captain last"] = agent.children[-1] is box
+        seen["boxes"] = [str(one.label).lower() for one in box.query(Checkbox)]
         seen["captain shown"] = box.region.area > 0 and agent.region.contains_region(box.region)
         return seen
 
@@ -378,6 +379,9 @@ def test_remote_control_opens_the_remote_page_and_captain_app_settings_last_tab(
     assert seen["captain"] == ("app-settings", SETTINGS_KEY, AGENT_TAB)
     assert seen["captain last"] is True, "Q18: the tab's last section"
     assert seen["captain shown"] is True, "scrolled to it, whole in the tab"
+    said = next(about for stem, _label, about in hub_links() if stem == "experimental")
+    named = said.removeprefix("the ").partition(", each off")[0].replace(" and ", ", ")
+    assert named.lower().split(", ") == seen["boxes"], "the link's line names every box, in order"
 
 
 def test_the_hub_is_titled_settings_and_says_what_each_link_opens() -> None:

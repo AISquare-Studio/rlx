@@ -104,6 +104,13 @@ def accounts_about() -> str:
     return f"the AISquare sign-in and {agents}" if tui_login.TUI_LOGIN else agents
 
 
+def experimental_about() -> str:
+    """What *Experimental* opens: every box there, in its order (``ExperimentalSection``)."""
+    boxes = ["the captain", "Remote", *(switch.key for switch in experimental.BOXED)]
+    named = f"{', '.join(boxes[:-1])} and {boxes[-1]}"
+    return f"{named}, each off until you turn it on (App settings)"
+
+
 def links() -> tuple[tuple[str, str, str], ...]:
     """The hub's links, top to bottom: each one's stem, its label and what it opens, said
     under the link the mouse or the keyboard is on. Asked for when the hub is drawn, never
@@ -118,11 +125,7 @@ def links() -> tuple[tuple[str, str, str], ...]:
             "agent settings (roles, the fleet, accounts' rules) and your preferences",
         ),
         ("remote", "Remote control", "the fleet on your phone: a link, its QR code and a password"),
-        (
-            "experimental",
-            "Experimental",
-            "the captain and Remote, each off until you turn it on (App settings, last)",
-        ),
+        ("experimental", "Experimental", experimental_about()),
         ("accounts", "Accounts", accounts_about()),
         ("personas", "Personas", "who an agent can be: browse, edit and import personas"),
         (
