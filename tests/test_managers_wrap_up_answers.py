@@ -686,25 +686,18 @@ def test_what_is_in_the_way_is_waited_out(pair: Pair) -> None:
     assert pair.nudged() == ["coder-2"]
 
 
-def test_a_note_wakes_no_other_agent(pair: Pair) -> None:
-    """Nor one whose manager is not wrapping up, one that asked nothing, or for a note that
-    answers nothing: as ever."""
+def test_a_note_wakes_an_agent_that_waits_for_none(pair: Pair) -> None:
+    """Also one whose manager is not wrapping up, and one that asked nothing (NW1: until then a
+    note woke none of them)."""
     _agent_asks(pair)
     _answers_it(pair)
     fleet_service.tend_managers()
-    assert pair.nudged() == [], "docs is not wrapping up"
-    _told(pair)
-    _agent_asks(pair)
-    fleet_service.carry_on(pair.project, "docs")
+    assert pair.nudged() == ["coder-2"], "docs is not wrapping up"
+    _turn(pair, "coder-2", fleet_service.NUDGE_TEXT, "Fixed.")
     pair.tmux.typed.clear()
     _answers_it(pair)
     fleet_service.tend_managers()
-    assert pair.nudged() == [], "nor any more"
-    _told(pair)
-    _turn(pair, "coder-2", "Go on.", "Fixed.")
-    _answers_it(pair)
-    fleet_service.tend_managers()
-    assert pair.nudged() == [], "it asked nothing"
+    assert pair.nudged() == ["coder-2"], "it asked nothing"
 
 
 def test_a_persona_is_no_answer_to_an_agent(pair: Pair) -> None:

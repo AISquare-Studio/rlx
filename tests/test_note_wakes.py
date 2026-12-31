@@ -2,19 +2,26 @@
 
 - At its prompt, an agent whose board context is ``none`` (a reviewer's default) is handed the
   notes addressed to it and nothing else. Its read mark moved past them unread before.
+- Where it waits, a note to it alone wakes it, by the fleet's one wake line; so does one that
+  its turn's end held back. Never a note to a role. Nothing is typed over a draft, a dialog or a
+  turn. The wakes count against ``[fleet] max_continuations_per_hour``.
 
 Driven as ``tests/test_delivery_guards.py`` drives the fleet, with its fake tmux and its boxes.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from aisquare.core import harness
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo, TeamSession
+from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
+from aisquare.services.fleet import NUDGE_TEXT
 from tests import test_delivery_guards as guards
 from tests.test_fleet_service import FakeTmux
 
@@ -138,3 +145,302 @@ def test_a_reader_of_the_board_is_told_which_name_is_its_own(
     handed = _prompt(coder, project)
 
     assert THE_NOTE in handed and f"You are {coder.label}: what is addressed to" in handed
+
+
+# --- woken where it waits -------------------------------------------------------------------------
+
+WAKES = team_service.NOTE_KINDS
+
+
+def _pasted(tmux: FakeTmux, agent: FleetAgent) -> int:
+    """How often the fleet's wake line was typed into the agent's window; nothing else ever is."""
+    texts = [text for pane, how, text in tmux.typed if pane == agent.pane_id and how == "paste"]
+    assert set(texts) <= {NUDGE_TEXT}, texts
+    return len(texts)
+
+
+@pytest.fixture
+def awake(tmux: FakeTmux, monkeypatch: pytest.MonkeyPatch) -> dict[str, FleetAgent]:
+    """Agents whose Enter begins a turn, as a real one's does: its prompt hook runs. By pane."""
+    agents: dict[str, FleetAgent] = {}
+    keys = tmux.send_keys
+
+    def send(pane_id: str, *pressed: str) -> None:
+        keys(pane_id, *pressed)
+        agent = agents.get(pane_id)
+        if agent is not None and pressed == ("Enter",):
+            assert agent.session_id is not None
+            handed.append(team_service.hook_prompt_heartbeat(agent.session_id, None))
+
+    handed: list[str] = []
+    monkeypatch.setattr(tmux, "send_keys", send)
+    return agents
+
+
+def _stop(agent: FleetAgent, project: ProjectInfo, *, active: bool = False) -> bool:
+    assert agent.session_id is not None
+    kept = team_service.hook_stop(agent.session_id, project.root, stop_hook_active=active)
+    return kept is not None
+
+
+def _later(tmux: FakeTmux, agent: FleetAgent) -> None:
+    """Past the moment in which a second wake waits for the first one's prompt."""
+    with store_session() as store:
+        key = f"nudge:{agent.session_id}"
+        last = store.get_meta(key)
+        if last:
+            before = datetime.fromisoformat(last) - 2 * fleet_service.NUDGE_DEBOUNCE
+            store.set_meta(key, before.isoformat())
+
+
+@pytest.mark.parametrize("role", ["coder", "reviewer", "tester"])
+@pytest.mark.parametrize("kind", sorted(WAKES))
+def test_a_note_to_a_waiting_agent_wakes_it(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    awake: dict[str, FleetAgent],
+    role: str,
+    kind: str,
+) -> None:
+    """A note to a waiting coder or reviewer typed nothing, and no tick did later: two agents sat
+    idle for 12 and 24 minutes with a note waiting."""
+    agent = guards._waiting(tmux, project, role)
+    awake[agent.pane_id] = agent
+
+    _post(project, THE_NOTE, to=agent.label, kind=kind)
+
+    assert _pasted(tmux, agent) == 1
+    session = _session(agent)
+    assert session.state == "working"
+
+
+def test_a_note_to_its_session_wakes_it_too(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    agent = guards._waiting(tmux, project, "coder")
+    assert agent.session_id is not None
+
+    _post(project, THE_NOTE, to=agent.session_id[:8])
+
+    assert _pasted(tmux, agent) == 1
+
+
+def test_a_note_held_at_the_end_of_a_turn_the_hook_began_wakes_it_then(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, awake: dict[str, FleetAgent]
+) -> None:
+    """The first note keeps it going at its turn's end. One that comes during that turn is held
+    at its end (``stop_hook_active``), and only a manager was nudged for it then."""
+    agent = guards._waiting(tmux, project, "coder")
+    awake[agent.pane_id] = agent
+    assert agent.session_id is not None
+    with store_session() as store:
+        store.touch_session(agent.session_id, state="working")
+    _post(project, "the first", to=agent.label)
+    assert _stop(agent, project), "handed over at the turn's end"
+    _post(project, THE_NOTE, to=agent.label)
+    assert _pasted(tmux, agent) == 0, "a working agent is not typed at"
+
+    assert _stop(agent, project, active=True) is False
+
+    assert _pasted(tmux, agent) == 1
+    assert _session(agent).state == "working"
+
+
+def test_a_turn_that_ends_with_nothing_for_it_types_nothing(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    agent = guards._waiting(tmux, project, "coder")
+    _post(project, "for everyone", to=None)
+    _post(project, "for another", to="somebody-else")
+
+    for active in (False, True):
+        assert _stop(agent, project, active=active) is False
+    assert tmux.typed == []
+
+
+def test_a_note_to_a_role_wakes_nobody(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """Also where one of them is labelled as the role is: "coder", beside "coder-2"."""
+    first = guards._waiting(tmux, project, "coder")
+    second = guards._waiting(tmux, project, "coder")
+    fleet_service.relabel(project, first.label, "coder")
+    with store_session() as store:
+        renamed = store.get_fleet_agent(first.id)
+    assert renamed is not None
+
+    _post(project, "every coder: the API moved", to="coder")
+    for agent in (renamed, second):
+        _stop(agent, project, active=True)
+
+    assert tmux.typed == []
+    _post(project, THE_NOTE, to=second.label)
+    assert (_pasted(tmux, first), _pasted(tmux, second)) == (0, 1)
+
+
+def test_the_only_agent_labelled_as_its_role_is_woken_by_that_name(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """The one coder that its person called "coder": the name is nobody else's."""
+    agent = guards._waiting(tmux, project, "coder")
+    fleet_service.relabel(project, agent.label, "coder")
+
+    _post(project, THE_NOTE, to="coder")
+
+    assert _pasted(tmux, agent) == 1
+
+
+def test_a_manager_is_woken_its_own_way_alone(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    manager = guards._waiting(tmux, project, "manager", news=False)
+    assert manager.session_id is not None
+    with store_session() as store:
+        store.touch_session(manager.session_id, state="working")
+    _post(project, THE_NOTE, to=manager.label)
+    with store_session() as store:
+        store.touch_session(manager.session_id, state="waiting")
+
+    assert team_service.wake_for_notes(manager) is False and tmux.typed == []
+    assert fleet_service.nudge_manager(project.id, reason="note") is True
+
+
+def test_its_own_note_wakes_nobody(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    agent = guards._waiting(tmux, project, "coder")
+
+    _post(project, "for myself, later", to=agent.label, by=agent.session_id)
+    _stop(agent, project, active=True)
+
+    assert tmux.typed == []
+
+
+def test_several_notes_in_a_row_give_one_wake(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """Until the woken agent's prompt comes, it reads as waiting: that prompt reads them all."""
+    agent = guards._waiting(tmux, project, "coder")
+
+    for n in range(4):
+        _post(project, f"finding {n}", to=agent.label)
+
+    assert _pasted(tmux, agent) == 1
+    handed = _prompt(agent, project)
+    assert all(f"finding {n}" in handed for n in range(4))
+
+
+# --- what stands in the way -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "in_the_way", [guards._box(guards.DRAFT), guards.NEW_PICKERS[sorted(guards.NEW_PICKERS)[0]]]
+)
+def test_a_draft_and_a_dialog_are_not_touched(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    awake: dict[str, FleetAgent],
+    in_the_way: list[str],
+) -> None:
+    agent = guards._waiting(tmux, project, "coder")
+    awake[agent.pane_id] = agent
+    tmux.screens[agent.pane_id] = in_the_way
+
+    _post(project, THE_NOTE, to=agent.label)
+
+    assert tmux.typed == [], "nothing typed, no key pressed"
+
+
+@pytest.mark.parametrize("state", ["working", "limited", "attention"])
+def test_an_agent_that_does_not_wait_is_not_typed_at(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, state: str
+) -> None:
+    agent = guards._waiting(tmux, project, "coder")
+    assert agent.session_id is not None
+    with store_session() as store:
+        store.touch_session(agent.session_id, state=state)
+
+    _post(project, THE_NOTE, to=agent.label)
+
+    assert tmux.typed == []
+
+
+def test_an_ended_agent_and_a_paused_fleet_are_not_woken(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    agent = guards._waiting(tmux, project, "coder")
+    signal = harness.pause_signal(project.id, project.id)
+    team_service.set_signal(signal, "on", cwd=project.root)
+    _post(project, THE_NOTE, to=agent.label)
+    assert tmux.typed == [], "paused"
+    team_service.set_signal(signal, "off", cwd=project.root)
+
+    with store_session() as store:
+        store.end_fleet_agent_if_live(agent.id, exit_status=0, ended_by="stopped")
+    _post(project, "one more", to=agent.label)
+    assert tmux.typed == [], "ended"
+
+
+def test_turned_off_with_the_turn_end_delivery(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``[fleet] deliver_notes_at_turn_end = false``: a person who wants no turn begun by a note
+    wants no wake for one."""
+    agent = guards._waiting(tmux, project, "coder")
+    monkeypatch.setattr(team_service, "deliver_notes_at_turn_end", lambda: False)
+
+    _post(project, THE_NOTE, to=agent.label)
+
+    assert tmux.typed == []
+    assert THE_NOTE in _prompt(agent, project)
+
+
+# --- the hourly limit -----------------------------------------------------------------------------
+
+
+def test_two_agents_that_answer_one_another_come_to_rest(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    awake: dict[str, FleetAgent],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each wake is a turn, and each turn a note to the other: they count against
+    ``[fleet] max_continuations_per_hour``, with the turns a note kept going. The last note
+    waits for a prompt; nobody is told that it was read."""
+    monkeypatch.setattr(team_service, "continuation_cap", lambda: 5)
+    pair = [guards._waiting(tmux, project, role) for role in ("coder", "tester")]
+    awake.update({agent.pane_id: agent for agent in pair})
+    _post(project, "thank you", to=pair[0].label)
+    turns = 0
+    for _ in range(100):
+        working = [agent for agent in pair if _session(agent).state == "working"]
+        if not working:
+            break
+        me = working[0]
+        other = pair[1 - pair.index(me)]
+        turns += 1
+        _post(project, f"thank you, {turns}", to=other.label, by=me.session_id)
+        _stop(me, project, active=turns % 2 == 0)
+        for agent in pair:
+            _later(tmux, agent)
+
+    assert 5 <= turns <= 10, turns
+    assert [_session(agent).state for agent in pair] == ["waiting", "waiting"]
+    assert any("thank you" in _prompt(agent, project) for agent in pair), "its next prompt has it"
+
+
+def test_a_wake_that_was_not_made_costs_nothing(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """Else thirty notes to a busy agent would use up what its turn's end needs."""
+    agent = guards._waiting(tmux, project, "coder")
+    assert agent.session_id is not None
+    tmux.screens[agent.pane_id] = guards._box(guards.DRAFT)
+    for n in range(3):
+        _post(project, f"finding {n}", to=agent.label)
+    with store_session() as store:
+        used = store.list_meta(f"continuations:{agent.session_id}")
+    assert not used

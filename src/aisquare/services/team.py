@@ -2046,6 +2046,115 @@ def _wake_bossman(board_id: str) -> None:
         bossman.wake_bossmen(projects)
 
 
+def _wake_the_named(event: TeamEvent) -> None:
+    """Wake the agent that the note ``event``, just written, names by its label or its session's
+    id (:func:`wake_for_notes`, which asks whether it is for that one alone). An observer of the
+    write, as :func:`_nudge_manager`."""
+    to = (event.to_role or "").strip().lower()
+    if not to or event.kind not in NOTE_KINDS:
+        return
+    with suppress(Exception):
+        with store_session() as store:
+            named = [
+                row
+                for row in store.live_fleet_agents()
+                if (row.board or row.project_id) == event.project_id
+                and to in _addresses_of(row)
+                and row.session_id != event.session_id
+            ]
+        for row in named:
+            wake_for_notes(row)
+
+
+def _addresses_of(row: FleetAgent) -> set[str]:
+    """The names a note's ``--to`` may give ``row`` that are its own: its label and its
+    session's id."""
+    ids = session_ids(row.session_id) if row.session_id else set()
+    return {name.strip().lower() for name in {row.label, *ids} if name.strip()}
+
+
+def _note_waiting(store: ContextStore, row: FleetAgent) -> TeamEvent | None:
+    """The newest note to the agent ``row`` alone that it has not read, where it may be woken for
+    it (NW1); ``None`` where there is none.
+
+    By its own names. A label that another agent there answers to as its role ("coder", beside
+    "coder-2") addresses the role, and a note to a role wakes nobody. A manager and Bossman are
+    woken their own way. Not where the person turned the turn-end delivery off, nor while the
+    fleet is paused, nor past ``[fleet] max_continuations_per_hour``, which these wakes count
+    against, so that two agents that thank one another come to rest: its next prompt hands it
+    the note then."""
+    if row.is_manager or row.is_bossman or row.ended_at is not None or row.session_id is None:
+        return None
+    me = store.get_session(row.session_id)
+    if me is None or me.ended_at is not None or me.state == HANDOVER_STATE:
+        return None
+    names, label = _addresses_of(row), row.label.strip().lower()
+    if any(
+        label in {other.role.lower(), base_role(other.role)}
+        for other in store.live_fleet_agents()
+        if other.id != row.id and (other.board or other.project_id) == me.project_id
+    ):
+        names.discard(label)
+    notes = store.events_since(
+        me.project_id,
+        me.cursor,
+        exclude_session=me.id,
+        exclude_actor=me.id,
+        include_kinds=NOTE_KINDS,
+        relevant=Relevance(names=tuple(sorted(names)), decisions=False),
+        managers=managers_service.reads(store, me.id),
+        closed_boards=False,
+        limit=_NOTES_LOOKED_AT,
+    )
+    if (
+        not notes
+        or not deliver_notes_at_turn_end()
+        or not orchestrator.delta_enabled()
+        or _count(store.get_meta(continuation_key(me.id, _now()))) >= continuation_cap()
+        or fleet_paused(store, row)
+    ):
+        return None
+    return notes[-1]
+
+
+_NOTES_LOOKED_AT = 200
+
+
+def wake_for_notes(row: FleetAgent) -> bool:
+    """Wake the agent ``row``, where it waits at its prompt, for the notes to it alone that it has
+    not read (:func:`_note_waiting`), by the fleet's one wake line; its prompt hands them over.
+    Whether it was woken now. Never raises.
+
+    Asked when a note is written, and when a turn ended that held one back. One in a turn is left
+    alone: that turn's end hands them over."""
+    try:
+        from aisquare.services import fleet  # lazy: it imports this module
+
+        with store_session() as store:
+            note = _note_waiting(store, row)
+            me = store.get_session(row.session_id) if row.session_id else None
+            if note is None or me is None:
+                return False
+            before = store.get_meta(f"nudge:{me.id}")
+            last = datetime.fromisoformat(before) if before else None
+            # The prompt of a wake sent a moment ago is on its way, and reads this note too.
+            under_way = (
+                last is not None
+                and _now() - last < fleet.NUDGE_DEBOUNCE
+                and (me.prompted_at is None or me.prompted_at < last)
+            )
+        woken = not under_way and fleet.wake_for_answer(row, note.created_at)
+        with store_session() as store:
+            after = store.get_meta(f"nudge:{me.id}")
+            if after is not None and after != before:
+                key = continuation_key(me.id, _now())
+                store.set_meta(key, str(_count(store.get_meta(key)) + 1))
+        return woken
+    except Exception:
+        _log.debug("an agent was not woken for a note", exc_info=True)
+        return False
+
+
 def _nudge_manager(project_id: str, *, reason: str, board: str) -> None:
     """Wake the project's WAITING manager after a board write it must act on (§7.3, path 2);
     ``project_id`` is :func:`_nudge_target`'s, ``board`` the board the write went on.
@@ -3153,6 +3262,7 @@ def add_note(
         _wake_the_answered(board.id)
     if (to_role or "").strip().lower() == BOSSMAN:
         _wake_bossman(board.id)
+    _wake_the_named(event)
     _flush_routed()
     return stored
 
@@ -5070,7 +5180,8 @@ def hook_stop(
     with the same delta its next prompt would carry, under the same three guards. A note
     sent while it worked used to wait for a prompt that might never come. Nothing else
     keeps it going: the rest of the board rides along with an addressed note, and waits
-    for the next prompt otherwise.
+    for the next prompt otherwise. One that ``stop_hook_active`` held back wakes it, where the
+    note is to it alone (:func:`wake_for_notes`).
 
     The wake-up is an extra on top of the contract, so it fails open on its own:
     the row is marked waiting first, then :class:`ManagerWakeupError` carries the
@@ -5105,6 +5216,7 @@ def hook_stop(
         failure: Exception | None = None
         deferred: str | None = None
         manager: str | None = None
+        held: FleetAgent | None = None
         if session.role == MANAGER_ROLE:
             try:
                 decision = _manager_wakeup(store, session, stop_hook_active=stop_hook_active)
@@ -5138,6 +5250,14 @@ def hook_stop(
         store.take_first_prompt(
             _now(), session_id=session.id, agent_id=orchestrator.env_fleet_agent()
         )
+        if session.role != MANAGER_ROLE and failure is None:
+            with suppress(Exception):
+                row = store.fleet_agent_for_session(session.id)
+                held = row if row is not None and _note_waiting(store, row) else None
+    if held is not None:
+        # A note that came during a turn this hook itself began (`stop_hook_active`): nothing
+        # else will read it, as this agent now waits. After the row says so, as for a manager.
+        wake_for_notes(held)
     if deferred is not None and manager is not None:
         # After the row says waiting, never before: nudge_manager refuses every
         # other state. Outside the `with` too — it opens its own connection.
