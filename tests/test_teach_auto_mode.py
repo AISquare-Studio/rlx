@@ -29,7 +29,7 @@ from aisquare.core import claude_screen, harness
 from aisquare.core.agent_adapters import adapters
 from aisquare.core.config import FleetSettings
 from aisquare.core.store import store_session
-from aisquare.core.tmux import TmuxServer
+from aisquare.core.tmux import PaneFacts, TmuxServer
 from aisquare.models import BOSSMAN, FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import delivery, needs
 from aisquare.services import fleet as fleet_service
@@ -120,7 +120,10 @@ NOT_IT = {
 }
 """Every screen that is not this question, whole, over an empty box."""
 
-ASKS = re.compile(r"#\{&&:#\{==:#\{window_activity\},(\d+)\},#\{C:([A-Za-z ]+)\}\}")
+ASKS = re.compile(
+    r"#\{&&:#\{&&:#\{==:#\{window_activity\},(\d+)\},#\{==:#\{pane_in_mode\},0\}\},"
+    r"#\{C:([A-Za-z ]+)\}\}"
+)
 
 
 class Panes:
@@ -135,8 +138,15 @@ class Panes:
         """What happens in the pane between rlx's last read and its key."""
         self.after: dict[str, Sequence[str]] = {}
         """What a pane shows once Esc came; without one, the question stays."""
+        self.scrolled: set[str] = set()
+        """The panes in tmux's copy mode, which takes every key itself."""
         self.lock = threading.Lock()
         self._run = tmux.run
+        self._facts = tmux.pane_facts
+
+    def pane_facts(self, pane_id: str) -> PaneFacts | None:
+        facts = self._facts(pane_id)
+        return facts and replace(facts, in_mode=pane_id in self.scrolled)
 
     def run(self, *args: str, stdin: bytes | None = None) -> str:
         if args[0] == "list-clients":
@@ -154,6 +164,8 @@ class Panes:
             printed, rows = self.tmux.output_at[pane], self.tmux.screens[pane]
             if int(printed.timestamp()) != int(asks[1]) or not any(asks[2] in r for r in rows):
                 return "held\n"
+            if pane in self.scrolled:
+                return "held\n"
             self.pressed.append((pane, keys[1]))
             if pane in self.after:
                 self.draw(pane, self.after[pane])
@@ -168,6 +180,7 @@ class Panes:
 def panes(tmux: FakeTmux, monkeypatch: pytest.MonkeyPatch) -> Panes:
     found = Panes(tmux)
     monkeypatch.setattr(tmux, "run", found.run)
+    monkeypatch.setattr(tmux, "pane_facts", found.pane_facts)
     monkeypatch.setattr(closing, "_next_look", 0.0)
     monkeypatch.setattr(closing, "_not_it", {})
     monkeypatch.setattr(closing, "_since", {})
@@ -337,6 +350,32 @@ def test_no_key_while_a_person_types_there_in_a_terminal(
     panes.clients = [f"1 {now} {agent.pane_id}", f"0 {now} %99", f"0 {now - 300} {agent.pane_id}"]
     _look(monkeypatch)
     assert len(panes.pressed) == 1
+
+
+def test_no_key_into_a_window_that_was_left_scrolled_back(
+    panes: Panes, agent: FleetAgent, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tmux's copy mode would take it, and the question's one key be gone for nothing. So it waits,
+    the need shows after 90 seconds, and the key goes once the window is back."""
+    panes.scrolled.add(agent.pane_id)
+    for ago, need in ((80, None), (100, needs.WAITING)):
+        panes.draw(agent.pane_id, PAGES["the-form"], ago=ago)
+        _look(monkeypatch)
+        assert panes.pressed == [] and _marks() == {}
+        assert needs.agent_need(_status(project)) == need
+    panes.scrolled.clear()
+    _look(monkeypatch)
+    assert panes.pressed == [(agent.pane_id, "Escape")]
+
+
+def test_no_key_when_the_window_is_scrolled_back_as_rlx_presses(
+    panes: Panes, agent: FleetAgent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panes.draw(agent.pane_id, PAGES["the-question"], ago=10)
+    panes.before = panes.scrolled.add
+    _look(monkeypatch)
+    assert panes.scrolled == {agent.pane_id}, "rlx had come to its key"
+    assert panes.pressed == [] and _marks() == {}
 
 
 @pytest.mark.parametrize("page", BOTH)
@@ -637,6 +676,22 @@ def test_the_command_says_a_person_types_there_and_when_the_key_closed_nothing(
     assert needs.agent_need(_status(project)) == needs.WAITING
 
 
+def test_the_command_says_that_the_window_is_scrolled_back(
+    panes: Panes, agent: FleetAgent, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(closing, "SOON", 3.0)
+    panes.draw(agent.pane_id, PAGES["the-form"], ago=10)
+    panes.after[agent.pane_id] = shots.REAL_IDLE
+    panes.scrolled.add(agent.pane_id)
+    code, told = _dismiss(project, agent.label)
+    assert (code, told["error"]) == (1, "scrolled_back"), told
+    assert "scrolled back" in str(told["detail"]) and "\n" not in str(told["detail"])
+    assert panes.pressed == [] and _marks() == {}
+    panes.scrolled.clear()
+    code, told = _dismiss(project, agent.label)
+    assert code == 0 and len(panes.pressed) == 1, told
+
+
 def test_who_may_close_it(
     panes: Panes, agent: FleetAgent, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -767,3 +822,38 @@ def test_live_the_key_goes_only_while_the_pane_is_as_it_was_read(
     assert placed.press_if_still("Escape", since=drawn, showing="Teach auto mode")
     until("key 27")
     assert not placed.typed_in_a_terminal(within=60), "rlx's keys are no person's"
+
+
+@tmux_suite.requires_tmux
+def test_live_no_key_goes_into_a_window_that_is_scrolled_back(
+    live: TmuxServer, placed: fleet_service.PlacedPane
+) -> None:
+    """The review's case: tmux said that the key was sent, copy mode took it, and the person's
+    place in the scrollback was lost."""
+
+    def until(words: str) -> None:
+        end = time.monotonic() + 15
+        while words not in "\n".join(placed.screen()) and time.monotonic() < end:
+            time.sleep(0.05)
+        assert words in "\n".join(placed.screen())
+
+    def facts() -> PaneFacts:
+        found = placed.facts()
+        assert found is not None and found.last_output is not None
+        return found
+
+    def press() -> bool:
+        since = facts().last_output
+        assert since is not None
+        return placed.press_if_still("Escape", since=since, showing="Teach auto mode")
+
+    until("Teach auto mode")
+    live.run("copy-mode", "-t", placed.pane_id)
+    assert facts().in_mode
+    assert not press()
+    assert facts().in_mode, "the person's place is kept"
+    live.run("send-keys", "-t", placed.pane_id, "-X", "cancel")
+    assert not facts().in_mode
+    assert "key" not in "\n".join(placed.screen()), "nothing had reached the program"
+    assert press()
+    until("key 27")

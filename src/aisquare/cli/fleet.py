@@ -1951,7 +1951,7 @@ def fleet_dismiss(
     With Esc: nothing is read, scanned or saved. rlx closes this question by itself within a
     minute; this is for one that still stands. It closes no other: a permission, a plan, a
     folder's trust or a question rlx does not know is refused, with nothing pressed, and so is a
-    window that someone typed in within the last minute.
+    window that someone typed in within the last minute or left scrolled back.
 
     A manager closes it for its own agents, Bossman for its project's; never for its own window.
     """
