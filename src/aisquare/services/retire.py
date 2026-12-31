@@ -26,7 +26,8 @@ thing, one ended too soon loses the next round of its other task. So one stays t
 
 **When.** The command retires those that are parked (:func:`retire_merged_agents`). One that still
 runs is left to finish: the close leaves a mark (:data:`MERGED`), and the watcher's tick
-(:func:`retire_waiting_agents`) takes it once auto-stop has parked it. A task that is reopened
+(:func:`retire_waiting_agents`) takes it once auto-stop has parked it. The command looks first
+(:data:`_ITS_COMMANDS`), so that it can say who left. A task that is reopened
 takes the mark away, and an agent given something since leaves it: it is parked and wakes when
 told, like any other. One that rlx starts again meanwhile (a restart, a pause and its resume, a
 switch, a revive) is the same agent: the mark waits for it (:func:`_may_be_back`) and goes with it
@@ -75,6 +76,9 @@ _ONE_HOOK = timedelta(minutes=1)
 """How far a prompt's stamp may be from the start of the turn it began: one hook writes both."""
 _BETWEEN = timedelta(minutes=10)
 """How long after its stop a restart or a switch may still be starting the replacement."""
+_ITS_COMMANDS = timedelta(minutes=1)
+"""How long the watcher leaves a new close to the command that made it: the watcher's look between
+the close and the command's took the agents, and the command had nothing to say."""
 _NAMED = 3
 """How many tasks a line names before it counts the rest."""
 
@@ -82,13 +86,15 @@ _NAMED = 3
 @dataclass(frozen=True)
 class _Mark:
     """What a close as merged leaves: who said it, when, the board's newest line then, the
-    sessions still to retire, and why the board was told that each of them stays."""
+    sessions still to retire, why the board was told that each of them stays, and whether the
+    command that closed it has yet to look."""
 
     by: str = "user"
     at: datetime | None = None
     seq: int = 0
     agents: tuple[str, ...] = ()
     said: Mapping[str, str] = field(default_factory=dict)
+    new: bool = False
 
     def dumped(self) -> str:
         return json.dumps(
@@ -98,6 +104,7 @@ class _Mark:
                 "seq": self.seq,
                 "agents": list(self.agents),
                 "said": dict(self.said),
+                "new": self.new,
             }
         )
 
@@ -199,7 +206,8 @@ def note_merged(store: ContextStore, task: TeamTask, by: str | None) -> None:
         return
     agents = tuple(row.session_id for row in _agents_on_merged(store, task, by) if row.session_id)
     if agents:
-        mark = _Mark(by or "user", datetime.now(UTC), store.latest_seq(task.project_id), agents)
+        seq = store.latest_seq(task.project_id)
+        mark = _Mark(by or "user", datetime.now(UTC), seq, agents, new=True)
         store.set_meta(f"{MERGED}{task.id}", mark.dumped())
 
 
@@ -303,7 +311,7 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
             waiting.append(session_id)
     with contextlib.suppress(Exception), store_session() as store:
         if waiting:
-            still = replace(mark, agents=tuple(waiting), said=said)
+            still = replace(mark, agents=tuple(waiting), said=said, new=False)
             if still != mark:  # looked at every minute, for as long as one of them stays
                 store.set_meta(f"{MERGED}{task.id}", still.dumped())
         else:
@@ -316,18 +324,21 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
 
 def retire_waiting_agents() -> list[Retirement]:
     """The watcher's tick: every task closed as merged some of whose agents are still there. One
-    reopened since is not merged any more, closed again or not, and its mark goes."""
+    reopened since is not merged any more, closed again or not, and its mark goes. One closed
+    just now is its command's to look at first."""
     if not _retiring_is_on():
         return []
     with store_session() as store:
-        tasks = {key.removeprefix(MERGED): key for key in store.list_meta(MERGED)}
         due: list[TeamTask] = []
-        for task_id, key in tasks.items():
-            task = store.get_task(task_id)
+        for key, raw in store.list_meta(MERGED).items():
+            task = store.get_task(key.removeprefix(MERGED))
             if task is None or not _is_merged(store, task):
                 store.delete_meta(key)
-            else:
-                due.append(task)
+                continue
+            mark = _read_merged_mark(raw)
+            if mark.new and mark.at is not None and abs(_now() - mark.at) < _ITS_COMMANDS:
+                continue
+            due.append(task)
     return [retire_merged_agents(task) for task in due]
 
 
@@ -336,7 +347,7 @@ def retirement_said(done: Retirement) -> list[str]:
     if done.off:
         return ["auto-stop is off: its agents stay until you stop them"]
     if done.unread:
-        return ["its agents could not be looked at: they go at the watcher's next look"]
+        return ["its agents could not be looked at: the watcher retires them in a minute or two"]
     lines = []
     if done.retired:
         lines.append(f"retired {', '.join(done.retired)}: {_merged_task_name(done.task)} is merged")
@@ -348,7 +359,7 @@ def retirement_said(done: Retirement) -> list[str]:
 
 
 def _now() -> datetime:
-    """The clock an ended row's age is read by (a test's fake one)."""
+    """The clock an ended row's age and a mark's are read by (a test's fake one)."""
     return datetime.now(UTC)
 
 
@@ -480,6 +491,7 @@ def _read_merged_mark(raw: str | None) -> _Mark:
             int(read["seq"]),
             tuple(str(each) for each in read.get("agents") or ()),
             {str(session): str(why) for session, why in (read.get("said") or {}).items()},
+            read.get("new") is True,
         )
     except (ValueError, AttributeError, TypeError, KeyError):
         return _Mark()

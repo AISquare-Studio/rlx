@@ -589,7 +589,10 @@ def test_a_store_that_is_locked_after_the_close_costs_a_look_and_no_traceback(
     with monkeypatch.context() as busy:
         busy.setattr(retire, "store_session", locked)
         out = " ".join(_done(task, "--merged").split())
-    assert "its agents could not be looked at: they go at the watcher's next look" in out
+    assert "its agents could not be looked at: the watcher retires them in a minute or two" in out
     assert _parked(_row(coder))
+    _tick()
+    assert set(_listed(project)) == {coder.label}, "it is the command's for a minute"
+    monkeypatch.setattr(retire, "_now", lambda: datetime.now(UTC) + timedelta(seconds=61))
     _tick()
     assert _listed(project) == {}
