@@ -390,7 +390,7 @@ def test_the_process_above_this_one_is_read() -> None:
     assert all(isinstance(env, Mapping) for env in above)
 
 
-OF_A_MARK = ("services/retire.py", "replace(mark, agents=tuple(waiting), said=said)")
+OF_A_MARK = ("services/retire.py", "replace(mark, agents=tuple(waiting), said=said, new=False)")
 """A merged task's mark has a ``said`` of its own (``services.retire._Mark``), and no press: this
 one call, word for word."""
 
