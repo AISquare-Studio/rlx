@@ -4,15 +4,18 @@
   notes addressed to it and nothing else. Its read mark moved past them unread before.
 - Where it waits, a note to it alone wakes it, by the fleet's one wake line; so does one that
   its turn's end held back. Never a note to a role. Nothing is typed over a draft, a dialog or a
-  turn. The wakes count against ``[fleet] max_continuations_per_hour``.
+  turn: the pass that sends a manager's held-back nudges sends these too. They count against
+  ``[fleet] max_continuations_per_hour``.
 
 Driven as ``tests/test_delivery_guards.py`` drives the fleet, with its fake tmux and its boxes.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -22,8 +25,11 @@ from aisquare.models import FleetAgent, ProjectInfo, TeamSession
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from aisquare.services.fleet import NUDGE_TEXT
+from tests import test_codex_account_switch, test_kimi_cli_accounts
+from tests import test_codex_fleet_parity as codex_fleet
 from tests import test_delivery_guards as guards
-from tests.test_fleet_service import FakeTmux
+from tests import test_kimi_agent_defaults as kimi_defaults
+from tests.test_fleet_service import FakeTmux, _board_session
 
 tmux = guards.tmux
 clock = guards.clock
@@ -31,6 +37,8 @@ claude_on_path = guards.claude_on_path
 repo = guards.repo
 project = guards.project
 typed_first_lines = guards.typed_first_lines
+codex_on_path = test_codex_account_switch.codex_on_path
+kimi_on_path = test_kimi_cli_accounts.kimi_on_path
 
 THE_NOTE = "the new head is up, please read it again"
 
@@ -213,6 +221,7 @@ def test_a_note_to_a_waiting_agent_wakes_it(
     assert _pasted(tmux, agent) == 1
     session = _session(agent)
     assert session.state == "working"
+    assert fleet_service.retry_deferred_nudges() == 0 and _pasted(tmux, agent) == 1, "once"
 
 
 def test_a_note_to_its_session_wakes_it_too(
@@ -329,6 +338,21 @@ def test_several_notes_in_a_row_give_one_wake(
     assert _pasted(tmux, agent) == 1
     handed = _prompt(agent, project)
     assert all(f"finding {n}" in handed for n in range(4))
+    assert fleet_service.retry_deferred_nudges() == 0 and _pasted(tmux, agent) == 1
+
+
+def test_a_wake_whose_prompt_never_comes_does_not_lose_the_next_note(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    agent = guards._waiting(tmux, project, "coder")
+    _post(project, "the first", to=agent.label)
+    _post(project, THE_NOTE, to=agent.label)
+    assert _pasted(tmux, agent) == 1
+
+    _later(tmux, agent)
+    fleet_service.retry_deferred_nudges()
+
+    assert _pasted(tmux, agent) == 2
 
 
 # --- what stands in the way -----------------------------------------------------------------------
@@ -337,7 +361,7 @@ def test_several_notes_in_a_row_give_one_wake(
 @pytest.mark.parametrize(
     "in_the_way", [guards._box(guards.DRAFT), guards.NEW_PICKERS[sorted(guards.NEW_PICKERS)[0]]]
 )
-def test_a_draft_and_a_dialog_are_not_touched(
+def test_a_draft_and_a_dialog_are_not_touched_and_the_wake_comes_after(
     tmux: FakeTmux,
     claude_on_path: Path,
     project: ProjectInfo,
@@ -349,8 +373,29 @@ def test_a_draft_and_a_dialog_are_not_touched(
     tmux.screens[agent.pane_id] = in_the_way
 
     _post(project, THE_NOTE, to=agent.label)
-
+    assert fleet_service.retry_deferred_nudges() == 0
     assert tmux.typed == [], "nothing typed, no key pressed"
+
+    tmux.screens[agent.pane_id] = guards._box()
+    assert fleet_service.retry_deferred_nudges() == 1
+    assert _pasted(tmux, agent) == 1 and guards._deferred(agent) is None
+    assert fleet_service.retry_deferred_nudges() == 0 and _pasted(tmux, agent) == 1, "sent once"
+
+
+def test_a_held_wake_is_dropped_once_a_prompt_read_the_note(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    agent = guards._waiting(tmux, project, "coder")
+    tmux.screens[agent.pane_id] = guards._box(guards.DRAFT)
+    _post(project, THE_NOTE, to=agent.label)
+    assert guards._deferred(agent) is not None
+
+    assert THE_NOTE in _prompt(agent, project)
+    _stop(agent, project)
+    tmux.screens[agent.pane_id] = guards._box()
+
+    assert fleet_service.retry_deferred_nudges() == 0
+    assert tmux.typed == [] and guards._deferred(agent) is None
 
 
 @pytest.mark.parametrize("state", ["working", "limited", "attention"])
@@ -364,7 +409,8 @@ def test_an_agent_that_does_not_wait_is_not_typed_at(
 
     _post(project, THE_NOTE, to=agent.label)
 
-    assert tmux.typed == []
+    assert guards._deferred(agent) is None, "its turn's end has it, and no tick asks for it"
+    assert fleet_service.retry_deferred_nudges() == 0 and tmux.typed == []
 
 
 def test_an_ended_agent_and_a_paused_fleet_are_not_woken(
@@ -397,6 +443,22 @@ def test_turned_off_with_the_turn_end_delivery(
     assert THE_NOTE in _prompt(agent, project)
 
 
+def test_a_held_wake_that_may_not_be_made_any_more_is_forgotten(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Held back by a draft, then past the hourly limit: no tick asks again and again."""
+    agent = guards._waiting(tmux, project, "coder")
+    tmux.screens[agent.pane_id] = guards._box(guards.DRAFT)
+    _post(project, THE_NOTE, to=agent.label)
+    assert guards._deferred(agent) is not None
+    monkeypatch.setattr(team_service, "continuation_cap", lambda: 0)
+
+    assert fleet_service.retry_deferred_nudges() == 0
+
+    assert guards._deferred(agent) is None and tmux.typed == []
+    assert THE_NOTE in _prompt(agent, project)
+
+
 # --- the hourly limit -----------------------------------------------------------------------------
 
 
@@ -426,9 +488,11 @@ def test_two_agents_that_answer_one_another_come_to_rest(
         _stop(me, project, active=turns % 2 == 0)
         for agent in pair:
             _later(tmux, agent)
+        fleet_service.retry_deferred_nudges()
 
     assert 5 <= turns <= 10, turns
     assert [_session(agent).state for agent in pair] == ["waiting", "waiting"]
+    assert [guards._deferred(agent) for agent in pair] == [None, None], "no tick asks again"
     assert any("thank you" in _prompt(agent, project) for agent in pair), "its next prompt has it"
 
 
@@ -444,3 +508,57 @@ def test_a_wake_that_was_not_made_costs_nothing(
     with store_session() as store:
         used = store.list_meta(f"continuations:{agent.session_id}")
     assert not used
+
+
+# --- the other agents -----------------------------------------------------------------------------
+
+
+def _codex(tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, mp: pytest.MonkeyPatch) -> Any:
+    """A Codex coder whose turn is over, as its own hooks leave it, and its window idle."""
+    agent = fleet_service.spawn(project, "coder", agent="codex", worktree=False).agent
+    (tmp_path / "codex-home").mkdir()
+    native = codex_fleet.Codex(agent, project, tmp_path / "codex-home", tmux, mp)
+    native.start("thread-n")
+    native.hook("UserPromptSubmit", "thread-n", prompt="begin", turn_id="turn-1")
+    native.hook("Stop", "thread-n", turn_id="turn-1", stop_hook_active=False)
+    tmux.set_command(agent.pane_id, "codex")
+    return codex_fleet._row(agent.id), codex_fleet.IDLE_PROMPT, codex_fleet.TRUST_DIALOG
+
+
+def _kimi(tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, mp: pytest.MonkeyPatch) -> Any:
+    kimi_defaults._spawned(project, tmux)
+    with store_session() as store:
+        (agent,) = store.fleet_agents(project.id, live_only=True)
+        if agent.session_id is None:  # bound by its first hook
+            until = datetime.now(tz=UTC) + timedelta(hours=1)
+            assert store.adopt_fleet_agent_session(agent.id, None, "kimi-session-1", until)
+        (agent,) = store.fleet_agents(project.id, live_only=True)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "kimi")
+    screens = kimi_defaults.KIMI_SCREENS
+    idle = screens["its empty prompt, fresh (No session yet)"]["rows"]
+    return agent, idle, screens["a draft in its prompt"]["rows"]
+
+
+@pytest.mark.parametrize("which", [_codex, _kimi])
+def test_codex_and_kimi_code_are_woken_as_claude_code_is(
+    which: Callable[..., Any],
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    codex_on_path: Path,
+    kimi_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At its prompt a note wakes it; with something in the way there, the wake waits."""
+    agent, idle, in_the_way = which(tmux, project, tmp_path, monkeypatch)
+    tmux.screens[agent.pane_id] = in_the_way
+    _post(project, THE_NOTE, to=agent.label)
+    assert tmux.typed == [], "nothing typed, no key pressed"
+
+    tmux.screens[agent.pane_id] = idle
+    fleet_service.retry_deferred_nudges()
+
+    assert _pasted(tmux, agent) == 1
+    assert THE_NOTE in _prompt(agent, project)

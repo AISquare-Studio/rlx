@@ -2125,15 +2125,19 @@ def wake_for_notes(row: FleetAgent) -> bool:
     not read (:func:`_note_waiting`), by the fleet's one wake line; its prompt hands them over.
     Whether it was woken now. Never raises.
 
-    Asked when a note is written, and when a turn ended that held one back. One in a turn is left
-    alone: that turn's end hands them over."""
+    Asked when a note is written, when a turn ended that held one back, and by what sends held
+    nudges (``fleet.send_deferred_nudges``) for one that a draft, a dialog or a wake just sent was
+    in the way of. One in a turn is left alone: that turn's end hands them over."""
     try:
         from aisquare.services import fleet  # lazy: it imports this module
 
+        mark = f"{fleet.NUDGE_DEFERRED}{row.session_id}"
         with store_session() as store:
             note = _note_waiting(store, row)
             me = store.get_session(row.session_id) if row.session_id else None
             if note is None or me is None:
+                if store.get_meta(mark):
+                    store.set_meta(mark, "")
                 return False
             before = store.get_meta(f"nudge:{me.id}")
             last = datetime.fromisoformat(before) if before else None
@@ -2146,9 +2150,17 @@ def wake_for_notes(row: FleetAgent) -> bool:
         woken = not under_way and fleet.wake_for_answer(row, note.created_at)
         with store_session() as store:
             after = store.get_meta(f"nudge:{me.id}")
-            if after is not None and after != before:
+            typed = after is not None and after != before
+            if typed:
                 key = continuation_key(me.id, _now())
                 store.set_meta(key, str(_count(store.get_meta(key)) + 1))
+            # Nothing is typed twice for one note: a line of ours left in the box is all that is
+            # still to be sent then, once.
+            tried = last is not None and last > note.created_at
+            if not woken and me.state == "waiting" and (typed or under_way or not tried):
+                fleet._hold(store, me, _now())
+            elif store.get_meta(mark):
+                store.set_meta(mark, "")
         return woken
     except Exception:
         _log.debug("an agent was not woken for a note", exc_info=True)

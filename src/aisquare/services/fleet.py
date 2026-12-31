@@ -26024,10 +26024,11 @@ def retry_deferred_nudges(*, scheduled_only: bool = False) -> int:
 def deferred_nudge_targets(
     store: ContextStore, *, scheduled_only: bool = False
 ) -> list[FleetAgent]:
-    """The managers whose held-back nudge is still owed, read in ``store``; one owed no
-    more (its manager prompted since, or its row ended) is dropped there. One indexed read
-    when nothing is held back. ``scheduled_only``: those of fleets whose policy is
-    ``schedule`` alone (``rlx watch``'s, #41), the others left as they were."""
+    """The managers whose held-back nudge is still owed, and the agents whose wake for a note is
+    (``team.wake_for_notes``), read in ``store``; one owed no more (it prompted since, or its
+    row ended) is dropped there. One indexed read when nothing is held back.
+    ``scheduled_only``: those of fleets whose policy is ``schedule`` alone (``rlx watch``'s,
+    #41), the others left as they were."""
     held = {
         key.removeprefix(NUDGE_DEFERRED): since
         for key, since in store.list_meta(NUDGE_DEFERRED).items()
@@ -26042,7 +26043,7 @@ def deferred_nudge_targets(
             continue
         session = store.get_session(session_id)
         prompted = session.prompted_at if session is not None else None
-        gone = row is None or row.ended_at is not None or not row.is_manager
+        gone = row is None or row.ended_at is not None
         if gone or (prompted is not None and prompted >= datetime.fromisoformat(since)):
             store.set_meta(f"{NUDGE_DEFERRED}{session_id}", "")
             continue
@@ -26059,6 +26060,8 @@ def send_deferred_nudges(targets: Sequence[FleetAgent]) -> int:
             reason="deferred: a draft or a dialog held it back",
             board=_board_of_row(row),
         )
+        if row.is_manager
+        else _team().wake_for_notes(row)
         for row in targets
     )
 

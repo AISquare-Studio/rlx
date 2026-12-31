@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A note to one agent now reaches it and wakes it.** `rlx note "…" --to coder-2` to an agent that
+  sat waiting at its prompt lay on the board until somebody wrote to that agent, so two agents could
+  wait for each other for good. A reviewer's next prompt passed over such a note, and it was never
+  read. Now a waiting agent is woken and reads it at once, and a working one reads it when its turn
+  ends. rlx still types nothing over a draft, a question or a running turn: it tries again later,
+  while its window or its service runs. A note to a role, such as `--to coder` with several coders
+  running, wakes none of those that wait, as before. Two agents that keep answering each other come
+  to rest after 30 such turns in an hour (`rlx config set fleet.max_continuations_per_hour`).
+  `rlx config set fleet.deliver_notes_at_turn_end false` turns the waking off too.
+
 ## [0.10.7] - 2026-12-30
 
 ### Added
