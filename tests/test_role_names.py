@@ -45,7 +45,7 @@ from aisquare.core.role_names import (
     refused,
 )
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.models import FleetAgent, ManagerBoard, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
@@ -549,6 +549,44 @@ def test_with_its_home_far_down_a_full_start_still_fits(
     full = _start(monkeypatch, work, "manager")
     assert len(full.encode("utf-8")) < LIMIT
     assert harness.TEACH_AUTO_MODE not in full and "fleet reap" in full
+
+
+def test_a_full_start_keeps_a_brief_that_quotes_the_question(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """Only the cycle's own line on the question gives way, never what the person wrote."""
+    brief = f"The dialogs. First {harness.TEACH_AUTO_MODE}, then the folder's trust. " + "b " * 1500
+    project, now = team_project(work), datetime.now(tz=UTC)
+    _board(work, text=HUGE, sessions=30, tasks=40, entry=HUGE * 3, entries=8)
+    with store_session() as store:
+        store.upsert_fleet_agent(
+            FleetAgent(
+                id=new_agent_id(),
+                project_id=project.id,
+                label="manager",
+                role="manager",
+                pane_id="%900",
+                session_id=ME,
+                cwd=work,
+                created_at=now,
+            )
+        )
+        both = [
+            ManagerBoard(
+                project_id=project.id,
+                name=name,
+                board_id=project.id,
+                work="the dialogs",
+                brief=brief,
+                added_by="user",
+                added_at=now,
+            )
+            for name in ("manager", "manager-docs")
+        ]
+        store.open_manager_boards(*both)
+    full = _start(monkeypatch, work, "manager")
+    assert "one of 2 managers" in full and "First " + harness.TEACH_AUTO_MODE in full
+    assert "rlx closes it within a minute" not in full
 
 
 def _prompt(work: Path) -> str:

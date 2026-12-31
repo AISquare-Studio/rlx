@@ -7392,7 +7392,8 @@ def _start_pack(
     if seat is not None and seat.others:
         pack += _several_lines(store, home, me, seat)
     pack += _wrapping_lines(store, home.id, me, name)
-    pack += _protocol_lines(me, assigned=assigned, fleet=fleet, manager=name)
+    cycle = _protocol_lines(me, assigned=assigned, fleet=fleet, manager=name)
+    pack += cycle
     pack += _parent_briefing(store, home.id)
     pack.append(_pending_line(store, project, me))
     lists = [
@@ -7405,7 +7406,9 @@ def _start_pack(
     least = _STATE_LEAST + sum(one.least() for one in lists)
     if _lines_size([*pack, "</aisquare-team>"]) + least > room:
         # Full to the last line that gives way: first goes the one on what rlx does by itself.
-        pack = [line for line in pack if harness.TEACH_AUTO_MODE not in line]
+        # Its own line only: a brief may quote the same question.
+        gone = [line for line in cycle if harness.TEACH_AUTO_MODE in line]
+        pack = [line for line in pack if line not in gone]
     room -= _lines_size([*pack, "</aisquare-team>"])
     persona = _persona_lines(
         me,
