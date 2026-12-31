@@ -17,13 +17,17 @@ from typing import Any
 import pytest
 
 from aisquare.core import prompt_origin
+from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.store import FLEET_RETIRED_META, store_session
 from aisquare.models import FleetAgent, ProjectInfo, TeamTask
 from aisquare.services import delivery, retire, revive
 from aisquare.services import fleet as fleet_service
 from aisquare.services import hooks as hooks_service
 from aisquare.services import team as team_service
+from tests import test_hand_off_across_agents as across
 from tests import test_retire_merged as merged_suite
+from tests.test_adapter_contract import _moments, _written
+from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
 from tests.test_first_prompt_delivery import _box
 from tests.test_fleet_autostop import AGENT_PID, LATER
 from tests.test_fleet_autostop_done import (
@@ -38,6 +42,7 @@ from tests.test_fleet_autostop_done import (
 )
 from tests.test_fleet_service import FakeTmux, _two_slots_with_usage
 from tests.test_retire_merged import _checker, _done, _judged, _lines, _listed, _marks, _tick
+from tests.test_retire_never_too_soon import _cleared
 
 tmux = merged_suite.tmux
 clock = merged_suite.clock
@@ -213,6 +218,141 @@ def _told_by_a_manager(project: ProjectInfo, agent: FleetAgent) -> None:
 def _noted(project: ProjectInfo, agent: FleetAgent) -> None:
     team_service.add_note("the login page too", to_role=agent.label, cwd=project.root)
     _read_up(agent)
+
+
+# --- in a new conversation ---------------------------------------------------------------------
+
+
+def _afresh(project: ProjectInfo, tmux: FakeTmux, agent: FleetAgent) -> FleetAgent:
+    """Restarted with no conversation to go on with, as an agent is whose session cannot go
+    along; its first line submitted."""
+    receipt = fleet_service.restart(project, agent.label, fresh=True)
+    assert receipt.was_running and not receipt.resumed
+    row = _up_again(project, tmux, agent.label)
+    assert row.session_id != agent.session_id
+    return row
+
+
+@pytest.mark.parametrize("times", [1, 2])
+@pytest.mark.parametrize("role", ROLES)
+def test_one_that_rlx_starts_in_a_new_conversation_leaves_too(
+    role: str, times: int, tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    agent, task = _on_a_task(project, tmux, role, tmp_path)
+    _done(task, "--merged")
+    row = agent
+    for _ in range(times):
+        row = _afresh(project, tmux, row)
+    _tick()  # finds it in its new session
+    _tick()
+    assert _listed(project) == {} and _marks() == {}
+    assert [line.text for line in _lines(project)] == [
+        f"#{task.number} is merged: retired its 1 agent, {agent.label}"
+    ]
+
+
+def test_one_that_goes_on_as_another_agent_leaves_too(
+    tmux: FakeTmux,
+    codex_on_path: Path,  # noqa: F811 - pytest resolves fixtures by NAME
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At its limit, with no account of its own that has room."""
+    tmux.draws_box = tmux.box_at_once = True
+    full, claude = across._codex_slot(100), across._claude_slot(monkeypatch, 20)
+    task, _ = team_service.add_task("wire the auth flow", role="coder", cwd=project.root)
+    tester = fleet_service.spawn(
+        project, "tester", agent="codex", worktree=False, account=str(full.slot), task_id=task.id
+    ).agent
+    talk = _written(_moments(get_adapter("codex"))["asked"], tmp_path / "r")
+    session = across._ran(tester, talk, native="0199a3b2-0000-7000-8000-000000000003")
+    team_service.add_note("PASS", kind="result", task_ref=task.id, session_ref=session)
+    _done(task, "--merged")
+    across._ready_as(tmux, monkeypatch, "claude")
+    moved = fleet_service.switch(project, tester.label, reason="5h limit", automatic=True)
+    assert moved.started.agent == "claude-code" and moved.started.account_slot == claude.slot
+    assert _up_again(project, tmux, tester.label).session_id != session
+    _tick()
+    _tick()
+    assert _listed(project) == {} and _marks() == {}
+
+
+def test_a_look_before_its_new_session_has_begun_does_not_forget_it(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """It may stand at a start dialog for minutes."""
+    agent, task = _on_a_task(project, tmux, "tester", tmp_path)
+    _done(task, "--merged")
+    fleet_service.restart(project, agent.label, fresh=True)
+    _tick()
+    _tick()
+    assert _marks() != {} and _lines(project) == []
+    _up_again(project, tmux, agent.label)
+    _tick()
+    _tick()
+    assert _listed(project) == {} and _marks() == {}
+
+
+@pytest.mark.parametrize("looked", [False, True])
+def test_what_it_was_told_in_the_conversation_it_left_keeps_it(
+    looked: bool, tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    agent, task = _on_a_task(project, tmux, "tester", tmp_path)
+    _done(task, "--merged")
+    _submitted(agent, "now look at the login page")
+    if looked:
+        tmux.screens[agent.pane_id] = _box("a draft")  # not parked by it
+        _tick()
+        tmux.screens[agent.pane_id] = _box()
+    _afresh(project, tmux, agent)
+    _tick()
+    _tick()
+    assert set(_listed(project)) == {agent.label} and _marks() == {}
+    assert "it was given something to do after the merge" in _lines(project)[-1].text
+
+
+@pytest.mark.parametrize("told", [_typed, _told_by_a_manager, _noted])
+def test_what_it_is_told_in_its_new_conversation_keeps_it(
+    told: Callable[[ProjectInfo, FleetAgent], None],
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+) -> None:
+    agent, task = _on_a_task(project, tmux, "tester", tmp_path)
+    _done(task, "--merged")
+    told(project, _afresh(project, tmux, agent))
+    _tick()
+    _tick()
+    assert set(_listed(project)) == {agent.label} and _marks() == {}
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["resumed", "afresh"])
+@pytest.mark.parametrize("looked", [False, True])
+def test_a_clear_after_the_restart_is_a_new_conversation(
+    looked: bool, fresh: bool, tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """That one is a person's."""
+    agent, task = _on_a_task(project, tmux, "tester", tmp_path)
+    _done(task, "--merged")
+    if fresh:
+        row = _afresh(project, tmux, agent)
+    else:
+        _restarted(project, tmux, agent)
+        row = _up_again(project, tmux, agent.label)
+    if looked:
+        tmux.screens[row.pane_id] = _box("a draft")  # not parked by it
+        _tick()
+        assert _marks() != {}
+        tmux.screens[row.pane_id] = _box()
+    _cleared(row)
+    _tick()
+    _tick()
+    assert set(_listed(project)) == {agent.label} and _marks() == {}
+    assert "it began a new conversation after the merge" in _lines(project)[-1].text
+
+
+# --- what somebody says ------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("role", ROLES)

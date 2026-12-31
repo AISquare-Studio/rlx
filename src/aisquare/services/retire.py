@@ -29,8 +29,9 @@ runs is left to finish: the close leaves a mark (:data:`MERGED`), and the watche
 (:func:`retire_waiting_agents`) takes it once auto-stop has parked it. A task that is reopened
 takes the mark away, and an agent given something since leaves it: it is parked and wakes when
 told, like any other. One that rlx starts again meanwhile (a restart, a pause and its resume, a
-switch, a revive) is the same agent: the mark waits for it (:func:`_may_be_back`), and what the row
-before it was spawned for and judged still counts (:func:`merged_under`).
+switch, a revive) is the same agent: the mark waits for it (:func:`_may_be_back`) and goes with it
+into a new session where its own does not go along (:func:`_agent_marked`), and what the row before
+it was spawned for and judged still counts (:func:`merged_under`).
 
 Retired is what ``fleet stop`` of a parked agent does: its row ends, its transcript stays, its
 worktree waits for ``fleet reap``, which keeps one that holds work found nowhere else. The
@@ -261,31 +262,32 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
     for session_id in mark.agents:
         try:
             with store_session() as store:
-                row, moved_on = _agent_marked(store, session_id)
+                row, ran, moved_on = _agent_marked(store, session_id)
                 if row is None:
                     continue
+                runs_as = ran[-1]
                 parked = fleet.auto_parked(store, row) is not None
                 project = store.get_project(row.project_id)
                 if project is None:
                     continue
                 if row.ended_at is not None and not parked:
                     if _may_be_back(store, row):
-                        waiting.append(session_id)
+                        waiting.append(runs_as)
                     continue  # else stopped or reaped since: nothing of it is in the list
                 need = _need_of(store, row, task) if parked else _Need()
-                since = None if need else moved_on or _given_since(store, row, mark)
+                since = None if need else moved_on or _given_since(store, row, mark, ran)
             if need or since is not None:
                 why = str(need) if need else str(since)
                 kept.append((row.label, why))
                 if mark.said.get(session_id) != why:
                     news.append((row.label, why))
                 if need:
-                    waiting.append(session_id)
-                    said[session_id] = why
+                    waiting.append(runs_as)
+                    said[runs_as] = why
                 continue
             if not parked:
                 running.append(row.label)
-                waiting.append(session_id)
+                waiting.append(runs_as)
                 continue
             fleet.stop(
                 project,
@@ -393,7 +395,9 @@ def merged_under(store: ContextStore, row: FleetAgent) -> str | None:
             each for each, _ in store.tasks_written_to(task.project_id, sessions, kinds)
         }:
             continue
-        if _given_since(store, row, mark) is None and not _checks_another(store, sessions, task):
+        if _given_since(store, row, mark, [row.session_id]) is None and not _checks_another(
+            store, sessions, task
+        ):
             return task.id
     return None
 
@@ -410,27 +414,35 @@ def _is_merged(store: ContextStore, task: TeamTask) -> bool:
     return task.status == "done" and bool(store.tasks_said_merged(task.project_id, [task.id]))
 
 
-def _given_since(store: ContextStore, row: FleetAgent, mark: _Mark) -> str | None:
-    """What ``row`` was given after the close that left ``mark``, or asked, or ``None``: all that
-    the merge ends is the work there was. A prompt is known by the session's stamp. A note read
-    at the end of a turn, which goes on with it, leaves none: the lines addressed to it are
-    asked for too."""
-    session = store.get_session(row.session_id) if row.session_id is not None else None
-    if session is None or mark.at is None:
+def _given_since(
+    store: ContextStore, row: FleetAgent, mark: _Mark, ran: Sequence[str]
+) -> str | None:
+    """What ``row`` was given after the close that left ``mark``, or asked, in the sessions
+    ``ran``, or ``None``: all that the merge ends is the work there was. A prompt is known by the
+    session's stamp. A note read at the end of a turn, which goes on with it, leaves none: the
+    lines addressed to it are asked for too. A running agent whose session is not on the board has
+    not begun."""
+    sessions = [store.get_session(each) for each in ran]
+    if mark.at is None or (None in sessions and row.ended_at is not None):
         return "what it was given since the merge cannot be read"
-    if (
-        session.prompted_at is not None
-        and session.prompted_at > mark.at
-        and not _only_nobodys_turns(store, session.id, mark.at, session.prompted_at)
-    ):
-        return "it was given something to do after the merge"
+    for session in sessions:
+        if (
+            session is not None
+            and session.prompted_at is not None
+            and session.prompted_at > mark.at
+            and not _only_nobodys_turns(store, session.id, mark.at, session.prompted_at)
+        ):
+            return "it was given something to do after the merge"
     line = autostop.addressed_since(store, row, mark.seq)
     if line is not None:
         return f"{line} came after the merge"
-    asked = store.filtered_events(
-        session.project_id, session_id=session.id, since_seq=mark.seq, kind="question", limit=1
-    )
-    return f"it asked something after the merge (#{asked[0].seq})" if asked else None
+    for session in sessions:
+        asked = session and store.filtered_events(
+            session.project_id, session_id=session.id, since_seq=mark.seq, kind="question", limit=1
+        )
+        if asked:
+            return f"it asked something after the merge (#{asked[0].seq})"
+    return None
 
 
 def _only_nobodys_turns(
@@ -473,19 +485,37 @@ def _read_merged_mark(raw: str | None) -> _Mark:
         return _Mark()
 
 
-def _agent_marked(store: ContextStore, session_id: str) -> tuple[FleetAgent | None, str | None]:
-    """The agent a mark names by ``session_id``, and what it did where it has left that session
-    since: a ``/clear`` moves the row to a new one."""
+def _agent_marked(
+    store: ContextStore, session_id: str
+) -> tuple[FleetAgent | None, list[str], str | None]:
+    """The agent a mark names by ``session_id``; the sessions it has run as from that one on, as
+    rlx started it again; and what it did where it left the last of them by itself: a ``/clear``
+    begins another conversation."""
     from aisquare.services import fleet
 
-    row = store.last_fleet_agent_for_session(session_id)
-    if row is not None and (row.ended_at is None or fleet.auto_parked(store, row) is not None):
-        return row, None
-    held = store.get_meta(f"{FLEET_HELD}{session_id}")
-    moved = store.get_fleet_agent(held) if held is not None else None
-    if moved is None or moved.session_id == session_id:
-        return row, None
-    return moved, "it began a new conversation after the merge"
+    ran = [session_id]
+    while True:
+        row = store.last_fleet_agent_for_session(ran[-1])
+        if row is not None and (row.ended_at is None or fleet.auto_parked(store, row) is not None):
+            return row, ran, None
+        held = store.get_meta(f"{FLEET_HELD}{ran[-1]}")
+        moved = store.get_fleet_agent(held) if held is not None else None
+        if moved is None or moved.session_id is None or moved.session_id in ran:
+            return row, ran, None
+        if not _rlx_moved(store, moved, ran[-1]):
+            return moved, ran, "it began a new conversation after the merge"
+        ran.append(moved.session_id)
+
+
+def _rlx_moved(store: ContextStore, row: FleetAgent, left: str) -> bool:
+    """Whether it was rlx that brought ``row`` from the session ``left`` to its own, starting it in
+    the place of the row that ran there: afresh, on another agent, or on a copy of the conversation
+    where an account cannot open another's. Its launch says so, whatever the agent
+    (``LaunchSpec.took_over``). No where the row has left another session since, by itself."""
+    if row.launch_spec is None or row.launch_spec.took_over != left:
+        return False
+    others = set(store.sessions_of_fleet_agent(row.id)) - {left, row.session_id}
+    return all(store.get_meta(f"{FLEET_HELD}{each}") != row.id for each in others)
 
 
 def _agents_on_merged(store: ContextStore, task: TeamTask, by: str | None) -> list[FleetAgent]:

@@ -20116,7 +20116,7 @@ def _respawn(
     Its first message is rlx's own line, and its turn says so (:func:`spawn`'s ``rlxs_line``):
     nobody gave the agent anything (``services.retire``). Not where it ``wakes`` one that had
     finished, with a tell's text or because somebody wants it, nor for a take-over as another
-    role or agent.
+    role.
     """
     notes: list[str] = []
     # Read again after the stop, which can outlast its agent's last hook: the replay
@@ -20251,7 +20251,7 @@ def _respawn(
         model=model,
         effort=effort,
         picks=False,  # a replacement is no new choice of the owner's (3386)
-        rlxs_line=replay and not wakes,
+        rlxs_line=not wakes and (role is None or role == record.role),
     )
     # A woken agent's replacement is one still (`autostop.finished`): its result is from before
     # the wake, and unmarked, a restart or a switch of it kept its seat for good again. So is
