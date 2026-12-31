@@ -1,0 +1,85 @@
+# The switch goes on, and opencode's agents join those that work already.
+
+[[frame]]
+seconds = 1.4
+rows = '''
+ ○ [muted]opencode agents[/]
+   [muted]off until you turn it on[/]
+ ✦ manager     ▶ [muted]Claude Code[/]
+ λ coder-cart  ▶ [muted]Codex[/]
+
+
+
+'''
+
+[[frame]]
+seconds = 1
+rows = '''
+ [good]✓[/] opencode agents
+   [muted]on accounts of their own[/]
+ ✦ manager     ▶ [muted]Claude Code[/]
+ λ coder-cart  ▶ [muted]Codex[/]
+
+
+
+'''
+
+[[frame]]
+seconds = 0.6
+rows = '''
+ [good]✓[/] opencode agents
+   [muted]on accounts of their own[/]
+ ✦ manager     ▶ [muted]Claude Code[/]
+ λ coder-cart  ▶ [muted]Codex[/]
+ λ coder-pay   ◦ [accent]opencode[/]
+
+
+'''
+
+[[frame]]
+seconds = 0.8
+rows = '''
+ [good]✓[/] opencode agents
+   [muted]on accounts of their own[/]
+ ✦ manager     ▶ [muted]Claude Code[/]
+ λ coder-cart  ▶ [muted]Codex[/]
+ λ coder-pay   ▶ [accent]opencode[/]
+
+
+'''
+
+[[frame]]
+seconds = 0.6
+rows = '''
+ [good]✓[/] opencode agents
+   [muted]on accounts of their own[/]
+ ✦ manager     ▶ [muted]Claude Code[/]
+ λ coder-cart  ▶ [muted]Codex[/]
+ λ coder-pay   ▶ [accent]opencode[/]
+ ✓ tester-pay  ◦ [accent]opencode[/]
+
+'''
+
+[[frame]]
+seconds = 1
+rows = '''
+ [good]✓[/] opencode agents
+   [muted]on accounts of their own[/]
+ ✦ manager     ▶ [muted]Claude Code[/]
+ λ coder-cart  ▶ [muted]Codex[/]
+ λ coder-pay   ▶ [accent]opencode[/]
+ ✓ tester-pay  ▶ [accent]opencode[/]
+
+'''
+
+[[frame]]
+seconds = 1.4
+rows = '''
+ [good]✓[/] opencode agents
+   [muted]on accounts of their own[/]
+ ✦ manager     ▶ [muted]Claude Code[/]
+ λ coder-cart  ▶ [muted]Codex[/]
+ λ coder-pay   ▶ [accent]opencode[/]
+ ✓ tester-pay  ▶ [accent]opencode[/]
+   [muted]the tax page:[/] [good]done[/]
+'''

@@ -609,6 +609,15 @@ class PanePlan:
     """What its agent quits at (``AgentAdapter.exit_command``)."""
 
 
+def settle_before_the_quit(plan: PanePlan, press: fleet_service.PersonsPress | None) -> None:
+    """What :func:`adopt` asks a person about the own code of ``plan``'s project
+    (``fleet.ask_about_the_project``), before its agent is quit for it."""
+    seen = plan.conversation
+    account = next((each for each in _known() if each.slot == seen.slot), None)
+    folder = Path(seen.cwd) if seen.cwd else plan.project.root
+    fleet_service.ask_about_the_project(press, seen.agent, folder, account)
+
+
 def _exact(named: str, accounts: Sequence[ClaudeAccount]) -> _Found | None:
     """The conversation ``named`` is, its agent's whole id for it or its transcript's path,
     among the known accounts' (an id's newest copy); ``None`` for none."""

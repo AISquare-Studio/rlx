@@ -1,4 +1,4 @@
-"""The Accounts page's two menus (#106, the owner's pick of 2026-12-04).
+"""The Accounts page's menus (#106, the owner's pick of 2026-12-04).
 
 - **+ Add … account ▾** (:class:`AddAccountMenu`): the ▾ beside the page's add button lists every
   kind of account rlx makes — Claude Code, each other agent with account slots (Codex; Kimi
@@ -9,10 +9,12 @@
   with its install page (never a command: asq names none, R13): the page says so when it is
   chosen, and makes nothing (the owner asked where Codex was while its button hid until it was
   installed).
+- **How does it sign in?** (:class:`SignInMenu`): what follows for an agent with several ways to
+  (``AgentAccounts.sign_ins``: opencode's account, or a provider's key).
 - **⋯** (:class:`AccountRowMenu`): a narrow table's row folds its action and its arranging
   buttons into one menu, so the names keep their whole column.
 
-Both open under what was pressed, as the sidebar's ``+`` menu does (``ui.add_menu``), and answer
+They open under what was pressed, as the sidebar's ``+`` menu does (``ui.add_menu``), and answer
 ``None`` at Esc or a click off the menu.
 """
 
@@ -33,6 +35,7 @@ from textual.widgets.option_list import Option
 
 from aisquare.core import experimental, kimi_accounts
 from aisquare.core.agent_adapters import claude_provider
+from aisquare.models import SignIn
 
 KIMI_KEY = "kimi-key"
 """The add menu's entry for a Claude Code account on a Kimi Code key: not an agent of its own,
@@ -163,7 +166,7 @@ class _AnchoredMenu(ModalScreen[str | None]):
     _AnchoredMenu OptionList { height: auto; border: none; padding: 0; }
     """
     SCOPED_CSS: ClassVar[bool] = False
-    """Each rule above starts with ``_AnchoredMenu``, the base of both menus: scoped, Textual
+    """Each rule above starts with ``_AnchoredMenu``, the base of every menu: scoped, Textual
     would prefix them with each subclass's own name and none would match."""
     BINDINGS: ClassVar = [("escape", "close_menu", "close")]
 
@@ -266,6 +269,18 @@ class AddAccountMenu(_AnchoredMenu):
         if experimental.kimi_enabled():
             self.options = self._entries(room=self.app.size.width - MENU_FRAME)
         yield from super().compose()
+
+
+class SignInMenu(_AnchoredMenu):
+    """How a new account of an agent with several ways to sign in does
+    (``AgentAccounts.sign_ins``). Answers the chosen one's name."""
+
+    TITLE = "How does it sign in?"
+    BOX_ID = "account-sign-in-menu"
+    OPTIONS_ID = "account-sign-in-options"
+
+    def __init__(self, anchor: Region, ways: Sequence[SignIn]) -> None:
+        super().__init__(anchor, [(way.name, way.label) for way in ways])
 
 
 class AccountRowMenu(_AnchoredMenu):

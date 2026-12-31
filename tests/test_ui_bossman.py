@@ -56,7 +56,9 @@ def starts(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """Every start the tab asks for, by whether opening it was all that asked."""
     asked: list[bool] = []
 
-    def start(_project: object, *, opened: bool = False, size: object = None) -> None:
+    def start(
+        _project: object, *, opened: bool = False, size: object = None, press: object = None
+    ) -> None:
         asked.append(opened)
 
     monkeypatch.setattr(bossman_service, "start_bossman", start)

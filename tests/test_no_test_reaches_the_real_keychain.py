@@ -408,11 +408,12 @@ AGENT_SUFFIX = ".cmd" if os.name == "nt" else ""
 
 @pytest.fixture
 def agents_elsewhere(tmp_path: Path) -> Iterator[Path]:
-    """A ``claude``, a ``codex`` and a ``kimi`` (scripts that exit 0) in a directory the guard is
-    told is none of the run's: as the developer's real ones, which the suite must never start."""
+    """A ``claude``, a ``codex``, a ``kimi`` and an ``opencode`` (scripts that exit 0) in a
+    directory the guard is told is none of the run's: as the developer's real ones, which the
+    suite must never start."""
     where = tmp_path / "elsewhere"
     where.mkdir()
-    for name in ("claude", "codex", "kimi"):
+    for name in ("claude", "codex", "kimi", "opencode"):
         tool = where / f"{name}{AGENT_SUFFIX}"
         tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         tool.chmod(0o755)
@@ -424,12 +425,12 @@ def agents_elsewhere(tmp_path: Path) -> Iterator[Path]:
     guard.restore(before)
 
 
-@pytest.mark.parametrize("name", ["claude", "codex", "kimi"])
+@pytest.mark.parametrize("name", ["claude", "codex", "kimi", "opencode"])
 def test_a_real_agent_binary_is_refused_by_path_and_on_path(
     name: str, agents_elsewhere: Path, own_log: Path
 ) -> None:
     tool = str(agents_elsewhere / f"{name}{AGENT_SUFFIX}")
-    with pytest.raises(guard.AgentBinaryRefused, match="real claude, codex or kimi"):
+    with pytest.raises(guard.AgentBinaryRefused, match="real claude, codex, kimi or opencode"):
         guard._hook("subprocess.Popen", (tool, [tool, "--version"], None, None))
     env = {"PATH": str(agents_elsewhere)}
     with pytest.raises(guard.AgentBinaryRefused):
@@ -576,7 +577,7 @@ def test_a_child_started_in_a_checkout_inside_a_guarded_dir_is_let_through(
 def test_the_native_suites_are_the_files_their_runners_run() -> None:
     from tests import conftest
 
-    names = ("claude", "codex", "kimi")
+    names = ("claude", "codex", "kimi", "opencode")
     runners = {name: (REPO / "tests" / f"run_{name}_native.py") for name in names}
     for name, runner in runners.items():
         assert f"test_{name}_native" in runner.read_text(encoding="utf-8")

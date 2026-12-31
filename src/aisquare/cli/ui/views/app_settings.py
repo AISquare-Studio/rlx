@@ -836,15 +836,15 @@ CALLED_OUT = tuple(
         name
         for adapter in registered()
         if adapter.accounts is not None
-        for name in (adapter.accounts.home_env, *adapter.accounts.extra_env)
+        for name in accounts_core.account_vars(adapter.accounts)
     )
 )
 """The binding variables the section shows with their values: which directory the role's
-agent runs (each agent's home variable) and where it keeps its temp files (its accounts'
-``extra_env``): the doctor's ``role bindings`` row names the same. Every agent's this build
-has (``registered``), one behind an experimental switch that is off too: a binding that names
-its home is that agent's whatever the switch says, and a table built at import asks no switch
-(that reads the config)."""
+agent runs (each agent's home variable, and its accounts' ``home_paths``) and where it keeps
+its temp files (their ``extra_env``): the doctor's ``role bindings`` row names the same. Every
+agent's this build has (``registered``), one behind an experimental switch that is off too: a
+binding that names its home is that agent's whatever the switch says, and a table built at
+import asks no switch (that reads the config)."""
 
 
 def binding_widget_id(kind: str, role: str) -> str:

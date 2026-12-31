@@ -715,7 +715,7 @@ def test_who_a_kimi_slot_is_stays_in_its_profile_and_goes_with_the_slot(
     if sys.platform != "win32":
         assert profile.stat().st_mode & 0o777 == 0o600
 
-    retired = service.remove(slot)
+    retired = service.remove(slot, force=True)  # its agent still runs
 
     assert retired.is_dir() and not (retired / kimi.PROFILE_FILE).exists()
     assert _holding(tmp_path) == {}

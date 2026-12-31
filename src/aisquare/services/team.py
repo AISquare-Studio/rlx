@@ -4369,6 +4369,7 @@ def hook_session_start(
     native_session_id: str | None = None,
     account: str | None = None,
     reserve: int = 0,
+    at_rest: bool = False,
 ) -> str:
     """Register this session with the orchestrator and return the board injection.
 
@@ -4422,8 +4423,9 @@ def hook_session_start(
         # 2.1.300). A compaction comes mid-turn as often as not, and keeps it. In
         # the statement that opens the session, which the fleet types a spawn's
         # prompt at once on: written at this hook's end, it overwrote the `working`
-        # of a first prompt submitted meanwhile (review r4 of #113, finding 9).
-        at_its_prompt = (
+        # of a first prompt submitted meanwhile (review r4 of #113, finding 9). An agent whose
+        # hook says that it is at rest (`AgentEvent.at_rest`) waits after it.
+        at_its_prompt = at_rest or (
             source != _COMPACT_SOURCE
             and adapter is not None
             and (
@@ -4503,8 +4505,9 @@ def hook_session_start(
         # names was read once, above, for the persona, the assignment and the cycle's project.
         assigned = _assignment(store, session.id, project.id, named=named)
         store.renew_leases(session.id, now + timedelta(minutes=orchestrator.lease_minutes()))
-        if known is None and source in (None, "startup"):
-            session = _behind_notes_to_its_row(store, session)
+        if known is None:
+            began = source in (None, "startup")
+            session = _behind_notes_to_its_row(store, session, began=began)
         _settle_owed_persona(store, session)  # this start briefs the persona itself
         named_as = _names_line(store, session) or ""
         reserve += _names_over(named_as)
@@ -5432,6 +5435,14 @@ QUIET_NOTIFICATIONS: frozenset[str] = frozenset(
 _IDLE_MESSAGE = "waiting for your input"
 
 
+NEW_SETTINGS = "new_settings"
+"""An agent's ``notification_type`` for a project's settings that came after the person's yes: it
+needs them, with nothing on its screen to answer."""
+UNCHECKED = "unchecked"
+"""And for an agent whose commands rlx no longer checks, which it cannot reach either."""
+NO_DIALOG = (NEW_SETTINGS, UNCHECKED)
+
+
 def is_idle_notice(notification_type: str | None, message: str | None) -> bool:
     """Whether a notification is Claude Code's idle notice: the agent has sat at its prompt for
     a minute, a safe point to move it before its limit (F2 of #400) as a turn end is."""
@@ -5453,7 +5464,7 @@ def classify_notification(notification_type: str | None, message: str | None) ->
     keeps the pre-#153 behaviour (attention), so an old install loses nothing.
     """
     if notification_type:
-        if notification_type in ATTENTION_NOTIFICATIONS:
+        if notification_type in ATTENTION_NOTIFICATIONS or notification_type in NO_DIALOG:
             return "attention"
         if notification_type in QUIET_NOTIFICATIONS:
             return "quiet"
@@ -5512,7 +5523,17 @@ def hook_notification(
                 "attention",
                 message or "needs your attention",
                 session_id=session.id,
+                meta={"about": notification_type} if notification_type in NO_DIALOG else None,
             )
+
+
+def without_a_dialog(event: TeamEvent | None) -> tuple[str, str] | None:
+    """What an ``attention`` ``event`` that no dialog is up for is about (:data:`NO_DIALOG`), and
+    what it says; ``None`` for any other."""
+    about = (event.meta or {}).get("about") if event is not None else None
+    if event is None or event.kind != "attention" or about not in NO_DIALOG:
+        return None
+    return str(about), event.text
 
 
 NET_WAIT: Final = "net-wait:"
@@ -7905,9 +7926,31 @@ def _assignment(
         return None
 
 
-def _behind_notes_to_its_row(store: ContextStore, session: TeamSession) -> TeamSession:
+_READS_ON = "reads-on:"
+
+
+def reads_on(row_id: str, previous: str | None, *, back: str | None = None) -> None:
+    """The agent of ``row_id`` takes the place of the one that ran as ``previous``, in a session
+    of its own: what that one had not read of the notes to their label is its to read. And it is
+    the agent of the row ``back``, started again: where that one ended before its session began,
+    what it was to read is still unread. Never raises."""
+    with suppress(Exception), store_session() as store:
+        session = store.get_session(previous) if previous is not None else None
+        left = store.get_meta(f"{_READS_ON}{back}") if back is not None else None
+        read = [session.cursor] if session is not None else []
+        if left is not None:
+            read.append(int(left))
+        if read:
+            store.set_meta(f"{_READS_ON}{row_id}", str(min(read)))
+
+
+def _behind_notes_to_its_row(
+    store: ContextStore, session: TeamSession, *, began: bool
+) -> TeamSession:
     """``session``, a new one, with its cursor before the notes to its fleet row's label
-    filed since the row was spawned, so its first prompt's delta carries them.
+    filed since the row was spawned, so its first prompt's delta carries them; where it took
+    another's place, those that one had not read (:func:`reads_on`), and ``began`` or not: the
+    copy of a conversation says that it was resumed.
 
     A new session's cursor starts at the board's newest event, and a note to its label
     filed before its start was behind it: a ``fleet tell`` into a pane whose session had
@@ -7924,10 +7967,14 @@ def _behind_notes_to_its_row(store: ContextStore, session: TeamSession) -> TeamS
         row = store.fleet_agent_for_session(session.id)
         if row is None:
             return session
+        read = store.get_meta(f"{_READS_ON}{row.id}")
+        if read is None and not began:
+            return session
+        store.delete_meta(f"{_READS_ON}{row.id}")
         notes = store.filtered_events(
             session.project_id,
-            since_iso=row.created_at.isoformat(),
-            since_seq=0,
+            since_iso=None if read is not None else row.created_at.isoformat(),
+            since_seq=int(read or 0),
             kind="note",
             to_role=row.label,
             limit=1,

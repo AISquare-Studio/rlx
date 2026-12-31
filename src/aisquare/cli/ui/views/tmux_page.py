@@ -46,6 +46,7 @@ from textual.worker import Worker, WorkerState
 from aisquare.cli.fleet_top_render import duration
 from aisquare.cli.ui import names
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
+from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.cli.ui.sidebar import AgentSelected
 from aisquare.cli.ui.terminal import EscapeToSidebar, TerminalPane
 from aisquare.cli.ui.ticks import while_running
@@ -660,6 +661,14 @@ class TmuxView(VerticalScroll):
                     f"Nothing was quit: {plan.agent_label} runs on in {pane.where}.",
                     TMUX_ADOPT_VIA,
                     lambda press: self._adopt_pane_pressed(held_pane, plan, press),
+                )
+        elif state is WorkerState.ERROR and isinstance(worker.error, fleet_service.ProjectAsked):
+            if pane is not None and plan is not None:
+                asked_pane = pane  # its agent runs on: nothing was typed
+                ask_and_press_again(
+                    self.app,
+                    worker.error,
+                    lambda press: self._adopt_pane_pressed(asked_pane, plan, press),
                 )
         elif state is WorkerState.ERROR:
             self.notify(str(worker.error), severity="warning", timeout=10, markup=False)

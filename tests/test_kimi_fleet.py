@@ -376,7 +376,9 @@ def test_accounts_run_on_a_kimi_slot_passes_accept_edits_and_keeps_a_named_mode(
     kimi = _kimi(_claude("kimi@example.com"))
     anthropic = _claude("anthropic@example.com")
     monkeypatch.setattr(
-        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+        service,
+        "install",
+        lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude", too_old=None),
     )
     execs: list[list[str]] = []
     monkeypatch.setattr(
@@ -424,7 +426,9 @@ def test_accounts_run_onto_an_anthropic_slot_from_a_kimi_pane_leaves_the_kimi_ro
     rest of the environment as it was."""
     anthropic = _claude("anthropic@example.com")
     monkeypatch.setattr(
-        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+        service,
+        "install",
+        lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude", too_old=None),
     )
     envs: list[dict[str, str]] = []
     monkeypatch.setattr(
@@ -461,7 +465,9 @@ def test_accounts_run_keeps_an_operators_gateway_whose_model_alias_reads_as_kimi
     URL (the test above); this shell has none, and keeps them all."""
     anthropic = _claude("anthropic@example.com")
     monkeypatch.setattr(
-        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+        service,
+        "install",
+        lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude", too_old=None),
     )
     envs: list[dict[str, str]] = []
     monkeypatch.setattr(
@@ -843,10 +849,10 @@ def test_removing_a_kimi_slot_a_fleet_agent_runs_on_is_refused_unless_forced(
     key; ``--force`` removes it and names the agents left without it. The rows are from every
     project, so each stop and reap it advises names its own: a bare fleet command acts on the
     active project, where it would stop another project's agent of the same label (tester on
-    #97, B1). An Anthropic slot is removed as before, live agent or not (review R1, S4)."""
+    #97, B1). An Anthropic slot is refused the same way, for its sign-in."""
     kimi, anthropic = _kimi_and_anthropic(monkeypatch)
     agent, _ = _running(project, kimi.slot, tmp_path)
-    _running(project, anthropic.slot, tmp_path)
+    on_anthropic, _ = _running(project, anthropic.slot, tmp_path)
     other_root = tmp_path / "other"
     other_root.mkdir()
     subprocess.run(["git", "init", "-q", str(other_root)], check=True)
@@ -889,8 +895,17 @@ def test_removing_a_kimi_slot_a_fleet_agent_runs_on_is_refused_unless_forced(
     )
     assert not key.exists() and not kimi.config_dir.exists()
     plain = runner.invoke(app, ["accounts", "remove", str(anthropic.slot)])
-    assert plain.exit_code == 0, _said(plain)
-    assert "ran on it" not in _said(plain)
+    assert plain.exit_code != 0 and anthropic.config_dir.is_dir()
+    said = " ".join(_said(plain).split())
+    assert (
+        f"account {anthropic.slot} (slot {anthropic.slot}) is in use: the fleet's agent "
+        f"{on_anthropic.label} still runs on it: removing it takes its sign-in and its sessions "
+        "away — stop it first, or reap it if its window is gone"
+    ) in said, said
+    with store_session() as store:
+        store.end_fleet_agent(on_anthropic.id, ended_by="stopped")
+    gone = runner.invoke(app, ["accounts", "remove", str(anthropic.slot)])
+    assert gone.exit_code == 0 and "ran on it" not in _said(gone), _said(gone)
 
 
 def test_the_removal_refusal_gives_its_fleet_commands_at_a_shell_and_none_in_the_app(

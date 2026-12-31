@@ -75,6 +75,7 @@ from aisquare.cli.ui.spawn import (
     NO_TASK,
     PRESSED_VIA,
     ROLE_DEFAULT,
+    THIS_SHELL,
     AgentKey,
     PickTargetRequested,
     SpawnDialog,
@@ -1213,6 +1214,31 @@ def test_the_no_account_option_says_what_the_spawn_runs_on_and_this_shells_only_
     assert [sent["account"] for _, _, sent in spawns.calls] == [None, None]  # no --account
 
 
+def test_what_is_wrong_with_no_account_is_said_only_while_none_is_chosen(
+    git_project: ProjectInfo,
+) -> None:
+    """It asked for an account to be chosen, and stood there after one was."""
+
+    def defaults(*_: object) -> accounts_service.LaunchDefault:
+        raise accounts_service.NoSuchAccount("no account is enabled: choose one as the Account")
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[str | None]:
+        field, seen = select(dialog, "account"), [note(dialog, "#spawn-account-note")]
+        for picked in ("2", THIS_SHELL):
+            field.value = picked
+            await settle(pilot)
+            seen.append(note(dialog, "#spawn-account-note"))
+        return seen
+
+    listed = overview((1, "me@example.com"), (2, "two@example.com"))
+    said = "with no account the spawn is refused: no account is enabled: choose one as the Account"
+    assert drive(git_project, scenario, defaults=defaults, accounts=lambda: listed) == [
+        said,
+        None,
+        said,
+    ]
+
+
 def test_the_label_follows_the_role_and_says_which_rung_picked(git_project: ProjectInfo) -> None:
     """A role's binding is a rung of the ladder, so the option is read again for the role
     the field holds. Each rung reads as itself; a ladder that would refuse the spawn says
@@ -1661,7 +1687,7 @@ def test_a_receipt_dismisses_toasts_it_and_its_notes_refreshes_and_opens_the_new
     agent = spawned_agent(project, label="coder-1-2")
     assert screen != "SpawnDialog"
     # The spawn's three, first and in order. What may follow is the new agent's
-    # own pane saying `%9: (pane gone)` — no tmux server runs in this test.
+    # own pane saying `coder-1-2: (pane gone)` — no tmux server runs in this test.
     assert notices[:3] == [
         ("✓ spawned coder-1-2 (alpha)", "information"),
         (notes[0], "warning"),
@@ -1670,7 +1696,7 @@ def test_a_receipt_dismisses_toasts_it_and_its_notes_refreshes_and_opens_the_new
     # Nothing of tmux's or the store's: no pane, no session, no agent id.
     assert "%" not in notices[0][0] and agent.id not in notices[0][0], notices[0]
     assert "asq-amber-otter" not in notices[0][0], notices[0]
-    assert all(message.startswith("%9:") for message, _ in notices[3:]), notices[3:]
+    assert all(message.startswith("coder-1-2: (") for message, _ in notices[3:]), notices[3:]
     assert refreshes >= 1
     assert current == f"agent-{agent.id}"  # the new agent's live pane is what shows next
     # The sidebar's default for a project with no manager (OA7); the receipt is scripted.
@@ -4873,7 +4899,7 @@ def test_new_account_from_a_codex_form_signs_codex_in_and_reopens_the_form_on_it
     monkeypatch.setattr(accounts_service, "cached_usage", lambda accounts, **_: {})
     monkeypatch.setattr(accounts_service, "read_usage", lambda accounts, **_: {})
 
-    def begin(slot: int | None, *, agent: str) -> ClaudeAccount:
+    def begin(slot: int | None, *, agent: str, **_: Any) -> ClaudeAccount:
         begun.append((slot, agent))
         return codex
 

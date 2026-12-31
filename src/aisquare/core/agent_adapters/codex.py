@@ -28,6 +28,7 @@ from aisquare.core.agent_adapters.types import (
     AgentMark,
     AgentModelList,
     AgentScreen,
+    AgentStart,
     AgentTranscript,
     BadEffortError,
     CompactCommand,
@@ -41,6 +42,7 @@ from aisquare.core.agent_adapters.types import (
     InstallRoute,
     LastingInstall,
     LaunchPart,
+    MessageDoor,
     NativeChoice,
     PermissionArgs,
     PermissionIntent,
@@ -51,6 +53,7 @@ from aisquare.core.agent_adapters.types import (
     RunningSession,
     SandboxWrites,
     ScreenPrompt,
+    SessionCopy,
     SkillDirs,
     TelemetryReader,
     Vocabulary,
@@ -1114,8 +1117,10 @@ class CodexAdapter:
     #: release measured here has, and it keeps ctrl+z for suspending itself. So the fleet
     #: UI's pane sends nothing for ctrl+z (CZ1), never the byte that would suspend it.
     undo_key: str | None = None
+    follows_colours: bool = False
     accounts = CodexAccounts(SHARE_PARTS)
     plugin = CodexPlugin()
+    message_door: MessageDoor | None = None  # a message is typed at its prompt, or queued
     hook_trust = CodexHookTrust()
     mcp_registration = CodexMcp()
     hooks_file = None  # a JSON hooks file
@@ -1280,6 +1285,9 @@ class CodexAdapter:
 
     def config_dir(self, home: Path, env: Mapping[str, str], explicit: Path | None = None) -> Path:
         return config_home(self, home, env, explicit)
+
+    def upgrade_hint(self, binary: str) -> str:
+        return self.install_hint
 
     def layout_version(self, binary: str) -> str | None:
         """From the install layout: the standalone installer links ``…/releases/<version>-
@@ -1929,6 +1937,9 @@ class CodexAdapter:
     def default_model(self, home: Path | None = None) -> str | None:
         return None  # its own default
 
+    def held_back(self, folder: Path, home: Path) -> tuple[str, ...]:
+        return ()  # it asks whether to trust a folder itself
+
     def default_intent(self, role: str) -> PermissionIntent | None:
         return None  # every agent's (``PermissionIntent.for_role``)
 
@@ -2183,6 +2194,18 @@ class CodexAdapter:
         runs in that directory with the source's turns and its own line."""
         return ForkArgs(("fork", native_session_id, "-C", "."), mints_id=False)
 
+    def copy_session(
+        self,
+        native_session_id: str,
+        *,
+        source: Path,
+        target: Path,
+        cwd: Path,
+        binary: str,
+        env: Mapping[str, str],
+    ) -> SessionCopy | None:
+        return None
+
     def adoptable(self, args: Sequence[str]) -> str | None:
         """``codex [options] resume [options] <thread id>``, ``exec resume`` as well: the first
         word after ``resume`` that is neither an option nor an option's value
@@ -2292,6 +2315,9 @@ class CodexAdapter:
                 for arg in ("-c", f"{key}={_toml_value(value)}")
             )
         )
+
+    def launch_line(self, argv: list[str], env: dict[str, str], *, home: Path) -> AgentStart:
+        return AgentStart(argv)
 
     def unattended_env(self) -> Mapping[str, str]:
         """None: the dialogs Codex opens in a running pane are kept out by

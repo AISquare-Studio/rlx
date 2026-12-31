@@ -135,13 +135,16 @@ def test_the_guard_is_aimed_at_the_real_home_in_this_process_and_in_children() -
 def test_the_shells_own_directories_are_guarded_as_it_named_them(tmp_path: Path) -> None:
     named = {name: str(tmp_path / name.lower()) for name in guard.REAL_DIR_VARS}
     found = guard.guarded_paths(tmp_path / "home", named)
-    assert [str(tmp_path / name.lower()) for name in guard.REAL_DIR_VARS] == found[5:]
-    assert found[:5] == [
+    assert [str(tmp_path / name.lower()) for name in guard.REAL_DIR_VARS] == found[8:]
+    assert found[:8] == [
         str(tmp_path / "home" / ".claude") + "*",
         str(tmp_path / "home" / ".codex") + "*",
         str(tmp_path / "home" / ".kimi-code") + "*",
         str(tmp_path / "home" / ".aisquare"),
         str(tmp_path / "home" / ".rlx"),
+        str(tmp_path / "home" / ".config" / "opencode"),
+        str(tmp_path / "home" / ".local" / "share" / "opencode"),
+        str(tmp_path / "home" / ".local" / "state" / "opencode"),
     ]
 
 

@@ -313,7 +313,9 @@ def check(session_id: str, cursor: int, token: str) -> str:
             team_service.write_quiet_mark(store, session_id, mark._replace(acked_at=_now()))
             return True
 
-    done = fleet_service.type_line(agent, compact_line(command), acked=acked)
+    done = fleet_service.compact(
+        agent, compact_line(command), keep=COMPACT_INSTRUCTIONS, acked=acked
+    )
     if done.told.typed != "yes":
         told = done.told
         said = told.how if isinstance(told, TellResult) else f"{told.what}: {told.typed}"

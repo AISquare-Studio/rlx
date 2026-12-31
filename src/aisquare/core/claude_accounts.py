@@ -75,6 +75,7 @@ tool's own, created here and nowhere else; a role bound with ``team bind
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -100,6 +101,7 @@ from aisquare.models import (
     ClaudeAccount,
     ClaudeIdentity,
     ClaudeUsage,
+    SignIn,
     UsageCause,
     session_and_week,
 )
@@ -108,6 +110,8 @@ if TYPE_CHECKING:
     from aisquare.core.agent_adapters.claude_provider import SlotProvider
     from aisquare.core.agent_adapters.types import (
         AgentAccounts,
+        AgentStart,
+        ProjectAnswers,
         SharedMemory,
         SharePart,
         SlotProfile,
@@ -196,6 +200,20 @@ def offered_agents() -> tuple[str, ...]:
     )
 
 
+def agents_to_add() -> tuple[str, ...]:
+    """The agents *Add account* lists: :func:`offered_agents`, and each whose box in Settings'
+    *Experimental* (``AgentSwitch.about``) is on, installed or not: a person who ticked it finds
+    it there, with where to get it. Off, it is none of :func:`account_agents`."""
+    from aisquare.core.agent_adapters import get_adapter
+
+    def ticked(agent: str) -> bool:
+        switch = get_adapter(agent).capabilities.experimental
+        return switch is not None and bool(switch.about)
+
+    offered = offered_agents()
+    return tuple(agent for agent in account_agents() if agent in offered or ticked(agent))
+
+
 def has_accounts(agent: str) -> bool:
     """Whether ``agent`` has an account here: a slot rlx made, or its plain home once rlx took
     it on (:func:`plain_home_counts`)."""
@@ -225,6 +243,11 @@ def agent_label(agent: str) -> str:
         return get_adapter(agent).label
     except ValueError:
         return agent
+
+
+def with_article(name: str) -> str:
+    """``a Codex`` / ``an opencode``: ``name``, an agent's or a provider's, as one of its."""
+    return f"an {name}" if name[:1].lower() in "aeiou" else f"a {name}"
 
 
 def agent_noun(agent: str | None) -> str:
@@ -305,6 +328,17 @@ def plain_home(agent: str, env: Mapping[str, str] | None = None) -> Path:
     answers the launching shell's home, not the slot's.
     """
     return kind(agent).plain_home(_home(), plain_environment(env, agent=agent))
+
+
+def own_homes(agents: Iterable[str]) -> list[ClaudeAccount]:
+    """The homes of the person's own that rlx starts none of ``agents`` on and that they use
+    (``AgentAccounts.plain_in_use``): their own opencode."""
+    return [
+        default_account(agent=agent)
+        for agent in agents
+        if not kind(agent).plain_runs
+        and kind(agent).plain_in_use(_home(), plain_environment(agent=agent))
+    ]
 
 
 def launched_home(agent: str, env: Mapping[str, str]) -> Path:
@@ -391,7 +425,8 @@ def plain_home_counts(plain: ClaudeAccount, *, managed: bool | None = None) -> b
     headroom pick, Welcome, the doctor and the Spawn dialog.
 
     Always for an agent whose slots predate the others (``AgentAccounts.legacy_slots``:
-    Claude Code's ``~/.claude``, as 0.9.2 listed it). Another agent's only once its home
+    Claude Code's ``~/.claude``, as 0.9.2 listed it). Never for one rlx starts no agent on
+    (``AgentAccounts.plain_runs``). Another agent's only once its home
     exists and aisquare has taken it on: an account of that agent was added (``accounts add
     --agent``: ``managed`` says whether it has a slot, read when ``None``), aisquare's hooks
     are in the home (``agents connect``, and install.sh ``--agent``, which connects it:
@@ -405,6 +440,8 @@ def plain_home_counts(plain: ClaudeAccount, *, managed: bool | None = None) -> b
     agent = plain.agent
     if kind(agent).legacy_slots:
         return True
+    if not kind(agent).plain_runs:
+        return False
     if not os.path.isdir(plain.config_dir):
         return False
     if managed if managed is not None else managed_accounts(agent):
@@ -429,8 +466,27 @@ def take_on_plain_home(agent: str) -> None:
         )
 
 
+def takes_hooks(agent: str) -> bool:
+    """Whether aisquare installs hooks in the homes of ``agent``: not opencode's, whose every
+    launch brings rlx's plugin with it."""
+    from aisquare.core import agents as agent_core
+
+    spec = agent_core.spec(agent)
+    return spec is not None and spec.connectable
+
+
+def ready_home(account: ClaudeAccount) -> None:
+    """Bring what rlx keeps in the home of ``account`` up to its sign-ins, before a person opens
+    it by hand: a launch does so itself. Only for an agent rlx installs nothing in
+    (:func:`takes_hooks`): opencode's settings name what the account may use. ``ValueError`` or
+    ``OSError`` for a home whose files cannot be read or written."""
+    if account.managed and not takes_hooks(account.agent):
+        kind(account.agent).prepare_slot(account.config_dir, None)
+
+
 def hooks_in(account: ClaudeAccount) -> bool:
     """Whether aisquare runs in ``account``'s home: the one shared answer, which never raises.
+    Always for an agent with none to install there (:func:`takes_hooks`).
 
     The one "connected?" answer (``core.agents.connected``, the plugin route included). An
     agent that runs a hook only once it is trusted (``capabilities.requires_hook_trust``) is
@@ -443,6 +499,8 @@ def hooks_in(account: ClaudeAccount) -> bool:
 
     home = agent_config_dir(account)
     try:
+        if not takes_hooks(account.agent):
+            return True
         if get_adapter(account.agent).capabilities.requires_hook_trust:
             return agent_core.hooks_installed(account.agent, home)
         return agent_core.connected(account.agent, home)
@@ -696,10 +754,13 @@ def next_free_slot() -> int:
     return slot
 
 
-def create_account(agent: str = AGENT, *, region: str | None = None) -> ClaudeAccount:
+def create_account(
+    agent: str = AGENT, *, region: str | None = None, sign_in: str | None = None
+) -> ClaudeAccount:
     """Make the next slot's directories (0700) and its marker; nothing is signed in yet. Its
     agent readies the home first (``AgentAccounts.prepare_slot``: Kimi Code's names the
-    ``region``, one of its ``regions``, its sign-in goes to)."""
+    ``region``, one of its ``regions``, its sign-in goes to). ``sign_in`` names the way it is to
+    be signed in (``AgentAccounts.sign_in_for``), kept in the marker (:func:`sign_in_of`)."""
     account = _managed(next_free_slot(), agent)
     paths.ensure_home()
     account.config_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
@@ -713,10 +774,24 @@ def create_account(agent: str = AGENT, *, region: str | None = None) -> ClaudeAc
     }
     if not kind(agent).legacy_slots:
         marker["agent"] = agent  # Claude Code's slots' markers have always gone without
+    if sign_in is not None:
+        marker["sign_in"] = sign_in
     (account.config_dir / MARKER).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
     reserve_number(account)
     forget_keychain_reads(account)  # a read kept for a slot on this number before it
     return account
+
+
+def sign_in_of(account: ClaudeAccount) -> SignIn:
+    """How ``account`` is signed in, or signed in again: the way its login was made, else the
+    one it was added for, else its agent's one."""
+    chosen: str | None = None
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        chosen = json.loads((account.config_dir / MARKER).read_text("utf-8")).get("sign_in")
+    accounts = kind(account.agent)
+    return accounts.sign_in_for(chosen, account) or SignIn(
+        name="", label="", args=accounts.sign_in_args(), steps=accounts.sign_in_steps
+    )
 
 
 def _legacy_number_paths(account: ClaudeAccount) -> list[Path]:
@@ -2258,11 +2333,17 @@ did not have gets no copy.
 
 
 def _launch_vars(agent: str) -> tuple[tuple[str, ...], Mapping[str, str]]:
-    """The variables an account of ``agent`` IS (its home's, then its accounts'
-    ``extra_env``: Claude Code's :data:`LAUNCH_VARS`), and where a launch keeps the shell's
-    own (``plain_vars``: Claude Code's :data:`PLAIN_VARS`)."""
+    """The variables an account of ``agent`` IS (:func:`account_vars`: Claude Code's
+    :data:`LAUNCH_VARS`), and where a launch keeps the shell's own (``plain_vars``: Claude
+    Code's :data:`PLAIN_VARS`)."""
     accounts = kind(agent)
-    return (accounts.home_env, *accounts.extra_env), accounts.plain_vars
+    return account_vars(accounts), accounts.plain_vars
+
+
+def account_vars(accounts: AgentAccounts) -> tuple[str, ...]:
+    """Every variable that says which of ``accounts`` a process runs on: its home's first,
+    then its ``extra_env`` and its ``home_paths``."""
+    return (accounts.home_env, *accounts.extra_env, *accounts.home_paths)
 
 
 def plain_environment(
@@ -2311,6 +2392,7 @@ def launch_env(account: ClaudeAccount) -> dict[str, str]:
         # Each of its scratch variables names the slot's scratch dir; Codex has none, and
         # keeps its temporary files under its home.
         env.update(dict.fromkeys(accounts.extra_env, str(account.tmp_dir)))
+    env.update({name: str(account.config_dir / at) for name, at in accounts.home_paths.items()})
     pin = keychain_pin(account)
     if pin is not None:
         # Its login stays under the Keychain name its old place hashed to (#31): Claude Code
@@ -2743,10 +2825,12 @@ class ClaudeCodeAccounts:
     agent = AGENT
     home_env = CONFIG_DIR_VAR
     extra_env: tuple[str, ...] = (TMPDIR_VAR,)
+    home_paths: Mapping[str, str] = MappingProxyType({})
     plain_vars: Mapping[str, str] = PLAIN_VARS
     dir_name = "claude-accounts"
     plain_slot = DEFAULT_SLOT
     plain_label = "plain claude"
+    plain_runs = True
     install_command = INSTALL_COMMAND
     network_usage = True
     legacy_slots = True
@@ -2782,6 +2866,11 @@ class ClaudeCodeAccounts:
 
     browser_sign_in_hint = ""
 
+    sign_ins: tuple[SignIn, ...] = ()
+
+    def sign_in_for(self, name: str | None, account: ClaudeAccount | None = None) -> SignIn | None:
+        return None
+
     opt_in = False  # every slot of it is an automatic pick's from the start
     limits_from_errors = False  # its readings are its limits
     regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
@@ -2790,12 +2879,22 @@ class ClaudeCodeAccounts:
     def prepare_slot(self, home: Path, region: str | None) -> None:
         return None
 
+    def by_hand(
+        self, home: Path, folder: Path, argv: Sequence[str], env: dict[str, str]
+    ) -> AgentStart:
+        from aisquare.core.agent_adapters.types import AgentStart
+
+        return AgentStart(list(argv))
+
     def refresh_args(self) -> tuple[str, ...]:
         return TOKEN_REFRESH_ARGS
 
     def plain_home(self, home: Path, plain: Mapping[str, str]) -> Path:
         value = plain.get(CONFIG_DIR_VAR, "").strip()
         return paths.expand_user(Path(value)) if value else home / HOME_DIR
+
+    def plain_in_use(self, home: Path, plain: Mapping[str, str]) -> bool:
+        return False
 
     def config_dir(self, slot_dir: Path) -> Path:
         return slot_dir  # CLAUDE_CONFIG_DIR names the config dir itself
@@ -2839,6 +2938,12 @@ class ClaudeCodeAccounts:
 
             return claude_provided.plan_label(account)
         return subscription_label(credentials(account))
+
+    def pays_per_use(self, account: ClaudeAccount) -> bool:
+        from aisquare.core.agent_adapters import claude_provider
+
+        provider = claude_provider.provider_of(account)
+        return provider is not None and provider.spec.priced  # Amazon Ergo's, on Bedrock
 
     def token_state(self, account: ClaudeAccount) -> str:
         provider = _provider(account)
@@ -2885,3 +2990,4 @@ class ClaudeCodeAccounts:
         return login_digest(login.credentials) if login.credentials is not None else None
 
     trust = ClaudeFolderTrust()
+    project_answers: ProjectAnswers | None = None  # it asks about a folder itself

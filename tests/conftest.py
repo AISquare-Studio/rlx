@@ -62,6 +62,9 @@ KIMI_SWITCH = "0" if os.environ.get(KIMI_SWITCH_ENV, "").strip() == "0" else "1"
 # the Kimi suites ask the registry for its adapter as they are collected (`get_adapter` at a
 # module's top), before any fixture runs, and a child a test starts inherits it.
 os.environ[experimental.KIMI_ENV] = KIMI_SWITCH
+# And with native opencode OFF, as it ships: its own suites turn it on. Said here, as an unset
+# switch is asked of the config, and this import would read the home the shell names.
+os.environ[experimental.OPENCODE.env] = "0"
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -645,10 +648,15 @@ rlx_keychain_guard.install()
 #: The variables that name a user's home: ``HOME``, and on Windows ``USERPROFILE``, which is
 #: the one ``Path.home()`` reads there.
 USER_HOME_VARS = ("HOME", "USERPROFILE") if os.name == "nt" else ("HOME",)
-#: The test files that exist to run the real ``claude``, ``codex`` and ``kimi`` (the native
-#: suites, as ``tests/run_claude_native.py``, ``run_codex_native.py`` and ``run_kimi_native.py``
-#: select them).
-NATIVE_SUITES = ("test_claude_native", "test_codex_native", "test_kimi_native")
+#: The test files that exist to run the real ``claude``, ``codex``, ``kimi`` and ``opencode``
+#: (the native suites, as ``tests/run_claude_native.py``, ``run_codex_native.py``,
+#: ``run_kimi_native.py`` and ``run_opencode_native.py`` select them).
+NATIVE_SUITES = (
+    "test_claude_native",
+    "test_codex_native",
+    "test_kimi_native",
+    "test_opencode_native",
+)
 #: The one test file that may ask for :func:`real_home`: the opt-in real-account e2e.
 REAL_HOME_FILES = frozenset({"test_cross_account_e2e.py"})
 #: The opt-in live tests on another model provider's account, which run the real ``claude``
@@ -2460,12 +2468,15 @@ def no_hook_binary_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     author's box. Which one is ambient state, and running it would grade the
     developer's PATH rather than this tree. Tests of the probe itself capture the
     real function at import and call it against fake scripts they write
-    (test_doctor_stale_hook_binary.py).
+    (test_doctor_stale_hook_binary.py). An agent's own program, asked with passing folders
+    (``agents.agent_version``), is no aisquare: its version is unknown.
     """
     from aisquare.core import agents
     from aisquare.core.version import __version__
 
-    monkeypatch.setattr(agents, "hook_binary_version", lambda argv, **_kwargs: __version__)
+    monkeypatch.setattr(
+        agents, "hook_binary_version", lambda argv, env=None, **_: None if env else __version__
+    )
 
 
 class _BoardWithoutFsync(sqlite3.Connection):
@@ -2727,6 +2738,13 @@ def kimi_on(monkeypatch: pytest.MonkeyPatch) -> None:
     ``0`` themselves: off is how it ships. :data:`KIMI_SWITCH_ENV` set to ``0`` runs the whole
     suite with it off instead."""
     monkeypatch.setenv(experimental.KIMI_ENV, KIMI_SWITCH)
+
+
+@pytest.fixture(autouse=True)
+def opencode_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The suite runs with native opencode OFF, as it ships; a suite of its own sets the
+    variable to ``1``."""
+    monkeypatch.setenv(experimental.OPENCODE.env, "0")
 
 
 @pytest.fixture(autouse=True)

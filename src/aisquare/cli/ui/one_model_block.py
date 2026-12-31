@@ -271,6 +271,7 @@ class OneModelBlock(Vertical):
     OneModelBlock .-off Select > SelectCurrent Static#label { color: $text-disabled; }
     OneModelBlock .-off Select > SelectCurrent .arrow { color: $text-disabled; }
     OneModelBlock .one-model-said { height: auto; color: $text-muted; padding-left: 4; }
+    OneModelBlock #one-model-apart { height: auto; color: $text-muted; padding-left: 4; }
     OneModelBlock .one-model-again { height: auto; padding-left: 4; }
     OneModelBlock AgainButton {
         min-width: 0; max-width: 100%; text-wrap: nowrap; text-overflow: ellipsis;
@@ -349,12 +350,17 @@ class OneModelBlock(Vertical):
             self.set_class(many, "-many")
             await self.remove_children()
             head = [Static(self._title(rows), id="one-model-title")] if many else []
-            await self.mount(*head, *(OneModelRow(row, many=many) for row in rows))
-            return
-        for row in rows:
-            self.query_one(f"#one-model-{row.agent}", OneModelRow).show_row(row)
-        for title in self.query("#one-model-title").results(Static):
-            title.update(self._title(rows))
+            shown = (OneModelRow(row, many=many) for row in rows)
+            await self.mount(*head, *shown, Static(id="one-model-apart", markup=False))
+        else:
+            for row in rows:
+                self.query_one(f"#one-model-{row.agent}", OneModelRow).show_row(row)
+            for title in self.query("#one-model-title").results(Static):
+                title.update(self._title(rows))
+        apart = one_model.keep_their_own(self.kinds) if any(row.on for row in rows) else None
+        for line in self.query("#one-model-apart").results(Static):
+            line.update(apart or "")
+            line.display = apart is not None
 
     def try_again(self, row: one_model.Row, slot: int) -> None:
         """Have ``slot``'s account of ``row``'s agent asked for the choice once more, and the

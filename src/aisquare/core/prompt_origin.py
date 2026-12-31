@@ -519,17 +519,29 @@ def is_another_ones(prompt: str | None) -> bool:
 
 
 def origin_of_prompt(
-    prompt: str | None, *, notice: bool = False, now: datetime | None = None
+    prompt: str | None,
+    *,
+    notice: bool = False,
+    handed: str | None = None,
+    now: datetime | None = None,
 ) -> str:
     """The origin of :func:`began_by`."""
-    return began_by(prompt, notice=notice, now=now).origin
+    return began_by(prompt, notice=notice, handed=handed, now=now).origin
 
 
-def began_by(prompt: str | None, *, notice: bool = False, now: datetime | None = None) -> Began:
+def began_by(
+    prompt: str | None,
+    *,
+    notice: bool = False,
+    handed: str | None = None,
+    now: datetime | None = None,
+) -> Began:
     """How the turn ``prompt`` starts came to be: its marker's word, else ``agent:notice`` for
     Claude Code's own notice (``notice``, the caller's reading: :func:`only_task_notifications`),
     else ``agent:wake`` for the fleet's nudge (:func:`is_wake`), else a person typed it: their
-    own words, but for a message that Claude Code hands on from another session."""
+    own words, but for a message that Claude Code hands on from another session. Never one
+    ``handed`` to the agent past its prompt (``AgentEvent.handed``, its kind), where nobody
+    types."""
     marked = _take(prompt, now)
     if marked is not None:
         return marked
@@ -539,6 +551,8 @@ def began_by(prompt: str | None, *, notice: bool = False, now: datetime | None =
         # The fleet's nudge, its marker taken by another wake or gone stale: no person types
         # it, and the report's inference reads it so too.
         return Began(compose_origin(AGENT, WAKE), False)
+    if handed:
+        return Began(compose_origin(AGENT, handed), False)
     said = prompt is not None and bool(prompt.strip())
     return Began(HUMAN_TYPED, said and not is_another_ones(prompt))
 

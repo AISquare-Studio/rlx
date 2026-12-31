@@ -5,6 +5,8 @@ Run every agent on one model and one effort, in every project, with one tick on 
 
 With accounts of one coding agent there is one row. With several, Claude Code, Codex and Kimi Code
 each have their own tick, model and effort, and one says nothing about the others.
+[opencode](opencode.md) has no row, as each of its accounts has models of its own: its agents go on
+with the model you gave them, and the page says so while a tick is on.
 
 ## What you can pick
 

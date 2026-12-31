@@ -40,22 +40,25 @@ accounts, an explicit ``--agent kimi`` is refused with :func:`kimi_off`, and a h
 Code session still running does nothing and says nothing. Only a removal looks past the switch
 (``agent_adapters.every_agent``: ``rlx uninstall`` takes out the hooks rlx wrote while it was
 on). Claude Code on a Kimi key (released in 0.10.4) is Claude Code, and no part of this.
+
+Any agent may ship behind such a switch: its adapter names it (``AgentCapabilities.experimental``,
+an :class:`AgentSwitch`), and the registry and the doctor read it from there.
 """
 
 from __future__ import annotations
 
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from aisquare.core import paths
 from aisquare.core import program as prog
-from aisquare.core.config import load_config, save_config
+from aisquare.core.config import ExperimentalSettings, load_config, save_config
 from aisquare.core.places import EXPERIMENTAL_IN_SETTINGS
 
 CAPTAIN_ENV = "AISQUARE_EXPERIMENTAL_CAPTAIN"
 REMOTE_ENV = "AISQUARE_EXPERIMENTAL_REMOTE"
-KIMI_ENV = "AISQUARE_EXPERIMENTAL_KIMI"
 
 
 class ExperimentalAgentOff(ValueError):
@@ -136,75 +139,103 @@ def captain_environment() -> dict[str, str]:
     return {} if value is None else {CAPTAIN_ENV: value}
 
 
-# --- Native Kimi Code CLI ----------------------------------------------------------------------
-
-KIMI_READ_AGAIN_AFTER = 1.0
-"""Seconds :func:`kimi_enabled` keeps what it read at most, whatever the file's stat says."""
-
-_KIMI_KEPT: tuple[tuple[str | None, ...], Path, tuple[int, int, int] | None, float, bool] | None = (
-    None
-)
-"""What ``[experimental] kimi`` last read as: what named the home then (:func:`_home_named`),
-its config file, that file's stat (``None`` for no file), when (``time.monotonic``), and the
-answer."""
+# --- an agent behind a switch --------------------------------------------------------------------
 
 
-KIMI_IN_CONFIG = "[experimental] kimi = true in config.toml"
-"""The switch as rlx's own pages name it: it has no box in Settings, so the file's line."""
+@dataclass(frozen=True)
+class AgentSwitch:
+    """An agent's experimental switch, as its adapter names it (``AgentCapabilities.
+    experimental``): its variable, ``AISQUARE_EXPERIMENTAL_<KEY>``, and ``[experimental]
+    <key>`` in config.toml, off unless set. The variable wins in both directions, as the
+    captain's does."""
+
+    env: str
+    what: str
+    """What is off, as a refusal opens (``native Kimi Code``)."""
+    about: str = ""
+    """What its box in Settings' *Experimental* says it is; ``""`` for a switch with no box."""
+
+    @property
+    def key(self) -> str:
+        return self.env.removeprefix("AISQUARE_EXPERIMENTAL_").lower()
+
+    @property
+    def in_config(self) -> str:
+        """The switch as rlx's own pages name it: its box, or the line where it has none."""
+        if self.about:
+            return EXPERIMENTAL_IN_SETTINGS
+        return f"[experimental] {self.key} = true in config.toml"
 
 
-def kimi_off() -> str:
-    """The one refusal a request for native Kimi Code by name gets while its switch is off
+AGENT_READ_AGAIN_AFTER = 1.0
+"""Seconds :func:`agent_enabled` keeps what it read at most, whatever the file's stat says."""
+
+_KEPT: list[
+    tuple[
+        tuple[str | None, ...],
+        Path,
+        tuple[int, int, int] | None,
+        float,
+        ExperimentalSettings | None,
+    ]
+] = []
+"""What the agents' switches last read, one read for all of them: what named the home then
+(:func:`_home_named`), its config file, that file's stat (``None`` for no file), when
+(``time.monotonic``), and its ``[experimental]`` (``None`` where it cannot be read)."""
+
+
+def agent_off(switch: AgentSwitch) -> str:
+    """The one refusal a request for ``switch``'s agent by name gets while it is off
     (``--agent kimi``, a role bound to it, ``accounts add --agent kimi``): the command at a
-    shell, the config's line in rlx, which has no box for it (R13)."""
-    return "native Kimi Code is experimental and off; turn it on with " + prog.shell_advice(
-        f"{prog.word()} config set experimental.kimi true, or {KIMI_ENV}=1",
-        app=KIMI_IN_CONFIG,
+    shell; in rlx its box, or the config's line where it has none (R13)."""
+    return f"{switch.what} is experimental and off; turn it on " + prog.shell_advice(
+        f"with {prog.word()} config set experimental.{switch.key} true, or {switch.env}=1",
+        app=f"{'in' if switch.about else 'with'} {switch.in_config}",
     )
 
 
-def kimi_forced() -> bool | None:
-    """What :data:`KIMI_ENV` forces: on, off, or ``None`` when it is unset or empty and the
-    config decides."""
-    override = os.environ.get(KIMI_ENV, "").strip().lower()
+def agent_forced(switch: AgentSwitch) -> bool | None:
+    """What ``switch``'s variable forces: on, off, or ``None`` when it is unset or empty and
+    the config decides."""
+    override = os.environ.get(switch.env, "").strip().lower()
     return override in _ON_VALUES if override else None
 
 
-def kimi_enabled() -> bool:
-    """Whether native Kimi Code is on: the variable when set, else ``[experimental] kimi``. A
-    config that cannot be read opts into nothing.
+def agent_enabled(switch: AgentSwitch) -> bool:
+    """Whether ``switch``'s agent is on: the variable when set, else ``[experimental]
+    <key>``. A config that cannot be read, or has no such key, opts into nothing.
 
-    The adapter registry asks at every walk and at every lookup of Kimi Code's adapter,
+    The adapter registry asks at every walk and at every lookup of the agent's adapter,
     hundreds of times a screen, where the captain's switch is asked once a command. Asked of
     the config each time, every ask found the home (``paths.config_path``: eight stats, about
     half a millisecond measured) and read the file, or with no file built the defaults whole.
     So the answer is kept, with the file's path, while what names the home stands
     (:func:`_home_named`) and the file's stat does (its mtime, size and inode; every save of
     rlx's replaces the file, so each moves it): an ask is then one stat. And for
-    :data:`KIMI_READ_AGAIN_AFTER` at most. A home moved under the same variables, and an edit
+    :data:`AGENT_READ_AGAIN_AFTER` at most. A home moved under the same variables, and an edit
     in place, to the same size, inside one tick of the kernel's clock, move neither
     (``config._parsed`` measured the second), and are read a second later.
     """
-    forced = kimi_forced()
+    forced = agent_forced(switch)
     if forced is not None:
         return forced
-    global _KIMI_KEPT
-    named, now, kept = _home_named(), time.monotonic(), _KIMI_KEPT
+    named, now, kept = _home_named(), time.monotonic(), _KEPT[0] if _KEPT else None
     if (
         kept is not None
         and kept[0] == named
-        and 0 <= now - kept[3] < KIMI_READ_AGAIN_AFTER
+        and 0 <= now - kept[3] < AGENT_READ_AGAIN_AFTER
         and kept[2] == _stat_of(kept[1])
     ):
-        return kept[4]
+        return getattr(kept[4], switch.key, None) is True
     path = paths.config_path()
     stat = _stat_of(path)  # before the read: a write between the two is read again next time
     try:
-        on = load_config(copy=False).experimental.kimi  # a read, never a change
+        # A read, never a change.
+        read = load_config(copy=False).experimental
     except Exception:  # an unreadable config is no opt-in
-        on = False
-    _KIMI_KEPT = (named, path, stat, now, on)
-    return on
+        read = None
+    _KEPT[:] = [(named, path, stat, now, read)]
+    return getattr(read, switch.key, None) is True
 
 
 def _home_named() -> tuple[str | None, ...]:
@@ -229,16 +260,48 @@ def _stat_of(path: Path) -> tuple[int, int, int] | None:
     return (found.st_mtime_ns, found.st_size, found.st_ino)
 
 
-def kimi_environment() -> dict[str, str]:
-    """The variable as THIS process has it, as the pair a Kimi Code agent's window is started
+def agent_environment(switch: AgentSwitch) -> dict[str, str]:
+    """``switch``'s variable as THIS process has it, as the pair its agent's window is started
     with; unset here, nothing. As the captain's (:func:`captain_environment`): a window's
     environment is the tmux SERVER's plus the pairs its spawn passes,
-    so a switch set for one shell, the way :func:`kimi_off` itself suggests, passed the
+    so a switch set for one shell, the way :func:`agent_off` itself suggests, passed the
     spawner's check and was off in the window, whose own ``launch`` then refused the agent:
     a dead pane under "spawned". The value travels as it is, so the window, and the agent's
     hooks under it, decide exactly as its starter did."""
-    value = os.environ.get(KIMI_ENV)
-    return {} if value is None else {KIMI_ENV: value}
+    value = os.environ.get(switch.env)
+    return {} if value is None else {switch.env: value}
+
+
+# --- Native Kimi Code CLI ----------------------------------------------------------------------
+
+KIMI = AgentSwitch("AISQUARE_EXPERIMENTAL_KIMI", "native Kimi Code")
+"""Its adapter's switch; the four below are what its own pages and commands ask."""
+KIMI_ENV = KIMI.env
+KIMI_IN_CONFIG = KIMI.in_config
+
+
+def kimi_off() -> str:
+    return agent_off(KIMI)
+
+
+def kimi_forced() -> bool | None:
+    return agent_forced(KIMI)
+
+
+def kimi_enabled() -> bool:
+    """Whether native Kimi Code is on (:func:`agent_enabled`)."""
+    return agent_enabled(KIMI)
+
+
+OPENCODE = AgentSwitch(
+    "AISQUARE_EXPERIMENTAL_OPENCODE",
+    "native opencode",
+    about="run opencode agents too: needs opencode 2.7.0 or newer and an account (Accounts page)",
+)
+"""Its adapter's switch."""
+
+BOXED = (OPENCODE,)
+"""The agents' switches with a box in Settings' *Experimental*, as they stand there."""
 
 
 # --- Remote (#46) ------------------------------------------------------------------------------

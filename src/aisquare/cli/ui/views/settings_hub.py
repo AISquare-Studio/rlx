@@ -76,6 +76,7 @@ from aisquare.cli.ui.views.fleet_bulk import (
     BULK_WORKER,
     ConfirmBulk,
     agent_toast,
+    ask_and_start_the_rest,
     bulk_running,
     held_restarts,
     may_not_start,
@@ -103,6 +104,13 @@ def accounts_about() -> str:
     return f"the AISquare sign-in and {agents}" if tui_login.TUI_LOGIN else agents
 
 
+def experimental_about() -> str:
+    """What *Experimental* opens: every box there, in its order (``ExperimentalSection``)."""
+    boxes = ["the captain", "Remote", *(switch.key for switch in experimental.BOXED)]
+    named = f"{', '.join(boxes[:-1])} and {boxes[-1]}"
+    return f"{named}, each off until you turn it on (App settings)"
+
+
 def links() -> tuple[tuple[str, str, str], ...]:
     """The hub's links, top to bottom: each one's stem, its label and what it opens, said
     under the link the mouse or the keyboard is on. Asked for when the hub is drawn, never
@@ -117,11 +125,7 @@ def links() -> tuple[tuple[str, str, str], ...]:
             "agent settings (roles, the fleet, accounts' rules) and your preferences",
         ),
         ("remote", "Remote control", "the fleet on your phone: a link, its QR code and a password"),
-        (
-            "experimental",
-            "Experimental",
-            "the captain and Remote, each off until you turn it on (App settings, last)",
-        ),
+        ("experimental", "Experimental", experimental_about()),
         ("accounts", "Accounts", accounts_about()),
         ("personas", "Personas", "who an agent can be: browse, edit and import personas"),
         (
@@ -334,8 +338,10 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
         def confirmed(plan: fleet_service.BulkPlan | None) -> None:
             if plan is not None and plan.acts and not may_not_start(self.app):
                 # Restart all is a person's spawn button (AD1): each start reads the machine
-                # afresh, and a hold is said plainly, with Spawn anyway (_bulk_done).
-                press = fleet_service.PersonsPress(via=FLEET_VIA) if action == "restart" else None
+                # afresh, and a hold is said plainly, with Spawn anyway (_bulk_done). A resume
+                # is one too, for the question about a project's own code.
+                starts = action in ("restart", "resume")
+                press = fleet_service.PersonsPress(via=FLEET_VIA) if starts else None
                 self._run_bulk(plan, press)
 
         self.app.push_screen(ConfirmBulk(action), confirmed)
@@ -381,7 +387,13 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
         if callable(refresh):
             refresh()
         report = event.worker.result
-        if event.state is WorkerState.SUCCESS and isinstance(report, fleet_service.BulkReport):
+        if event.state is not WorkerState.SUCCESS or not isinstance(
+            report, fleet_service.BulkReport
+        ):
+            return
+        if not ask_and_start_the_rest(
+            self.app, report, self._plan, self._run_bulk, lambda: self._offer_held(report)
+        ):
             self._offer_held(report)
 
     def _offer_held(self, report: fleet_service.BulkReport) -> None:

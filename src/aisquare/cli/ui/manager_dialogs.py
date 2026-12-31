@@ -27,6 +27,7 @@ from textual.worker import Worker, WorkerState
 from aisquare.cli.ui import names
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.managers import ManagerSeat
+from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.services import fleet as fleet_service
 from aisquare.services import managers as managers_service
 
@@ -394,6 +395,9 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
                 ADD_VIA,
                 lambda press: self._start(new, press),
             )
+        elif isinstance(error, fleet_service.ProjectAsked):
+            self._say(None)
+            ask_and_press_again(self.app, error, lambda press: self._start(new, press))
         elif isinstance(error, fleet_service.FleetError):
             self._say(str(error))
         elif error is not None:

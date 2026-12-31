@@ -2519,6 +2519,13 @@ def read_rows(
     )
 
 
+def keep_their_own(signed_in: Sequence[str]) -> str | None:
+    """What the page says of the agents with an account signed in (``signed_in``, by id) that have
+    no row, or ``None`` where there are none."""
+    apart = [kind.label for kind in adapters() if kind.id in signed_in and kind.model_list is None]
+    return f"{_listed(apart)} agents keep their own models." if apart else None
+
+
 def _stay_where_nobody_put_them(looking: _Looking, kind: AgentAdapter) -> list[str]:
     """What an unticked row says: each agent of ``kind`` whose way back was refused."""
     store, models, said = looking.store, kind.model_list, list[str]()

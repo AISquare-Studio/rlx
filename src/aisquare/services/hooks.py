@@ -127,6 +127,7 @@ def session_start_context(
     native_session_id: str | None = None,
     account: str | None = None,
     config_dir: Path | None = None,
+    at_rest: bool = False,
 ) -> str:
     """Context to inject at an agent's ``SessionStart`` (empty if nothing useful).
 
@@ -176,6 +177,7 @@ def session_start_context(
             agent=agent,
             native_session_id=native_session_id,
             account=account,
+            at_rest=at_rest,
             reserve=(team_service.hook_size(block) + 2 if block else 0)
             + (_ci_instruction_size(session_id) if recorded else 0),
         )
@@ -353,10 +355,16 @@ def prompt_submitted(
     native_session_id: str | None = None,
     account: str | None = None,
     source: str = "claude-code",
+    handed: str | None = None,
 ) -> str:
     """Record a submitted prompt; return the team delta to add to context."""
     retrieved = capture_prompt(
-        prompt, cwd, session_id=session_id, source=source, transcript_path=transcript_path
+        prompt,
+        cwd,
+        session_id=session_id,
+        source=source,
+        handed=handed,
+        transcript_path=transcript_path,
     )
     if session_id is None:
         return retrieved
@@ -1760,6 +1768,7 @@ def capture_prompt(
     *,
     session_id: str | None = None,
     source: str = "claude-code",
+    handed: str | None = None,
     transcript_path: str | None = None,
 ) -> str:
     """Record the prompt, consult CI, open this turn's row.
@@ -1791,9 +1800,12 @@ def capture_prompt(
     began = datetime.now(tz=UTC)
     # Who sent it, decided first and from the prompt itself: the marker an aisquare write left
     # for this text (taken, so it is never read twice), else Claude Code's own notice of a
-    # finished task, else a person typed it, a slash command too (``core.prompt_origin``).
+    # finished task, else a person typed it, a slash command too (``core.prompt_origin``), but
+    # for one ``handed`` to the agent past its keyboard.
     # Never raises.
-    start = prompt_origin.began_by(prompt, notice=prompt_origin.only_task_notifications(prompt))
+    start = prompt_origin.began_by(
+        prompt, notice=prompt_origin.only_task_notifications(prompt), handed=handed
+    )
     origin = start.origin
     # ``capture.enabled``, read once a prompt (#268). Off, the prompt is neither stored nor
     # spooled; the turn row below still opens, without text, and the teammate delta is the

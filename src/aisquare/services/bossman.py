@@ -78,23 +78,29 @@ def _bossmans_row(store: ContextStore, project_id: str) -> FleetAgent | None:
 
 
 def start_bossman(
-    project: ProjectInfo, *, opened: bool = False, size: tuple[int, int] | None = None
+    project: ProjectInfo,
+    *,
+    opened: bool = False,
+    size: tuple[int, int] | None = None,
+    press: fleet_service.PersonsPress | None = None,
 ) -> fleet_service.SpawnReceipt | fleet_service.RestartReceipt | None:
     """Start ``project``'s Bossman, with the conversation it had before if there is one. ``None``:
     it runs already.
 
     ``opened``: nobody pressed Start, its tab was opened. One that its person stopped is then
-    left as it is, and the answer is ``None`` too; one that rlx stopped goes on."""
+    left as it is, and the answer is ``None`` too; one that rlx stopped goes on. ``press``: the
+    person's, who may have to be asked about the project's own code first
+    (``fleet.ProjectAsked``)."""
     with store_session() as store:
         row = store.fleet_agent_by_label(project.id, BOSSMAN, live_only=False)
         rests = row is not None and store.get_meta(RESTS + row.id) is not None
     if row is None or not row.is_bossman:
-        return fleet_service.spawn(project, BOSSMAN, size=size)
+        return fleet_service.spawn(project, BOSSMAN, size=size, press=press)
     if row.ended_at is None and fleet_service.status_of(row).state != "lost":
         return None
     if opened and fleet_service.stopped_for_good(row) and not rests:
         return None
-    return fleet_service.restart(project, BOSSMAN, size=size, agent_id=row.id)
+    return fleet_service.restart(project, BOSSMAN, size=size, agent_id=row.id, press=press)
 
 
 def settle_bossman(store: ContextStore, project_id: str, now: datetime) -> FleetAgent | None:

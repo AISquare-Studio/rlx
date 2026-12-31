@@ -1,0 +1,67 @@
+{"type":"open","timestamp":"2026-12-30T06:38:38.465Z","v":1,"session":"ses_asking","cwd":"/work/repo","pid":69170,"opencode":"2.7.0"}
+{"type":"queued","timestamp":"2026-12-30T06:38:39.665Z","n":1,"id":"msg_2c5ac1806001jbWEUBlgGy3vfQ","item":{"kind":"prompt","text":"[[bash sleep 3; echo approved]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:39.667Z","n":2,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:38:39.672Z","n":4,"id":"msg_2c5ac1806001jbWEUBlgGy3vfQ","text":"[[bash sleep 3; echo approved]]"}
+{"type":"title","timestamp":"2026-12-30T06:38:39.694Z","n":6,"text":"Native fixture"}
+{"type":"call","timestamp":"2026-12-30T06:38:39.761Z","n":11,"id":"toolu_native_648456125292291","step":"msg_2c5ac183f001n2vEabl39Fp7Sk","name":"shell","input":{"command":"sleep 3; echo approved","description":"native fixture"}}
+{"type":"ask","timestamp":"2026-12-30T06:38:39.786Z","kind":"permission","id":"per_2c5ac18aa001lm37IyLlQXxNyT","call":"toolu_native_648456125292291","action":"shell","resources":["sleep 3","echo approved"]}
+{"type":"answer","timestamp":"2026-12-30T06:38:48.425Z","kind":"permission","id":"per_2c5ac18aa001lm37IyLlQXxNyT","reply":"once"}
+{"type":"job","timestamp":"2026-12-30T06:38:51.717Z","id":"sh_2c5ac3a6b001CYlL8rEQbbbAJb","kind":"shell","state":"completed","title":"sleep 3; echo approved"}
+{"type":"result","timestamp":"2026-12-30T06:38:51.717Z","n":13,"id":"toolu_native_648456125292291","ok":true,"text":"approved\n"}
+{"type":"step","timestamp":"2026-12-30T06:38:51.729Z","n":14,"id":"msg_2c5ac183f001n2vEabl39Fp7Sk","model":"stand/native-fixture","agent":"build","finish":"tool-calls","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"text","timestamp":"2026-12-30T06:38:51.752Z","n":18,"step":"msg_2c5ac4756001tubeCsLhdGpry7","text":"native fixture done"}
+{"type":"step","timestamp":"2026-12-30T06:38:51.763Z","n":20,"id":"msg_2c5ac4756001tubeCsLhdGpry7","model":"stand/native-fixture","agent":"build","finish":"stop","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"usage","timestamp":"2026-12-30T06:38:51.765Z","n":21,"source":"side","model":"stand/native-fixture","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"turn","timestamp":"2026-12-30T06:38:51.765Z","n":21,"state":"ended"}
+{"type":"queued","timestamp":"2026-12-30T06:38:52.951Z","n":22,"id":"msg_2c5ac4c0f0016a6Umi5kM7ptxU","item":{"kind":"prompt","text":"[[bash echo refused]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:52.953Z","n":23,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:38:52.955Z","n":24,"id":"msg_2c5ac4c0f0016a6Umi5kM7ptxU","text":"[[bash echo refused]]"}
+{"type":"call","timestamp":"2026-12-30T06:38:52.970Z","n":29,"id":"toolu_native_648469397346541","step":"msg_2c5ac4c1d0015yOXh7nCJTJJwC","name":"shell","input":{"command":"echo refused","description":"native fixture"}}
+{"type":"ask","timestamp":"2026-12-30T06:38:52.972Z","kind":"permission","id":"per_2c5ac4c2c001MTaI9dC6Yky2pK","call":"toolu_native_648469397346541","action":"shell","resources":["echo refused"]}
+{"type":"answer","timestamp":"2026-12-30T06:38:57.171Z","kind":"permission","id":"per_2c5ac4c2c001MTaI9dC6Yky2pK","reply":"reject"}
+{"type":"result","timestamp":"2026-12-30T06:38:57.172Z","n":31,"id":"toolu_native_648469397346541","ok":false,"error":{"type":"aborted","message":"The user declined this tool call"},"text":""}
+{"type":"step","timestamp":"2026-12-30T06:38:57.187Z","n":32,"id":"msg_2c5ac4c1d0015yOXh7nCJTJJwC","model":"stand/native-fixture","agent":"build","finish":"failed","error":{"type":"aborted","message":"Step interrupted"},"tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"turn","timestamp":"2026-12-30T06:38:57.188Z","n":33,"state":"interrupted","reason":"user","after":"declined"}
+{"type":"queued","timestamp":"2026-12-30T06:38:58.320Z","n":34,"id":"msg_2c5ac6109001Xy1uFVNusdLj4y","item":{"kind":"prompt","text":"[[bash printf always]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:58.322Z","n":35,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:38:58.324Z","n":36,"id":"msg_2c5ac6109001Xy1uFVNusdLj4y","text":"[[bash printf always]]"}
+{"type":"call","timestamp":"2026-12-30T06:38:58.338Z","n":41,"id":"toolu_native_648474765723333","step":"msg_2c5ac6116001vWBwgRWOR4ygqy","name":"shell","input":{"command":"printf always","description":"native fixture"}}
+{"type":"ask","timestamp":"2026-12-30T06:38:58.341Z","kind":"permission","id":"per_2c5ac61250015yk972Glryj5kb","call":"toolu_native_648474765723333","action":"shell","resources":["printf always"]}
+{"type":"answer","timestamp":"2026-12-30T06:39:02.953Z","kind":"permission","id":"per_2c5ac61250015yk972Glryj5kb","reply":"always"}
+{"type":"job","timestamp":"2026-12-30T06:39:03.183Z","id":"sh_2c5ac732a0014ObpGKzdrOD4U4","kind":"shell","state":"completed","title":"printf always"}
+{"type":"result","timestamp":"2026-12-30T06:39:03.183Z","n":43,"id":"toolu_native_648474765723333","ok":true,"text":"always"}
+{"type":"step","timestamp":"2026-12-30T06:39:03.193Z","n":44,"id":"msg_2c5ac6116001vWBwgRWOR4ygqy","model":"stand/native-fixture","agent":"build","finish":"tool-calls","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"text","timestamp":"2026-12-30T06:39:03.213Z","n":48,"step":"msg_2c5ac741e001QAdIiqB9LeXpwy","text":"native fixture done"}
+{"type":"step","timestamp":"2026-12-30T06:39:03.224Z","n":50,"id":"msg_2c5ac741e001QAdIiqB9LeXpwy","model":"stand/native-fixture","agent":"build","finish":"stop","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"turn","timestamp":"2026-12-30T06:39:03.226Z","n":51,"state":"ended"}
+{"type":"queued","timestamp":"2026-12-30T06:39:06.567Z","n":52,"id":"msg_2c5ac813f001qxNW2MFSGFkE5a","item":{"kind":"prompt","text":"[[write /work/repo/new.txt some words]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:39:06.569Z","n":53,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:39:06.572Z","n":54,"id":"msg_2c5ac813f001qxNW2MFSGFkE5a","text":"[[write /work/repo/new.txt some words]]"}
+{"type":"call","timestamp":"2026-12-30T06:39:06.590Z","n":59,"id":"toolu_native_648483015267875","step":"msg_2c5ac814e001si3HDqlTj3sR32","name":"write","input":{"path":"/work/repo/new.txt","content":"some words\n"}}
+{"type":"ask","timestamp":"2026-12-30T06:39:06.594Z","kind":"permission","id":"per_2c5ac8162001fHBNS98XdJR6Zg","call":"toolu_native_648483015267875","action":"edit","resources":["new.txt"]}
+{"type":"answer","timestamp":"2026-12-30T06:39:07.299Z","kind":"permission","id":"per_2c5ac8162001fHBNS98XdJR6Zg","reply":"once"}
+{"type":"result","timestamp":"2026-12-30T06:39:07.301Z","n":61,"id":"toolu_native_648483015267875","ok":true,"text":"Created file successfully: new.txt"}
+{"type":"step","timestamp":"2026-12-30T06:39:07.346Z","n":62,"id":"msg_2c5ac814e001si3HDqlTj3sR32","model":"stand/native-fixture","agent":"build","finish":"tool-calls","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"text","timestamp":"2026-12-30T06:39:07.367Z","n":66,"step":"msg_2c5ac8457001xfQVPK3YL734cQ","text":"native fixture done"}
+{"type":"step","timestamp":"2026-12-30T06:39:07.377Z","n":68,"id":"msg_2c5ac8457001xfQVPK3YL734cQ","model":"stand/native-fixture","agent":"build","finish":"stop","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"turn","timestamp":"2026-12-30T06:39:07.380Z","n":69,"state":"ended"}
+{"type":"queued","timestamp":"2026-12-30T06:39:09.162Z","n":70,"id":"msg_2c5ac8b5f0012WLoQOi4Oo48YV","item":{"kind":"prompt","text":"[[ask Which colour should the button be?]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:39:09.164Z","n":71,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:39:09.167Z","n":72,"id":"msg_2c5ac8b5f0012WLoQOi4Oo48YV","text":"[[ask Which colour should the button be?]]"}
+{"type":"call","timestamp":"2026-12-30T06:39:09.184Z","n":77,"id":"toolu_native_648485609365458","step":"msg_2c5ac8b71001b0vdnjEAqmKSqv","name":"question","input":{"questions":[{"question":"Which colour should the button be?","header":"Fixture","options":[{"label":"Yes","description":"go on"},{"label":"No","description":"stop"}]}]}}
+{"type":"ask","timestamp":"2026-12-30T06:39:09.187Z","kind":"question","id":"frm_2c5ac8b82001AHQIOQNqNfWcd0","call":"toolu_native_648485609365458","title":"Questions","fields":[{"key":"q0","title":"Fixture","description":"Which colour should the button be?","type":"string","options":[{"value":"Yes","label":"Yes","description":"go on"},{"value":"No","label":"No","description":"stop"}],"custom":true}]}
+{"type":"answer","timestamp":"2026-12-30T06:39:10.679Z","kind":"form","id":"frm_2c5ac8b82001AHQIOQNqNfWcd0","reply":"answered"}
+{"type":"result","timestamp":"2026-12-30T06:39:10.680Z","n":79,"id":"toolu_native_648485609365458","ok":true,"text":"User has answered your questions: \"Which colour should the button be?\"=\"No\". You can now continue with the user's answers in mind."}
+{"type":"step","timestamp":"2026-12-30T06:39:10.704Z","n":80,"id":"msg_2c5ac8b71001b0vdnjEAqmKSqv","model":"stand/native-fixture","agent":"build","finish":"tool-calls","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"text","timestamp":"2026-12-30T06:39:10.731Z","n":84,"step":"msg_2c5ac9175001J4CVkCCfnPie69","text":"native fixture done"}
+{"type":"step","timestamp":"2026-12-30T06:39:10.750Z","n":86,"id":"msg_2c5ac9175001J4CVkCCfnPie69","model":"stand/native-fixture","agent":"build","finish":"stop","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"turn","timestamp":"2026-12-30T06:39:10.753Z","n":87,"state":"ended"}
+{"type":"queued","timestamp":"2026-12-30T06:39:12.888Z","n":88,"id":"msg_2c5ac99ec001hrgrhKmdwDL49l","item":{"kind":"prompt","text":"[[ask Again?]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:39:12.891Z","n":89,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:39:12.896Z","n":90,"id":"msg_2c5ac99ec001hrgrhKmdwDL49l","text":"[[ask Again?]]"}
+{"type":"call","timestamp":"2026-12-30T06:39:12.933Z","n":95,"id":"toolu_native_648489342321958","step":"msg_2c5ac9a02001XXqSiWiH7u6ewx","name":"question","input":{"questions":[{"question":"Again?","header":"Fixture","options":[{"label":"Yes","description":"go on"},{"label":"No","description":"stop"}]}]}}
+{"type":"ask","timestamp":"2026-12-30T06:39:12.938Z","kind":"question","id":"frm_2c5ac9a2a0015sND11N74YOX7G","call":"toolu_native_648489342321958","title":"Questions","fields":[{"key":"q0","title":"Fixture","description":"Again?","type":"string","options":[{"value":"Yes","label":"Yes","description":"go on"},{"value":"No","label":"No","description":"stop"}],"custom":true}]}
+{"type":"answer","timestamp":"2026-12-30T06:39:13.650Z","kind":"form","id":"frm_2c5ac9a2a0015sND11N74YOX7G","reply":"dismissed"}
+{"type":"result","timestamp":"2026-12-30T06:39:13.650Z","n":97,"id":"toolu_native_648489342321958","ok":false,"error":{"type":"aborted","message":"The user dismissed this question"},"text":""}
+{"type":"step","timestamp":"2026-12-30T06:39:13.679Z","n":98,"id":"msg_2c5ac9a02001XXqSiWiH7u6ewx","model":"stand/native-fixture","agent":"build","finish":"failed","error":{"type":"aborted","message":"Step interrupted"},"tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"turn","timestamp":"2026-12-30T06:39:13.680Z","n":99,"state":"interrupted","reason":"user"}

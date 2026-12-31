@@ -760,11 +760,13 @@ def spawn(
             typer.echo(native_trace_note, err=True)
         try:
             composed, composed_notes = agent_launch.compose(selected, env, native_trace, mcp)
+            start = agent_launch.launch_line(selected, env, [argv[0], *composed, *argv[1:]])
         except ValueError as exc:
             fail(str(exc), error="agent_configuration")
-        for note in composed_notes:
+        argv = start.argv
+        held = claude_accounts_service.held_back(selected.adapter, Path.cwd(), selected.config_dir)
+        for note in (*composed_notes, *held):
             typer.echo(note, err=True)
-        argv = [argv[0], *composed, *argv[1:]]
         # As `aisquare launch`: the store is read-only in the agent's sandbox, and its
         # board calls go through this launch's broker.
         try:
@@ -779,7 +781,7 @@ def spawn(
             from aisquare.core import launchers
 
             launchers.execing(Path(argv[0]).stem, command="team spawn")
-        os.execvpe(argv[0], argv, env)
+        os.execvpe(agent_launch.go_to(start, argv[0]), argv, env)
     if not get_state().json_output:
         stdout_console().print(f"  run it in the role's terminal:\n  {command}", markup=False)
 

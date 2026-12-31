@@ -42,7 +42,13 @@ SHARED: dict[str, tuple[int, str]] = {
         "(macOS's per-user one by confstr, else /tmp): the same for every agent",
     ),
     # One process, or a path handed to the child explicitly.
+    "core/agents.py": (1, "a passing folder for one version question, in its environment"),
     "core/editor.py": (1, "the file's path is the editor's argument"),
+    "core/agent_adapters/opencode_sessions.py": (
+        1,
+        "not the temp dir: a folder of its own in the account's, whose path is the argument of "
+        "opencode's import",
+    ),
     "services/native_telemetry.py": (
         1,
         "mkdtemp in the launcher, its path handed to the receiver as --ready: now in the "
@@ -62,6 +68,7 @@ SHARED: dict[str, tuple[int, str]] = {
     # Models of what a sandboxed agent may write: read TMPDIR on purpose, and agree with the
     # agent because its launch sets the launcher's own TMPDIR first (agent_tmp.prepare).
     "core/agent_adapters/codex.py": (2, "Codex's writable roots: /tmp and $TMPDIR"),
+    "core/agent_adapters/opencode_permissions.py": (1, "where opencode's file tools may write"),
     # Codex's own rendezvous: its sandbox keeps its mount registry in the real /tmp, never
     # TMPDIR, so every process reads the one Codex wrote.
     "core/agent_adapters/codex_mounts.py": (1, "Codex's mount registry: the real /tmp"),

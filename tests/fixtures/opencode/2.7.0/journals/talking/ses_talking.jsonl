@@ -1,0 +1,29 @@
+{"type":"open","timestamp":"2026-12-30T06:38:38.465Z","v":1,"session":"ses_talking","cwd":"/work/repo","pid":69168,"opencode":"2.7.0"}
+{"type":"queued","timestamp":"2026-12-30T06:38:42.086Z","n":1,"id":"msg_2c5ac2185001uhsmxf353hhM7n","item":{"kind":"prompt","text":"[[hold]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:42.088Z","n":2,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:38:42.094Z","n":4,"id":"msg_2c5ac2185001uhsmxf353hhM7n","text":"[[hold]]"}
+{"type":"title","timestamp":"2026-12-30T06:38:42.107Z","n":6,"text":"Native fixture"}
+{"type":"queued","timestamp":"2026-12-30T06:38:43.334Z","n":7,"id":"msg_2c5ac267e0017WyB47uykfPuij","item":{"kind":"prompt","text":"a draft while it works"}}
+{"type":"text","timestamp":"2026-12-30T06:38:43.750Z","n":11,"step":"msg_2c5ac21b30013uMdZY48rpK52d","text":"native fixture heard you: hold"}
+{"type":"step","timestamp":"2026-12-30T06:38:43.762Z","n":13,"id":"msg_2c5ac21b30013uMdZY48rpK52d","model":"stand/native-fixture","agent":"build","finish":"stop","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"prompt","timestamp":"2026-12-30T06:38:43.766Z","n":14,"id":"msg_2c5ac267e0017WyB47uykfPuij","text":"a draft while it works"}
+{"type":"text","timestamp":"2026-12-30T06:38:43.782Z","n":18,"step":"msg_2c5ac2838001wTqfWq2PQrlIrG","text":"native fixture heard you: ok"}
+{"type":"step","timestamp":"2026-12-30T06:38:43.792Z","n":20,"id":"msg_2c5ac2838001wTqfWq2PQrlIrG","model":"stand/native-fixture","agent":"build","finish":"stop","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"usage","timestamp":"2026-12-30T06:38:43.796Z","n":21,"source":"side","model":"stand/native-fixture","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"turn","timestamp":"2026-12-30T06:38:43.796Z","n":21,"state":"ended"}
+{"type":"queued","timestamp":"2026-12-30T06:38:44.963Z","n":22,"id":"msg_2c5ac2cdb001wxY5Tl6PLUZowB","item":{"kind":"prompt","text":"[[stall]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:44.964Z","n":23,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:38:44.967Z","n":24,"id":"msg_2c5ac2cdb001wxY5Tl6PLUZowB","text":"[[stall]]"}
+{"type":"text","timestamp":"2026-12-30T06:38:47.327Z","n":28,"step":"msg_2c5ac2ce9001e4OBwlu6UHHfSk","text":"native fixture heard you: stalled"}
+{"type":"step","timestamp":"2026-12-30T06:38:47.344Z","n":30,"id":"msg_2c5ac2ce9001e4OBwlu6UHHfSk","model":"stand/native-fixture","agent":"build","finish":"failed","error":{"type":"aborted","message":"Step interrupted"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:47.346Z","n":31,"state":"interrupted","reason":"user"}
+{"type":"shell","timestamp":"2026-12-30T06:38:53.200Z","n":33,"state":"began","id":"sh_2c5ac4c04001VktYsliucw12cd","command":"echo mine"}
+{"type":"shell","timestamp":"2026-12-30T06:38:53.204Z","n":34,"state":"ended","id":"sh_2c5ac4c04001VktYsliucw12cd","exit":0,"text":"mine\n"}
+{"type":"queued","timestamp":"2026-12-30T06:38:53.206Z","n":35,"id":"msg_2c5ac4d16001xZtm1MpMgZDqX3","item":{"kind":"note","text":"The following shell command was executed by the user:\n<background-result kind=\"shell\" id=\"sh_2c5ac4c04001VktYsliucw12cd\" state=\"completed\" command=\"echo mine\">\nmine\n\n</background-result>","metadata":{"source":"shell","shellID":"sh_2c5ac4c04001VktYsliucw12cd","state":"completed","truncated":false,"exit":0}}}
+{"type":"turn","timestamp":"2026-12-30T06:39:01.559Z","n":37,"state":"began"}
+{"type":"compaction","timestamp":"2026-12-30T06:39:01.560Z","n":39,"state":"began","reason":"manual"}
+{"type":"compaction","timestamp":"2026-12-30T06:39:01.570Z","n":41,"state":"ended","reason":"manual","model":"stand/native-fixture","text":"## Objective\n- (none)\n\n## Requirements\n- (none)\n\n## Decisions\n- (none)\n\n## Next Move\n- (none)","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"note","timestamp":"2026-12-30T06:39:01.572Z","n":42,"id":"msg_2c5ac4d16001xZtm1MpMgZDqX3","opens":true,"text":"The following shell command was executed by the user:\n<background-result kind=\"shell\" id=\"sh_2c5ac4c04001VktYsliucw12cd\" state=\"completed\" command=\"echo mine\">\nmine\n\n</background-result>","metadata":{"source":"shell","shellID":"sh_2c5ac4c04001VktYsliucw12cd","state":"completed","truncated":false,"exit":0}}
+{"type":"text","timestamp":"2026-12-30T06:39:01.588Z","n":46,"step":"msg_2c5ac6dc6001UFWUXyuMHQFKnP","text":"native fixture heard you: ok"}
+{"type":"step","timestamp":"2026-12-30T06:39:01.599Z","n":48,"id":"msg_2c5ac6dc6001UFWUXyuMHQFKnP","model":"stand/native-fixture","agent":"build","finish":"stop","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"turn","timestamp":"2026-12-30T06:39:01.602Z","n":49,"state":"ended"}

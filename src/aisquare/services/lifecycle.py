@@ -714,7 +714,8 @@ class UpgradePlan:
             others = []
         if others:
             said += (
-                f"; it may give it the number of a {' or '.join(others)} account, which this "
+                "; it may give it the number of "
+                f"{accounts_core.with_article(' or '.join(others))} account, which this "
                 "release then lists last and asks which you mean"
             )
         return said

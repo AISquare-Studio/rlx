@@ -248,20 +248,26 @@ def discard_prompt_file(path: Path) -> None:
         path.unlink()
 
 
-def first_prompt_way(*, positional: bool, setting: str) -> Way:
-    """How an agent's first message reaches it: on the command line for one that takes it as
-    its argument (``capabilities.positional_prompt``: Claude Code's ``claude -- "<prompt>"``,
+def first_prompt_way(*, on_line: bool, setting: str) -> Way:
+    """How an agent's first message reaches it: on the command line for one that takes it
+    there (``capabilities.prompt_on_line``: Claude Code's ``claude -- "<prompt>"``,
     measured in P0-W0, and Codex's ``codex -- "<prompt>"``), typed for any other, and typed
     for every agent under ``[fleet] first_prompt = "type"``."""
     if setting == "type":
         return "typed"
-    return "argv" if positional else "typed"
+    return "argv" if on_line else "typed"
 
 
-def argv_tail(text: str) -> list[str]:
-    """``text`` as the agent's positional prompt: after ``--``, without which a prompt that
-    starts with ``-`` is read as an option and Claude Code exits (P0-W0)."""
-    return ["--", text]
+def with_first_prompt(argv: Sequence[str], text: str, *, flag: str | None = None) -> list[str]:
+    """``argv`` with ``text`` as the agent's first prompt: last, after ``--``, without which a
+    prompt that starts with ``-`` is read as an option and Claude Code exits (P0-W0). Or with
+    ``flag`` (``capabilities.prompt_flag``) as one word, ``<flag>=<text>``, for the same
+    reason, and before a literal ``--`` of the line's own, behind which it is no option."""
+    line = list(argv)
+    if flag is None:
+        return [*line, "--", text]
+    at = line.index("--") if "--" in line else len(line)
+    return [*line[:at], f"{flag}={text}", *line[at:]]
 
 
 # --- acknowledgement -----------------------------------------------------------------------
@@ -285,15 +291,21 @@ def await_ack(
     *,
     sleep: Callable[[float], None],
     monotonic: Callable[[], float],
+    over: Callable[[], bool] = lambda: False,
 ) -> bool:
-    """Whether ``agent_id``'s first message starts a turn within ``seconds``: its
+    """Whether ``agent_id``'s first message starts a turn within ``seconds``, or before ``over``
+    says that nothing more will come of it (its agent has ended; asked once a second): its
     ``UserPromptSubmit`` flips the row to ``acked`` (``store.mark_prompted``). One store
     connection for the whole wait, asked every :data:`ACK_POLL` (a store opened per look
     contends with the very write it waits for: ``cli.launch._await_fleet_row``). ``0``
     asks once."""
     deadline = monotonic() + seconds
+    looks = 0
     with store_session() as store:
         while True:
+            looks += 1
+            if looks % round(1 / ACK_POLL) == 0 and over():
+                return False
             row = store.get_fleet_agent(agent_id)
             if row is None or row.first_prompt is None:
                 return False
@@ -302,6 +314,24 @@ def await_ack(
             if monotonic() >= deadline:
                 return False
             sleep(ACK_POLL)
+
+
+_FAILED_START = "failed-start:"
+"""Store meta ``failed-start:<fleet row id>``: why the row's agent ended before its session
+began, in the words of the launch that refused it or the last its window showed."""
+
+
+def note_failed_start(agent_id: str, why: str) -> None:
+    """Keep ``why`` for the row ``agent_id``, whose window alone says it otherwise. Never raises:
+    the launch it is of has failed already."""
+    with contextlib.suppress(Exception), store_session() as store:
+        store.set_meta(f"{_FAILED_START}{agent_id}", " ".join(why.split())[:500])
+
+
+def failed_start(agent_id: str) -> str | None:
+    with contextlib.suppress(Exception), store_session() as store:
+        return store.get_meta(f"{_FAILED_START}{agent_id}")
+    return None
 
 
 def overdue(agent: FleetAgent, now: datetime, seconds: float) -> bool:
