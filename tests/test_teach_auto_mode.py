@@ -386,6 +386,20 @@ def test_a_pane_is_captured_once_for_each_change(
     assert panes.tmux.captured == [agent.pane_id]
 
 
+def test_a_pane_that_a_listing_has_read_is_not_captured_again(
+    panes: Panes, agent: FleetAgent, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """asq lists its agents in every frame, and reads each quiet pane for a dialog."""
+    panes.draw(agent.pane_id, shots.REAL_IDLE, ago=10)
+    _status(project)
+    assert panes.tmux.captured == [agent.pane_id]
+    _look(monkeypatch)
+    assert panes.tmux.captured == [agent.pane_id]
+    panes.draw(agent.pane_id, PAGES["the-form"], ago=9)
+    _look(monkeypatch)
+    assert len(panes.pressed) == 1, "and what it has not read since is"
+
+
 def test_no_key_where_the_agent_is_not_the_panes_program(
     panes: Panes, agent: FleetAgent, monkeypatch: pytest.MonkeyPatch
 ) -> None:

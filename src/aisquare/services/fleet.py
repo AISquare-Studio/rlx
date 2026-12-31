@@ -5820,6 +5820,18 @@ def _held_at_dialog(
     )
 
 
+def read_without_the_question(placement: Placed, last_output: datetime) -> bool:
+    """Whether a listing in this process has read ``placement``'s screen as its pane has shown it
+    since ``last_output``, and Claude Code's auto-mode question was not on it: nobody needs to
+    capture it for that again (``services.teach_auto_mode``)."""
+    seen = _DIALOG_READS.get(_look_key(placement))
+    return (
+        seen is not None
+        and seen[0][0] == last_output
+        and seen[1] != claude_screen.TEACH_AUTO_MODE_SAID
+    )
+
+
 def _idle_at_its_box(
     placement: Placed, pane: _PaneView | None, rows: Callable[[], list[str] | None]
 ) -> bool:

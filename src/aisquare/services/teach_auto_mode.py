@@ -10,8 +10,9 @@ is the question's least one, Esc: nothing is read, scanned or saved.
 answers a permission with no, stops a turn, and clears what a person was typing.
 
 :func:`close_waiting` looks every :data:`EVERY` seconds, from the pass that sends held-back nudges:
-the rlx service's, or asq's where no service runs. A pane costs one capture per change, none
-while it prints. The key goes only when all of this holds (:func:`_why_not`, :func:`_press`):
+the rlx service's, or asq's where no service runs. A look costs one ``list-panes`` per server, and
+one capture per change of a pane, none while it prints or where asq's listing has read it. The key
+goes only when all of this holds (:func:`_why_not`, :func:`_press`):
 
 - the agent is Claude Code, in its own pane's foreground;
 - its screen shows this question whole, where Claude Code draws it (``claude_screen.
@@ -192,7 +193,11 @@ def _look(placement: Placed, last: datetime, raw: str | None) -> str | None:
 
     row, mark = placement.row, _mark(raw)
     now = datetime.now(tz=UTC)
-    if raw is None and (now - last <= fleet.ACTIVITY_WINDOW or _not_it.get(row.id) == last):
+    if raw is None and (
+        now - last <= fleet.ACTIVITY_WINDOW
+        or _not_it.get(row.id) == last
+        or fleet.read_without_the_question(placement, last)
+    ):
         return None
     lines = placement.pane.captured()
     if not claude_screen.teach_auto_mode_stands(lines):
