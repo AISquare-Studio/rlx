@@ -550,13 +550,16 @@ export default {
     if (door) every(rings ? LOOK_MS : LOOK_ALONE_MS)
 
     // rlx knows of the agent from here on, a first message or none: without one it waits for its
-    // first. A session with something said in it is one a launch came back to.
+    // first, unless a turn may have begun while no load listened. A session with something said in
+    // it is one a launch came back to.
     const alone = () => !door || !quiet(() => waiting().some((name) => quiet(() => read(name)?.text)))
     ctx.session
       .context({ sessionID: session })
       .then(
         (said) =>
-          void start((said.data ?? said).length ? "resume" : "startup", alone()).catch(() => {}),
+          void start((said.data ?? said).length ? "resume" : "startup", !back && alone()).catch(
+            () => {},
+          ),
         () => {},
       )
       .then(() => {

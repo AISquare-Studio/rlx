@@ -75,7 +75,7 @@ const ends = () => ((opencode.running = false), emit("session.execution.succeede
 
 // One load of the plugin; what it returns unloads it.
 let hooks
-const load = async () => {
+const placed = async () => {
   const mine = (hooks = {})
   const hook = async (name, act) => (mine[name] = act)
   const session = {
@@ -114,7 +114,7 @@ const load = async () => {
       await pause(5)
     }
   }
-  const unload = await plugin.setup({
+  return plugin.setup({
     options,
     location: { directory: process.cwd() },
     app: { version: "2.7.0" },
@@ -125,6 +125,9 @@ const load = async () => {
     permission: { hook },
     shell: { hook },
   })
+}
+const load = async () => {
+  const unload = await placed()
   await until(() => kinds().includes("session_start"), "the start")
   return unload
 }
@@ -332,6 +335,25 @@ def test_a_new_session_is_at_rest_until_its_first_message(
     )
     assert told == (["session_start"] if rests else ["session_start", "prompt"])
     assert at_rest is rests
+
+
+def test_a_turn_that_began_before_rlx_was_told_of_the_session_is_not_said_to_rest(
+    tmp_path: Path,
+) -> None:
+    """opencode loads the plugin again while it opens, and a turn begins in between."""
+    at_rest = _run(
+        tmp_path,
+        """
+        opencode.opens = new Promise(() => {})
+        const unload = await placed()
+        await unload()
+        begins()
+        opencode.opens = undefined
+        await load()
+        print(said()[0].at_rest)
+        """,
+    )
+    assert at_rest is False
 
 
 def test_a_start_pack_opencode_did_not_take_is_given_again_at_the_next_prompt(
