@@ -17,6 +17,7 @@ import sys
 import time
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -473,6 +474,30 @@ def test_a_file_with_two_names_counts_once_and_only_such_are_remembered(tmp_path
         os.link(root / "one", root / "sub" / "again")
     except OSError:
         pytest.skip("no hard links here")
-    assert cachedir.allocated_bytes(root) == alone
+    # Windows' listing has no file numbers: there each name counts, as it always did.
+    again = 100_000 if sys.platform == "win32" else 0
+    assert cachedir.allocated_bytes(root) == alone + again
     (root / "sub" / "other").write_bytes(b"x" * 100_000)
-    assert cachedir.allocated_bytes(root) > alone
+    assert cachedir.allocated_bytes(root) >= alone + again + 100_000
+
+
+def test_a_listing_with_no_file_numbers_counts_every_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows': number, device and names are 0 for all, and two files are not one for that."""
+
+    class Unnumbered:
+        def __init__(self, entry: os.DirEntry[str]) -> None:
+            self.path, self._entry = entry.path, entry
+
+        def stat(self, *, follow_symlinks: bool = True) -> SimpleNamespace:
+            info = self._entry.stat(follow_symlinks=follow_symlinks)
+            none = dict.fromkeys(("st_dev", "st_ino", "st_nlink", "st_file_attributes"), 0)
+            return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size, **none)
+
+    for name in ("one", "two", "three"):
+        (tmp_path / name).write_bytes(b"x" * 100_000)
+    alone = cachedir.allocated_bytes(tmp_path / "one")
+    listed = cachedir._entries
+    monkeypatch.setattr(cachedir, "_entries", lambda here: map(Unnumbered, listed(here)))
+    assert cachedir.allocated_bytes(tmp_path) >= 300_000 > alone
