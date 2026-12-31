@@ -17,6 +17,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -82,6 +83,10 @@ NOT_IT = {
     "a-message-shows-it": shots.QUESTION_IN_THE_PERSONS_MESSAGE,
     "a-reply-fills-a-short-pane": shots.REPLY_FILLING_A_SHORT_PANE,
     "a-reply-names-the-form": shots.TEACH_AUTO_MODE_QUOTED,
+    "a-reply-ends-on-the-form-with-no-box-in-sight": [
+        "● coder-2 stands at this:",
+        *shots.TEACH_AUTO_MODE[4:],
+    ],
     "a-diff-shows-the-form": [
         "● Update(tests/captain_screens.py)",
         *(f"  {at:>3} + {row}" for at, row in enumerate(shots.TEACH_AUTO_MODE, 1)),
@@ -233,7 +238,7 @@ def test_a_look_comes_every_20_seconds_and_one_soon_after_a_key(
 ) -> None:
     """With the pane still for 5 seconds first, a question is closed within half a minute."""
     now = 1000.0
-    monkeypatch.setattr(closing.time, "monotonic", lambda: now)
+    monkeypatch.setattr(time, "monotonic", lambda: now)
     monkeypatch.setattr(closing, "SOON", 3.0)
     panes.draw(agent.pane_id, shots.REAL_IDLE, ago=10)
     closing.close_waiting()
@@ -401,7 +406,7 @@ def test_no_other_agents_pane_is_looked_at(
     def as_other(row: FleetAgent, *args: object, **kwargs: object) -> object:
         placed = resolve(row, *args, **kwargs)  # type: ignore[arg-type]
         assert isinstance(placed, fleet_service.Placed)
-        return fleet_service.replace(placed, agent=placed.agent.model_copy(update={"agent": other}))
+        return replace(placed, agent=placed.agent.model_copy(update={"agent": other}))
 
     monkeypatch.setattr(fleet_service, "resolve_place", as_other)
     panes.draw(agent.pane_id, PAGES["the-question"], ago=10)
@@ -537,7 +542,12 @@ def test_the_service_and_an_asq_without_one_look_and_rlx_watch_does_not(
     panes: Panes, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     looked: list[str] = []
-    monkeypatch.setattr(closing, "close_waiting", lambda: looked.append("looked") or 0)
+
+    def look() -> int:
+        looked.append("looked")
+        return 0
+
+    monkeypatch.setattr(closing, "close_waiting", look)
     fleet_service.retry_deferred_nudges(scheduled_only=True)
     ui_app._read_fleet(False, nudges=False)
     assert looked == []
