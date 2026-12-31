@@ -538,11 +538,13 @@ def allocated_bytes(root: Path) -> int:
     cannot be read counts nothing. Only a file with more than one name can turn up twice, so
     only those are remembered: a walk of millions of files kept each one's number, and the
     watcher held 160 MB more while Tidy counted (WT1). Folders have several on
-    macOS and most of Linux, so they are remembered too: there are far fewer of them."""
+    macOS and most of Linux, so they are remembered too: there are far fewer of them. Windows'
+    listing has neither a file's number nor how many names it has, so there each name counts, as
+    it always did: to tell would take a look at every file by itself."""
     seen: set[tuple[int, int]] = set()
 
     def counted(info: os.stat_result) -> int:
-        if info.st_nlink != 1 and info.st_ino:  # Windows' listing says 0 names, and no number
+        if info.st_nlink != 1 and info.st_ino:  # both are 0 in Windows' listing
             key = (info.st_dev, info.st_ino)
             if key in seen:
                 return 0
