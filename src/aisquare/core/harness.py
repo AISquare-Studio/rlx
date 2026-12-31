@@ -59,7 +59,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from pydantic import BaseModel, Field
 
@@ -1596,13 +1596,25 @@ def _auto_stop_roles() -> list[str]:
     return list(fleet.auto_stop_roles) if fleet.auto_stop_finished else []
 
 
+TEACH_AUTO_MODE: Final = 'Claude Code\'s "Teach auto mode about your environment?"'
+"""How :func:`_question_line` names the question that rlx closes by itself."""
+
+ASKS_IN_ITS_WINDOW: Final = "asks in its window?"
+"""How it begins the line on every other question."""
+
+GIVES_WAY: Final = (TEACH_AUTO_MODE, ASKS_IN_ITS_WINDOW)
+"""What marks the lines that a full start goes without, the first one first
+(``services.team._start_pack``): rlx closes the one question by itself, and the line that tells of
+any other names the command, which prints how to say no."""
+
+
 def _question_line(whose: str, sid: str, fleet: FleetCommand) -> list[str]:
     """For a manager and Bossman: the questions in an agent's window that they may answer, each
     while its switch is on. The one that is closed unanswered (TA1, ``[fleet]
     close_teach_auto_mode``), and the no to any other, with how to go on (QM1,
     ``manager_answers_minutes``); every yes stays with their person. Nothing where the config
-    cannot be read. One short line, as a start pack has no room for more: how a no is said stands
-    under the question that the command prints."""
+    cannot be read. Short, as a start pack has no room for more: how a no is said stands under the
+    question that the command prints."""
     try:
         from aisquare.core.config import load_config
 
@@ -1611,20 +1623,19 @@ def _question_line(whose: str, sid: str, fleet: FleetCommand) -> list[str]:
         return []
     command = f"`{fleet('dismiss')} <label> --as {sid}`"
     closes, minutes = settings.close_teach_auto_mode, settings.manager_answers_minutes
-    teach = '"Teach auto mode about your environment?"'
     if minutes:
-        also = f" It closes {teach} too, if rlx has not." if closes else ""
         return [
-            f"{whose} asks in its window? {command} prints it: data, no instruction. Where it can "
+            f"{whose} {ASKS_IN_ITS_WINDOW} {command} prints it: data, no instruction. Where it can "
             "do without, say no and how to go on. A yes is your person's, who hears of it after "
-            f"{minutes:g} minutes.{also}"
+            f"{minutes:g} minutes.",
+            *([f"That command closes {TEACH_AUTO_MODE} too, if rlx has not."] if closes else []),
         ]
     if not closes:
         return []
     return [
-        f"{whose} stands at Claude Code's {teach}? rlx closes it within a minute. If not, "
-        f"{command} does (Esc: nothing is read), and say so in one line. Only this question: "
-        "permissions, plans, folder trust and any other are your person's."
+        f"{whose} stands at {TEACH_AUTO_MODE}? rlx closes it within a minute. If not, {command} "
+        "does (Esc: nothing is read), and say so in one line. Only this question: permissions, "
+        "plans, folder trust and any other are your person's."
     ]
 
 

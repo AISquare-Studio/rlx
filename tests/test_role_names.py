@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app as cli
 from aisquare.cli.launch import ROLES as LAUNCH_ROLES
 from aisquare.core import config as config_mod
-from aisquare.core import paths, role_names
+from aisquare.core import harness, paths, role_names
 from aisquare.core.config import UiSettings, load_config
 from aisquare.core.harness import ROLE_PROFILES
 from aisquare.core.ids import new_agent_id, new_task_id
@@ -533,6 +533,24 @@ def test_the_worst_board_and_the_longest_names_still_fit(
     longest = {one: letter * LONGEST for one, letter in zip(ROLES, "абвгде", strict=True)}
     settings_service.set_names(OWN, longest)
     assert len(_start(monkeypatch, work, "manager").encode("utf-8")) < LIMIT
+
+
+def test_with_its_home_far_down_a_full_start_still_fits(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """A manager's start names its state file's path three times. What rlx does by itself is the
+    first thing such a start goes without, and then what the line on a question says again; any
+    other start says both."""
+    roomy = _start(monkeypatch, work, "manager")
+    assert all(words in roomy for words in harness.GIVES_WAY)
+    down = 130 - len(str(work.parent))
+    monkeypatch.setenv("AISQUARE_HOME", str(work.parent / ("h" * max(down, 1)) / "home"))
+    _board(work, text=HUGE, sessions=30, tasks=40, entry=HUGE * 3, entries=8)
+    longest = {one: letter * LONGEST for one, letter in zip(ROLES, "абвгде", strict=True)}
+    settings_service.set_names(OWN, longest)
+    full = _start(monkeypatch, work, "manager")
+    assert len(full.encode("utf-8")) < LIMIT
+    assert not any(words in full for words in harness.GIVES_WAY) and "fleet reap" in full
 
 
 def _prompt(work: Path) -> str:
