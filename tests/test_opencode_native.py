@@ -41,10 +41,11 @@ from aisquare.core.config import load_config, save_config
 from aisquare.core.sgr import each_alone
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
-from aisquare.models import ClaudeAccount, FleetAgent, ProjectInfo
+from aisquare.models import BOSSMAN, ClaudeAccount, FleetAgent, ProjectInfo
 from aisquare.services import claude_accounts, fleet, team
 from tests.opencode_model import Call, Model, text_of
 from tests.test_claude_native import end_server, scrub_agent_env
+from tests.test_managers_fleet import _open_docs
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("AISQUARE_TEST_OPENCODE") != "1", reason="opt-in native opencode test"
@@ -933,4 +934,19 @@ def test_a_subagents_question_is_its_launchs(
         kit.srv.run("send-keys", "-t", row.pane_id, "Enter")
         kit.until(target.exists, "the file", row)
         kit.reaches("waiting", row)
+        fleet.stop(kit.project, row.label)
+
+
+def test_a_note_wakes_a_bossman_that_has_had_no_message_yet(
+    model: Model, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with opencode_kit(model, monkeypatch) as kit:
+        _open_docs(kit.project)  # Bossman is for several managers
+        account = str(kit.account.slot)
+        row = fleet.spawn(kit.project, BOSSMAN, agent=AGENT, account=account, worktree=False).agent
+        kit.until(lambda: kit.held(row) == "waiting", "at its prompt", row)
+        assert model.calls == []
+        team.add_note("the release is out", to_role=BOSSMAN, cwd=kit.project.root)
+        given = kit.answered(fleet.NUDGE_TEXT, row).body["messages"]
+        assert "the release is out" in "\n".join(text_of(each.get("content")) for each in given)
         fleet.stop(kit.project, row.label)

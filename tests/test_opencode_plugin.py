@@ -308,6 +308,32 @@ def test_a_turn_that_begins_as_it_is_loaded_again_is_not_told_as_ended(tmp_path:
     assert told == ["session_start", "prompt"]
 
 
+@pytest.mark.parametrize(
+    ("left", "rests"),
+    [
+        (None, True),
+        ({"do": "spawned", "text": "do it"}, False),
+        ({"key": "another", "do": "spawned", "text": "not yours"}, True),
+    ],
+    ids=["nothing to do", "a first message", "another launch's"],
+)
+def test_a_new_session_is_at_rest_until_its_first_message(
+    tmp_path: Path, left: dict[str, str] | None, rests: bool
+) -> None:
+    leaves = f'leave("1", {json.dumps(left)})' if left else ""
+    told, at_rest = _run(
+        tmp_path,
+        f"""
+        {leaves}
+        await load()
+        await pause(200)
+        print([kinds(), said()[0].at_rest])
+        """,
+    )
+    assert told == (["session_start"] if rests else ["session_start", "prompt"])
+    assert at_rest is rests
+
+
 def test_a_start_pack_opencode_did_not_take_is_given_again_at_the_next_prompt(
     tmp_path: Path,
 ) -> None:

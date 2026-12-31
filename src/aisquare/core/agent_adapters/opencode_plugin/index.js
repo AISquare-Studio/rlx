@@ -272,11 +272,11 @@ export default {
       state.started = state.heard
         ? state.told.then(place).catch(() => {}).then(() => void (state.up = true))
         : undefined
-    const start = (source) =>
+    const start = (source, alone = false) =>
       (state.started ??= (async () => {
         await limit().catch(() => {})
         await settle().catch(() => {})
-        await brief(source)
+        await brief(source, { at_rest: alone && !state.runs })
         state.up = true
       })())
 
@@ -516,14 +516,19 @@ export default {
         unlinkSync(`${mine}.taken`)
       } catch {}
     }
+    const waiting = () => readdirSync(door).filter((name) => name.endsWith(".json")).sort()
+    const read = (name) => {
+      const message = JSON.parse(readFileSync(path.join(door, name), "utf8"))
+      return message.key === key ? message : undefined
+    }
     let line = Promise.resolve() // of the messages, each after the one before it
     const take = (name) => {
       const file = path.join(door, name)
       const mine = file.slice(0, -".json".length)
       let message
       try {
-        message = JSON.parse(readFileSync(file, "utf8"))
-        if (message.key !== key) return
+        message = read(name)
+        if (!message) return
         renameSync(file, `${mine}.taken`)
       } catch {
         return // taken back
@@ -534,10 +539,7 @@ export default {
     }
     let ready = false // once it is known whether the session was there before
     const look = () => {
-      if (ready)
-        quiet(() => {
-          for (const name of readdirSync(door).sort()) if (name.endsWith(".json")) take(name)
-        })
+      if (ready) quiet(() => waiting().forEach(take))
     }
     let timer
     const every = (ms) => {
@@ -547,12 +549,14 @@ export default {
     const rings = door && quiet(() => watch(door, look).on("error", () => every(LOOK_ALONE_MS)))
     if (door) every(rings ? LOOK_MS : LOOK_ALONE_MS)
 
-    // rlx knows of the agent from here on, a first message or none. A session with something said
-    // in it is one a launch came back to.
+    // rlx knows of the agent from here on, a first message or none: without one it waits for its
+    // first. A session with something said in it is one a launch came back to.
+    const alone = () => !door || !quiet(() => waiting().some((name) => quiet(() => read(name)?.text)))
     ctx.session
       .context({ sessionID: session })
       .then(
-        (said) => void start((said.data ?? said).length ? "resume" : "startup").catch(() => {}),
+        (said) =>
+          void start((said.data ?? said).length ? "resume" : "startup", alone()).catch(() => {}),
         () => {},
       )
       .then(() => {

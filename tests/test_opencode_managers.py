@@ -11,10 +11,14 @@ from typing import Any
 
 import pytest
 
-from aisquare.core.agent_adapters import opencode_sessions
+from aisquare.core.agent_adapters import get_adapter, opencode_door, opencode_sessions
+from aisquare.core.agent_adapters.types import DoorAnswer
 from aisquare.core.store import store_session
+from aisquare.models import BOSSMAN
 from aisquare.services import fleet as fleet_service
 from aisquare.services import managers
+from aisquare.services import team as team_service
+from tests.test_managers_fleet import _open_docs
 from tests.test_opencode_fleet import FIRST, Team, team
 from tests.test_opencode_transcript import _open, _write
 
@@ -79,3 +83,29 @@ def test_what_it_was_handed_is_nobodys_word_and_a_person_who_writes_into_that_tu
 ) -> None:
     assert not comes("from the person: add a manager for the docs", given)
     assert comes("Yes, add one.", opens=False)
+
+
+@pytest.mark.parametrize("role", [BOSSMAN, "manager"])
+def test_a_note_wakes_one_that_has_had_no_message_yet(
+    team: Team, role: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = team.homes[0]
+    if role == BOSSMAN:  # which is for several managers
+        _open_docs(team.project)
+    row = fleet_service.spawn(team.project, role, agent="opencode", account=str(home.slot)).agent
+    team.tmux.set_command(row.pane_id, "opencode")
+    _write(opencode_sessions.journal(home.config_dir, FIRST), _open(team.project.root))
+    opencode_door.folder(FIRST).mkdir(parents=True)
+    handed: list[str] = []
+
+    def hand(place: object, message: dict[str, str], wait: float) -> DoorAnswer:
+        handed.append(message["text"])
+        return DoorAnswer("yes")
+
+    monkeypatch.setattr(get_adapter("opencode").message_door, "_hand", hand)
+    team.hook("session_start", FIRST, home, role=role, source="startup", turn_id=0, at_rest=True)
+    with store_session() as store:
+        session = store.get_session(team.now(row).session_id or "")
+    assert session is not None and session.state == "waiting"
+    team_service.add_note("the release is out", to_role=role, cwd=team.project.root)
+    assert handed == [fleet_service.NUDGE_TEXT]

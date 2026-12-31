@@ -988,9 +988,10 @@ class AgentEvent:
     effort: str | None = None
     source: str | None = None
     at_rest: bool = False
-    """The ``session_start`` of a summary made while no turn ran (source ``compact``), as the
-    hook itself says: the session waits at its prompt after it. One in mid-turn goes on working,
-    which is what a hook that does not say is taken for."""
+    """The ``session_start`` of a session that waits at its prompt after it, as the hook itself
+    says: a new one with no first message, or a summary made while no turn ran (source
+    ``compact``). One whose hook does not say so works, but for those the capabilities name
+    (:attr:`AgentCapabilities.starts_at_its_prompt`)."""
     reason: str | None = None
     stop_hook_active: bool = False
     turn_id: str | None = None

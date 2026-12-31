@@ -4412,7 +4412,7 @@ def hook_session_start(
         # the statement that opens the session, which the fleet types a spawn's
         # prompt at once on: written at this hook's end, it overwrote the `working`
         # of a first prompt submitted meanwhile (review r4 of #113, finding 9). An agent whose
-        # hook says that its compaction came at rest (`AgentEvent.at_rest`) waits after it.
+        # hook says that it is at rest (`AgentEvent.at_rest`) waits after it.
         at_its_prompt = at_rest or (
             source != _COMPACT_SOURCE
             and adapter is not None
