@@ -45,6 +45,7 @@ from aisquare.cli.ui.sidebar import (
     ProjectCard,
     ProjectSelected,
     SpawnAgent,
+    StopAgent,
 )
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.cli.ui.stop import StopAgentScreen
@@ -604,12 +605,36 @@ def started(name: str) -> fleet_service.SpawnReceipt:
 
 
 async def until(pilot: Pilot[None], true: Callable[[], bool]) -> None:
-    """Wait for the dialog's worker to answer."""
+    """Wait for the dialog's worker to answer. A dialog is the app's screen from the moment it is
+    pushed, before it has a word in it, so what is ``true`` counts once the screen is mounted."""
     for _ in range(200):
         await pilot.pause(0.02)
-        if true():
+        if true() and pilot.app.screen.is_mounted:
             return
     raise AssertionError("it never answered")
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_dialog_is_up_for_a_test_once_it_has_its_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its drawing is held back, as a slow machine does it (:func:`until`). A manager's: rlx
+    looks at its board first, so the dialog comes while the test is already waiting."""
+    in_store([row for row in two() if row.agent.role == "manager"])
+    compose = StopAgentScreen._compose
+
+    async def held(self: StopAgentScreen) -> None:
+        await asyncio.sleep(0.2)
+        await compose(self)
+
+    monkeypatch.setattr(StopAgentScreen, "_compose", held)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.post_message(StopAgent(PID, row_of(app, "docs").status.agent.id))
+        await until(pilot, lambda: isinstance(app.screen, StopAgentScreen))
+        words = " ".join(str(each.render()) for each in app.screen.query(Static))
+        assert "Stop docs?" in words
+
+    run(go)
 
 
 async def fill(pilot: Pilot[None], work: str, name: str | None = None) -> AddManagerScreen:
