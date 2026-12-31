@@ -19,6 +19,7 @@ push, no needs-you mark is touched, and that is asserted.
 from __future__ import annotations
 
 import asyncio
+import math
 import subprocess
 import threading
 import time
@@ -55,6 +56,7 @@ from aisquare.models import FleetAgentState, FleetAgentStatus, TeamEvent
 from aisquare.services import remote_push, star, updates
 from aisquare.services import settings as settings_service
 from tests.test_ui_shell import Script, no_real_tmux, script, seed, status  # noqa: F401
+from tests.toast_clock import ToastClock, toast_clock  # noqa: F401 - the fixture
 from tests.ui_workers import laid_out, settle_page, settle_workers
 
 T = TypeVar("T")
@@ -466,15 +468,14 @@ def test_a_press_on_the_button_presses_only_when_released_on_it(released: str) -
     assert drive(go) == expected
 
 
-def test_time_stops_under_the_pointer() -> None:
-    """Under the pointer, the ask's time does not run out: still shown half a second after its
-    2 s. Its time runs from when it is raised, laid out or not; 2 s leaves a slow runner time to
-    lay it out (about 1 s with the screen drawn at 2 frames a second) and the pointer to reach
-    it."""
+def test_time_stops_under_the_pointer(toast_clock: ToastClock) -> None:  # noqa: F811
+    """Under the pointer, the ask's time does not run out: still shown once twice its time has
+    passed. On the test's clock (``tests.toast_clock``): an ask's time runs from when it is
+    raised, laid out or not, and on wall time its 2 s were over before a busy runner had laid it
+    out (py3.11-ambient-proxy-down, run 52901696931)."""
 
-    async def go(app: Host, pilot: Pilot[None]) -> tuple[bool, list[str]]:
+    async def go(app: Host, pilot: Pilot[None]) -> tuple[bool, bool, list[str]]:
         got: list[str] = []
-        raised = time.monotonic()
         toasts.show_ask(
             app,
             WORDS,
@@ -485,10 +486,13 @@ def test_time_stops_under_the_pointer() -> None:
         )
         ask = await shown_ask(app, pilot)
         assert await pilot.hover(ask, offset=on_words(ask))
-        await pilot.pause(max(0.0, raised + 2.5 - time.monotonic()))
-        return bool(asks(app)), got
+        stopped = await until(pilot, lambda: math.isinf(ask._notification.time_left))
+        toast_clock.advance(4.0)
+        ask._expire()  # what its timer would do, had it kept one
+        await settle_page(app)
+        return stopped, bool(asks(app)), got
 
-    assert drive(go) == (True, [])
+    assert drive(go) == (True, True, [])
 
 
 # --- the engine in the app: the four good moments --------------------------------------------
