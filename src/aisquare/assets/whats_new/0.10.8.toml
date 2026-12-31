@@ -4,6 +4,6 @@ title = "opencode in your fleet"
 
 [[highlight]]
 name = "opencode joins your agents"
-text = "Turn it on, add an account, and its agents work beside your others."
+text = "Install opencode, turn it on, add an account, and start its agents beside your others."
 place = "experimental"
 scene = "opencode-joins"
