@@ -292,7 +292,9 @@ def _press_once(placement: Placed, last: datetime, raw: str | None) -> bool:
 def _say_and_wake(agent: FleetAgent) -> None:
     """The board's one line, and ``agent`` woken at its prompt for a note addressed to it that it
     has not read: a tell that came while the question stood was filed as one, and nothing else
-    would hand it over before the next prompt. A manager's held-back nudge goes out by itself."""
+    would hand it over before the next prompt. By the rules of every wake for a note to one agent
+    (``team.wake_for_notes``: the person's switch, the hourly limit, a paused fleet), which a
+    manager and Bossman have none of. A manager's held-back nudge goes out by itself."""
     from aisquare.services import fleet
     from aisquare.services import team as team_service
 
@@ -307,7 +309,9 @@ def _say_and_wake(agent: FleetAgent) -> None:
     team_service.hook_notice(
         session.project_id, SAID.format(label=agent.label), session_id=session.id
     )
-    if waits is not None:
+    if not (agent.is_manager or agent.is_bossman):
+        team_service.wake_for_notes(agent)
+    elif waits is not None:
         fleet.wake_for_answer(agent, waits)
 
 
