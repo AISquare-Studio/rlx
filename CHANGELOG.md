@@ -27,7 +27,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hours later than before, and what may be freed by then goes at the hourly pass, not within ten
   minutes. The watcher also asks tmux once a look, not once for each agent. Whom it wakes, and what
   it never frees, are as before.
-- **Tidy frees the scratch folders of Claude Code sessions that are over again.** Claude Code now
+- **Tidy again frees the scratch folders of Claude Code sessions that are over.** Claude Code now
   names each by a number, where it used the session's id, so Tidy could not tell whose one was and
   kept them all. It works the number out from the sessions it knows and goes by the same rules as
   before: tagged caches and clean worktrees go, a folder goes whole after seven quiet days, and a
