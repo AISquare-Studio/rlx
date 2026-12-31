@@ -312,6 +312,23 @@ def test_what_it_was_told_in_the_conversation_it_left_keeps_it(
     assert "it was given something to do after the merge" in _lines(project)[-1].text
 
 
+def test_what_it_was_told_before_a_fresh_start_and_a_pause_keeps_it(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """The first look finds it paused, in its second conversation; it was told in the first."""
+    agent, task = _on_a_task(project, tmux, "tester", tmp_path)
+    _done(task, "--merged")
+    _submitted(agent, "now look at the login page")
+    row = _afresh(project, tmux, agent)
+    _resumable(row, tmp_path)
+    _paused_and_resumed(project, tmux, row)
+    _up_again(project, tmux, agent.label)
+    _tick()
+    _tick()
+    assert set(_listed(project)) == {agent.label} and _marks() == {}
+    assert "it was given something to do after the merge" in _lines(project)[-1].text
+
+
 @pytest.mark.parametrize("told", [_typed, _told_by_a_manager, _noted])
 def test_what_it_is_told_in_its_new_conversation_keeps_it(
     told: Callable[[ProjectInfo, FleetAgent], None],
@@ -428,6 +445,47 @@ def test_a_finished_agent_that_is_woken_is_wanted(
     _tick()
     assert set(_listed(project)) == {agent.label} and _marks() == {}
     assert "it was given something to do after the merge" in _lines(project)[-1].text
+
+
+def test_one_taken_over_as_another_role_is_wanted(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Somebody has other work for it, though its first line is rlx's; and the task that closed
+    under the tester is not what the reviewer is there for."""
+    agent, task = _on_a_task(project, tmux, "tester", tmp_path)
+    _done(task, "--merged")
+    fleet_service.restart(project, agent.label, role="reviewer", persona="")
+    row = _up_again(project, tmux, agent.label)
+    assert row.role == "reviewer"
+    with store_session() as store:
+        assert store.get_meta(f"{FLEET_RETIRED_META}{agent.id}") is not None
+        assert store.get_meta(f"{FLEET_RETIRED_META}{row.id}") is None
+    _tick()
+    _tick()
+    assert set(_listed(project)) == {agent.label} and _marks() == {}
+
+
+def test_one_woken_for_another_check_is_brought_back_when_killed(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """The task that closed under it is not what it was woken for."""
+    first, _ = team_service.add_task("wire the auth flow", role="coder", cwd=project.root)
+    second, _ = team_service.add_task("the second pull request", role="coder", cwd=project.root)
+    tester = _checker(project, tmux, "tester", first, assigned=True)
+    _resumable(tester, tmp_path)
+    _judged(tester, second)
+    _judged(tester, first)
+    _done(first, "--note", "verified")
+    _read_up(tester)
+    _park(project, tester)
+    assert _parked(_row(tester))
+    fleet_service.tell(project, tester.label, "the second has a new head, please check it again")
+    row = _head(project, tester.label)
+    assert row.id != tester.id
+    tmux.die(row.pane_id, 137)
+    statuses = [each for each in fleet_service.list_agents(project) if each.agent.id == row.id]
+    assert [(each.agent.ended_by, each.agent.exit_status) for each in statuses] == [("died", 137)]
+    assert row.id not in revive._work_over(statuses)
 
 
 @pytest.mark.parametrize("again", [False, True], ids=["by the first word", "by a second"])

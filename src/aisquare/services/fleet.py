@@ -20116,7 +20116,8 @@ def _respawn(
     Its first message is rlx's own line, and its turn says so (:func:`spawn`'s ``rlxs_line``):
     nobody gave the agent anything (``services.retire``). Not where it ``wakes`` one that had
     finished, with a tell's text or because somebody wants it, nor for a take-over as another
-    role.
+    role: that one is there for something else than the closed task of the row before it, whose
+    record it is not given either.
     """
     notes: list[str] = []
     # Read again after the stop, which can outlast its agent's last hook: the replay
@@ -20186,6 +20187,7 @@ def _respawn(
         # window starts, so its first hook already reads it.
         with store_session() as store:
             store.set_session_persona(session.id, chosen or None)
+    same_work = not wakes and (role is None or role == record.role)
     receipt = spawn(
         project,
         record.role if replay or role is None else role,
@@ -20251,15 +20253,17 @@ def _respawn(
         model=model,
         effort=effort,
         picks=False,  # a replacement is no new choice of the owner's (3386)
-        rlxs_line=not wakes and (role is None or role == record.role),
+        rlxs_line=same_work,
     )
     # A woken agent's replacement is one still (`autostop.finished`): its result is from before
-    # the wake, and unmarked, a restart or a switch of it kept its seat for good again. So is
-    # one whose task closed under the row before it: nothing else says what it was spawned for.
+    # the wake, and unmarked, a restart or a switch of it kept its seat for good again. One that
+    # goes on after its task closed is still that task's: nothing else says what it was spawned
+    # for. One that is woken is not, and `revive` brings it back when it is killed.
     with contextlib.suppress(Exception), store_session() as store:
         if store.get_meta(f"{AUTO_WOKEN}{agent.id}") is not None:
             store.set_meta(f"{AUTO_WOKEN}{receipt.agent.id}", agent.id)
-        if (closed := store.get_meta(f"{FLEET_RETIRED_META}{agent.id}")) is not None:
+        closed = store.get_meta(f"{FLEET_RETIRED_META}{agent.id}") if same_work else None
+        if closed is not None:
             store.set_meta(f"{FLEET_RETIRED_META}{receipt.agent.id}", closed)
     # Said once the replacement is up, for what it really took from the record: a
     # recorded binary that has left the PATH was replaced by today's resolution, which

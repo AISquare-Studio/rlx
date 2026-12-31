@@ -272,7 +272,7 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
                     continue
                 if row.ended_at is not None and not parked:
                     if _may_be_back(store, row):
-                        waiting.append(runs_as)
+                        waiting.append(session_id)  # what it was told in it is not read yet
                     continue  # else stopped or reaped since: nothing of it is in the list
                 need = _need_of(store, row, task) if parked else _Need()
                 since = None if need else moved_on or _given_since(store, row, mark, ran)
