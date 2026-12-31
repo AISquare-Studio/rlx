@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import errno
+import functools
 import json
 import logging
 import os
@@ -15175,6 +15176,23 @@ def test_a_restart_refused_for_a_branch_out_elsewhere_says_how_to_free_it(
     assert said.endswith(f"carry on there, or {way} first"), said
 
 
+GIT_2_38 = (2, 38)
+"""The git that added ``merge-tree --write-tree`` (a squash-merged branch is told by its own
+merge) and ``rebase --update-refs``. An older one keeps a squash-merged branch, as
+``services.fleet._squashed`` says, and has no ``--update-refs``."""
+
+
+@functools.cache
+def _git_version() -> tuple[int, ...]:
+    """This machine's git, as ``git --version`` says it, read once: ``(2, 34, 1)``."""
+    said = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True)
+    return tuple(int(part) for part in re.findall(r"\d+", said.stdout.split()[2])[:3])
+
+
+def _git_says(version: tuple[int, ...]) -> str:
+    return ".".join(str(part) for part in version)
+
+
 @pytest.mark.parametrize("merge", ["fast-forward", "squash"])
 def test_reap_deletes_a_kept_fleet_branch_once_the_default_branch_has_its_work(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path, merge: str
@@ -15206,6 +15224,11 @@ def test_reap_deletes_a_kept_fleet_branch_once_the_default_branch_has_its_work(
 
     again = fleet_service.reap(project)
 
+    if merge == "squash" and _git_version() < GIT_2_38:  # no merge-tree --write-tree: kept
+        assert again.worktrees_removed == [] and again.branches_deleted == [], again
+        assert sorted(again.branches_kept) == sorted((project.root, b) for b in branches.values())
+        assert _git("branch", "--list", done, cwd=project.root), "kept: no work is lost"
+        return
     assert again.worktrees_removed == [] and again.branches_deleted == [(project.root, done)]
     assert _git("branch", "--list", done, cwd=project.root) == ""
     assert again.branches_kept == [(project.root, still)], "still kept, and named again"
@@ -15235,6 +15258,10 @@ def test_a_squash_merged_branch_goes_where_a_top_level_path_is_named_like_the_de
     report = fleet_service.reap(project)
 
     assert report.worktrees_removed == [agent.cwd]
+    if _git_version() < GIT_2_38:  # no merge-tree --write-tree: the squash-merged one is kept
+        assert report.branches_deleted == [] and report.branches_kept == [(project.root, branch)]
+        assert _git("branch", "--list", branch, cwd=project.root), "kept: no work is lost"
+        return
     assert report.branches_deleted == [(project.root, branch)] and report.branches_kept == []
     assert _git("branch", "--list", branch, cwd=project.root) == ""
 
@@ -15516,7 +15543,22 @@ def _git_in(tree: Path, *args: str, **env: str) -> subprocess.CompletedProcess[s
     )
 
 
-@pytest.mark.parametrize("state", ["rebasing", "rebasing, applying", "updating", "bisecting"])
+@pytest.mark.parametrize(
+    "state",
+    [
+        "rebasing",
+        "rebasing, applying",
+        pytest.param(
+            "updating",
+            marks=pytest.mark.skipif(
+                _git_version() < GIT_2_38,
+                reason=f"git {_git_says(_git_version())} has no rebase --update-refs "
+                "(it came with git 2.38)",
+            ),
+        ),
+        "bisecting",
+    ],
+)
 def test_a_reap_never_deletes_a_branch_a_worktree_is_rebasing_or_bisecting(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path, state: str
 ) -> None:
@@ -15557,7 +15599,9 @@ def test_a_reap_never_deletes_a_branch_a_worktree_is_rebasing_or_bisecting(
     listed = _git("worktree", "list", "--porcelain", cwd=project.root).split("\n\n")
     assert listed[1].endswith("detached"), f"the premise: {listed} ({started.stderr})"
     refused = _git_in(project.root, "branch", "-D", branch)
-    assert refused.returncode != 0 and "used by worktree" in refused.stderr, "as git refuses"
+    # a newer git says "used by worktree at"; git 2.34 says "checked out at"
+    why = ("used by worktree", "checked out at")
+    assert refused.returncode != 0 and any(w in refused.stderr for w in why), "as git refuses"
 
     report = fleet_service.reap(project)
 
