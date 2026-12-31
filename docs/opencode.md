@@ -25,8 +25,8 @@ folder of its own with one sign-in, its own settings and its own sessions. Your 
 settings and sessions stay as they are, and the Accounts page shows your own opencode only to say
 so.
 
-On the Accounts page, press *Add account*, pick opencode, and choose how it signs in. Or in a
-shell:
+On the Accounts page, press *Add account*, pick opencode, and choose how it signs in. Where
+opencode is not installed yet, the list says so, and where to get it. Or in a shell:
 
 ```sh
 rlx accounts add --agent opencode                        # an OpenCode account, OpenCode Go included

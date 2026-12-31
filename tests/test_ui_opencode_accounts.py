@@ -52,6 +52,7 @@ from tests.test_ui_accounts import (  # noqa: F401 — `no_real_tmux` is an auto
     shown,
 )
 from tests.test_ui_codex_accounts import _Alive, windows  # noqa: F401 — a fixture, by name
+from tests.ui_workers import settle_until
 
 AGENT = opencode_home.AGENT
 WAYS = [
@@ -162,6 +163,74 @@ def test_adding_one_that_rlx_does_not_start_says_why(
     said = drive(go, overview=overview.model_copy(update={"installs": installs}))
     assert said == why if why else said.startswith("opencode is not installed — install it from")
     assert not machine and not _slots()
+
+
+async def _listed(pilot: Pilot[None]) -> dict[str | None, str]:
+    """What *Add account*'s ▾ lists, each by what it says."""
+    app = fleet_app(pilot)
+    await press(pilot, "#accounts-add-kinds")
+    await settle_until(app, lambda: bool(app.screen.query("#accounts-add-options")))
+    options = app.screen.query_one("#accounts-add-options", OptionList).options
+    said = {option.id: " ".join(str(option.prompt).split()) for option in options}
+    await pilot.press("escape")
+    await settle(app)
+    return said
+
+
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["here", "windows-outside-wsl2"])
+def test_turned_on_and_not_installed_it_is_listed_with_where_to_get_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    elsewhere: bool,
+) -> None:
+    monkeypatch.setattr(agent_core, "_outside_wsl", lambda: elsewhere)
+    monkeypatch.setenv(experimental.KIMI.env, "1")
+    with monkeypatch.context() as bare:
+        bare.setenv("PATH", str(tmp_path))
+        overview = accounts_service.overview()
+        assert AGENT not in core.offered_agents(), "for a hand-over and the rest it is not here"
+        terminal = CliRunner().invoke(app, ["accounts", "list"]).output
+    assert overview.installs[AGENT] == ClaudeInstall(installed=False)
+    assert "kimi" not in overview.installs, "a switch with no box in Settings lists nothing"
+    assert "--agent codex | opencode (experimental)" in " ".join(terminal.split())
+
+    async def go(pilot: Pilot[None]) -> tuple[dict[str | None, str], str]:
+        view = await open_accounts(pilot)
+        listed = await _listed(pilot)
+        await add_account_of(pilot, AGENT)
+        assert view.login is None and not view.app.screen.query("#account-sign-in-options")
+        return listed, notice(view)
+
+    listed, said = drive(go, overview=overview)
+    assert listed[AGENT].startswith("◩ opencode (experimental)")
+    if elsewhere:
+        assert "runs inside WSL2" in listed[AGENT] and "runs inside WSL2" in said
+        assert "install it from" not in listed[AGENT] + said
+    else:
+        assert listed[AGENT].endswith("not installed · install it from https://opencode.ai")
+        assert said.startswith("opencode is not installed — install it from https://opencode.ai")
+    assert not _slots()
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_turned_off_nothing_of_it_is_listed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, installed: bool
+) -> None:
+    monkeypatch.setenv(experimental.OPENCODE.env, "0")
+    if installed:
+        fakebin.executable_fake(tmp_path, AGENT, posix=":", windows="rem")
+    with monkeypatch.context() as bare:
+        bare.setenv("PATH", str(tmp_path))
+        overview = accounts_service.overview()
+        terminal = CliRunner().invoke(app, ["accounts", "list"]).output
+    assert "opencode" not in f"{overview.model_dump_json()}{terminal}"
+
+    async def go(pilot: Pilot[None]) -> dict[str | None, str]:
+        await open_accounts(pilot)
+        return await _listed(pilot)
+
+    listed = drive(go, overview=overview)
+    assert core.AGENT in listed and "opencode" not in str(listed)
 
 
 @RUNS_HERE

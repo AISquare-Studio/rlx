@@ -471,16 +471,16 @@ def overview() -> AccountsOverview:
     "Offline" still holds: the registry is a local SQLite read. A store that
     cannot be opened costs the ARRANGEMENT (order, aliases, disabled flags)
     and never the listing — see :func:`list_accounts`. ``installs`` has every
-    agent with account slots that rlx offers here (``core.offered_agents``: an opt-in one's,
-    Kimi Code's, only where it is installed or has a slot); Claude Code's is ``claude`` too, as
-    it always was.
+    agent an account can be added of here (``core.agents_to_add``: an opt-in one's, Kimi Code's,
+    only where it is installed or has a slot, and one ticked in Settings installed or not);
+    Claude Code's is ``claude`` too, as it always was.
 
     The registry's read and the logins' rows (:func:`describe_all`) share ONE store
     session: asq reads the overview on its two-second tick, and over SSH the rows of the
     slots locked there opened a second session each time their memo lapsed (tester's
     reopen of #18, seq 5229).
     """
-    installs = {agent: install(agent) for agent in core.offered_agents()}
+    installs = {agent: install(agent) for agent in core.agents_to_add()}
     try:
         with store_session() as store:
             accounts = _arranged(store)

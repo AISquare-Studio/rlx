@@ -8,12 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **opencode agents (experimental, off until you turn it on).** Turn it on in Settings ▸ App
-  settings ▸ Experimental, or with `rlx config set experimental.opencode true`, and rlx runs
-  [opencode](https://opencode.ai) 2.7.0 or newer beside Claude Code and Codex. Its agents run on
-  accounts you add in rlx, never on your own opencode: *Add account* on the Accounts page, or `rlx
-  accounts add --agent opencode`, signs in with an OpenCode account or a provider's key, which
-  opencode keeps and rlx never sees. rlx picks such an account by itself only once you enable it.
+- **opencode agents (experimental, off until you turn it on).** rlx runs
+  [opencode](https://opencode.ai) agents beside Claude Code and Codex. Install opencode, 2.7.0 or
+  newer, turn it on in Settings ▸ App settings ▸ Experimental or with `rlx config set
+  experimental.opencode true`, add an account, and start agents on it. They run on accounts you
+  add in rlx, never on your own opencode: *Add account* on the Accounts page, or `rlx accounts add
+  --agent opencode`, signs in with an OpenCode account or a provider's key, which opencode keeps
+  and rlx never sees. Where opencode is not installed yet, *Add account* says so, and where to get
+  it. rlx picks such an account by itself only once you enable it.
   The Accounts page shows how much of an OpenCode Go limit is used, or what a key's sessions cost.
   Doctor says which opencode is installed, whether it is new enough, and whether this machine's
   settings keep rlx out of it. rlx starts nothing on an older opencode, and names the command that

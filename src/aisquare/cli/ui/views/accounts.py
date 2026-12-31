@@ -1308,11 +1308,11 @@ def install_words(agent: str, found: ClaudeInstall | None) -> tuple[bool, str]:
     /usr/bin/codex``, or ``not installed · install it from …`` (:func:`install_hint`), in the
     page's own ink: an agent not installed is a fact to read, not an alarm (#6762's AC5), as
     its section's title said it before #106."""
+    elsewhere = agent_core.only_in_wsl(agent)
+    if elsewhere is not None:  # installing it here would not help
+        return False, elsewhere
     if found is None or not found.installed:
         return False, f"not installed · {install_hint(agent)}"
-    elsewhere = agent_core.only_in_wsl(agent)
-    if elsewhere is not None:
-        return False, elsewhere
     if found.too_old is not None:  # as a sign-in there is refused
         adapter = get_adapter(agent)
         least = adapter.capabilities.least_version
@@ -1388,8 +1388,9 @@ def account_kinds(
     Every kind is listed, installed or not: Codex's *Add* hid until Codex was installed, and
     the owner asked where Codex was. An opt-in agent (``AgentAccounts.opt_in``, Kimi Code's) is
     the exception, listed only where the frame offers it (its ``installs``,
-    ``core.offered_agents``: installed or with a slot here, decision 103, and only with
-    ``experimental.kimi`` on), so a machine without it reads as before. Before the page's
+    ``core.agents_to_add``: installed or with a slot here, decision 103, and only with
+    ``experimental.kimi`` on), so a machine without it reads as before; one with a box in
+    Settings is listed while that is ticked, installed or not. Before the page's
     first frame (``overview`` ``None``) what is installed is not known yet: every other kind
     reads as installed, with nothing said of it, as *+ Add* was enabled until a frame said
     otherwise, and an opt-in agent is not listed.
@@ -1408,7 +1409,7 @@ def account_kinds(
     kinds.append(AccountKind(core.AGENT, claude_mark, core.agent_label(core.AGENT), said, ready))
     for agent in other_agents():
         if core.kind(agent).opt_in and agent not in installs:
-            continue  # decision 103: offered only where installed or with a slot
+            continue  # decision 103: offered only where installed, with a slot or ticked
         found = installs.get(agent) if overview is not None else unread
         installed, words = install_words(agent, found)
         mark = marks.get(agent, Text())
@@ -3148,10 +3149,11 @@ class AccountsView(SavesAsYouGo, Vertical):
             # MINOR 4), never a warning's yellow.
             needs = core.AGENT if kind in KEY_KINDS else kind
             found = self.overview.installs.get(needs) if self.overview is not None else None
+            too_old = found.too_old if found is not None and found.installed else None
             self._notice(
-                found.too_old
-                if found is not None and found.installed and found.too_old is not None
-                else f"{core.agent_label(needs)} is not installed — {install_hint(needs)}, then "
+                agent_core.only_in_wsl(needs)
+                or too_old
+                or f"{core.agent_label(needs)} is not installed — {install_hint(needs)}, then "
                 "add the account again"
             )
             return False

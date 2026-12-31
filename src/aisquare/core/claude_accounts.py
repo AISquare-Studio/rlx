@@ -200,6 +200,20 @@ def offered_agents() -> tuple[str, ...]:
     )
 
 
+def agents_to_add() -> tuple[str, ...]:
+    """The agents *Add account* lists: :func:`offered_agents`, and each whose box in Settings'
+    *Experimental* (``AgentSwitch.about``) is on, installed or not: a person who ticked it finds
+    it there, with where to get it. Off, it is none of :func:`account_agents`."""
+    from aisquare.core.agent_adapters import get_adapter
+
+    def ticked(agent: str) -> bool:
+        switch = get_adapter(agent).capabilities.experimental
+        return switch is not None and bool(switch.about)
+
+    offered = offered_agents()
+    return tuple(agent for agent in account_agents() if agent in offered or ticked(agent))
+
+
 def has_accounts(agent: str) -> bool:
     """Whether ``agent`` has an account here: a slot rlx made, or its plain home once rlx took
     it on (:func:`plain_home_counts`)."""

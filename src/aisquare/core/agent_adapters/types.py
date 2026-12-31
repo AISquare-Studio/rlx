@@ -3311,7 +3311,9 @@ class AgentAccounts(Protocol):
     installed or has a slot, ``aisquare accounts`` lists no install of it and its last line
     names no ``--agent`` for it, a hand-over has nowhere on it to go and the SSH refusal names
     it not (``core.claude_accounts.offered_agents``); the accounts commands' ``--agent`` help
-    names it never. A machine without it reads as it did before it had accounts."""
+    names it never. A machine without it reads as it did before it had accounts. One whose
+    switch has a box in Settings can be added while that is ticked: *Add account* and that last
+    line name it, installed or not (``core.claude_accounts.agents_to_add``)."""
 
     limits_from_errors: bool
     """Whether an account of it whose usage cannot be read now still has room in a pick while

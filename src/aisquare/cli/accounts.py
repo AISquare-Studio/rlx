@@ -160,7 +160,7 @@ def _other_agents_choice(overview: AccountsOverview | None = None) -> str:
     """`` [--agent codex]``: the other agents with account slots ``accounts add`` takes,
     a beta one's with its mark (``types.stage_mark``); ``""`` with none. An opt-in agent's
     (Kimi Code's) only where ``overview`` lists its install, which it does where the agent is
-    installed or has a slot (``core.offered_agents``, decision 103)."""
+    installed or has a slot (decision 103), or is ticked in Settings (``core.agents_to_add``)."""
     first = default_adapter()
     offered = overview.installs if overview is not None else {}
     others = [
