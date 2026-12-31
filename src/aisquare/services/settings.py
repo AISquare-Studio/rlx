@@ -730,6 +730,8 @@ TURNED_OFF = {
     "waits at its prompt until you tell it to go on.",
     KILL_GUARD: "Agents that start from now on may stop processes by name or pattern, so one "
     "agent's mistake can end the others.",
+    "fleet.close_teach_auto_mode": "Claude Code's question about teaching auto mode now stays up "
+    "in an agent's window until you answer it.",
 }
 """What turning each of these switches off means, in one line."""
 

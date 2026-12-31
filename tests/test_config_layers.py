@@ -362,6 +362,7 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "revive_killed": True,
             "continue_after_outage": True,
             "kill_guard": True,
+            "close_teach_auto_mode": True,
             "first_prompt": "argv",
             "prompt_ack_seconds": 45.0,
             "busy_quiet_seconds": 30,
