@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **rlx left idle no longer writes files for nothing.** Every rlx process replaced a small file
+  every five seconds only to say it still ran, and its service another to say how it was. On a Mac
+  each of those wears on the file-event service (`fseventsd`), which after enough of them stops
+  freeing memory and takes gigabytes. A Mac's rlx now writes the time in place, and the service
+  writes how it is when that changes, or once a minute. An idle rlx's file changes went from about
+  36 bursts a minute to one; with five sessions at work, from 88 to 58, all of them things to
+  record. This makes that macOS problem come later. It does not remove it: your agents' own builds
+  and tests write far more files than rlx does.
 - **`rlx watch` rests when there is nothing to do.** While rlx's folders stay over their size limit
   because agents still use what is in them, the watcher counted them all again every few minutes,
   and that took up to a third of a CPU core all day. It still frees what it may every hour. But a
