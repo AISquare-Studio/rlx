@@ -264,6 +264,7 @@ def test_an_agent_started_without_a_message_can_be_told_at_once(
 ) -> None:
     with opencode_kit(model, monkeypatch) as kit:
         row = kit.spawn("")
+        assert "stays on its rlx agent's" not in kit.screen(row), "said to nobody who left it"
         kit.reaches("waiting", row)
         session = kit.native_id(row)
         assert session, "rlx knows its session"
@@ -672,6 +673,8 @@ def test_an_agents_window_stays_on_its_own_session(
         other = kit.spawn("the other agent's work")
         kit.answered("the other agent's work", other)
         row = kit.spawn("my own work")
+        kit.until(lambda: "my own work" in kit.screen(row), "its session", row)
+        assert "stays on its rlx agent's" not in kit.screen(row), "nobody went elsewhere yet"
         kit.answered("my own work", row)
         assert "the other" not in kit.screen(row)
 

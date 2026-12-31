@@ -71,8 +71,9 @@ export default {
       const away = elsewhere(router.current())
       if (!begun) return
       if (away) {
-        router.navigate({ type: "session", sessionID: session })
+        // Said first: the move calls this again before it returns.
         if (been) toast.show({ message: WHY })
+        router.navigate({ type: "session", sessionID: session })
       }
       been = true
     }
