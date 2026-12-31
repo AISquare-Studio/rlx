@@ -17,6 +17,12 @@ from aisquare.core.agent_adapters import opencode_copy
 
 NODE = shutil.which("node")
 LIMIT_S = 60
+THROUGH = "[the program is through]"
+"""What node writes as it begins its own end: once nothing is left open, or at `process.exit`."""
+_SAYS_SO = f"""
+import {{ writeSync as saysSo }} from "node:fs"
+process.on("exit", () => saysSo(2, {json.dumps(THROUGH)}))
+"""
 needs_node = pytest.mark.skipif(NODE is None, reason="needs node, which runs the plugin's code")
 
 
@@ -24,9 +30,9 @@ def in_node(program: str, part: str, given: Any, *, cwd: Path | None = None) -> 
     """What ``program`` prints as it ends, as JSON. Its first argument is the address of ``part``, a
     file of the plugin's; its second, ``given``.
 
-    Now and then node does not get out of its own end (nodejs/node#54918): an answer that is whole
-    counts once :data:`LIMIT_S` are over too, with a warning. Without one, what it did print is
-    said."""
+    Now and then node does not get out of its own end (nodejs/node#54918): the answer of a program
+    that is through counts once :data:`LIMIT_S` are over too, with a warning. One that something
+    keeps open is not, and fails with what it did print."""
     assert NODE is not None
     with tempfile.TemporaryDirectory() as made:
         plugin = Path(made) / "plugin"
@@ -35,7 +41,7 @@ def in_node(program: str, part: str, given: Any, *, cwd: Path | None = None) -> 
         (plugin / "package.json").write_text('{"type": "module"}', encoding="utf-8")
         address = (plugin / part).as_uri()
         with subprocess.Popen(
-            [NODE, "--input-type=module", "-e", program, address, json.dumps(given)],
+            [NODE, "--input-type=module", "-e", _SAYS_SO + program, address, json.dumps(given)],
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -49,11 +55,9 @@ def in_node(program: str, part: str, given: Any, *, cwd: Path | None = None) -> 
                 node.kill()
                 printed, errors = node.communicate(timeout=10)
                 late = f"node had not ended after {LIMIT_S} s"
-                try:
-                    answer = json.loads(printed)
-                except ValueError:
+                if THROUGH not in errors:
                     pytest.fail(f"{late}, and had printed {printed!r} and {errors!r}")
-                warnings.warn(f"{late}, but had answered", stacklevel=2)
-                return answer
+                warnings.warn(f"{late}, but its program was through", stacklevel=2)
+                return json.loads(printed)
     assert node.returncode == 0, errors
     return json.loads(printed)

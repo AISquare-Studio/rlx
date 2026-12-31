@@ -90,37 +90,40 @@ def ask(tmp_path: Path) -> Any:
     return asked
 
 
-def test_an_answer_counts_though_node_does_not_end(
+def test_an_answer_counts_though_node_does_not_get_out_of_its_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    printed = tmp_path / "printed"
+    here = tmp_path / "here"
 
     class Stays(subprocess.Popen[str]):
-        """Its time is up once it has printed."""
+        """Its time is up once it is where it stays."""
+
+        up = False
 
         def communicate(self, input: str | None = None, timeout: float | None = None) -> Any:
-            if printed.exists():
+            if self.up:
                 return super().communicate(input, timeout)
-            while not printed.exists() and self.poll() is None:
+            self.up = True
+            while not here.exists() and self.poll() is None:
                 time.sleep(0.01)
             raise subprocess.TimeoutExpired(self.args, timeout or 0)
 
     monkeypatch.setattr(subprocess, "Popen", Stays)
 
-    def prints(to: str, words: str) -> Any:
-        printed.unlink(missing_ok=True)
+    def answers(stays: str) -> Any:
+        here.unlink(missing_ok=True)
         program = """
-            import { writeFileSync } from "node:fs"
-            const { to, words, printed } = JSON.parse(process.argv[2])
-            process[to].write(words, () => writeFileSync(printed, ""))
-            setInterval(() => {}, 1000)
+            import { writeFileSync, writeSync } from "node:fs"
+            const here = () => writeFileSync(JSON.parse(process.argv[2]), "")
+            writeSync(1, '"so"')
         """
-        return in_node(program, "ask.js", {"to": to, "words": words, "printed": str(printed)})
+        return in_node(program + stays, "ask.js", str(here))
 
-    with pytest.warns(UserWarning, match="had not ended after 60 s, but had answered"):
-        assert prints("stdout", '"so"') == "so"
-    with pytest.raises(pytest.fail.Exception, match="had printed '' and 'half way'"):
-        prints("stderr", "half way")
+    locked = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)"
+    with pytest.warns(UserWarning, match="had not ended after 60 s, but its program was through"):
+        assert answers(f'process.on("exit", () => {{ here(); {locked} }})') == "so"
+    with pytest.raises(pytest.fail.Exception, match="had printed '\"so\"' and ''"):
+        answers("setInterval(() => {}, 1000); here()")
 
 
 def _at(folder: Path) -> dict[str, Any]:
