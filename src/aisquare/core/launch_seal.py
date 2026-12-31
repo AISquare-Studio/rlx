@@ -477,8 +477,9 @@ def starter_gone(record: LaunchRecord) -> bool:
 def written_since(when: datetime) -> list[LaunchRecord]:
     """Every launch a spawn recorded since ``when`` (:func:`write`, before it opens the window):
     one whose row is not in the store is under way, or was cut off before it wrote it
-    (:func:`starter_gone`). By each file's own time, so only the late ones are read; one that
-    cannot be read is left out. Never raises."""
+    (:func:`starter_gone`). Each with where its window is, once tmux made it (:func:`placed`).
+    By each file's own time, so only the late ones are read; one that cannot be read is left
+    out. Never raises."""
     found: list[LaunchRecord] = []
     with suppress(OSError):
         for entry in seals_dir().iterdir():
@@ -487,7 +488,8 @@ def written_since(when: datetime) -> list[LaunchRecord]:
             with suppress(OSError, UnicodeDecodeError, ValidationError):
                 if entry.stat().st_mtime >= when.timestamp():
                     body = entry.read_text(encoding="utf-8")
-                    found.append(LaunchRecord.model_validate_json(body))
+                    record = LaunchRecord.model_validate_json(body)
+                    found.append(record.model_copy(update={"window": _window(record.id)}))
     return found
 
 

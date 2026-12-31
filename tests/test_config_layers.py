@@ -23,10 +23,12 @@ import tomli_w
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
+from aisquare.core import role_names
 from aisquare.core.config import (
     _V1_DEFAULTS,
     CONFIG_VERSION,
     DEFAULT_ICON_STYLE,
+    DEFAULT_MANAGER_LINE,
     FLEET_DENY_TOOLS,
     RETIRED_SECTIONS,
     AccountsSettings,
@@ -277,8 +279,9 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
         },
         "projects": {"capture": False},
         # Added with the coding-agent adapters (#113): each agent's own role arguments (under
-        # fleet, below), its model pins and whether its MCP server is wired.
-        "agents": {"mcp": False, "models": {}},
+        # fleet, below), its model pins and whether its MCP server is wired. The one model for
+        # every agent (UM1): chosen for none.
+        "agents": {"mcp": False, "models": {}, "one_model": {}},
         # The persona train and the captain's switch, added since (#201, #240).
         "persona": {
             "system_prompt": True,
@@ -314,10 +317,17 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "board_autoscroll": True,
             "ask_for_star": True,
             "offer_your_week": True,
+            # What's new after an update (WN1): shown.
+            "show_whats_new": True,
             # Power saver's quick toggle at the end of the Settings row (QT1, 0.10.4): shown.
             "show_power_saver_toggle": True,
             # The look of the app's own marks (IC1, 0.10.3): the owner's default.
             "icons": DEFAULT_ICON_STYLE,
+            # The line beside a manager's group (MM2, 0.10.7): the thin one, the owner's pick.
+            "manager_line": DEFAULT_MANAGER_LINE,
+            # What the roles are called (NT1, 0.10.7): the plain names, and none of the person's.
+            "names": "plain",
+            "own_names": dict.fromkeys(role_names.ROLES, ""),
         },
         # The fleet's admission (#283), the role tool policy (#280: the reviewer's deny is its
         # own, not its extra_args), the first message's two (P0-W1a, #122), the idle check's

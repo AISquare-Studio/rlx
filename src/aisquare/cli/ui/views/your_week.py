@@ -751,9 +751,9 @@ class YourWeekView(VerticalScroll, can_focus=False):
         written: a press of one may have changed it, and be still on its way to the page."""
         self.choices = replace(self.choices, **ticks)
         with self.prevent(Checkbox.Changed):
-            for tick, on in ticks.items():
+            for tick, ticked in ticks.items():
                 for box in HOURS_TICKS if tick == "hours" else (tick,):
-                    self.query_one(f"#week-{box}", Checkbox).value = on
+                    self.query_one(f"#week-{box}", Checkbox).value = ticked
 
     def _shown(self) -> object:
         """What the page shows of what is kept for their agent, to tell a change by."""

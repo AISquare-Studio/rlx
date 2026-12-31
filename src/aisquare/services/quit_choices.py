@@ -86,7 +86,7 @@ from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer, TmuxUnavailable
 from aisquare.core.workspace import project_id_for
 from aisquare.models import FleetAgent, ProjectInfo
-from aisquare.services import agent_marks, come_back, quit_words
+from aisquare.services import agent_marks, come_back, one_model, quit_words
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
 from aisquare.services.come_back import Kept
@@ -104,6 +104,11 @@ ANOTHER_ENDS_WITHIN = 600.0
 """How long the start's return of the agents waits for a stop or restart another rlx runs: as
 long as a stop of any fleet takes (PK1's ``SHUTDOWN_HOLD``)."""
 _ASK_AGAIN = 0.5
+
+SWITCH_ENDS_WITHIN = one_model.SWITCH_ENDS_WITHIN
+"""How long one of these waits for the one agent that rlx itself is restarting on the one model
+for every agent (UM1): a stop and a start. Nobody asked for that one, so nobody is told to try
+again for it."""
 
 STARTS_WITHIN = 10.0
 """How long a stop waits for an agent's start under way beside it to write its row: a start takes
@@ -169,20 +174,27 @@ def _for_people_only() -> None:
 def _one_at_a_time(*, wait: float = 0.0) -> Iterator[None]:
     """Hold the home's one turn at stopping or bringing back every agent for the block, asking
     for it for ``wait`` seconds: :class:`AlreadyWorking` when another rlx process, or another
-    thread of this one, keeps it. The list is written as each agent stops, so without this an
+    thread of this one, keeps it, but for the moment that rlx takes to switch one agent
+    (:data:`SWITCH_ENDS_WITHIN`). The list is written as each agent stops, so without this an
     rlx opened halfway through the menu bar's stop would bring agents back under it."""
     global _ours
     lock = paths.quit_choices_lock_path()
     lock.parent.mkdir(parents=True, exist_ok=True)
     held = locking.open_lock_file(lock, mode=0o600)
     try:
-        deadline = _monotonic() + wait
+        began, once_more = _monotonic(), True
         while True:
             try:
                 locking.acquire(held, wait_s=0)
                 break
             except TimeoutError:
-                if _monotonic() >= deadline:
+                spent = _monotonic() - began
+                if spent < wait or (spent < SWITCH_ENDS_WITHIN and one_model.under_way()):
+                    once_more = True
+                elif once_more:
+                    once_more = False  # a switch that ended between the two questions
+                    continue
+                else:
                     raise AlreadyWorking from None
             _sleep(_ASK_AGAIN)
         _ours = True
@@ -554,6 +566,7 @@ def _stop_all(on_step: Step | None) -> Stopped:
         if not kept.ended:  # a stop was killed on it, and is over: this turn is ours
             with contextlib.suppress(Exception):  # it is stopped with the rest all the same
                 _mend_a_cut_off_stop(kept)
+    _list_one_a_switch_left(result)
     not_paused: dict[str, tuple[str, str]] = {}
     asked: set[str] = set()
     for _ in range(1 + LATE_LOOKS):  # again for an agent started meanwhile, from its own page, …
@@ -571,6 +584,18 @@ def _stop_all(on_step: Step | None) -> Stopped:
     result.recorded = _waiting_or_none(result)
     _hold_the_revives(ending=True)
     return result
+
+
+def _list_one_a_switch_left(result: Stopped) -> None:
+    """An agent that rlx stopped to switch its model, and was killed before it started again
+    (UM1), comes back with the rest at the next start, not into a fleet that was just stopped."""
+    try:
+        left = one_model.left_stopped()
+    except Exception as exc:  # the stop goes on: the next look for a switch finds it
+        _log.warning("a switch that was cut off could not be read", exc_info=exc)
+        return
+    if left is not None:
+        _list(result, left, "waiting", paused=False)
 
 
 def _tasks_held(board: str | None = None) -> dict[str, set[str]]:
@@ -797,7 +822,7 @@ class BroughtBack:
 def _manager_last(kept: Sequence[Kept]) -> list[Kept]:
     """The team before its manager, as a resume brings them back: the manager's first line
     then names no teammate this is about to bring back."""
-    return sorted(kept, key=lambda k: k.label == fleet_service.MANAGER_LABEL)
+    return sorted(kept, key=lambda k: k.role == fleet_service.MANAGER_ROLE)
 
 
 def bring_back(kept: Sequence[Kept], *, on_step: Step | None = None) -> BroughtBack:

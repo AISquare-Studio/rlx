@@ -100,7 +100,7 @@ from aisquare.models import (
 from aisquare.services import github_prs, transcript_facts, usage_stats
 from aisquare.services.transcript_facts import Fact
 
-HUMAN_LED_ROLES = frozenset({"manager", "captain"})
+HUMAN_LED_ROLES = frozenset({"manager", "bossman", "captain"})
 """Fleet roles a person talks to: their prompts are a person's unless recorded otherwise. Every
 other fleet role is a worker, whose prompts after its first message are its manager's tells."""
 

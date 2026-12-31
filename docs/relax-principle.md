@@ -8,7 +8,8 @@ a change that adds a need, changes when one shows, or changes how one is drawn.
 - **The bell and the needs-you lane flag only when rlx itself failed and a person must act.**
   Both halves hold, or it is no need.
 - **Waiting is never a need.** An agent at its prompt, a manager waiting on its person, a card
-  waiting for a reviewer, a usage limit waiting for its reset: each is rlx at work.
+  waiting for a reviewer, a usage limit waiting for its reset: each is rlx at work. The one
+  exception is `answer` below: the person told a manager to wrap up, and it cannot without them.
 - **Calm, theme-derived colours.** A need is one small dot in the theme's own muted red, never a
   bell glyph, a count, a badge, a highlight or an unread mark. Nothing new gets one.
 
@@ -40,11 +41,12 @@ for the whole sentence it says the short form (`needs.short_said`), which keeps 
 | `fleet_down` | the project | tmux is not answering for the project: no server of any of its live rows could be asked on this read (RA5). One row for the project. A read that failed outright is not this: its host says so in a quiet notice. | yes | ✗ | tmux isn't answering: open it to see what to do |
 | `manager_down` | the project | the project's manager is lost or crashed, with no manager running, paused or at its limit to take its seat, and no stop or hand-over moving it (RA5). One row for the project, in place of the manager's own `lost` or `crashed`. | yes | ✗ | the manager is down: open it to restart it (held by another tmux server: "the manager is out of reach: open it to see why") |
 | `waiting` | an agent | the agent waits in its pane on a human gate, read off the fleet's derived state `attention`: a permission prompt, an MCP form, a Codex approval, an auto-mode refusal (RA2). It clears as soon as the pane moves on after a grant, not at the turn's end. Also a gate held before or outside a turn, where no hook runs (RA8, RA9): Claude Code's folder-trust question or Security notes, a Codex dialog before its first hook, a dialog Claude Code's screen reader does not know, and a first message no turn took. | yes | ● (`needs.MARK`) | `coder-1` waits for you in its pane; for a held gate, what holds it: "asks for folder trust: open it to answer", "shows Security notes: open it to go on", "is at a dialog: open it to answer", "asks to teach auto mode: open it", "is at a dialog rlx doesn't know: open it", "missed its message: open it to resend" |
+| `answer` | an agent | a manager its person told to wrap up has asked them something, and cannot quit until it is answered or the wrap-up is taken back (MM2). Nothing broke, so it never rings and silence hides it. What a manager asks at any other time is no need. | no | ● | `docs` waits for your answer before it quits |
 | `failed` | an agent | its turn ended on an API error (a login that expired, credit run out, the API overloaded past Claude Code's retries) and it has waited at its prompt since: nothing retries it (RA3). It clears with the next turn's first hook. | yes | ❗ | `coder-1`'s login expired: open it to sign in / `coder-1` is out of credit: open it to move it / `coder-1`'s turn failed: open it to retry |
 | `lost` | an agent | its pane is gone, or out of reach on another tmux server (RA4). Not for a row a stop or a hand-over is ending, and not once a newer row of its label took over. | yes | ✗ | `coder-1` is lost: open it to restart it (out of reach: "is out of reach: open it to see why") |
 | `crashed` | an agent | its process exited with a failing status and its window still stands, and nobody asked it to stop (RA4). Not a clean exit 0, a stop by the person or its manager, or a pause; nor, while rlx brings it back, a death by a signal from outside rlx (PK1, below). | yes | ◌ (`icons.EXITED_ICON`) | `coder-1` crashed: open it to restart it |
 | `handover` | an agent | it is at its usage limit, its automatic hand-over failed, and there is no reset to resume at (#104). It counts in the marks and has its row, but has never rung. | no | ⊘ (`icons.NOT_MOVED_ICON`) | `coder-1` couldn't be moved: open it to move it |
-| `not_restarted` | an agent | a hand-over stopped it and its replacement did not start, with no live manager to take it (RA6). Its ended row stays in the listing while this holds, so Restart has a row; it clears when a row of its label starts again, its task closes, or an hour after its end. | yes | ◌ (`icons.EXITED_ICON`) | `coder-1` didn't restart: open it to restart it |
+| `not_restarted` | an agent | a hand-over stopped it and its replacement did not start, with no live manager to take it (RA6). Its ended row stays in the listing while this holds, so Restart has a row; it clears when a row of its label starts again, its task closes, or an hour after its end. Of several managers it is the agent's own that takes it; one of them that did not start again is one too, for a day or until a person stops it, and no other takes it on. | yes | ◌ (`icons.EXITED_ICON`) | `coder-1` didn't restart: open it to restart it |
 | `killed_again` | an agent | a signal from outside rlx ended it (exit 143, 137, 129…) within 10 minutes of rlx bringing it back from the same (PK1): rlx brings an agent back so at most once in 10 minutes, and leaves this one to the person. Its row's Restart (resume) brings it back. | yes | ◌ (`icons.EXITED_ICON`) | `coder-1` was killed again: open it to resume it |
 
 ### Never a need
@@ -193,6 +195,26 @@ else (*post it on LinkedIn*), within 10 minutes. When it has made something, one
 
 **Turning it off.** *Don't ask again* on the card, or App settings ▸ Display ▸ *Point out a week worth
 a look* (`[ui] offer_your_week`). The page stays in Settings.
+
+## What's new after an update (WN1)
+
+Never a need either: no bell, no needs-you row or mark, no push, no toast, no badge, and nothing left
+behind that says "unread". After an update into a release that has notes, a dialog with at most five
+highlights opens once, as rlx starts, and closes with Escape or *Got it*.
+
+It gives way to everything: another dialog, a card that asks something, an agent that waits for you,
+a pane or a field you have begun to type in, any key or press in the last 3 seconds, and a window it
+does not fit whole. It looks for its moment for a minute after the start; not shown, it is not counted
+as shown, and the next start tries again. In a run where it opened, the star ask does not come for the
+update too.
+
+Its small scenes are calm as well. One plays once, for ten seconds at most, and rests on its last
+picture; none blinks, and none starts by itself after the first. With power saver on, or animation
+off, nothing moves.
+
+**Turning it off.** App settings ▸ User preferences ▸ *Show what's new*
+(`[ui] show_whats_new`). *What's new* stays in Settings and in the command palette while the
+release has notes. How to write them: [What's new](whats-new.md).
 
 ## A pull request that adds a kind
 

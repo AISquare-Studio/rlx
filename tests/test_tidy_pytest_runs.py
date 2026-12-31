@@ -22,7 +22,7 @@ import os
 import sys
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -656,7 +656,7 @@ def test_the_doctor_names_pytest_runs_apart_from_rlx_s_folders_and_when_rlx_free
     none = diagnostics._disk_detail(tidy.DiskUse(**{**use.__dict__, "pytest_runs": 0}))
     assert "pytest" not in none, none
     assert none.startswith("rlx's folders take 0 B of their 10.0 GB limit: "), none
-    unlimited = diagnostics._disk_detail(tidy.DiskUse(**{**use.__dict__, "limit": None}))
+    unlimited = diagnostics._disk_detail(replace(use, limit=None))
     assert "temp 0 B; pytest's runs in the system temp take 13.0 GB; " in unlimited, unlimited
 
 

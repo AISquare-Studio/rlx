@@ -1,0 +1,73 @@
+# One tick, and every agent changes to the same model and effort.
+
+[[frame]]
+seconds = 1.4
+rows = '''
+ ○ [muted]One model for every agent[/]
+   [muted]each has its own[/]
+
+ ✦ manager      [muted]Opus 5.5[/]
+ λ coder-cart   [muted]Sonnet 5.6[/]
+ λ coder-pay    [muted]Haiku 5.5[/]
+ ✓ tester-cart  [muted]Opus 5.5[/]
+'''
+
+[[frame]]
+seconds = 1
+rows = '''
+ [good]✓[/] One model for every agent
+   [accent]Opus (latest)[/]  high effort
+
+ ✦ manager      [muted]Opus 5.5[/]
+ λ coder-cart   [muted]Sonnet 5.6[/]
+ λ coder-pay    [muted]Haiku 5.5[/]
+ ✓ tester-cart  [muted]Opus 5.5[/]
+'''
+
+[[frame]]
+seconds = 0.5
+rows = '''
+ [good]✓[/] One model for every agent
+   [accent]Opus (latest)[/]  high effort
+
+ ✦ manager      Opus 5.6  high
+ λ coder-cart   [muted]Sonnet 5.6[/]
+ λ coder-pay    [muted]Haiku 5.5[/]
+ ✓ tester-cart  [muted]Opus 5.5[/]
+'''
+
+[[frame]]
+seconds = 0.5
+rows = '''
+ [good]✓[/] One model for every agent
+   [accent]Opus (latest)[/]  high effort
+
+ ✦ manager      Opus 5.6  high
+ λ coder-cart   Opus 5.6  high
+ λ coder-pay    [muted]Haiku 5.5[/]
+ ✓ tester-cart  [muted]Opus 5.5[/]
+'''
+
+[[frame]]
+seconds = 0.5
+rows = '''
+ [good]✓[/] One model for every agent
+   [accent]Opus (latest)[/]  high effort
+
+ ✦ manager      Opus 5.6  high
+ λ coder-cart   Opus 5.6  high
+ λ coder-pay    Opus 5.6  high
+ ✓ tester-cart  [muted]Opus 5.5[/]
+'''
+
+[[frame]]
+seconds = 1
+rows = '''
+ [good]✓[/] One model for every agent
+   [accent]Opus (latest)[/]  high effort
+
+ ✦ manager      Opus 5.6  high
+ λ coder-cart   Opus 5.6  high
+ λ coder-pay    Opus 5.6  high
+ ✓ tester-cart  Opus 5.6  high
+'''

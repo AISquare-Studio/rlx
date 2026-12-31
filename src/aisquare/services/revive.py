@@ -335,8 +335,11 @@ def _revives_are_off() -> bool:
 
 def revive_held(store: ContextStore, now: datetime) -> str | None:
     """Why no agent is brought back now (turned off, or a hold in force), else ``None``."""
-    if _revives_are_off():
-        return OFF
+    return OFF if _revives_are_off() else _hold_in_force(store, now)
+
+
+def _hold_in_force(store: ContextStore, now: datetime) -> str | None:
+    """Why a hold (:func:`hold_revives`) keeps agents down now, else ``None``."""
     raw = store.get_meta(_HOLD)
     if raw is None:
         return None
@@ -380,6 +383,31 @@ def held_now(now: datetime | None = None) -> str | None:
         _log.warning("the revive hold could not be read", exc_info=True)
         return HOLD_UNREAD
     return why if why is not None else _quit_under_way()
+
+
+def going_down(now: datetime | None = None) -> str | None:
+    """Why rlx itself is to start no agent at this moment, else ``None``: a shutdown's hold, or
+    rlx's quit or restart of every agent under way. :func:`held_now` without the person's own
+    switch for killed agents, which says nothing of any other start (UM1's:
+    ``services.one_model``)."""
+    try:
+        with store_session() as store:
+            why = _hold_in_force(store, now or _now())
+    except Exception:
+        _log.warning("the revive hold could not be read", exc_info=True)
+        return HOLD_UNREAD
+    return why if why is not None else _quit_under_way()
+
+
+def held_since(at: datetime) -> bool:
+    """Whether the agents were taken down after ``at``: a hold was taken then
+    (:func:`hold_revives`), over by now or not."""
+    try:
+        with store_session() as store:
+            data = json.loads(store.get_meta(_HOLD) or "{}")
+        return datetime.fromisoformat(data["until"]) > at
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 # --- which rows ---------------------------------------------------------------------------------
@@ -652,7 +680,7 @@ def _work_over(statuses: Sequence[FleetAgentStatus]) -> dict[str, str]:
     with store_session() as store:
         for status in statuses:
             row = status.agent
-            if row.task_id is not None or row.id in closed or row.role == "manager":
+            if row.task_id is not None or row.id in closed or row.is_manager:
                 continue
             board = fleet._board_of_row(row)
             try:
@@ -731,7 +759,7 @@ def _revive(
     # Each project whose restart this look was held for room, by its first held row: the rest
     # of its batch waits with it, never tried until that hold has passed.
     held_projects: dict[str, Revived] = {}
-    ordered = sorted(due, key=lambda pair: pair[1].agent.label == fleet.MANAGER_LABEL)
+    ordered = sorted(due, key=lambda pair: pair[1].agent.is_manager)
     for project, status in ordered:
         row = status.agent
         if row.id in closed:

@@ -94,6 +94,9 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "adopt",
             "manager-policy",
             "peek",
+            "wrap-up",
+            "conversation",
+            "brief",  # tests/test_managers_brief.py
         )
     ),
     ("code", "find"),
@@ -119,6 +122,8 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("hook", "stop-failure"),
     ("hook", "hand-over"),
     ("hook", "auto-stop"),
+    ("hook", "wrap-up"),
+    ("hook", "one-model"),
     ("project", "group", "parent"),
     ("project", "group", "route"),
     ("project", "group", "cap"),
@@ -167,6 +172,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "block",
             "drop",
             "release",
+            "move",
         )
     ),
     *(

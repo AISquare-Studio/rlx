@@ -23,7 +23,7 @@ from aisquare.core.places import PRESETS_IN_SETTINGS as PRESETS_IN_SETTINGS
 from aisquare.core.places import ROLES_IN_SETTINGS as ROLES_IN_SETTINGS
 
 if TYPE_CHECKING:
-    from aisquare.core.agent_adapters.transcripts import PendingTool, TranscriptTail
+    from aisquare.core.agent_adapters.transcripts import PendingTool, Prompted, TranscriptTail
     from aisquare.core.claude_accounts import FailedTurn, LimitNotice
     from aisquare.core.claude_sharing import TrustScope
     from aisquare.core.config import FleetSettings
@@ -615,6 +615,20 @@ class AgentCapabilities:
 
 
 @dataclass(frozen=True)
+class RunningSession:
+    """A session that runs, for :attr:`AgentScreen.mode_now`: what its window was started with
+    and where it writes."""
+
+    launched: Sequence[str]
+    """Its window's whole command."""
+    home: Path
+    session_id: str
+    transcript: Path | None
+    since: datetime
+    """When its window was started: its transcript may hold older turns."""
+
+
+@dataclass(frozen=True)
 class AgentScreen:
     """How the agent's screen is read (its visible rows, as ``capture-pane -p`` gives them):
     the one optional reader of :attr:`AgentAdapter.screen`, each of its parts optional too.
@@ -709,7 +723,8 @@ class AgentScreen:
     in the owner's words, or ``None`` for a screen a line may go into: what the captain's
     ``say`` refuses before it types, naming it (:meth:`modal`). Claude Code's
     ``claude_screen.modal_showing``: its chooser and trust dialog, the session-rating survey
-    just above its box, and any other dialog with an Enter or Esc footer and no box. ``None``
+    just above its box, a question of its own right above it (``claude_screen.question_above``),
+    and any other dialog with an Enter or Esc footer and no box. ``None``
     takes :attr:`dialog_on_screen`'s words (Codex's), else :attr:`screen_prompt`'s
     question."""
     unhooked_dialog: Callable[[Sequence[str]], str | None] | None = None
@@ -717,7 +732,8 @@ class AgentScreen:
     screen (its visible rows) while its hooks say it waits or works, in the owner's words; or
     ``None`` for a screen with none (RA9). The fleet reads an agent held there as a need
     (``services.fleet._held_at_dialog``). Claude Code's ``claude_screen.raised_dialog``: its
-    auto-mode setup and a chooser known only by its box, never its own pickers (``/model``,
+    auto-mode setup and a chooser known only by its box or by its place right above the input
+    box, never its own pickers (``/model``,
     ``/config``…), which the person opened and is at, though :attr:`modal_on_screen` names
     them. ``None`` for an agent whose screen the fleet does not read for one after its
     start: Codex's dialogs after a turn reach Remote by :attr:`dialog_on_screen`."""
@@ -794,8 +810,9 @@ class AgentScreen:
     """Why no text may be typed into the agent's own input on this screen (the rows as
     captured, escapes kept), in plain words, or ``None`` where it may (GS1). Claude Code's
     ``claude_screen.box_unsafe``: its input box in its shell mode (``!`` where its prompt
-    mark stands), where typed words run as a shell command, a mark no reader here knows, or
-    no box found at all. fleet tell typed into an owner's ``!`` draft, and Claude Code ran
+    mark stands), where typed words run as a shell command, a mark no reader here knows, no
+    box found at all, or a question of its own right above the box, which takes the keys.
+    fleet tell typed into an owner's ``!`` draft, and Claude Code ran
     the two joined as one command. Asked where rlx types into an input it does not see ready
     (``services.captain.screen.input_unsafe``): the fleet's ``/compact`` and its auto-stop,
     Adopt, the captain's paste; ``services.delivery`` asks Claude Code's own before every
@@ -809,6 +826,12 @@ class AgentScreen:
     its transcript's search row, whose keys read as a dialog's, and its input box cut short by a
     pane of 11 rows or fewer, a draft's own words read as one. ``None``: nothing named is
     doubted."""
+
+    mode_now: Callable[[Sequence[str], RunningSession], str | None] | None = None
+    """Why a restart would not bring the session back in the permission mode it is in now, in
+    plain words: it is in a plan mode, or a person changed its mode in its window; ``None`` where
+    it would, or nothing says. Read off this screen and the session's own records (UM1:
+    ``services.one_model``). ``None`` for an agent that has no modes to lose."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
@@ -966,10 +989,10 @@ class PermissionIntent:
 
     @classmethod
     def for_role(cls, role: str) -> PermissionIntent:
-        """The built-in intent: a reviewer's seats are read-only, every role else
+        """The built-in intent: a reviewer's seats and Bossman are read-only, every role else
         ``workspace:auto`` (the fleet's ``auto`` mode and Codex's ``--approve-for-me``), which
         an agent with no reviewer of its own runs as ``workspace:ask`` (:func:`stepped_down`)."""
-        if harness.base_role(role) == "reviewer":
+        if harness.only_reads(role):
             return cls("read_only", "auto")
         return cls()
 
@@ -1690,6 +1713,19 @@ class AgentTranscript(Protocol):
         quiet-point compaction's acknowledgement for an agent whose compaction fires no hook."""
         ...
 
+    def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
+        """Whether a person typed the prompt whose hook ran at ``at``, whether it began a turn,
+        and when the agent read it, or that it has not yet
+        (:class:`~aisquare.core.agent_adapters.transcripts.Prompted`): the agent's own schedule
+        starts a turn as a person does, its hook is not told, and it runs as a message is sent,
+        however long that waits. ``file`` is the session's transcript, ``size`` bytes long as
+        that hook ran (either may be unknown). The prompt is known by its time alone: aisquare
+        keeps nothing of its words. Asked once the prompt matters, never in its hook: an agent
+        may write it down only after that has passed. An agent that does not write it down says a
+        person did; one that does, and whose file does not say, says that it cannot be told.
+        Reads little of a long file (``transcripts.asked_at``). Never raises."""
+        ...
+
     def reply_since(self, file: Path, since: datetime | None) -> str | None:
         """The agent's words since the transcript's newest prompt of the human's: every
         message of the turn that answers it, in order, joined by newlines (a call's own
@@ -1877,6 +1913,83 @@ class TelemetryReader(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class ModelOffer:
+    """One model an agent's list offers as the one choice for every agent (UM1)."""
+
+    name: str
+    """What the choice keeps, and what :meth:`AgentModelList.asked` is asked of: a model's id,
+    or a name whose model changes (Claude Code's ``opus``)."""
+    label: str
+    """How the page names it: ``Opus (latest)``, ``GPT-6.3-Astra``."""
+    efforts: tuple[str, ...] = ()
+    """The efforts it takes, lowest first; empty for an agent rlx gives no effort."""
+
+
+class AgentModelList(Protocol):
+    """The models the Accounts page offers for every agent of one kind, and how a session's own
+    reading is told to be one of them (UM1, ``services.one_model``). Read off the account's
+    own folder or Claude Code's own names; never a request, never a login. ``homes`` are the
+    config dirs of the accounts signed in, ``home`` the one a session runs under."""
+
+    @property
+    def start(self) -> NativeChoice:
+        """The model and effort the page shows before anyone has chosen."""
+        ...
+
+    def offers(self, homes: Sequence[Path]) -> tuple[ModelOffer, ...]:
+        """The list, in the order it is shown; empty where no account keeps one yet."""
+        ...
+
+    def efforts(self, name: str, homes: Sequence[Path]) -> tuple[str, ...]:
+        """The efforts ``name`` takes, a model typed by hand included; empty for an agent rlx
+        gives no effort."""
+        ...
+
+    def asked(self, name: str, home: Path | None) -> str | None:
+        """The model a launch under ``home`` is given for ``name``; ``None`` to give it none,
+        where the agent then starts on it by itself."""
+        ...
+
+    def can_ask(self, name: str, home: Path) -> bool:
+        """Whether an account may be given ``name``: ``False`` only where its own list says it
+        has no such model."""
+        ...
+
+    def meets(self, name: str, runs: str, home: Path | None) -> bool:
+        """Whether a session that reports ``runs`` is on ``name``."""
+        ...
+
+    def wrote(self, transcript: Path, since: datetime) -> str | None:
+        """The model that wrote the session's newest reply since ``since``, by the agent's own
+        record of it, which :meth:`meets` then reads; ``None`` where none did, or the record
+        does not say. Never what a session was asked for, or what its hooks say at a start:
+        Kimi Code's name its home's default there, whatever the session runs. Never raises."""
+        ...
+
+    def whole(self, name: str, given: str | None) -> bool:
+        """Whether a launch given the model ``given`` asked for the part of ``name`` that no
+        session reports: Claude Code's 1M window (``opus[1m]``), which its replies leave out.
+        ``True`` for a ``name`` with no such part."""
+        ...
+
+    def refused(self, error: str | None, message: str | None) -> bool:
+        """Whether a turn that failed with ``error`` and ``message`` failed because the account
+        may not run its model, or there is none of that name; ``False`` for any other failure."""
+        ...
+
+    def later(self, model: str, than: str) -> bool:
+        """Whether ``model`` is a newer one than ``than``, by the version in their names, where
+        one choice may mean both: what a choice whose model changes has come to mean. ``False``
+        for an agent with no such choice."""
+        ...
+
+    def shown(self, model: str, homes: Sequence[Path] = ()) -> str:
+        """How a person reads ``model``, a session's reading or a choice's name (``Opus
+        5.6``)."""
+        ...
+
+
 class AgentAdapter(Protocol):
     """One terminal agent, in the terms the shared services ask in.
 
@@ -2012,6 +2125,14 @@ class AgentAdapter(Protocol):
         """The reader of the agent's session transcript, for Remote's needs-you cards and
         Transcript tab; ``None`` for an agent whose transcript AISquare cannot read (its
         rows then have no card a transcript decides, and an empty page)."""
+        ...
+
+    @property
+    def model_list(self) -> AgentModelList | None:
+        """The models one choice may give every agent of its kind (:class:`AgentModelList`),
+        which the Accounts page's *One model for every agent* offers; ``None`` for an agent
+        that takes no part in it: the page has no row for it, and its agents run what they
+        ran."""
         ...
 
     @property

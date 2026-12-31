@@ -602,6 +602,7 @@ def test_the_front_page_offers_the_codex_plugin() -> None:
         "blob/main/docs/multi-instance.md",
         "blob/main/docs/kimi-code.md",  # Kimi Code accounts (task #94): a page of its own
         "blob/main/docs/amazon-ergo.md",  # Amazon Ergo accounts (EG2): a page of its own
+        "blob/main/docs/one-model.md",  # One model for every agent (UM1): a page of its own
     )
     for page in mains_own:  # main's pages: docs/ holds them alone, none of this line's
         readme = readme.replace(page, "")

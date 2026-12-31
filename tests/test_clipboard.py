@@ -343,6 +343,28 @@ def test_without_proc_one_ps_names_the_ancestors(
     assert not clipboard._under_ssh_server(400)
 
 
+@NEEDS_POSIX
+def test_without_proc_one_process_named_in_any_bytes_hides_no_ssh_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """macOS's ``ps`` hands on whatever bytes a program was started under. One such process,
+    anyone's, made the whole answer unreadable: this one had no ancestors, and a copy made
+    under ``sudo`` over SSH was written to the far machine's clipboard."""
+    ps = tmp_path / "bin" / "ps"
+    ps.parent.mkdir()
+    ps.write_text(
+        "#!/bin/sh\n"
+        "printf '  400     1 caf\\351\\377\\n  100    90 sudo\\n   90     1 /usr/sbin/sshd\\n'\n"
+    )
+    ps.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ps.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(clipboard, "_PROC", tmp_path / "no-proc")
+
+    assert clipboard._ancestors(100) == ["sudo", "sshd"]
+    assert clipboard._under_ssh_server(100)
+    assert not clipboard._under_ssh_server(400)
+
+
 @pytest.mark.parametrize(
     ("said", "remote"),
     [

@@ -306,6 +306,10 @@ class StarAsk:
         ui = getattr(self.app, "ui_shown", None)
         return bool(getattr(ui, "ask_for_star", True))
 
+    def _whats_new_shown(self) -> bool:
+        """Whether *What's new* opened by itself in this run (``cli.ui.whats_new``)."""
+        return bool(getattr(getattr(self.app, "_whats_new", None), "shown", False))
+
     def _since_open(self) -> timedelta:
         return timedelta(0) if self.opened_at is None else star._now() - self.opened_at
 
@@ -340,6 +344,8 @@ class StarAsk:
             return
         if not self._setting_on():
             return  # off: nothing read, nothing asked
+        if trigger == star.UPDATED and self._whats_new_shown():
+            return  # What's new opened for this update: one thing at a start is enough
         silenced = bool(getattr(self.app, "silenced", False))
         moment, terminal = self.moment(trigger), star._terminal()
         self.looking = True

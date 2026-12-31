@@ -650,6 +650,7 @@ def test_the_menu_opens_from_its_button_the_dot_key_and_a_right_click(
         f"{icons.PINNED_ICON} Pin",
         f"{icons.SETTINGS_ICON} Open settings",  # the sidebar's monotone gear, not the emoji
         f"{icons.PAUSED_ICON} Pause agents…",
+        f"{icons.SPAWN_ICON} Add a manager…",  # with one manager too, or none could be added
         "↺ Start fresh…",
         "✗ Remove from fleet",  # a row of its own that asks in place, not a dialog: no …
     ]
@@ -818,9 +819,9 @@ def test_the_menu_s_arrows_reach_remove_as_one_more_option(tmp_path: Path, scrip
             )
         return seen
 
-    # Alpha runs nothing: its agents' group is the one greyed Pause agents… (Q11), so the last
-    # option is the fifth, Start fresh…, below the groups' two separators.
-    assert drive(go) == ["project-menu-remove", "option 4", "project-menu-remove", "option 0"]
+    # Alpha runs nothing: its agents' group is a greyed Pause agents… (Q11) and Add a manager…, so
+    # the last option is the sixth, Start fresh…, below the groups' two separators.
+    assert drive(go) == ["project-menu-remove", "option 5", "project-menu-remove", "option 0"]
 
 
 def test_removing_a_project_moves_to_a_neighbour_the_next_frame_still_lists(

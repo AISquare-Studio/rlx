@@ -126,6 +126,15 @@ ALLOWED: dict[str, str] = {
         " wraps it"
     ),
     "core/harness.py::_lane_rule": "agent: the role cycle an agent reads",
+    "core/harness.py::_bossman_cycle": "agent: the role cycle an agent reads",
+    "services/bossman.py::passed_on": "agent: what a manager is told, and how it answers",
+    "services/managers.py::_pass_it_on": "data: the command its last line wraps",
+    "services/team.py::_bossmans_pack": "agent: the start pack an agent reads",
+    "services/fleet.py::_tell_the_split": "agent: what a manager that was split is told to do",
+    "services/managers.py::split_link": "agent: where a new manager reads the old conversation",
+    "services/wrap_up.py::what_it_means": "agent: what a manager that wraps up is to do",
+    "services/wrap_up.py::say_it_was_not_stopped": "agent: what the manager is told",
+    "services/fleet.py::_way_back": "data: carry_on wraps it for a person; the manager is told it",
     "core/harness.py::role_cycle": "agent: the role cycle an agent reads",
     "core/harness.py::_role_cycle_core": "agent: the role cycle an agent reads",
     "core/harness.py::_ui_start": "agent: the start pack an agent reads",
@@ -328,6 +337,7 @@ ALLOWED: dict[str, str] = {
     ),
     "services/hooks.py::capture_prompt": "agent: a hook's stderr, in the agent's own pane",
     "services/hooks.py::check_before_limit": "agent: a hook's stderr, in the agent's own pane",
+    "services/hooks.py::check_one_model": "agent: a hook's stderr, in the agent's own pane",
     "services/hooks.py::hand_over": (
         "agent: a stored board event agents act on; asq's board drops its tail "
         "(watch.drop_switch_tail)"
@@ -419,6 +429,8 @@ ALLOWED: dict[str, str] = {
     "services/store_broker.py::vet": "agent: the broker's refusal, read by the sandboxed agent",
     "services/team.py::_agent_lists": "agent: the start pack an agent reads",
     "services/team.py::_persona_lines": "agent: the start pack an agent reads",
+    "services/team.py::_several_lines": "agent: the start pack an agent reads",
+    "services/team.py::_shared_lists": "agent: the start pack an agent reads",
     "services/team.py::_question_lists": "agent: the start pack an agent reads",
     "services/team.py::_task_lists": "agent: the start pack an agent reads",
     "services/team.py::_assignment_lines": "agent: the assignment text an agent reads",

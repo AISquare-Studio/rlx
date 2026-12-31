@@ -350,7 +350,7 @@ def test_a_row_that_cannot_be_read_is_logged_and_the_variable_still_applies(
     (record,) = [r for r in caplog.records if r.name == "aisquare.services.team"]
     assert "agt_01unreadable" in record.getMessage()
     assert "prj_row_unreadable" in record.getMessage()
-    assert record.exc_info is not None and record.exc_info[0] is RuntimeError
+    assert record.exc_info and record.exc_info[0] is RuntimeError
 
 
 def test_a_start_whose_row_cannot_be_read_says_so_in_one_line_and_still_briefs(

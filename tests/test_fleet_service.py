@@ -289,9 +289,9 @@ class FakeTmux(TmuxServer):
         return Path("/fake/fleet-tmux.conf")
 
     def run(self, *args: str, stdin: bytes | None = None) -> str:
-        """The raw commands the service sends: last-output times for every pane, and the
-        server's global user options (an SSH login's mark: ``show-options -gqv``, set by
-        ``set-option -g``), as the real one answers them."""
+        """The raw commands the service sends: last-output times for every pane, the command one
+        was started with, and the server's global user options (an SSH login's mark:
+        ``show-options -gqv``, set by ``set-option -g``), as the real one answers them."""
         self.binary()
         match list(args):
             case ["show-options", "-gqv", option] if option.startswith("@"):
@@ -303,6 +303,11 @@ class FakeTmux(TmuxServer):
                     raise TmuxError(f"no server running on /fake/tmux-0/{self.socket}")
                 self.options[option] = value
                 return ""
+            case ["display-message", "-p", "-t", pane, "#{pane_start_command}"]:
+                its = [one for one in self.spawned if one["pane_id"] == pane]
+                if pane not in self.facts or not its:
+                    raise TmuxError(f"can't find pane: {pane}")
+                return f"{its[-1]['command']}\n"
         if list(args) != ["list-panes", "-a", "-F", fleet_service._ACTIVITY_FORMAT]:
             raise AssertionError(f"the fake tmux was asked to really run: {list(args)}")
         if not self.running:
@@ -1845,6 +1850,8 @@ def test_spawn_retries_the_label_when_the_live_index_trips(
         held: Collection[str] = (),
         trees: Path | None = None,
         replaces: str | None = None,
+        brings_back: str | None = None,
+        manager: str | None = None,
     ) -> str:
         calls.append(wanted)
         if len(calls) == 1:
@@ -1906,6 +1913,8 @@ def test_spawn_never_puts_a_second_live_agent_in_one_worktree(
         held: Collection[str] = (),
         trees: Path | None = None,
         replaces: str | None = None,
+        brings_back: str | None = None,
+        manager: str | None = None,
     ) -> str:
         if racing["on"]:
             racing["on"] = False
@@ -22577,6 +22586,8 @@ def test_the_auto_mode_evidence_is_read_before_the_window_starts(
         held: Collection[str] = (),
         trees: Path | None = None,
         replaces: str | None = None,
+        brings_back: str | None = None,
+        manager: str | None = None,
     ) -> str:
         calls.append(wanted)
         if len(calls) == 1:

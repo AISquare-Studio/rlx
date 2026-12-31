@@ -5,6 +5,7 @@ it is asked, so no test here can reach a server by failing."""
 from __future__ import annotations
 
 import contextlib
+import inspect
 import os
 import shutil
 import signal
@@ -14,14 +15,16 @@ import threading
 import time
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
 from aisquare.core import procs
+from aisquare.core import tmux as tmux_core
 from aisquare.core.tmux import TmuxServer
 from aisquare.services import fleet as fleet_service
-from tests import live_tmux
+from tests import live_tmux, live_tmux_servers
 
 if sys.platform == "win32":
     pytest.skip("rlx runs no tmux on Windows", allow_module_level=True)
@@ -91,6 +94,33 @@ def up(fence: live_tmux.Fence) -> Iterator[live_tmux.Fence]:
     yield from fence.up()
 
 
+Raise = Callable[[live_tmux.Fence], "Generator[live_tmux.Fence]"]
+
+
+def _raised_by_hand() -> Iterator[Raise]:
+    # Last raised, first lowered, and each of them though another fails: a fence puts back
+    # what it found, so in any other order one that is lowered puts another one back.
+    with contextlib.ExitStack() as raised:
+
+        def up(fence: live_tmux.Fence) -> Generator[live_tmux.Fence]:
+            running = cast("Generator[live_tmux.Fence]", fence.up())
+            # Its own end, which says a refused call or a thread that still runs, where
+            # ``close`` says neither. Nothing, where the test ended it.
+            raised.callback(next, running, None)
+            next(running)
+            return running
+
+        yield up
+
+
+@pytest.fixture
+def by_hand(no_real_fleet: Any) -> Iterator[Raise]:
+    """A fence a test raises, and ends itself: lowered however the test ends, and before its
+    folder goes. Left up by one failed assertion, it sent every later test of the worker to
+    that folder (46 red tests after one, in CI)."""
+    yield from _raised_by_hand()
+
+
 def _gate(fence: live_tmux.Fence, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(live_tmux.GATE), *args],
@@ -136,10 +166,11 @@ def test_the_fleet_names_its_server_by_path(up: live_tmux.Fence, asked: Path) ->
     assert " -L " not in asked.read_text(encoding="utf-8")
 
 
-def test_a_server_elsewhere_fails_the_test_that_asks(fence: live_tmux.Fence, asked: Path) -> None:
+def test_a_server_elsewhere_fails_the_test_that_asks(
+    fence: live_tmux.Fence, by_hand: Raise, asked: Path
+) -> None:
     """``except Exception`` does not swallow it, and the fixture says it again at the end."""
-    running = fence.up()
-    next(running)
+    running = by_hand(fence)
 
     with pytest.raises(live_tmux.Breach):
         try:
@@ -286,11 +317,10 @@ def test_a_process_ends_with_the_test_process_however_that_ends(
 
 @pytest.mark.parametrize("how", [None, AssertionError("failed"), KeyboardInterrupt()])
 def test_every_process_ends_with_its_test_however_it_ends(
-    fence: live_tmux.Fence, how: BaseException | None
+    fence: live_tmux.Fence, by_hand: Raise, how: BaseException | None
 ) -> None:
     """Passed, failed, or a Ctrl-C: one held, one at work, and one that had ended."""
-    running = fence.up()
-    next(running)
+    running = by_hand(fence)
     held = _held(fence)
     working = fence.start("import time\ntime.sleep(120)", env=os.environ)
     ended = fence.start("pass", env=os.environ)
@@ -301,17 +331,87 @@ def test_every_process_ends_with_its_test_however_it_ends(
         next(running, None)
     else:
         with pytest.raises(type(how)):
-            cast("Generator[live_tmux.Fence]", running).throw(how)
+            running.throw(how)
 
     assert held.returncode in (live_tmux.GONE, -signal.SIGKILL)
     assert working.returncode == -signal.SIGKILL and ended.returncode == 0
     assert vars(TmuxServer)["_argv_on"] is not live_tmux._fenced_argv, "taken down again"
 
 
-def test_a_call_the_gate_refused_fails_the_test(fence: live_tmux.Fence, asked: Path) -> None:
+def _standing() -> tuple[object, ...]:
+    """What a fence changes in this process, as it is now."""
+    names = (live_tmux.FOLDER_ENV, live_tmux.REAL_ENV, "PATH")
+    return vars(TmuxServer)["_argv_on"], tmux_core._tmux, *map(os.environ.get, names)
+
+
+def test_a_fence_raised_by_hand_is_lowered_when_its_test_fails_before_it_ends_it(
+    fence: live_tmux.Fence,
+) -> None:
+    before = _standing()
+    fixture = _raised_by_hand()
+    try:
+        next(fixture)(fence)
+        held = _held(fence)
+        assert vars(TmuxServer)["_argv_on"] is live_tmux._fenced_argv, "the premise: it is up"
+    finally:  # the test is over, and never came to its own next(running, None)
+        next(fixture, None)
+
+    assert held.returncode in (live_tmux.GONE, -signal.SIGKILL)
+    assert _standing() == before
+
+
+@pytest.mark.parametrize("failing", [None, 0, 1], ids=["none", "the first", "the second"])
+def test_two_fences_raised_by_hand_are_both_lowered_though_the_end_of_one_fails(
+    fence: live_tmux.Fence, monkeypatch: pytest.MonkeyPatch, failing: int | None
+) -> None:
+    other = live_tmux.Fence(fence.folder.with_name("other"), fence.real)
+    other.folder.mkdir()
+    both = (fence, other)
+    if failing is not None:
+        down = both[failing].down
+
+        def fails() -> None:
+            down()
+            raise AssertionError("one did not end")
+
+        monkeypatch.setattr(both[failing], "down", fails)
+    before = _standing()
+    fixture = _raised_by_hand()
+    said, raised = None, []
+    try:
+        up = next(fixture)
+        for each in both:
+            raised.append(up(each))
+        assert os.environ[live_tmux.FOLDER_ENV] == str(other.folder), "the premise: both are up"
+    finally:
+        try:
+            next(fixture, None)
+        except AssertionError as failed:
+            said = str(failed)
+
+    # Ended, each of them: one left waiting puts a fence back whenever Python frees it.
+    assert [inspect.getgeneratorstate(each) for each in raised] == [inspect.GEN_CLOSED] * 2
+    assert _standing() == before
+    assert said == (None if failing is None else "one did not end")
+
+
+def test_a_refused_call_is_said_though_the_test_never_ended_its_fence(
+    fence: live_tmux.Fence,
+) -> None:
+    fixture = _raised_by_hand()
+    try:
+        next(fixture)(fence)
+        subprocess.run(["tmux", "-L", "asq", "list-sessions"], check=False)
+    finally:
+        with pytest.raises(AssertionError, match="-L asq list-sessions"):
+            next(fixture, None)
+
+
+def test_a_call_the_gate_refused_fails_the_test(
+    fence: live_tmux.Fence, by_hand: Raise, asked: Path
+) -> None:
     """A pane's own program looks tmux up for itself, and nobody reads what it was told."""
-    running = fence.up()
-    next(running)
+    running = by_hand(fence)
     assert subprocess.run(["tmux", "-L", "asq", "list-sessions"], check=False).returncode == 97
 
     with pytest.raises(AssertionError, match="-L asq list-sessions"):
@@ -320,12 +420,11 @@ def test_a_call_the_gate_refused_fails_the_test(fence: live_tmux.Fence, asked: P
 
 
 def test_the_fence_stays_up_while_a_thread_of_the_test_runs(
-    fence: live_tmux.Fence, monkeypatch: pytest.MonkeyPatch, asked: Path
+    fence: live_tmux.Fence, by_hand: Raise, monkeypatch: pytest.MonkeyPatch, asked: Path
 ) -> None:
     """The app's own restart runs in a thread. One held ends where it is; one that cannot be
     ended is kept inside the fence, and the test fails."""
-    running = fence.up()
-    next(running)
+    running = by_hand(fence)
     went_on: list[str] = []
 
     def held() -> None:
@@ -399,19 +498,42 @@ def test_a_test_process_killed_for_good_leaves_no_server_and_no_process(
     _until(lambda: not any(procs.alive(pid) for pid in pids), "the server, its pane, its process")
 
 
+def test_a_command_line_that_is_no_utf8_hides_no_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``ps`` lists every process of the machine, and an argument may be any bytes: one such
+    process anywhere, and no server was found and none was ended."""
+    listed = (
+        b"  261 /usr/bin/python3 -c pass caf\xe9\xff\n"
+        b" 4242 tmux -S /private/own/asq -f /dev/null new-session -d\n"
+        b" 4250 tmux -S /elsewhere/asq -f /dev/null new-session -d\n"
+    )
+    prints = [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({listed!r})"]
+    ps = SimpleNamespace(run=lambda _argv, **how: subprocess.run(prints, **how))
+    monkeypatch.setattr(live_tmux_servers, "subprocess", ps)
+
+    assert list(live_tmux_servers.servers("/private/own")) == [4242]
+
+
+def _argv(pid: int) -> tuple[str, ...]:
+    """What ``pid`` runs now; nothing where that cannot be told."""
+    found = procs.invocation(pid)
+    return found.argv if found is not None else ()
+
+
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 @pytest.mark.parametrize("folder", ["there", "gone"])
 def test_the_tests_servers_end_with_it_even_when_their_folder_is_gone(
-    no_real_fleet: Any, folder: str
+    no_real_fleet: Any, by_hand: Raise, folder: str
 ) -> None:
     """On a real tmux: found by its command line, and ended by its pid."""
     fence = live_tmux.fence_for(no_real_fleet.private)
-    running = fence.up()
-    next(running)
+    running = by_hand(fence)
     srv = fleet_service.server()
     srv.run("new-session", "-d", "-s", "one", "--", "sleep", "300")
     pid = int(srv.run("display-message", "-p", "#{pid}"))
     pane = int(srv.run("display-message", "-p", "-t", "one", "#{pane_pid}"))
+    # tmux answers once it has forked for the pane. Until that process runs its program it has
+    # the server's command line, and is found beside it (red once in CI, on Linux).
+    _until(lambda: _argv(pane) == ("sleep", "300"), "the pane's program")
     assert list(fence.servers()) == [pid], "the premise: it alone is this test's"
     with _gone(fence.folder) if folder == "gone" else contextlib.nullcontext():
         next(running, None)

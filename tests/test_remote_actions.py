@@ -28,6 +28,7 @@ from starlette.responses import Response
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli
+from aisquare.core import prompt_origin
 from aisquare.core.agent_adapters import claude_screen
 from aisquare.core.paths import remote_audit_path
 from aisquare.core.store import store_session
@@ -2125,6 +2126,7 @@ def test_prompt_types_at_an_interrupted_prompt_while_the_row_still_reads_working
     assert pane.sent == [("%7", "paste", text), ("%7", "key", "Enter")]
     assert pane.sockets == ["asq-test"] and fleet.calls == []
     assert phone.audit()[0][1].startswith(f"tell coder-1@{project.id} mode=prompt delivered=yes")
+    assert prompt_origin.began_by(text) == ("human:tell", True), "the words of whoever holds it"
 
 
 @pytest.mark.parametrize("mode", ["prompt", "interrupt"])
@@ -3493,6 +3495,31 @@ def test_send_keys_with_the_dialog_guard_types_nothing_into_the_account_prompt(
     sent = phone.post("send-keys", **body)
     assert sent.status_code == 200, sent.text
     assert pane.sent == [("%7", "literal", "carry on"), ("%7", "key", "Enter")]
+
+
+@pytest.mark.parametrize("width", [120, 40])
+def test_send_keys_with_the_dialog_guard_types_nothing_at_a_question_over_the_input_box(
+    width: int, phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo
+) -> None:
+    """Claude Code's question right above its box, the box empty and as ever under it (seen live
+    on 2.1.358): the phone's Send and its keys would answer it. Refused, as at the form."""
+    _row(project)
+    needs.state = "waiting"
+    up: dict[str, set[str]] = {}
+    for what, rows in {
+        "asked": captain_screens.teach_question(width),
+        "form": captain_screens.TEACH_AUTO_MODE,
+    }.items():
+        pane.screens["%7"] = rows
+        for body in ({"text": "carry on", "enter": True}, {"keys": ["Enter"]}):
+            refused = phone.post("send-keys", agent=LABEL, **body, dialog_guard=True)
+            assert refused.status_code == 409 and refused.json()["error"] == "dialog_open"
+            up.setdefault(what, set()).add(refused.json()["message"])
+    assert up["asked"] == up["form"] and len(up["form"]) == 1, up
+    assert pane.sent == []
+    # Come up between the guard's two looks, it is said as what it is, no box to clear.
+    late = remote_actions.action_held_sentence(LABEL, claude_screen.QUESTION_REFUSED)
+    assert "asks a question right above its input box" in late and "clear" not in late, late
 
 
 _SHELL_BOX = [

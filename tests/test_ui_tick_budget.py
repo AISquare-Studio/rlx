@@ -116,6 +116,9 @@ def fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[Project
     """50 listed projects, the first 10 with three live agents each on one server."""
     panes = Panes()
     monkeypatch.setattr(tmux_core, "_tmux", panes)
+    # What a test before this one saw on the same agents' screens is none of this one's.
+    monkeypatch.setattr(fleet_service, "_IDLE_READS", {})
+    monkeypatch.setattr(fleet_service, "_DIALOG_READS", {})
     projects: list[ProjectInfo] = []
     with store_session() as store:
         for n in range(PROJECTS):
@@ -148,6 +151,15 @@ def fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[Project
     return projects, panes
 
 
+def first_look(panes: Panes) -> None:
+    """The first read of a reader just started: it looks once at the screen of each quiet agent,
+    for a dialog no hook tells of (RA9), and not again until its pane prints. The reads after it
+    are the ticks the budget is for."""
+    panes.calls.clear()
+    app_mod._read_fleet(False, viewed=())
+    assert len(panes.calls) <= 1 + WITH_AGENTS * AGENTS_EACH, "one look at each, at the most"
+
+
 @contextmanager
 def counted(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     """Every store session opened, by the UI's read or the fleet service's."""
@@ -175,6 +187,7 @@ def test_one_read_of_50_projects_is_one_store_session_and_one_tmux_process(
     # The rows have no launch record: the one-time census (#113) makes theirs, as the first
     # fleet read of a machine does, so the read counted is the steady state it is budgeted for.
     fleet_service.take_census()
+    first_look(panes)
     with counted(monkeypatch) as opened:
         panes.calls.clear()
         began = time.perf_counter()
@@ -192,6 +205,11 @@ def test_one_read_of_50_projects_is_one_store_session_and_one_tmux_process(
     verbs = [next(a for a in call if a in ("list-panes", "capture-pane", "display-message"))
              for call in panes.calls]  # fmt: skip
     assert len(panes.calls) == 1, f"one tmux process per server per read, not {verbs}"
+
+    panes.panes[0]["window_activity"] = str(int(STARTED.timestamp()) + 300)
+    panes.calls.clear()
+    app_mod._read_fleet(False, viewed=())
+    assert len(panes.calls) == 2, "and one look at the one agent whose pane has printed since"
 
 
 def test_a_project_without_rows_costs_no_tmux_call(
@@ -278,6 +296,7 @@ def test_a_project_with_a_stopped_worker_still_costs_the_tick_one_tmux_process(
     stopped = [end_a_worker(panes, projects[n], n, spawned=spawned) for n in range(STOPPED)]
     if not spawned:
         fleet_service.take_census()
+    first_look(panes)
     with counted(monkeypatch):
         panes.calls.clear()
         read = app_mod._read_fleet(False, viewed=())

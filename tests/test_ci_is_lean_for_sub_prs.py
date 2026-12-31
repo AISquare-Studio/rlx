@@ -21,10 +21,10 @@ from tests.ci_matrix import LEAN, choose, jobs, workflow
 
 #: Each leg of the full matrix: (os, python, captain, ambient, shards).
 FULL_LEGS = {
-    "py3.11-ambient-proxy-down": ("ubuntu-latest", "3.11", "on", "proxy-down", 4),
-    "py3.12": ("ubuntu-latest", "3.12", "on", "none", 4),
-    "py3.13-ambient-proxy-up": ("ubuntu-latest", "3.13", "on", "proxy-up", 4),
-    "py3.12-captain-off": ("ubuntu-latest", "3.12", "off", "none", 4),
+    "py3.11-ambient-proxy-down": ("ubuntu-latest", "3.11", "on", "proxy-down", 5),
+    "py3.12": ("ubuntu-latest", "3.12", "on", "none", 8),
+    "py3.13-ambient-proxy-up": ("ubuntu-latest", "3.13", "on", "proxy-up", 5),
+    "py3.12-captain-off": ("ubuntu-latest", "3.12", "off", "none", 5),
     "windows-py3.12": ("windows-latest", "3.12", "on", "none", 10),
 }
 
@@ -62,8 +62,8 @@ def _skipped_on_sub_prs(job: dict[str, Any]) -> bool:
 
 def test_a_sub_pr_runs_one_linux_leg_in_its_shards() -> None:
     lean = jobs("test", lean=True)
-    assert _legs(lean) == {"py3.12": ("ubuntu-latest", "3.12", "on", "none", 4)}
-    assert _shards(lean) == {"py3.12": [1, 2, 3, 4]}
+    assert _legs(lean) == {"py3.12": ("ubuntu-latest", "3.12", "on", "none", 8)}
+    assert _shards(lean) == {"py3.12": [1, 2, 3, 4, 5, 6, 7, 8]}
     steps = {step.get("name", "") for step in workflow()["jobs"]["test"]["steps"]}
     assert "Test (pytest)" in steps
 

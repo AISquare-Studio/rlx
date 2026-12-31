@@ -292,7 +292,8 @@ def ps_argv() -> list[str] | None:
 
 def ps_text() -> str | None:
     """``ps``'s output for every process, or ``None`` when it could not be read (no ``ps``,
-    a failure, a timeout). Never raises."""
+    a failure, a timeout). Never raises: a program may be named in any bytes, and what is not
+    text in its name reads as U+FFFD, since names are shown."""
     from aisquare.core.spawn import spawn_close_fds
 
     argv = ps_argv()
@@ -304,6 +305,7 @@ def ps_text() -> str | None:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=5,
             env={**os.environ, "LC_ALL": "C", "LANG": "C"},
             close_fds=spawn_close_fds(argv),  # asked each tick of a page: no fork on macOS
@@ -360,7 +362,9 @@ def _hung() -> None:
 def _run(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
     """``argv`` run for at most :data:`_TIMEOUT` seconds, killed then, and given :data:`_GRACE`
     more to be gone; ``None`` when it could not be run or did not answer, which starts the
-    back-off for a tool that ran out of time or could not be killed.
+    back-off for a tool that ran out of time or could not be killed. Bytes that are no text are
+    kept as ``os.fsdecode`` keeps them: one process started with such an argument is one line of
+    the list, not the end of it.
 
     ``subprocess.run`` kills a tool that runs out of time and then waits for it, which a tool
     that cannot be killed never ends: the call does not return and the back-off is never reached
@@ -386,6 +390,7 @@ def _run(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
                     executable=found,
                     capture_output=True,
                     text=True,
+                    errors="surrogateescape",
                     timeout=_TIMEOUT,
                     check=False,
                     close_fds=spawn_close_fds([found or argv[0]]),  # no fork on macOS
@@ -407,7 +412,7 @@ def _run(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
         _hung()
         return None
     if isinstance(result, OSError | subprocess.SubprocessError | UnicodeDecodeError):
-        return None  # no such tool, or a name this locale cannot decode: not told
+        return None  # no such tool, or an answer that cannot be read: not told
     if isinstance(result, BaseException):
         raise result
     return result

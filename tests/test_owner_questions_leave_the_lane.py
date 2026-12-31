@@ -266,6 +266,7 @@ def _rows_for(kind: str) -> list[FleetAgentStatus]:
         needs_model.FLEET_DOWN: [row.model_copy(update=unheard) for row in (manager, coder)],
         needs_model.MANAGER_DOWN: [_ended(manager, exit_status=1, ended_by="died"), coder],
         needs_model.WAITING: [manager, coder.model_copy(update={"state": "attention"})],
+        needs_model.ANSWER: [manager.model_copy(update={"wrapping": "your answer"}), coder],
         needs_model.FAILED: [manager, coder.model_copy(update=failed)],
         needs_model.LOST: [manager, coder.model_copy(update={"state": "lost", "detail": "gone"})],
         needs_model.CRASHED: [manager, _ended(coder, exit_status=2)],

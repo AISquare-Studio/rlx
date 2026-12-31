@@ -294,6 +294,36 @@ def auto_stop(
         return
 
 
+@app.command("wrap-up", hidden=True)
+def wrap_up(
+    session_id: Annotated[str, typer.Argument(help="The manager's session id.")],
+) -> None:
+    """The detached half of a manager's Wrap up (no output; started by ``stop``).
+
+    Not an agent's hook: it looks whether the manager has finished what it had, and then stops
+    its agents, quits it and closes its board (``services.wrap_up``)."""
+    try:
+        hooks_service.wrap_up_check(session_id)
+    except Exception as exc:  # it stays up, wrapping up, and is looked at again
+        _cost_of_failing_open("wrap-up", exc, cost="the manager was not ended")
+        return
+
+
+@app.command("one-model", hidden=True)
+def one_model() -> None:
+    """The detached half of the one model for every agent (no output; started by ``stop`` and
+    ``notification``, and by whatever looks for agents that wait already).
+
+    Not a Claude Code hook: it restarts agents, one after the other, and the hook that started
+    it is a child of a window it may end. Silent like every hook; the board carries a switch
+    that could not be made.
+    """
+    try:
+        hooks_service.one_model_worker()
+    except Exception as exc:  # the board carries a refusal; nothing else to disrupt
+        _cost_of_failing_open("one-model", exc, cost="agents were not switched to the one model")
+
+
 @app.command("compact-check", hidden=True)
 def compact_check(
     session_id: Annotated[str, typer.Argument(help="The manager's session id.")],

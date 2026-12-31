@@ -83,7 +83,8 @@ def _resumable(agent: FleetAgent, tmp_path: Path) -> Path:
     """Its transcript on disk, named on its board row and in its launch record: a restart
     resumes it (``--resume``)."""
     transcript = tmp_path / f"{agent.session_id}.jsonl"
-    transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+    if not transcript.exists():  # what is in it stays: it is the talk it goes on in
+        transcript.write_text('{"type":"user"}\n', encoding="utf-8")
     assert agent.session_id is not None
     with store_session() as store:
         store.set_transcript_path(agent.session_id, str(transcript))
