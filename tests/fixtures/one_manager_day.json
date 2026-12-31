@@ -205,6 +205,14 @@
   "{\"kind\": \"team.note\", \"payload\": {\"actor\": null, \"id\": \"<evt>\", \"meta\": null, \"project_id\": \"<prj>\", \"seq\": 13, \"session_id\": \"<manager's session>\", \"task_id\": null, \"text\": \"over to you\", \"to_role\": \"coder-2\"}, \"scope\": \"project\", \"source\": \"<manager's session>\", \"ts\": \"<time>\"}"
  ],
  [
+  "the manager writes to an agent: typed",
+  "coder-2 paste rlx: board update — read the delta above."
+ ],
+ [
+  "the manager writes to an agent: typed",
+  "coder-2 key Enter"
+ ],
+ [
   "a person's note: on the board",
   "{\"kind\": \"team.note\", \"payload\": {\"actor\": null, \"id\": \"<evt>\", \"meta\": null, \"project_id\": \"<prj>\", \"seq\": 14, \"session_id\": null, \"task_id\": null, \"text\": \"lunch\", \"to_role\": null}, \"scope\": \"project\", \"source\": \"cli\", \"ts\": \"<time>\"}"
  ],

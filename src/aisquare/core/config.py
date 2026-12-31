@@ -1024,7 +1024,8 @@ class FleetSettings(BaseModel):
     ``.git/info/exclude``; ``disable_native_agent_teams`` exports
     ``CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=0`` into fleet launches so a manager
     cannot spawn help the sidebar cannot see; ``max_continuations_per_hour`` caps
-    how often the manager's Stop hook may keep it going on new board events;
+    how often the manager's Stop hook may keep it going on new board events, and how
+    often any other agent is kept going on, or woken for, a note addressed to it;
     ``deny_tools`` are the Claude Code tools every role launches without
     (:data:`FLEET_DENY_TOOLS` by default), wherever it starts.
 
@@ -1093,7 +1094,8 @@ class FleetSettings(BaseModel):
     message, the Remote's paste — beside the input box itself, which none of them types
     into while it holds a draft. ``deliver_notes_at_turn_end`` lets a non-manager agent's
     ``Stop`` hook hand it the notes addressed to it, so a note sent while it worked reaches
-    it at the end of that turn instead of waiting for a prompt that may never come.
+    it at the end of that turn instead of waiting for a prompt that may never come. Off, a
+    note does not wake an agent that waits either (``team.wake_for_notes``).
 
     ``quiet_compact_*`` is the manager's quiet-point compaction (P1 WS-4, #281): a manager
     idle at its prompt, with no decision pending and a fresh state file, whose context is
