@@ -8,8 +8,8 @@ this clock the time passes only when the test says (:meth:`ToastClock.advance`).
 
 Three readers take it:
 
-- ``Notification.raised_at``, stamped when Textual's ``App.notify`` makes one: a
-  ``Notification`` whose stamp is this clock's, in ``textual.app``'s namespace;
+- ``Notification.raised_at``, stamped when Textual's ``App.notify`` or ``toasts.show_ask`` makes
+  one: a ``Notification`` whose stamp is this clock's, in the namespace of each;
 - ``textual.notifications.time``, which ``time_left`` and the reaping of the expired read;
 - ``aisquare.cli.ui.toasts.time``, which restarts a stopped toast (``toasts.release``).
 
@@ -50,6 +50,7 @@ def toast_clock(monkeypatch: pytest.MonkeyPatch) -> ToastClock:
         raised_at: float = field(default_factory=clock)
 
     monkeypatch.setattr(textual_app, "Notification", ClockedNotification)
+    monkeypatch.setattr(toasts, "Notification", ClockedNotification)
     monkeypatch.setattr(textual_notifications, "time", clock)
     monkeypatch.setattr(toasts, "time", SimpleNamespace(time=clock))
     return clock
