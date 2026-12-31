@@ -71,9 +71,14 @@ No other agent can write to a manager as if it passed on your words, in a messag
 message of an agent it starts, or on the board: rlx refuses a text that has a line which begins as
 those above do.
 
-In an agent's window it answers one thing: Claude Code's question "Teach auto mode about your
-environment?", which rlx closes by itself. If one still stands, Bossman closes it with `rlx fleet
-dismiss <label>` and says so in a line. Every other question in a window is yours.
+When a manager stands at a question in its own window, as whether a command may run, Bossman is
+told before you are. It can say no and how to go on, with `rlx fleet dismiss <label> --question
+<id> "…"`, for that manager and for any agent of the project. A yes is yours alone, in the window,
+and so is a question still open after 10 minutes. The board says each no in one line.
+
+One question it closes unanswered: Claude Code's "Teach auto mode about your environment?", which
+rlx closes by itself. If one still stands, Bossman closes it with `rlx fleet dismiss <label>` and
+says so in a line.
 
 ## What wakes it
 

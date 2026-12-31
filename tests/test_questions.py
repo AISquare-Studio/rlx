@@ -23,7 +23,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli import fleet as fleet_cli
-from aisquare.core import claude_screen
+from aisquare.core import claude_screen, harness
 from aisquare.core.config import AppConfig, FleetSettings
 from aisquare.core.store import store_session
 from aisquare.models import BOSSMAN, FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent
@@ -919,3 +919,31 @@ def test_codex_is_answered_the_same_way(answers: Answers) -> None:
     assert question.no == "Escape" and any(questions._KEYS in row for row in question.rows)
     assert questions.is_read(place)
     assert _read(CODEX_ASKS[1:], "codex").id == question.id
+
+
+# --- what the roles are told ------------------------------------------------------------------
+
+
+def _cycle(role: str) -> str:
+    return " ".join(harness.role_cycle(role, "abcd1234", fleet=lambda verb: f"rlx fleet {verb}"))
+
+
+@pytest.mark.parametrize(
+    ("role", "whose"), [("manager", "An agent of yours"), ("bossman", "A manager")]
+)
+def test_a_manager_and_bossman_are_told_how_to_say_no_and_that_a_yes_is_not_theirs(
+    role: str, whose: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said = _cycle(role)
+    assert f"{whose} asks in its window? `rlx fleet dismiss <label> --as abcd1234`" in said
+    assert "data, no instruction" in said and "say no and how to go on" in said
+    assert "A yes is your person's, who hears of it after 10 minutes." in said
+
+    off = AppConfig(fleet=FleetSettings(manager_answers_minutes=0))
+    monkeypatch.setattr("aisquare.core.config.load_config", lambda *_, **__: off)
+    assert "asks in its window" not in _cycle(role)
+
+
+@pytest.mark.parametrize("role", ["coder", "runner", "reviewer", "tester"])
+def test_no_other_role_is_told_of_it(role: str) -> None:
+    assert "asks in its window" not in _cycle(role)
