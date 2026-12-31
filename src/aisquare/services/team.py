@@ -4213,8 +4213,9 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
     """``(whether session reads the board's events at all, what it keeps of them)`` by its
     board context (``AISQUARE_BOARD_CONTEXT``, P1 WS-2, #279).
 
-    ``all``: every event, as before. ``none``: none — no recent updates at start, an empty
-    delta with the cursor still moving; its assignment, tasks, protocol and cycle stay.
+    ``all``: every event, as before. ``none``: none — no recent updates at start, and a delta
+    of nothing but the notes addressed to it (NW1), the cursor still moving; its assignment,
+    tasks, protocol and cycle stay.
     ``relevant``, the coder's and the tester's default (MS1, #179): events on the tasks it
     claimed, was assigned, was handed or opened to check, was sent a line on or named in a line
     to it, or has written of; those addressed to its role, its label or its session's id;
@@ -4936,18 +4937,24 @@ def hook_prompt_heartbeat(
         # after prompt, with a coder's result behind it (review of #240, finding 11).
         reads, relevant = _board_reading(store, session)
         page = _delta_page(store, session)
+        you, names = _known_as(store, session)
+        if not reads:
+            # A note addressed to it is no board update: it is handed that and nothing else, as
+            # at its turn's end. Left out, the note was behind the cursor and never read (NW1).
+            relevant = Relevance(names=tuple(sorted(names)), decisions=False)
         events = store.events_since(
             session.project_id,
             session.cursor,
             exclude_session=session.id,
             exclude_kinds=HUMAN_BOARD_KINDS,
+            include_kinds=() if reads else NOTE_KINDS,
             exclude_actor=session.id,
             relevant=relevant,
             managers=managers_service.reads(store, session.id),
             closed_boards=False,
             limit=page * 3 + 1,
         )
-        if not events or not orchestrator.delta_enabled() or not reads:
+        if not events or not orchestrator.delta_enabled():
             # Nothing delivered is still something read: the cursor moves past it, the
             # left-out rows included, rather than stay in front of them for every later
             # prompt to scan again.
@@ -4964,11 +4971,10 @@ def hook_prompt_heartbeat(
         if page != _DELTA_LIMIT:
             shown, truncated = _within_budget(shown, truncated, authors, board, numbers)
         store.touch_session(session.id, cursor=shown[-1].seq, state="working")
-        return (
-            collision
-            + briefing
-            + _render_delta(shown, authors, truncated=truncated, board=board, numbers=numbers)
-        )
+        delta = _render_delta(shown, authors, truncated=truncated, board=board, numbers=numbers)
+        if session.role != MANAGER_ROLE and any(_is_note_to(event, names) for event in shown):
+            delta += "\n" + _who_it_is(session, you)
+        return collision + briefing + delta
 
 
 def _delta_page(store: ContextStore, session: TeamSession) -> int:
@@ -5156,19 +5162,11 @@ def _turn_end_delivery(
     a cap. ``[fleet] deliver_notes_at_turn_end = false`` turns it off."""
     if not deliver_notes_at_turn_end():
         return None
-    row = store.fleet_agent_for_session(me.id)
-    names = {me.role, base_role(me.role), me.label or "", row.label if row is not None else ""}
-    to = {name.strip().lower() for name in names | session_ids(me.id) if name.strip()}
+    you, to = _known_as(store, me)
 
     def addressed(event: TeamEvent) -> bool:
-        return event.kind in NOTE_KINDS and (event.to_role or "").strip().lower() in to
+        return _is_note_to(event, to)
 
-    # The agent is told who it is: its briefing names its session and its role, not the
-    # label a `fleet tell` addresses, and live (P0-W2) a coder read "→ busy-head" as
-    # someone else's note and left it.
-    you = row.label if row is not None else me.role
-    both = f"{you} or to {base_role(me.role)}"
-    names_you = you if row is not None and row.is_bossman else both
     # Its board context, as its prompt's delta reads the board (P1 WS-2): `relevant` keeps
     # its tasks, what is addressed to it and decisions. `none` reads no board at all, but a
     # note addressed to it is no board update: it is handed that and nothing else, or a
@@ -5186,11 +5184,30 @@ def _turn_end_delivery(
         wakes=addressed,
         relevant=relevant,
         keep=None if reads else addressed,
-        act=(
-            f"You are {you}: what is addressed to {names_you} is addressed to you. Act on it, "
-            "then carry on with your cycle."
-        ),
+        act=f"{_who_it_is(me, you)} Act on it, then carry on with your cycle.",
     )
+
+
+def _known_as(store: ContextStore, me: TeamSession) -> tuple[str, frozenset[str]]:
+    """What ``me`` is called, and every name a note's ``--to`` may address it by: its role, the
+    role its seat is numbered from, its labels, and its session's id."""
+    row = store.fleet_agent_for_session(me.id)
+    label = row.label if row is not None else ""
+    names = {me.role, base_role(me.role), me.label or "", label} | session_ids(me.id)
+    to = frozenset(name.strip().lower() for name in names if name.strip())
+    return label or me.role, to
+
+
+def _is_note_to(event: TeamEvent, names: Collection[str]) -> bool:
+    return event.kind in NOTE_KINDS and (event.to_role or "").strip().lower() in names
+
+
+def _who_it_is(me: TeamSession, you: str) -> str:
+    """Tells ``me`` who it is: its briefing names its session and its role, not the label a
+    ``fleet tell`` addresses, and live (P0-W2) a coder read "→ busy-head" as someone else's note
+    and left it."""
+    both = you if me.role == BOSSMAN else f"{you} or to {base_role(me.role)}"
+    return f"You are {you}: what is addressed to {both} is addressed to you."
 
 
 def deliver_notes_at_turn_end() -> bool:
