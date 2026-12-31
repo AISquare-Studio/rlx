@@ -1962,7 +1962,7 @@ def fleet_dismiss(
     LABEL alone presses nothing at a question that asks for a yes or a no: it prints it whole, with
     its id. With --question ID and WORDS it answers no, once, and tells the agent WORDS. Nothing is
     pressed where another question stands there by then, or where someone typed in that window
-    within the last minute. A yes is your person's, in the window.
+    within the last minute or left it scrolled back. A yes is your person's, in the window.
 
     One question LABEL alone closes, with Esc: Claude Code's "Teach auto mode about your
     environment?". Nothing is read, scanned or saved. rlx closes it by itself within a minute; this
