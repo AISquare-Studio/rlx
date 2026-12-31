@@ -189,8 +189,13 @@ What you type after the slot is opencode's own, with these differences:
 
 The same box in Settings, or `rlx config set experimental.opencode false`, turns it off: rlx then
 offers no opencode agent or account, and agents already running stay on the board. The accounts
-stay, for when you turn it on again. An rlx older than 0.10.8 does not know them and leaves them
-alone, but it cannot start a role you bound to opencode: `rlx team bind coder --clear` first.
+stay, for when you turn it on again.
+
+Before you go back to an rlx older than 0.10.8, stop or pause your opencode agents. One that is left
+running works on there, but cut off from the board: its state stays as it was, and messages and notes
+may not reach it until you are on 0.10.8 again. The older rlx leaves the accounts alone, though they
+may lose their place in the order of your accounts. It cannot start a role you bound to opencode:
+`rlx team bind coder --clear` first.
 
 `rlx accounts remove <slot>` takes an account out of rlx, once no agent runs on it. Its folder is
 kept beside the others under the name it prints, with its sessions and its sign-in: delete the folder

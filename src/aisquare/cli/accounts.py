@@ -2404,8 +2404,8 @@ def workspace_(ref: SlotRef, list_only: ListOnlyOpt = False) -> None:
     account = _resolve(ref)
     if core.kind(account.agent).profile is None:  # no profile, no workspace (SlotProfile)
         fail(
-            f"{core.label(account)} is a {core.agent_label(account.agent)} account: only a Kimi "
-            "Code CLI login is on a workspace",
+            f"{core.label(account)} is {core.with_article(core.agent_label(account.agent))} "
+            "account: only a Kimi Code CLI login is on a workspace",
             error="usage",
             ref=ref,
         )

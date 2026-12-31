@@ -2545,11 +2545,11 @@ def _account_limit_checks(agent: str) -> list[DoctorCheck]:
         )
         parts.append(f"{labels[session.id]} ({project_name}, {when})")
     if not claude_accounts_core.kind(agent).legacy_slots:
-        name = claude_accounts_core.agent_label(agent)
+        name = claude_accounts_core.with_article(claude_accounts_core.agent_label(agent))
         return [
             _warn(
                 f"{agent}-account-limits",
-                f"{len(limited)} agent(s) parked on a {name} usage limit: " + " · ".join(parts),
+                f"{len(limited)} agent(s) parked on {name} usage limit: " + " · ".join(parts),
                 (
                     f"Move one to an account with headroom: {'; '.join(switches)}; or wait "
                     if switches

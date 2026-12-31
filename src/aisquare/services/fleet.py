@@ -9852,7 +9852,7 @@ def _file_login_agents() -> str:
         for agent in claude_accounts_core.offered_agents()
         if _keychain_login(agent) is False
     ]
-    return " or ".join(f"a {name} agent" for name in names)
+    return " or ".join(f"{claude_accounts_core.with_article(name)} agent" for name in names)
 
 
 def _refuse_a_server_from_ssh(agent: str | None = None) -> bool:

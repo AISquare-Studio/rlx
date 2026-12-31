@@ -911,9 +911,9 @@ def _resolve_in(
     if agent is not None and account.agent != agent:
         raise WrongAgent(
             account=account,
-            message=f"{_named(account)} (slot {account.slot}) is a "
-            f"{core.agent_label(account.agent)} account, and this launch runs "
-            f"{core.agent_label(agent)} — name a {core.agent_label(agent)} account"
+            message=f"{_named(account)} (slot {account.slot}) is "
+            f"{core.with_article(core.agent_label(account.agent))} account, and this launch runs "
+            f"{core.agent_label(agent)} — name {core.with_article(core.agent_label(agent))} account"
             + prog.shell_advice(f" (see: {prog.word()} accounts)"),
         )
     return account

@@ -231,6 +231,11 @@ def agent_label(agent: str) -> str:
         return agent
 
 
+def with_article(name: str) -> str:
+    """``a Codex`` / ``an opencode``: ``name``, an agent's or a provider's, as one of its."""
+    return f"an {name}" if name[:1].lower() in "aeiou" else f"a {name}"
+
+
 def agent_noun(agent: str | None) -> str:
     """``Claude`` / ``Codex``: what prose calls ``agent``'s accounts and sessions, its accounts'
     ``noun``, else the adapter's label (an agent with no account slots). A row that names no

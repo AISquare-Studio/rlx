@@ -502,6 +502,14 @@ def test_an_account_no_launch_may_pick_is_named_or_said(slot: ClaudeAccount) -> 
     assert chosen is not None and chosen.slot == slot.slot
 
 
+def test_its_account_named_for_another_agent_is_refused_as_what_it_is(slot: ClaudeAccount) -> None:
+    with pytest.raises(service.WrongAgent, match=r"is an opencode account.* name a Claude Code"):
+        service.resolve(str(slot.slot), agent="claude-code")
+    other = core.create_account()
+    with pytest.raises(service.WrongAgent, match=r"is a Claude Code account.* name an opencode"):
+        service.resolve(str(other.slot), agent="opencode")
+
+
 def test_a_registry_that_cannot_be_read_sends_no_agent_to_the_persons_own(
     slot: ClaudeAccount, monkeypatch: pytest.MonkeyPatch
 ) -> None:
