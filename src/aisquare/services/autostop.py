@@ -750,6 +750,28 @@ def waiting_for(store: ContextStore, agent: FleetAgent) -> str | None:
     )
 
 
+def addressed_since(store: ContextStore, agent: FleetAgent, seq: int) -> str | None:
+    """The first line past ``seq`` addressed to ``agent`` (:func:`_is_to`), read or not, or
+    ``None``: whether it was told anything since (``services.retire``)."""
+    session = store.get_session(agent.session_id) if agent.session_id is not None else None
+    if session is None:
+        return None
+    label, roles = _called(agent)
+    seat = managers.seat_of(store, agent.session_id, row=agent)
+    return _first_past(
+        store,
+        session.project_id,
+        seq,
+        Relevance(names=tuple(sorted(roles | {label})), decisions=False),
+        lambda event: (
+            f"a {event.kind} addressed to it (#{event.seq})"
+            if _is_to(event, label, roles)
+            else None
+        ),
+        seat.reads if seat is not None else None,
+    )
+
+
 _Due = tuple[FleetAgent, str, ProjectInfo | None]
 
 

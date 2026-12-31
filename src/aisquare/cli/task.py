@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import json
 import sys
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, NoReturn, get_args
 
@@ -57,7 +56,7 @@ def _emit_task(
     contract: bool = False,
     peek: bool = False,
     retired: retire_service.Retirement | None = None,
-    still_parked: Sequence[str] = (),
+    still_parked: retire_service.StillParked | None = None,
 ) -> None:
     """Render a task verb line, carrying the write receipt when one exists.
 
@@ -79,8 +78,8 @@ def _emit_task(
         payload.update(delivery_fields(delivery))
         if retired is not None:
             payload["retired"] = retire_service.retirement_payload(retired)
-        if still_parked:
-            payload["still_parked"] = list(still_parked)
+        if still_parked is not None and still_parked.labels:
+            payload["still_parked"] = list(still_parked.labels)
         typer.echo(json.dumps(payload))
     else:
         console = stdout_console()
@@ -93,7 +92,7 @@ def _emit_task(
             markup=False,
         )
         lines = retire_service.retirement_said(retired) if retired is not None else []
-        if still_parked:
+        if still_parked is not None and still_parked.labels:
             lines.append(retire_service.still_parked_said(still_parked))
         for line in lines:
             console.print(f"  {line}", markup=False)
@@ -500,8 +499,9 @@ def done(
     """Mark a task done (optionally sharing the outcome).
 
     With --merged the task's coder, reviewer and tester are retired: those that have finished at
-    once, one that still runs when it has. One that another open task needs stays. Leave the task
-    open while a review round or a CI fix is still to come.
+    once, one that still runs when it has. One stays that has another task, open or closed
+    without --merged, or was given something since. Leave the task open while a review round or
+    a CI fix is still to come.
 
     A task linked to a brief's requirements needs a fresh pass from it for each
     (see `rlx brief --help`); without one, it stays as it is and each one is named."""

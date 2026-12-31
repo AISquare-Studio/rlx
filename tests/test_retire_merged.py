@@ -203,12 +203,16 @@ def test_one_that_another_open_task_needs_stays_until_that_is_merged(
     out = _done(task, "--merged")
     assert f"kept {agent.label}: #{other.number} is still open" in " ".join(out.split())
     _tick()
-    assert set(_listed(project)) == {agent.label} and _lines(project) == []
+    assert set(_listed(project)) == {agent.label}
+    [why] = _lines(project)
+    assert (
+        why.text == f"#{task.number} is merged. {agent.label} stays: #{other.number} is still open"
+    )
 
     _done(other, "--merged")
-    assert _listed(project) == {} and len(_lines(project)) == 1
+    assert _listed(project) == {} and len(_lines(project)) == 2
     _tick()
-    assert _marks() == {} and len(_lines(project)) == 1
+    assert _marks() == {} and len(_lines(project)) == 2
 
 
 def test_one_with_a_line_it_has_not_read_stays(tmux: FakeTmux, project: ProjectInfo) -> None:
@@ -458,7 +462,7 @@ def test_the_managers_start_pack_names_the_step(tmux: FakeTmux, project: Project
             line
             for line in harness.role_cycle("manager", "ses-1", fleet=lambda verb: f"fleet {verb}")
             or []
-            if line.startswith("Merged, ")
+            if "--merged" in line
         )
 
     rule = once_merged()
@@ -478,6 +482,6 @@ def test_a_mark_that_cannot_be_read_costs_the_tick_nothing(
     with store_session() as store:
         store.set_meta(f"{retire.MERGED}{task.id}", "[")
         store.set_meta(f"{retire.MERGED}tsk_gone", "{}")
-    assert [each.retired for each in retire.retire_waiting_agents()] == [()]
+    assert retire.retire_waiting_agents() == [], "the one is not merged, the other not there"
     assert len(_listed(project)) == len(agents) and _marks() == {}
     assert autostop.never_stopped(agents[0]) is False

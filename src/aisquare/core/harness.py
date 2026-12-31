@@ -1561,8 +1561,8 @@ def _once_merged(rlx: str, sid: str, fleet: FleetCommand) -> str:
         else f"{done}, then `{fleet('stop')} <label>` its coder, reviewer and tester"
     )
     return (
-        f"Merged, and nothing left to do on its task: {ends}. A round or a CI fix still to come: "
-        "leave the task open, and its agents stay."
+        f"Once you have seen the PR merged, and nothing is left on its task: {ends}. A round or "
+        "a CI fix still to come: leave the task open, and its agents stay."
     )
 
 
