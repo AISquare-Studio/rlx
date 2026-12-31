@@ -30,6 +30,7 @@ def _tapped(log: Path, payload: dict[str, Any], *argv: str) -> subprocess.Comple
         input=json.dumps(payload),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=60,
     )
 

@@ -81,6 +81,7 @@ def _asked(command: str, *how: str, **env: str) -> subprocess.CompletedProcess[s
         input=json.dumps({"command": command}),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=120,
         env={**os.environ, **env},
     )

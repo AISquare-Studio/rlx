@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +16,17 @@ import pytest
 from aisquare.core.agent_adapters import opencode_copy
 
 NODE = shutil.which("node")
+LIMIT_S = 60
 needs_node = pytest.mark.skipif(NODE is None, reason="needs node, which runs the plugin's code")
 
 
 def in_node(program: str, part: str, given: Any, *, cwd: Path | None = None) -> Any:
-    """What ``program`` prints, as JSON. Its first argument is the address of ``part``, a file of
-    the plugin's; its second, ``given``."""
+    """What ``program`` prints as it ends, as JSON. Its first argument is the address of ``part``, a
+    file of the plugin's; its second, ``given``.
+
+    Now and then node does not get out of its own end (nodejs/node#54918): an answer that is whole
+    counts once :data:`LIMIT_S` are over too, with a warning. Without one, what it did print is
+    said."""
     assert NODE is not None
     with tempfile.TemporaryDirectory() as made:
         plugin = Path(made) / "plugin"
@@ -28,15 +34,26 @@ def in_node(program: str, part: str, given: Any, *, cwd: Path | None = None) -> 
         # A node before 20.19 takes a bare `.js` for the older kind of module.
         (plugin / "package.json").write_text('{"type": "module"}', encoding="utf-8")
         address = (plugin / part).as_uri()
-        done = subprocess.run(
+        with subprocess.Popen(
             [NODE, "--input-type=module", "-e", program, address, json.dumps(given)],
             cwd=cwd,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
-            timeout=60,
-            check=False,
-        )
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+        ) as node:
+            try:
+                printed, errors = node.communicate(timeout=LIMIT_S)
+            except subprocess.TimeoutExpired:
+                node.kill()
+                printed, errors = node.communicate(timeout=10)
+                late = f"node had not ended after {LIMIT_S} s"
+                try:
+                    answer = json.loads(printed)
+                except ValueError:
+                    pytest.fail(f"{late}, and had printed {printed!r} and {errors!r}")
+                warnings.warn(f"{late}, but had answered", stacklevel=2)
+                return answer
+    assert node.returncode == 0, errors
+    return json.loads(printed)

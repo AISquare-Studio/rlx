@@ -103,7 +103,7 @@ class Window:
         server = ["-S", str(self.outside / "t.sock"), "-f", str(self.outside / "tmux.conf")]
         done = subprocess.run(
             ["tmux", *server, *args],
-            check=True, text=True, capture_output=True, timeout=20,
+            check=True, text=True, encoding="utf-8", capture_output=True, timeout=20,
             env={"PATH": os.environ["PATH"], "TERM": "xterm-256color"},
         )  # fmt: skip
         return done.stdout
@@ -495,7 +495,12 @@ def capture(folder: Path) -> list[str]:
     with scratch() as outside, ThreadPoolExecutor(3) as pool:
         home = environment(outside / "version", {})  # even --version makes its folders
         version = subprocess.run(
-            [binary(), "--version"], check=True, text=True, capture_output=True, env=home
+            [binary(), "--version"],
+            check=True,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            env=home,
         )
 
         def one(case: Callable[[Path, Stub, Shots], None]) -> Shots:

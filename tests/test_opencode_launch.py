@@ -323,10 +323,11 @@ def _launch_that_holds(account: Path) -> subprocess.Popen[str]:
         "os.execv('/bin/cat', ['cat'])"
     )
     return subprocess.Popen(
-        [sys.executable, "-c", program, str(account)],
+        [sys.executable, "-X", "utf8", "-c", program, str(account)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
     )
 
 
@@ -386,9 +387,11 @@ def test_launches_at_once_keep_each_their_line_and_wait_for_none_that_died(tmp_p
     running: list[subprocess.Popen[str]] = []
 
     def runs(program: str, *args: Path) -> subprocess.Popen[str]:
-        words = [sys.executable, "-c", program, str(account), *map(str, args)]
+        words = [sys.executable, "-X", "utf8", "-c", program, str(account), *map(str, args)]
         pipe = subprocess.PIPE
-        running.append(subprocess.Popen(words, stdin=pipe, stdout=pipe, text=True))
+        running.append(
+            subprocess.Popen(words, stdin=pipe, stdout=pipe, text=True, encoding="utf-8")
+        )
         return running[-1]
 
     def says(launch: subprocess.Popen[str]) -> str:

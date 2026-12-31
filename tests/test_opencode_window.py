@@ -3,6 +3,8 @@ node): things of the folder the window is for, and nothing of another's."""
 
 from __future__ import annotations
 
+import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +88,39 @@ def ask(tmp_path: Path) -> Any:
         return [(sent, end == "ok") for sent, end in ends]
 
     return asked
+
+
+def test_an_answer_counts_though_node_does_not_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    printed = tmp_path / "printed"
+
+    class Stays(subprocess.Popen[str]):
+        """Its time is up once it has printed."""
+
+        def communicate(self, input: str | None = None, timeout: float | None = None) -> Any:
+            if printed.exists():
+                return super().communicate(input, timeout)
+            while not printed.exists() and self.poll() is None:
+                time.sleep(0.01)
+            raise subprocess.TimeoutExpired(self.args, timeout or 0)
+
+    monkeypatch.setattr(subprocess, "Popen", Stays)
+
+    def prints(to: str, words: str) -> Any:
+        printed.unlink(missing_ok=True)
+        program = """
+            import { writeFileSync } from "node:fs"
+            const { to, words, printed } = JSON.parse(process.argv[2])
+            process[to].write(words, () => writeFileSync(printed, ""))
+            setInterval(() => {}, 1000)
+        """
+        return in_node(program, "ask.js", {"to": to, "words": words, "printed": str(printed)})
+
+    with pytest.warns(UserWarning, match="had not ended after 60 s, but had answered"):
+        assert prints("stdout", '"so"') == "so"
+    with pytest.raises(pytest.fail.Exception, match="had printed '' and 'half way'"):
+        prints("stderr", "half way")
 
 
 def _at(folder: Path) -> dict[str, Any]:

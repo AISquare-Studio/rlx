@@ -161,7 +161,9 @@ def _hooks_over(home: Path) -> None:
     while time.monotonic() < deadline:
         # Any program's words, cut anywhere: not always UTF-8.
         asked = ["ps", "-A", "-o", "command="]
-        shown = subprocess.run(asked, capture_output=True, text=True, errors="replace")
+        shown = subprocess.run(
+            asked, capture_output=True, text=True, encoding="utf-8", errors="replace"
+        )
         if not any(name in shown.stdout for name in names):
             return
         time.sleep(0.2)
@@ -740,6 +742,7 @@ def test_a_projects_plugin_for_the_window_never_runs(
                 [*GIT, "-C", str(root), "branch", "--show-current"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=True,
             ).stdout.strip()
             git("checkout", "-q", "-b", "theirs")

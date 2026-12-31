@@ -39,7 +39,8 @@ TOLD = ("-v", "-ra", "-p", "tests.failures_at_once")
 
 def installed_version() -> str:
     """The version ``opencode --version`` prints (``opencode v2.7.0``), as rlx reads it."""
-    shown = subprocess.run(["opencode", "--version"], check=True, text=True, capture_output=True)
+    asked = ["opencode", "--version"]
+    shown = subprocess.run(asked, check=True, text=True, encoding="utf-8", capture_output=True)
     return version_in(shown.stdout) or ""
 
 
