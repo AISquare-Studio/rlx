@@ -25968,7 +25968,7 @@ def _wake_at_its_prompt(
         dialog=_dialog_reader(row),
         claude_box=claude_box_of(adapter),
     )
-    if done.refused is not None:
+    if done.refused is not None or done.told.typed == "no":  # "no": tmux refused the paste
         store.delete_meta(key, expected=now.isoformat())  # not sent: free to take again
         return False
     sent = done.told.typed == "yes"
@@ -26000,6 +26000,20 @@ def wake_for_answer(agent: FleetAgent, since: datetime) -> bool:
         return send_left_wake(agent)
     except Exception:
         return False
+
+
+def wake_may_stand(agent: FleetAgent) -> bool:
+    """Whether the fleet's own wake line may stand unsent in ``agent``'s input box: it is seen
+    there, or a dialog is up, which hides the box."""
+    placement = resolve_place(agent)
+    if not isinstance(placement, Placed) or placement.rewritten is not None:
+        return False
+    row, pane = placement.agent, placement.pane
+    if _input_box_of(recorded_adapter(row.agent)) is None:
+        return False
+    return _dialog_on_its_screen(pane, row) is not None or bool(
+        delivery.wakes_in_box(pane.server(), pane.pane_id, agent=row.agent)
+    )
 
 
 def send_left_wake(agent: FleetAgent) -> bool:

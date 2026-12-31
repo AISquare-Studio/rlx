@@ -2079,10 +2079,9 @@ def _note_waiting(store: ContextStore, row: FleetAgent) -> TeamEvent | None:
 
     By its own names. A label that another agent there answers to as its role ("coder", beside
     "coder-2") addresses the role, and a note to a role wakes nobody. A manager and Bossman are
-    woken their own way. Not where the person turned the turn-end delivery off, nor while the
-    fleet is paused, nor past ``[fleet] max_continuations_per_hour``, which these wakes count
-    against, so that two agents that thank one another come to rest: its next prompt hands it
-    the note then."""
+    woken their own way. Not where the person turned the turn-end delivery off, nor past
+    ``[fleet] max_continuations_per_hour``, which these wakes count against, so that two agents
+    that thank one another come to rest: its next prompt hands it the note then."""
     if row.is_manager or row.is_bossman or row.ended_at is not None or row.session_id is None:
         return None
     me = store.get_session(row.session_id)
@@ -2111,7 +2110,6 @@ def _note_waiting(store: ContextStore, row: FleetAgent) -> TeamEvent | None:
         or not deliver_notes_at_turn_end()
         or not orchestrator.delta_enabled()
         or _count(store.get_meta(continuation_key(me.id, _now()))) >= continuation_cap()
-        or fleet_paused(store, row)
     ):
         return None
     return notes[-1]
@@ -2126,8 +2124,9 @@ def wake_for_notes(row: FleetAgent) -> bool:
     Whether it was woken now. Never raises.
 
     Asked when a note is written, when a turn ended that held one back, and by what sends held
-    nudges (``fleet.send_deferred_nudges``) for one that a draft, a dialog or a wake just sent was
-    in the way of. One in a turn is left alone: that turn's end hands them over."""
+    nudges (``fleet.send_deferred_nudges``) for one that a draft, a dialog, a pause of the fleet or
+    a wake just sent was in the way of. One in a turn is left alone: that turn's end hands them
+    over. One at a question keeps the wake that was held for it, and gets none."""
     try:
         from aisquare.services import fleet  # lazy: it imports this module
 
@@ -2139,6 +2138,12 @@ def wake_for_notes(row: FleetAgent) -> bool:
                 if store.get_meta(mark):
                     store.set_meta(mark, "")
                 return False
+            if fleet_paused(store, row) or row.first_prompt == "pending":
+                # Both pass. A first message on its way brings the note itself, and the prompt of
+                # a wake typed before it would be taken for it.
+                if me.state == "waiting":
+                    fleet._hold(store, me, _now())
+                return False
             before = store.get_meta(f"nudge:{me.id}")
             last = datetime.fromisoformat(before) if before else None
             # The prompt of a wake sent a moment ago is on its way, and reads this note too.
@@ -2148,23 +2153,36 @@ def wake_for_notes(row: FleetAgent) -> bool:
                 and (me.prompted_at is None or me.prompted_at < last)
             )
         woken = not under_way and fleet.wake_for_answer(row, note.created_at)
+        # Nothing is typed twice for one note: a line of ours left in the box is all that is
+        # still to be sent then.
+        tried = last is not None and last > note.created_at
+        due = under_way or not tried or (not woken and fleet.wake_may_stand(row))
         with store_session() as store:
             after = store.get_meta(f"nudge:{me.id}")
             typed = after is not None and after != before
             if after is not None and typed and _first_to_count(store, me.id, after):
                 key = continuation_key(me.id, _now())
                 store.set_meta(key, str(_count(store.get_meta(key)) + 1))
-            # Nothing is typed twice for one note: a line of ours left in the box is all that is
-            # still to be sent then, once.
-            tried = last is not None and last > note.created_at
-            if not woken and me.state == "waiting" and (typed or under_way or not tried):
+            if not woken and me.state == "waiting" and (typed or due):
                 fleet._hold(store, me, _now())
-            elif store.get_meta(mark):
+            elif me.state != "attention" and store.get_meta(mark):
                 store.set_meta(mark, "")
         return woken
     except Exception:
         _log.debug("an agent was not woken for a note", exc_info=True)
         return False
+
+
+def _hold_for_notes(store: ContextStore, session_id: str) -> None:
+    """Hold a wake for the agent whose turn just ended on an error, with a note to it alone unread:
+    no Stop ran to hand it over. For what sends held nudges, never typed from the hook, as rlx may
+    be about to start this agent again (``one_model.turn_failed``). After a failure of the
+    network's, rlx's own continue brings it."""
+    from aisquare.services import fleet  # lazy: it imports this module
+
+    row, me = store.fleet_agent_for_session(session_id), store.get_session(session_id)
+    if row is not None and me is not None and _note_waiting(store, row) is not None:
+        fleet._hold(store, me, _now())
 
 
 def _first_to_count(store: ContextStore, session_id: str, wake: str) -> bool:
@@ -5914,6 +5932,8 @@ def hook_stop_failure(
                 fix = claude_kimi.retired_fix(text)
                 said = line + (f" — {fix}" if fix else "")
                 _emit(store, session.project_id, "turn_failed", said, session_id=session.id)
+                with suppress(Exception):
+                    _hold_for_notes(store, session.id)
             refreshed = store.get_session(session.id) or session
             return TurnFailure(refreshed, kind, None)
         if notice is None:
