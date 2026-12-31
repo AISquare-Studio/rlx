@@ -148,9 +148,11 @@ def test_adding_opencode_asks_how_it_signs_in_and_opens_that_sign_in(
 
 @pytest.mark.parametrize("why", [None, "opencode 1.17.20 is too old: rlx drives 2.7.0"])
 def test_adding_one_that_rlx_does_not_start_says_why(
-    machine: list[dict[str, Any]], why: str | None
+    monkeypatch: pytest.MonkeyPatch, machine: list[dict[str, Any]], why: str | None
 ) -> None:
-    """It is there, so it is not said to be missing; one that is missing is."""
+    """It is there, so it is not said to be missing; one that is missing is. Where it can run:
+    on Windows outside WSL2 the page says that first, whatever is installed."""
+    monkeypatch.setattr(agent_core, "_outside_wsl", lambda: False)
     overview = accounts_service.overview()
     found = overview.installs[AGENT].model_copy(update={"installed": bool(why), "too_old": why})
 
