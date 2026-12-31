@@ -5746,6 +5746,7 @@ def _derive(
     idle_box: Callable[[], bool] | None = None,
     quiet: timedelta = timedelta(seconds=30),
     dialog_box: Callable[[bool], str | None] | None = None,
+    still_asks: Callable[[], bool] | None = None,
 ) -> tuple[FleetAgentState, str | None]:
     """State from the board first, tmux second (§5.1) — with two honest exceptions.
 
@@ -5850,13 +5851,17 @@ def _derive(
             # an unanswered prompt at `working` for the row's whole
             # `_STALE_AFTER`; a granted permission keeps the pane moving until
             # its turn's Stop.
+            #
+            # Nor is a question that draws itself anew an answered one: auto mode's counts
+            # two minutes down, a second at a time, and read `working` for all of them, so
+            # nobody was told of it. So the screen is asked whether it still stands there.
             answered = (
                 pane is not None
                 and pane.last_output is not None
                 and pane.last_output > session.last_seen_at
                 and now - pane.last_output <= ACTIVITY_WINDOW
             )
-            if answered:
+            if answered and not (still_asks is not None and still_asks()):
                 return "working", None
             return "attention", None
         elif fresh and board_state == "working":
@@ -6106,6 +6111,35 @@ def _working_on_screen(
         return False
     rows = screen()
     return rows is not None and working(rows)
+
+
+_NOT_ASKED: dict[str, tuple[datetime, datetime]] = {}
+"""The last notice of each agent, by row id, whose question :func:`_still_asks` saw gone, and
+when it looked."""
+
+
+def _still_asks(
+    placement: Placed,
+    session: TeamSession | None,
+    rows: Callable[[], list[str] | None],
+    now: datetime,
+) -> bool:
+    """Whether the question ``placement``'s agent told of, its pane printing since, still stands on
+    its screen (``AgentScreen.screen_prompt``). An agent at work after a yes prints on to the end
+    of its turn: seen without a question, it is looked at again only :data:`ACTIVITY_WINDOW`
+    later, or at its next notice."""
+    if session is None:
+        return False
+    gone = _NOT_ASKED.get(placement.row.id)
+    if gone is not None and gone[0] == session.last_seen_at and now - gone[1] < ACTIVITY_WINDOW:
+        return False
+    lines = rows()
+    if lines is not None and pane_screen.prompt_showing(placement.agent, lines) is not None:
+        return True
+    if len(_NOT_ASKED) >= _LOOKS_KEPT:
+        _NOT_ASKED.clear()
+    _NOT_ASKED[placement.row.id] = (session.last_seen_at, now)
+    return False
 
 
 def _screen_of(pane: PlacedPane) -> list[str] | None:
@@ -6663,6 +6697,7 @@ def _status(
         idle_box=lambda: _idle_at_its_box(placement, pane, rows),
         quiet=timedelta(seconds=placement.pane.config.busy_quiet_seconds),
         dialog_box=_dialog_box(placement, pane, rows),
+        still_asks=lambda: _still_asks(placement, session, rows, now),
     )
     if state == "exited":
         detail = _with_its_reason(placement, detail)

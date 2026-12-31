@@ -46,6 +46,7 @@ from aisquare.core.agent_adapters.claude_screen import input_box_at as input_box
 from aisquare.core.agent_adapters.claude_screen import input_text as input_text
 from aisquare.core.agent_adapters.claude_screen import modal_showing as modal_showing
 from aisquare.core.agent_adapters.claude_screen import prompt_showing as prompt_showing
+from aisquare.core.agent_adapters.claude_screen import run_anyway as run_anyway
 from aisquare.core.agent_adapters.claude_screen import strip_escapes as strip_escapes
 from aisquare.core.agent_adapters.claude_screen import tail as tail
 from aisquare.core.agent_adapters.claude_screen import (
@@ -90,6 +91,7 @@ __all__ = [
     "input_text",
     "modal_showing",
     "prompt_showing",
+    "run_anyway",
     "strip_escapes",
     "tail",
     "teach_auto_mode_stands",
