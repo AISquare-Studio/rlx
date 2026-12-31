@@ -1,0 +1,9 @@
+# A block a feature. One that is not in the release after all: delete its block.
+
+title = "opencode in your fleet"
+
+[[highlight]]
+name = "opencode joins your agents"
+text = "Turn it on, add an account, and its agents work beside your others."
+place = "experimental"
+scene = "opencode-joins"
