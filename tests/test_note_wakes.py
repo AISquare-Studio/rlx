@@ -496,6 +496,29 @@ def test_two_agents_that_answer_one_another_come_to_rest(
     assert any("thank you" in _prompt(agent, project) for agent in pair), "its next prompt has it"
 
 
+def test_writers_at_one_moment_count_the_one_wake_they_make_once(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each saw that a wake was sent, and each counted it: two wakes used up nine of the hour's."""
+    agent = guards._waiting(tmux, project, "coder")
+    wake, others = fleet_service.wake_for_answer, [3]
+
+    def while_others_write(row: FleetAgent, since: datetime) -> bool:
+        if others[0]:
+            others[0] -= 1
+            team_service.wake_for_notes(row)
+        return wake(row, since)
+
+    monkeypatch.setattr(fleet_service, "wake_for_answer", while_others_write)
+
+    _post(project, THE_NOTE, to=agent.label)
+
+    assert _pasted(tmux, agent) == 1 and others == [0]
+    with store_session() as store:
+        used = store.list_meta(f"continuations:{agent.session_id}")
+    assert list(used.values()) == ["1"]
+
+
 def test_a_wake_that_was_not_made_costs_nothing(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:

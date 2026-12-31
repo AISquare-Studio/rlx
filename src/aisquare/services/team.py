@@ -2151,7 +2151,7 @@ def wake_for_notes(row: FleetAgent) -> bool:
         with store_session() as store:
             after = store.get_meta(f"nudge:{me.id}")
             typed = after is not None and after != before
-            if typed:
+            if after is not None and typed and _first_to_count(store, me.id, after):
                 key = continuation_key(me.id, _now())
                 store.set_meta(key, str(_count(store.get_meta(key)) + 1))
             # Nothing is typed twice for one note: a line of ours left in the box is all that is
@@ -2165,6 +2165,16 @@ def wake_for_notes(row: FleetAgent) -> bool:
     except Exception:
         _log.debug("an agent was not woken for a note", exc_info=True)
         return False
+
+
+def _first_to_count(store: ContextStore, session_id: str, wake: str) -> bool:
+    """Whether the ``wake`` of ``session_id``, by when it was taken, is counted here, and by no
+    other writer: several that post at one moment make one wake, and each sees that it was sent."""
+    key = f"wake_counted:{session_id}"
+    last = store.get_meta(key)
+    if last is None:
+        return store.set_meta_once(key, wake)
+    return last != wake and store.compare_meta(key, last, wake)
 
 
 def _nudge_manager(project_id: str, *, reason: str, board: str) -> None:
