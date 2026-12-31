@@ -127,6 +127,7 @@ from aisquare.core.places import APP_SETTINGS
 from aisquare.core.process_table import PaneProcesses
 from aisquare.core.spawn import TMP_KEY_ENV, git_env, untraced_env
 from aisquare.core.store import (
+    FLEET_HELD,
     FLEET_RENAMED,
     FLEET_RETIRED_META,
     RETIRED_LABEL,
@@ -7183,6 +7184,7 @@ def spawn(
     manager: str | None = None,
     part: managers.Part | None = None,
     rlxs_line: bool = False,
+    follows: str | None = None,
 ) -> SpawnReceipt:
     """Start an agent for ``project`` in the fleet's tmux server and record it.
 
@@ -7193,6 +7195,9 @@ def spawn(
     its own, for the work ``part`` says (:func:`add_manager`). ``owner_asked``: the caller has
     heard a person ask for this start in their own words, as the captain has, so a manager that
     was stopped may come back (``managers.BACK_IS_A_PERSONS``).
+
+    ``follows`` is the session the agent ran as before, where it goes on in another and there are
+    no claims to take: it had ended. For its launch record alone (``LaunchSpec.took_over``).
 
     ``rlxs_line``: ``prompt`` is rlx's own line to an agent that it starts again, and nobody's word
     (``prompt_origin.starts_again``).
@@ -8589,7 +8594,7 @@ def spawn(
             # Its own temporary directory: a replay's (a restart, a switch, a resume) is the
             # one it had; a new agent's, a fork's included, is new (#57).
             tmp_key=agent_tmp.key_for(spec, fork=fork),
-            took_over=takes_over,
+            took_over=takes_over or follows,
         )
         if launch_spec.tmp_key is not None:
             env[TMP_KEY_ENV] = launch_spec.tmp_key
@@ -20929,6 +20934,8 @@ def _respawn(
         with store_session() as store:
             store.set_session_persona(session.id, chosen or None)
     same_work = not wakes and (role is None or role == record.role)
+    # The session it leaves for one of its own.
+    leaves = session.id if session is not None and (resume is None or resume.fork) else None
     receipt = spawn(
         project,
         record.role if replay or role is None else role,
@@ -20953,11 +20960,8 @@ def _respawn(
         # left the PATH was, which only consents to today's resolution (the read-only
         # config's) taking its place, its arguments the recorded ones.
         family=record.session.agent if record.session is not None and not crossing else None,
-        takes_over=(
-            session.id
-            if takes_over and session is not None and (resume is None or resume.fork)
-            else None
-        ),
+        takes_over=leaves if takes_over else None,
+        follows=leaves,
         # The captain's own folder (its brain, under the home) is replayed, as its launch
         # record holds it; every other non-worktree agent starts at its project's root, as
         # on main (review of #240, R1-F10): a row records the root it was spawned at, and a
@@ -21016,6 +21020,9 @@ def _respawn(
         closed = store.get_meta(f"{FLEET_RETIRED_META}{agent.id}") if same_work else None
         if closed is not None:
             store.set_meta(f"{FLEET_RETIRED_META}{receipt.agent.id}", closed)
+        if leaves is not None and not takes_over:
+            # One that had ended: no claims to move, but what it judged and asked there is its.
+            store.set_meta(f"{FLEET_HELD}{leaves}", receipt.agent.id)
     # Said once the replacement is up, for what it really took from the record: a
     # recorded binary that has left the PATH was replaced by today's resolution, which
     # the spawn's own note names, and "the binary is the recorded one" beside it said
