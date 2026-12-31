@@ -29,7 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a list of what would go and why, says so on the board, and starts a day later. `rlx tidy
   --dry-run` shows the same list at any time.
 
-## [0.10.7] - YYYY-MM-DD
+## [0.10.7] - 2026-12-30
 
 ### Added
 
@@ -39,6 +39,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   agents under it. *Stop* on a manager with work left asks: *Wrap up* lets it finish what
   it has and quit, *Stop now* stops it and its agents. Among several managers, each line of the
   board that an agent is handed names who wrote it. A project with one manager works as before.
+  [Several managers](docs/several-managers.md) has the rest.
 - **You choose the line that joins a manager to its agents in the sidebar.** App settings ▸ Display
   ▸ *Managers' line*, right under *Icons*, shows each choice as it looks: *Thin*, the default,
   *Bracket*, or *Own colour*, a bar in each manager's own colour. It applies at once. `rlx config
@@ -90,7 +91,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Claude Code account on Kimi or Amazon Ergo keeps its own model. Untick it and no running
   agent changes, but for one still on its way back from a model its account lacks: new agents
   use their role's own model again, which rlx kept. An older rlx ignores the setting and keeps
-  it in your file.
+  it in your file. [One model for every agent](docs/one-model.md) has the rest.
 - **What's new, shown once after an update.** The first time rlx opens after an update, a small
   dialog shows the few things worth knowing about the release, with a link to each one's place in
   the app. Beside them a tiny rlx acts each one out: it plays once and rests, and does not move
