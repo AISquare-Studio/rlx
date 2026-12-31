@@ -10,7 +10,8 @@ be able to read it before it opens the store, whose migrations are what two rele
 not race on. ``<home>/instances/`` is ``0700``, every file in it ``0600``, as the captain's
 ui socket is (``cli.ui.receiver``), so only this user reads or writes them. Per instance:
 
-- ``<id>.json`` — the record (:class:`Instance`), replaced whole at every heartbeat.
+- ``<id>.json`` — the record (:class:`Instance`), replaced whole when it changes. A heartbeat
+  replaces it too, but on macOS writes its time alone, in place (:class:`_InPlace`).
 - ``<id>.lock`` — locked by the instance for as long as it runs. A pid is recycled; a lock
   is not: the OS drops it with the process, so a record whose lock is free is a crashed
   asq's, whoever has its pid since.
@@ -137,7 +138,7 @@ class Instance:
             "kind": self.kind,
             "tty": self.tty,
             "started_at": self.started_at.isoformat(),
-            "heartbeat": self.heartbeat.isoformat(),
+            "heartbeat": _beaten(self.heartbeat),
             "channel": self.channel,
         }
 
@@ -255,6 +256,90 @@ def _write_private(path: Path, body: str) -> None:
     """``body`` into ``path`` in one step, ``0600``. Not fsynced: a record lost to a crash
     is one that would be stale anyway."""
     atomic.write_replacing(path, body, durable=False, owner_only=sys.platform != "win32")
+
+
+def _beaten(at: datetime) -> str:
+    """A heartbeat as a record says it: UTC, its microseconds always written, so that it is as
+    long at every beat and the next one fits in its place."""
+    return at.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+_PAGE_BYTES = 4096
+"""The smallest page any Mac reads and writes a file by. A record is some 500 bytes."""
+
+
+class _InPlace:
+    """This process's own record held open on macOS, so that a heartbeat costs macOS's
+    file-event service nothing (FS2).
+
+    That service, fseventsd, can take only so many batches of file changes before it stops
+    freeing memory (``core.file_events``). A temp file and a rename are a batch, and one every
+    five seconds from every rlx process, for a time that no one on the same Mac reads (a held
+    lock says who lives), was half of all that rlx's own files cost. A file kept open costs a
+    batch when it is closed, however often it is written: 100 writes made 2 changes, not 300.
+
+    Only the time is written, over the last one, exactly as long and within one page of the
+    file, which the system reads and writes as one: a reader, 0.10.6's too, finds a whole record
+    at any moment. Everything else is a replace: any other change to the record, or one that is no
+    longer this file (deleted, or put back by someone). Each is sent on (``fsync``), for a home
+    on a disk another machine reads too, which goes by the time. Nothing is held on other systems:
+    they have no such service, and Windows would refuse the record's delete."""
+
+    def __init__(self) -> None:
+        self._fd: int | None = None
+        self._at = 0
+        self._rest: tuple[str, str] | None = None
+
+    def beat(self, path: Path, body: str, heartbeat: str) -> bool:
+        """Write ``heartbeat`` into the record at ``path``, if that is the file held and
+        ``body`` differs from what it says by the heartbeat alone; whether it did."""
+        if sys.platform != "darwin":
+            return False
+        if self._fd is None or _around(body, heartbeat) != self._rest:
+            return False
+        said = heartbeat.encode("ascii")
+        try:
+            held, there = os.fstat(self._fd), os.stat(path)
+            if (held.st_dev, held.st_ino) != (there.st_dev, there.st_ino):
+                return False
+            if os.pwrite(self._fd, said, self._at) != len(said):
+                return False
+            os.fsync(self._fd)
+            return True
+        except OSError:
+            return False
+
+    def hold(self, path: Path, body: str, heartbeat: str) -> None:
+        """Hold the record just written at ``path`` as ``body``. Never raises: holding none
+        only costs the batches."""
+        self.close()
+        if sys.platform != "darwin":
+            return
+        rest = _around(body, heartbeat)
+        if rest is None:
+            return
+        at = len(rest[0].encode("utf-8"))
+        if at + len(heartbeat) > _PAGE_BYTES:
+            return
+        try:
+            self._fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+        except OSError:
+            return
+        self._at, self._rest = at, rest
+
+    def close(self) -> None:
+        held, self._fd, self._rest = self._fd, None, None
+        if held is not None:
+            with contextlib.suppress(OSError):
+                os.close(held)
+
+
+def _around(body: str, heartbeat: str) -> tuple[str, str] | None:
+    """What a record's ``body`` says before and after its ``heartbeat``; ``None`` when it does
+    not say it. Found by its key: ``started_at`` may be the same moment."""
+    key = '"heartbeat": "'
+    before, found, after = body.partition(f'{key}{heartbeat}"')
+    return (before + key, '"' + after) if found else None
 
 
 # --- what this process is ----------------------------------------------------------------------
@@ -641,6 +726,7 @@ class Registration:
         self._deliver: Deliver | None = None
         self._others: list[Instance] = []
         self._others_read_ns = 0
+        self._record_file = _InPlace()
 
     @property
     def instance(self) -> Instance:
@@ -674,7 +760,8 @@ class Registration:
         self._deliver = deliver
 
     def beat(self, *, kind: Kind | None = None) -> None:
-        """Rewrite the record with a heartbeat of now (and ``kind``, when given)."""
+        """The record with a heartbeat of now (and ``kind``, when given): the time alone, in
+        place, where the file is held for it (:class:`_InPlace`), else replaced whole."""
         with self._guard:
             if self._closed:
                 return
@@ -682,7 +769,11 @@ class Registration:
             if kind is not None:
                 changes["kind"] = kind
             self._instance = replace(self._instance, **changes)
-            _write_private(_record(self._instance.id), json.dumps(self._instance.to_record()))
+            path, body = _record(self._instance.id), json.dumps(self._instance.to_record())
+            heartbeat = _beaten(self._instance.heartbeat)
+            if not self._record_file.beat(path, body, heartbeat):
+                _write_private(path, body)
+                self._record_file.hold(path, body, heartbeat)
 
     def deregister(self) -> None:
         """Stop the beat thread and remove the record, its lock and any quit request. Once."""
@@ -695,6 +786,7 @@ class Registration:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(2.0)
+        self._record_file.close()
         # The record first, so no reader finds it once the lock is let go; the lock file
         # after its descriptor is closed, which Windows asks before a delete. A delete a
         # reader's open file refuses is tried again (``_unlink``, #28).

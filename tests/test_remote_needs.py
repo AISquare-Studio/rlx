@@ -3271,6 +3271,8 @@ class FakeTmux:
 
     socket = "asq"
     """Its name, as a real server's."""
+    path: Path | None = None
+    """Where it is asked for its socket, as a real server's: nowhere but by its name."""
 
     def socket_path(self) -> Path:
         """Where its socket is, as a real server's: the key of the pane's typing lease (P0-W2)."""
@@ -3326,6 +3328,11 @@ class FakeTmux:
 
     def started_at(self) -> datetime | None:
         return self.started
+
+    def every_window(self) -> tuple[dict[str, list[Any]], dict[str, datetime]]:
+        """Its windows and their output times, for a read of many projects: none, as
+        :meth:`run` says, so the pane is asked by its id."""
+        return {}, {}
 
     def capture(self, pane_id: str, **_: object) -> SimpleNamespace:
         if self.screen is None:
