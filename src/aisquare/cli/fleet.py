@@ -43,9 +43,10 @@ from aisquare.core.agent_adapters.types import staged_label
 from aisquare.core.claude_accounts import account_agents_named, agent_label
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
+from aisquare.core.tmux import TmuxError
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import adopt as adopt_service
-from aisquare.services import autostop, install_route
+from aisquare.services import autostop, install_route, teach_auto_mode
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import managers as managers_service
@@ -1937,6 +1938,48 @@ def fleet_peek(
         console.print(row, markup=False, highlight=False, emoji=False, soft_wrap=True)
     if seen.unread is not None:
         typer.echo(f"{seen.unread}.", err=True)
+
+
+@app.command("dismiss")
+def fleet_dismiss(
+    label: Annotated[str, typer.Argument(help="The agent's label, e.g. coder-1.")],
+    project: ProjectRef = None,
+    as_session: SessionRef = None,
+) -> None:
+    """Close Claude Code's question "Teach auto mode about your environment?" in an agent's window.
+
+    With Esc: nothing is read, scanned or saved. rlx closes this question by itself within a
+    minute; this is for one that still stands. It closes no other: a permission, a plan, a
+    folder's trust or a question rlx does not know is refused, with nothing pressed, and so is a
+    window that someone typed in within the last minute.
+
+    A manager closes it for its own agents, Bossman for its project's; never for its own window.
+    """
+    from aisquare.core.store import store_session
+
+    target = _project(project)
+    try:
+        with store_session() as store:
+            by_an_agent = managers_service.refuse_dismiss(store, target.id, label, as_session)
+        agent = teach_auto_mode.close_question(target, label, by_an_agent=by_an_agent)
+    except managers_service.NotYours as exc:
+        fail(str(exc), error="not_yours", ref=label)
+    except teach_auto_mode.Refused as exc:
+        if not get_state().json_output:
+            fail(str(exc), error=exc.code)
+        told = {"error": exc.code, "ref": label, "detail": str(exc), "showing": exc.showing}
+        typer.echo(json.dumps(told))
+        raise typer.Exit(1) from exc
+    except (fleet_service.FleetError, TmuxError) as exc:
+        _fail_fleet(exc)
+    if get_state().json_output:
+        typer.echo(
+            json.dumps({"label": agent.label, "question": "teach_auto_mode", "closed": True})
+        )
+        return
+    stdout_console().print(
+        f"✓ closed the question in {agent.label}'s window: nothing was read or saved", markup=False
+    )
 
 
 def _kept_to(all_managers: bool) -> managers_service.Own | None:

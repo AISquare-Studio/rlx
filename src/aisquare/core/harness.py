@@ -1576,6 +1576,25 @@ def _auto_stop_roles() -> list[str]:
     return list(fleet.auto_stop_roles) if fleet.auto_stop_finished else []
 
 
+def _teach_auto_mode_line(whose: str, sid: str, fleet: FleetCommand) -> list[str]:
+    """For a manager and Bossman (TA1): the one question in an agent's window that they may close,
+    and that every other stays with their person. Not said while ``[fleet] close_teach_auto_mode``
+    is off, or the config cannot be read."""
+    try:
+        from aisquare.core.config import load_config
+
+        if not load_config().fleet.close_teach_auto_mode:
+            return []
+    except Exception:
+        return []
+    return [
+        f'{whose} stands at Claude Code\'s "Teach auto mode about your environment?"? rlx closes '
+        f"it within a minute. If not, `{fleet('dismiss')} <label> --as {sid}` does (Esc: nothing "
+        "is read), and say so in one line. Only this question: permissions, plans, folder trust "
+        "and any other are your person's."
+    ]
+
+
 def _test_gate_on() -> bool:
     """Whether ``[fleet] test_gate_mb`` is set (#283): only then do the checking roles'
     cycles name ``fleet gate``. An unreadable config names nothing."""
@@ -1681,6 +1700,7 @@ def _bossman_cycle(sid: str, fleet: FleetCommand) -> list[str]:
         f'"<its part>"`, each with `--as {sid}`.',
         'A condition your person said in an earlier message, as a "not before Tuesday", is not '
         "handed on with a later one: pass it on with `--quote` as well, and first.",
+        *_teach_auto_mode_line("An agent of this project", sid, fleet),
     ]
 
 
@@ -1820,6 +1840,7 @@ def _role_cycle_core(
             f"`{fleet('stop')} <label> --as {sid}`, then `{fleet('reap')}`, which records the exit "
             "and removes the agent's worktree once its work is pushed.",
             *_auto_stop_line(),
+            *_teach_auto_mode_line("An agent of yours", sid, fleet),
             f"When the validator's gate is PASS: `{fleet('reap')}` again, then "
             f'`{rlx} note "READY: <PRs + evidence>" --kind result --as {sid}` and stop.',
             *_state_rule(state_file),

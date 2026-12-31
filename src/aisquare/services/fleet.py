@@ -188,6 +188,7 @@ from aisquare.services import (
     quit_words,
     revive,
     suspended,
+    teach_auto_mode,
 )
 from aisquare.services import claude_accounts as claude_accounts_service
 from aisquare.services import explainability as explainability_service
@@ -1128,6 +1129,38 @@ class PlacedPane:
         """Send the one tmux ``key`` (``Escape``), no text: a dialog's own key
         (:func:`_dismissed`). Raises ``TmuxError`` as the tmux call does."""
         self.server().send_keys(self.pane_id, key)
+
+    def press_if_still(self, key: str, *, since: datetime, showing: str) -> bool:
+        """Send the one tmux ``key`` if the pane has printed nothing since ``since``, its
+        ``last_output`` from before its screen was read, and ``showing`` (letters and spaces) is on
+        a row of it now: whether it went. tmux asks and presses in ONE command, which nothing the
+        pane prints comes between (``services.teach_auto_mode``). Raises ``TmuxError`` as the tmux
+        call does."""
+        if not (key.isalnum() and showing.replace(" ", "").isalpha()):
+            raise ValueError(f"not a key and words to look for: {key!r}, {showing!r}")
+        still = f"#{{==:#{{window_activity}},{int(since.timestamp())}}}"
+        said = self.server().run(
+            "if-shell", "-F", "-t", self.pane_id, f"#{{&&:{still},#{{C:{showing}}}}}",
+            f"send-keys -t {self.pane_id} {key} ; display-message -p sent",
+            "display-message -p held",
+        )  # fmt: skip
+        return said.strip() == "sent"
+
+    def typed_in_a_terminal(self, *, within: float) -> bool:
+        """Whether a person pressed a key in the last ``within`` seconds in a terminal attached to
+        tmux that shows this pane. tmux counts a client's own keys alone, never one rlx sends;
+        rlx's own clients are in control mode. Raises ``TmuxError`` as the tmux call does."""
+        said = self.server().run(
+            "list-clients", "-F", "#{client_control_mode} #{client_activity} #{pane_id}"
+        )
+        clients = [line.split() for line in said.splitlines()]
+        return any(
+            len(client) == 3
+            and client[0] == "0"
+            and client[2] == self.pane_id
+            and time.time() - int(client[1]) < within
+            for client in clients
+        )
 
     def start_command(self) -> str:
         """The command tmux started in it (``#{pane_start_command}``). Raises ``TmuxError`` as
@@ -5102,6 +5135,20 @@ def _activity_times(srv: TmuxServer) -> dict[str, datetime]:
     return times
 
 
+def last_printed(placements: Iterable[Placed]) -> dict[str, datetime]:
+    """Row id → when its pane last printed, from one ``list-panes`` per server; none for a pane
+    tmux did not name."""
+    times: dict[_Address, dict[str, datetime]] = {}
+    found: dict[str, datetime] = {}
+    for placement in placements:
+        address, pane = placement.pane.address, placement.pane
+        if address not in times:
+            times[address] = _activity_times(pane.server())
+        if pane.pane_id in times[address]:
+            found[placement.row.id] = times[address][pane.pane_id]
+    return found
+
+
 def _server_answers(srv: TmuxServer) -> bool:
     """Whether this tmux server answers a question at all — not what it answers.
 
@@ -5660,6 +5707,8 @@ def unread_dialog_detail(asking: str) -> str:
     words for it (``the 'Teach auto mode' dialog``, ``a dialog rlx doesn't know``…)."""
     return f"{UNREAD_DIALOG}: {asking}"
 
+
+_AT_TEACH_AUTO_MODE = unread_dialog_detail(claude_screen.TEACH_AUTO_MODE_SAID)
 
 _Said = TypeVar("_Said")
 _Looks = dict[tuple[str, str, str], tuple[tuple[datetime, tuple[int, int] | None], _Said]]
@@ -6360,6 +6409,11 @@ def _status(
         quiet=timedelta(seconds=placement.pane.config.busy_quiet_seconds),
         dialog_box=_dialog_box(placement, pane, rows),
     )
+    if detail != _AT_TEACH_AUTO_MODE:
+        teach_auto_mode.left_it(placement.agent)
+    elif teach_auto_mode.still_closing(placement.agent, pane.last_output if pane else None, now):
+        # rlx closes it within the minute (TA1): nothing for the person to do, and nothing rings.
+        state, detail = "waiting", teach_auto_mode.CLOSING_DETAIL
     return FleetAgentStatus(
         agent=placement.agent,
         state=state,
@@ -14916,6 +14970,11 @@ def _its_agent(agent: FleetAgent, facts: PaneFacts | None) -> bool:
     return (
         facts is not None and _runs_the_agent(facts) and not _outlived(agent, facts.server_started)
     )
+
+
+def runs_its_agent(agent: FleetAgent, facts: PaneFacts) -> bool:
+    """:func:`_its_agent`, for a module that presses a key (``services.teach_auto_mode``)."""
+    return _its_agent(agent, facts)
 
 
 def _runs_the_agent(facts: PaneFacts | None) -> bool:
@@ -26018,6 +26077,8 @@ def retry_deferred_nudges(*, scheduled_only: bool = False) -> int:
         return 0
     if one_model.tick_due():
         one_model.switch_waiting()  # agents that wait already, for the one model (UM1)
+    if not scheduled_only:  # the service's pass; asq's frame looks by itself (TA1)
+        teach_auto_mode.close_waiting()
     return send_deferred_nudges(targets) + (tend_managers() if tend else 0)
 
 
@@ -26339,6 +26400,19 @@ class Peek:
     unread: str | None = None
     """Why its own text in its input could not be told from typed text, when it could not
     (``PaneText.unread``)."""
+
+
+def placed_agent(project: ProjectInfo, label: str) -> Placed:
+    """Live agent ``label`` where its launch record places it, for one act in its pane.
+    :class:`NoSuchAgent` for no such live agent; :class:`FleetError` for a pane no record places,
+    or a row rewritten since."""
+    with store_session() as store:
+        row = _live_agent(store, project, label)
+    placement = resolve_place(row)
+    why = placement.why if isinstance(placement, Unplaced) else placement.rewritten
+    if not isinstance(placement, Placed) or why is not None:
+        raise FleetError(f"cannot act in {label}'s pane: {why}")
+    return placement
 
 
 def peek(project: ProjectInfo, label: str, lines: int = PEEK_LINES) -> Peek:

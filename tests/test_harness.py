@@ -301,7 +301,9 @@ def test_the_boards_cycles_name_their_project_in_every_fleet_command() -> None:
     verbs = re.findall(r"rlx fleet (\S+)( --project calm-otter)?", manager)
     # `fleet adopt` (#290) takes no --project: the conversation's own directory names it.
     scoped = [(verb, named) for verb, named in verbs if verb != "adopt"]
-    assert {verb for verb, _named in scoped} == {"spawn", "tell", "switch", "stop", "reap", "peek"}
+    assert {verb for verb, _named in scoped} == {
+        "spawn", "tell", "switch", "stop", "reap", "peek", "dismiss",
+    }  # fmt: skip
     assert all(named for _verb, named in scoped), verbs
     assert "`rlx fleet adopt --list`" in manager
     assert "`rlx fleet spawn --project calm-otter <role> --task <id> --as abcd1234`" in manager

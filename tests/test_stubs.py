@@ -94,6 +94,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "adopt",
             "manager-policy",
             "peek",
+            "dismiss",
             "wrap-up",
             "conversation",
             "brief",  # tests/test_managers_brief.py

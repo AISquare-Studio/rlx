@@ -9,6 +9,8 @@ window, at the Mac or over SSH, and:
 - **usage reads** go on every minute, so every agent's status line keeps the fleet's figure and
   the before-limit hand-over has fresh readings to go on;
 - a **manager nudge** that a draft or a dialog held back goes out once the input box is clear;
+- Claude Code's question **"Teach auto mode about your environment?"** in an agent's window is
+  closed within a minute, with nothing read or saved ([what rlx answers itself](relax-principle.md#never-a-need));
 - the **usage sweep** for *Usage & stats*, and the anonymous usage shipment (when sharing is
   on), keep running.
 

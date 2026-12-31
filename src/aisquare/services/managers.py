@@ -922,6 +922,27 @@ def refuse_agent(
         raise _refusal(row, owner, label)
 
 
+def refuse_dismiss(
+    store: ContextStore, project_id: str, label: str, session_id: str | None = None
+) -> bool:
+    """Refuse (:class:`NotYours`) to close a question in the window of the agent ``label``
+    (``rlx fleet dismiss``) to all but a person, Bossman for the agents of its project, and a
+    manager for its own; to those two their own window as well. Whether an agent asks."""
+    row = acting(store, session_id)
+    if row is None:
+        return False
+    agent = store.fleet_agent_by_label(project_id, label, live_only=True)
+    if agent is not None and agent.id == row.id:
+        raise NotYours("that is your own window: its question is your person's to answer")
+    if row.project_id != project_id or not (row.is_manager or row.is_bossman):
+        raise NotYours("closing a question is the manager's of that agent: tell it")
+    if row.is_manager:
+        if agent is not None and (agent.is_manager or agent.is_bossman):
+            raise NotYours(f"{label} is no agent of yours: its question is your person's to answer")
+        refuse_agent(store, project_id, label, session_id)
+    return True
+
+
 def refuse_restart(
     store: ContextStore, project_id: str, label: str, session_id: str | None = None
 ) -> None:

@@ -76,6 +76,19 @@ Each of these is rlx at work, or another agent's to act on. None takes a row, a 
   at 11:01; rlx brought them back.") in asq, the menu bar's tooltip and the board. A restart that
   refuses, a death seen too late, or one during a shutdown is `crashed` as before. So is every
   such death with `[fleet] revive_killed` off, when nothing brings the agent back;
+- Claude Code's question "Teach auto mode about your environment?" in the window of an agent, which
+  rlx answers itself with Esc, its least answer: nothing is read, scanned or saved. In an agent
+  that rlx started it does not come up at all, as rlx starts Claude Code with that offer switched
+  off, and `/auto-mode-setup` is not there in such an agent for the same reason. Where it comes up
+  all the same (an agent started before 0.10.8, or with settings of its own), the rlx service, or
+  rlx's window where no service runs, closes it within a minute, and the board says so in one line.
+  rlx presses that one key once, only at this question, with nothing in the input box, and never
+  where someone typed within the last minute. If the question is still there after 90 seconds, or
+  after the key, it is `waiting` as before. `rlx fleet dismiss <label>` is the same by hand; an
+  agent's manager and Bossman may run it. No other question is answered so: permissions, plans, a
+  folder's trust and any that rlx does not know are yours. `rlx config set
+  fleet.close_teach_auto_mode false` turns it off: the question then comes up and waits for you,
+  and `/auto-mode-setup` is there in agents started from then on;
 - a read that failed outright (a store locked for a moment fails it as well as tmux would): its
   host says so in a quiet notice.
 
