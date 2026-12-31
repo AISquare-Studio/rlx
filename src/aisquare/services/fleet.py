@@ -1281,13 +1281,15 @@ class PlacedPane:
 
     def press_if_still(self, key: str, *, since: datetime, showing: str) -> bool:
         """Send the one tmux ``key`` if the pane has printed nothing since ``since``, its
-        ``last_output`` from before its screen was read, and ``showing`` (letters and spaces) is on
-        a row of it now: whether it went. tmux asks and presses in ONE command, which nothing the
-        pane prints comes between (``services.teach_auto_mode``). Raises ``TmuxError`` as the tmux
-        call does."""
+        ``last_output`` from before its screen was read, ``showing`` (letters and spaces) is on a
+        row of it now, and it is not scrolled back, where tmux's copy mode takes every key and its
+        program none: whether it went. tmux asks and presses in ONE command, which nothing the pane
+        prints comes between (``services.teach_auto_mode``). Raises ``TmuxError`` as the tmux call
+        does."""
         if not (key.isalnum() and showing.replace(" ", "").isalpha()):
             raise ValueError(f"not a key and words to look for: {key!r}, {showing!r}")
         still = f"#{{==:#{{window_activity}},{int(since.timestamp())}}}"
+        still = f"#{{&&:{still},#{{==:#{{pane_in_mode}},0}}}}"
         said = self.server().run(
             "if-shell", "-F", "-t", self.pane_id, f"#{{&&:{still},#{{C:{showing}}}}}",
             f"send-keys -t {self.pane_id} {key} ; display-message -p sent",

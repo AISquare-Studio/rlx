@@ -17,9 +17,11 @@ goes only when all of this holds (:func:`_holds_the_key`, :func:`_press_once`):
 - the agent is Claude Code, in its own pane's foreground;
 - its screen shows this question whole, where Claude Code draws it (``claude_screen.
   teach_auto_mode_stands``), with nothing in the input box under it;
-- nobody typed there within :data:`TYPED_WITHIN`, in asq or in a terminal attached to it;
+- nobody typed there within :data:`TYPED_WITHIN`, in asq or in a terminal attached to it, and
+  nobody left it scrolled back, where tmux would take the key and Claude Code get none;
 - tmux itself finds, in the one command that presses, that the pane has printed nothing since
-  that screen was read and still shows the question (``PlacedPane.press_if_still``).
+  that screen was read, still shows the question and is not scrolled back
+  (``PlacedPane.press_if_still``).
 
 Once per question: the mark (``team_meta``, :data:`MARK` and the agent's row id) is taken before
 the key and stands until the question is seen gone. One that does not go away is left for the
@@ -249,7 +251,8 @@ def _seen_gone(
 
 def _holds_the_key(placement: Placed, last: datetime) -> str | None:
     """What keeps rlx from pressing a key in ``placement``'s pane, whose screen was read since it
-    last printed at ``last``: ``person_typing``, ``screen_moved`` or ``not_showing``."""
+    last printed at ``last``: ``person_typing``, ``scrolled_back``, ``screen_moved`` or
+    ``not_showing``."""
     from aisquare.services import delivery, fleet
 
     pane = placement.pane
@@ -260,6 +263,8 @@ def _holds_the_key(placement: Placed, last: datetime) -> str | None:
         return "person_typing"
     if pane.typed_in_a_terminal(within=TYPED_WITHIN):
         return "person_typing"
+    if facts.in_mode:
+        return "scrolled_back"  # tmux's copy mode takes every key: a person is at the pane
     return "screen_moved" if facts.last_output != last else None
 
 
@@ -411,6 +416,8 @@ _NOT_PRESSED: Final = {
     "not_showing": "{label}'s window does not show it now: nothing was pressed",
     "person_typing": "someone typed in {label}'s window within the last minute: nothing was "
     "pressed. It is theirs to answer",
+    "scrolled_back": "{label}'s window was left scrolled back, where a key does not reach Claude "
+    "Code: nothing was pressed. Once someone presses q there, ask again",
     "screen_moved": "{label}'s window changed as rlx looked: nothing was pressed. Look again",
 }
 
