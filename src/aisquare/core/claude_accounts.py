@@ -278,6 +278,22 @@ def tmp_root(agent: str = AGENT) -> Path:
     return paths.cache_dir() / kind(agent).dir_name
 
 
+SCRATCH = "s"
+"""The folder in a slot's ``claude-<uid>`` that holds sessions' own scratch folders, each named
+by a number (:func:`scratch_number`), as Claude Code has named them since December 2026. Before,
+each was ``<project>/<session id>``; a session's other temp files still are."""
+
+
+def scratch_number(session_id: str) -> str:
+    """The name Claude Code gives the scratch folder of ``session_id``: twelve digits, the
+    first 16 hex digits of the id's SHA-256 as a number, modulo 10^12. Seen, not documented: it
+    held for 847 of 849 folders whose session's transcript named one, and the other two belong
+    to sessions rlx has no row for. So a number that follows from no session is no one's
+    (DK1), and a Claude Code that names them otherwise is only not recognised."""
+    digest = hashlib.sha256(session_id.encode()).hexdigest()
+    return f"{int(digest[:16], 16) % 10**12:012d}"
+
+
 def default_config_dir(env: Mapping[str, str] | None = None) -> Path:
     """What a plain ``claude`` from this environment uses: the variable, else ``~/.claude``.
 

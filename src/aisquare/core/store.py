@@ -2082,6 +2082,7 @@ class ContextStore(Protocol):
     def board_sessions(self, project_id: str, ids: Collection[str]) -> list[TeamSession]: ...
     def session_name_rows(self, project_id: str, ids: Collection[str]) -> list[SessionNameRow]: ...
     def session_ids_called(self, project_id: str, names: Collection[str]) -> set[str]: ...
+    def every_session_id(self) -> set[str]: ...
     def update_session(
         self,
         session_id: str,
@@ -2114,6 +2115,11 @@ class ContextStore(Protocol):
     ) -> set[str]: ...
     def checking(self, session_id: str) -> list[str]: ...
     def note_checking(self, session_id: str, task_id: str) -> None: ...
+    def sessions_of_fleet_agent(self, agent_id: str) -> list[str]: ...
+    def tasks_written_to(
+        self, project_id: str, session_ids: Collection[str], kinds: Collection[str]
+    ) -> set[tuple[str, str]]: ...
+    def tasks_said_merged(self, project_id: str, task_ids: Collection[str]) -> set[str]: ...
     def team_tasks(
         self, project_id: str, *, status: TaskStatus | None = None
     ) -> list[TeamTask]: ...
@@ -4075,6 +4081,26 @@ class SqliteStore:
             for row in rows
         ]
 
+    def every_session_id(self) -> set[str]:
+        """Every session id this home knows, of every project, a purged one's fleet rows too:
+        the boards' sessions, the fleet rows' own (:data:`FLEET_SESSION` too), and those a row
+        held before a ``/clear`` (:data:`FLEET_HELD`). For whoever has only what follows from
+        an id, and must know that it follows from one alone (``services.tidy``, DK1)."""
+        rows = self._conn.execute(
+            "SELECT id FROM team_session "
+            "UNION SELECT session_id FROM fleet_agent WHERE session_id IS NOT NULL "
+            "UNION SELECT substr(key, ?) FROM team_meta WHERE key >= ? AND key < ? "
+            "UNION SELECT value FROM team_meta WHERE key >= ? AND key < ?",
+            (
+                len(FLEET_HELD) + 1,
+                FLEET_HELD,
+                _just_past(FLEET_HELD),
+                FLEET_SESSION,
+                _just_past(FLEET_SESSION),
+            ),
+        ).fetchall()
+        return {str(row[0]) for row in rows}
+
     def session_ids_called(self, project_id: str, names: Collection[str]) -> set[str]:
         """Every session of the project a board could call by one of ``names``, and maybe a
         few more: its own label or role is one, or a fleet row named one (or retired from one,
@@ -6022,6 +6048,66 @@ class SqliteStore:
         except ValueError:
             return []
         return [task for task in tasks if isinstance(task, str)] if isinstance(tasks, list) else []
+
+    def sessions_of_fleet_agent(self, agent_id: str) -> list[str]:
+        """Every session the agent of the fleet row ``agent_id`` has run as: the row's own, those
+        it left for another (a ``/clear``, a hand-over: :data:`FLEET_HELD`), and those of every
+        row that shares one of them, which a restart or a wake makes on the session it resumes.
+        What it wrote on the board before is under those."""
+        rows = self._conn.execute(
+            "WITH RECURSIVE named (row_id, session) AS ("
+            "SELECT id, COALESCE(session_id, (SELECT value FROM team_meta "
+            "WHERE key = 'fleet-session:' || fleet_agent.id)) FROM fleet_agent "
+            "UNION ALL SELECT value, substr(key, ?) FROM team_meta WHERE key >= ? AND key < ?), "
+            "ran (row_id) AS (SELECT ? UNION SELECT other.row_id FROM ran "
+            "JOIN named AS mine ON mine.row_id = ran.row_id "
+            "JOIN named AS other ON other.session = mine.session) "
+            "SELECT DISTINCT session FROM named JOIN ran USING (row_id) "
+            "WHERE session IS NOT NULL ORDER BY session",
+            (len(FLEET_HELD) + 1, FLEET_HELD, _just_past(FLEET_HELD), agent_id),
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def tasks_written_to(
+        self, project_id: str, session_ids: Collection[str], kinds: Collection[str]
+    ) -> set[tuple[str, str]]:
+        """Each task any of ``session_ids`` wrote a line of one of ``kinds`` on, with that kind:
+        one look at the board's lines, however many tasks it has."""
+        sessions, asked = sorted(set(session_ids)), sorted(set(kinds))
+        found: set[tuple[str, str]] = set()
+        for start in range(0, len(sessions), 500):  # well under SQLite's bound on parameters
+            chunk = sessions[start : start + 500]
+            found |= {
+                (str(row[0]), str(row[1]))
+                for row in self._conn.execute(
+                    "SELECT DISTINCT task_id, kind FROM team_event "
+                    "WHERE project_id = ? AND task_id IS NOT NULL "
+                    f"AND session_id IN ({', '.join('?' * len(chunk))}) "
+                    f"AND kind IN ({', '.join('?' * len(asked))})",
+                    (project_id, *chunk, *asked),
+                ).fetchall()
+            }
+        return found
+
+    def tasks_said_merged(self, project_id: str, task_ids: Collection[str]) -> set[str]:
+        """Those of ``task_ids`` that were closed as merged (``task done --merged``, which its
+        ``task_done`` line keeps) and not taken up again since (:data:`_ANOTHER_ROUND`): a second
+        round is another pull request."""
+        asked = sorted(set(task_ids))
+        merged: set[str] = set()
+        for start in range(0, len(asked), 500):  # well under SQLite's bound on parameters
+            chunk = asked[start : start + 500]
+            for row in self._conn.execute(
+                "SELECT task_id, kind, meta FROM team_event WHERE project_id = ? "
+                f"AND kind IN ('task_done', {', '.join('?' * len(_ANOTHER_ROUND))}) "
+                f"AND task_id IN ({', '.join('?' * len(chunk))}) ORDER BY seq",
+                (project_id, *_ANOTHER_ROUND, *chunk),
+            ).fetchall():
+                if row["kind"] in _ANOTHER_ROUND:
+                    merged.discard(str(row["task_id"]))
+                elif row["meta"] and json.loads(row["meta"]).get("merged") is True:
+                    merged.add(str(row["task_id"]))
+        return merged
 
     def note_checking(self, session_id: str, task_id: str) -> None:
         """Record that ``task next`` handed ``session_id`` the task ``task_id`` to check
@@ -8519,10 +8605,17 @@ claims what it checks, so its ``relevant`` board read nothing of the task until 
 itself: the coder's new head and the reviewer's FAIL went by unseen. It goes with the session
 (:data:`_SESSION_META_KINDS`)."""
 
+_ANOTHER_ROUND = ("task_reopened", "task_claimed", "task_review", "task_blocked", "task_released")
+"""The lines that say a task closed as merged is worked on again. ``task review`` and ``task
+block`` are taken on a done task, with no reopen before."""
+
 _CHECKING_KEPT = 8
 """How many of a session's :data:`CHECKING` tasks are kept: one is its own, and a pool tester
 goes through a few in a session."""
 
+FLEET_SESSION = "fleet-session:"
+"""The key prefix a fleet row's launch binds its session under, by the row's id, where the row's
+own column does not say it."""
 FLEET_HELD = "fleet-held:"
 """The ``team_meta`` key ``fleet-held:<session id>``: the id of the fleet row that session was
 before the row moved to another (a ``/clear``, a hand-over:

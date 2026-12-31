@@ -50,7 +50,7 @@ from aisquare.services import explainability as explainability_service
 from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
-from aisquare.services.managers import PROJECT_BOARD, NotYours
+from aisquare.services.managers import PROJECT_BOARD, ManagersWord, NotYours
 from aisquare.services.store_broker import OutOfScope
 from aisquare.services.team import (
     DeliveryUnconfirmedError,
@@ -79,6 +79,7 @@ ManagerRef = Annotated[
 # DatabaseError covers OperationalError AND the rarer corruption/constraint
 # family — none of them may reach the user as a traceback.
 STORE_ERRORS = (
+    ManagersWord,
     NotYours,
     TeamDisabledError,
     ForeignSessionError,
@@ -93,6 +94,8 @@ STORE_ERRORS = (
 
 def _fail_team(exc: Exception, ref: str | None = None) -> NoReturn:
     """Translate service errors into the shared CLI error contract."""
+    if isinstance(exc, ManagersWord):
+        fail(str(exc), error="managers_word", ref=ref)
     if isinstance(exc, NotYours):
         fail(str(exc), error="another_managers", ref=ref)
     if isinstance(exc, TeamDisabledError):

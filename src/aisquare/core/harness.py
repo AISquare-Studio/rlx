@@ -1556,6 +1556,21 @@ _GATE_LINE = (
 )
 
 
+def _once_merged(rlx: str, sid: str, fleet: FleetCommand) -> str:
+    """What a manager does with a merged task's agents (AR1): the owner had to ask for the list
+    to be cleared. Without auto-stop none is parked, so it stops them itself."""
+    done = f"`{rlx} task done <id> --merged --as {sid}`"
+    ends = (
+        f"{done} takes its finished agents off the list"
+        if _auto_stop_roles()
+        else f"{done}, then `{fleet('stop')} <label>` its coder, reviewer and tester"
+    )
+    return (
+        f"Once you have seen the PR merged, and nothing is left on its task: {ends}. A round or "
+        "a CI fix still to come: leave the task open, and its agents stay."
+    )
+
+
 def _auto_stop_line() -> list[str]:
     """The manager's line on auto-stop (P2-W1b, #283): the fleet stops these itself. None
     while ``auto_stop_finished`` is off."""
@@ -1839,6 +1854,7 @@ def _role_cycle_core(
             "Never write code. Merge a PR only when a person approved it on GitHub and every CI "
             "check on its head is green. Never push.",
             f"Blocked twice on one task? {asks}",
+            _once_merged(rlx, sid, fleet),
             "Asked what the user was working on in Claude outside rlx? Only then: "
             f"`{rlx} fleet adopt --list`, let them pick, `{rlx} fleet adopt <id>`, and check the "
             "new pane is working.",

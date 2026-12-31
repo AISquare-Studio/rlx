@@ -27,10 +27,11 @@ rlx service uninstall  # stop starting it at login, and stop the one the OS star
 ```
 
 `rlx service status --json` prints the same as one object: `running`, `pid`, `version`,
-`this_version`, `version_mismatch`, `host`, `started_at`, `uptime_s` and `parts`, one entry per
-part with its `state` (`ok`, `off`, `waiting` or `error`), a `detail` line and `last_run`, and
-`at_login`: `on`, `how` (`launchd` or `systemd`), `item` (the login item's file), `chosen` (`on`,
-`off`, or `null` when nothing was chosen yet) and `why_off`. It exits 3 when no service runs.
+`this_version`, `version_mismatch`, `host`, `started_at`, `uptime_s` and `parts`, one entry per part
+with its `state` (`ok`, `off`, `waiting` or `error`), a `detail` line and `last_run` (up to a minute
+old while nothing changes), and `at_login`: `on`, `how` (`launchd` or `systemd`), `item` (the login
+item's file), `chosen` (`on`, `off`, or `null` when nothing was chosen yet) and `why_off`. It exits
+3 when no service runs.
 
 There is one service per home (`~/.aisquare`). Its status is in `~/.aisquare/service/`, and
 its log in `~/.aisquare/log/service.log`, which rolls over at 1 MB with one old file kept.

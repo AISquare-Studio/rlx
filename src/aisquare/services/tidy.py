@@ -28,7 +28,8 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    Claude slot (``claude-<uid>/<project>/<session id>/``; slot 1 and Codex have none of rlx's).
    A session is ENDED on CURRENT positive evidence alone: its board row's ``ended_at``, set and
    not cleared by a resume; every row naming it ended (``fleet-held:`` ids included) and none
-   made after; no live or paused row working in its directory; no running process naming it;
+   made after; no live or paused row working in its directory, or carrying on the agent that
+   ran it (:func:`_carried_on`); no running process naming it;
    and nothing of it moved for :data:`ENDED_IDLE`. Then its caches go: ``CACHEDIR.TAG``
    folders strictly inside it, holding no repository at any depth, in no tag-at-a-root, and
    tracking nothing in a checkout around them. Each LINKED worktree in it (hub #4443,
@@ -43,6 +44,13 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    :data:`NOT_A_WORKTREE`, :data:`WORKTREE_LOCKED`).
    The whole directory goes only once it ended :data:`EVIDENCE_TTL` ago and holds no
    repository at all. The per-agent ``TMPDIR`` is rule 5's.
+   Claude Code now names a session's scratch folder by a number instead
+   (``claude-<uid>/s/<number>/``, DK1). It is judged by the same rules under the one session
+   the number follows from (:func:`_numbers`), and by three that keep more: nothing of it goes
+   before that session and its agent have been over for :data:`RESUMABLE`; a process that names
+   the folder keeps it; and the first periodic pass that would free any frees none, and lists them
+   (:func:`_announce_numbered`). A number that follows from no session, or from two, is never
+   judged.
 3. **Idle live coders' build output**: a live coder whose board session has waited
    ``[tidy] idle_build_hours`` with no task in doing loses the tagged directories in its
    worktree, never one that is a PEP 405 environment (``core.cachedir.is_environment``: the one
@@ -106,6 +114,7 @@ one that no longer holds skipped and said so, never swapped for another.
 from __future__ import annotations
 
 import contextlib
+import functools
 import getpass
 import json
 import os
@@ -115,11 +124,12 @@ import stat
 import sys
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from aisquare.core import (
     atomic,
@@ -170,6 +180,15 @@ a session's end (review of #58, M2)."""
 ENDED_IDLE = timedelta(hours=2)
 """How long nothing of a session may have moved before it is ended. An agent's own temp
 directory is ended by ``agent_tmp.ended_dirs`` (rule 5), which owns its liveness."""
+RESUMABLE = timedelta(hours=24)
+"""How long a session is over before anything of its NUMBERED scratch folder goes (DK1): as long
+as its agent stays listed with *Restart*, which takes its session up again
+(``fleet.RECENTLY_ENDED``). A review's follow-up works on in the first one's folder, too."""
+LOOK_AGAIN = timedelta(hours=24)
+"""How long a periodic pass leaves a numbered folder it found nothing to free in: they hold
+millions of files, and an hourly walk of them all is the watcher's day (WT1, DK1)."""
+ANNOUNCED = timedelta(hours=24)
+"""How long after it listed them a periodic pass begins to free numbered folders (DK1)."""
 EVIDENCE_TTL = timedelta(days=7)
 """How long an ended session's small files (logs, notes) are kept before its directory goes."""
 LOCK_AGE = timedelta(hours=24)
@@ -434,6 +453,16 @@ class Plan:
     kept, so a freed tree is never also named under ``kept`` (tester #3577, m1)."""
     size_kept: bool = True
     """Whether a kept repository is listed with its size (:func:`plan`'s ``size_kept``)."""
+    whose: dict[Path, str] = field(default_factory=dict)
+    """Each numbered scratch folder judged, by whose it is and since when its session is over
+    (DK1): its name says nothing to a person."""
+    listed: list[Item] = field(default_factory=list)
+    """What the first periodic pass that knows numbered folders would free of them, and only
+    lists (:func:`_announce_numbered`)."""
+
+    def of(self, path: Path) -> str | None:
+        """Whose numbered scratch folder ``path`` is in, or is (:attr:`whose`)."""
+        return next((self.whose[at] for at in (path, *path.parents) if at in self.whose), None)
 
     @property
     def bytes(self) -> int:
@@ -505,15 +534,17 @@ def plan(*, now: datetime | None = None, size_kept: bool = True, into: Plan | No
     _stale_locks(at, result)
     _left_staging(at, result)
     _agent_tmpdirs(at, result)
+    # Last: the largest folders by far, and a budgeted look (the Doctor's) ends in them.
+    _numbered_trees(commands, at, result)
     return result
 
 
-def _every_row(store: ContextStore) -> list[FleetAgent]:
-    return [
+def _every_row(store: ContextStore) -> _Rows:
+    return _Rows(
         row
         for project in store.list_projects(all=True, include_forgotten=True)
         for row in store.fleet_agents(project.id)
-    ]
+    )
 
 
 def apply(made: Plan, *, down_to: tuple[int, int] | None = None) -> Report:
@@ -779,11 +810,14 @@ class _Liveness:
 
     held: bool
     """A live or paused row names it (its own id, or one it held before a ``/clear``:
-    ``fleet-held:``), or works in its directory (review of #58, M-c)."""
+    ``fleet-held:``), carries on the agent that did (:func:`_carried_on`), or works in its
+    directory (review of #58, M-c)."""
     ended_at: datetime | None
     """CURRENT positive evidence it ended (review of #58, M1 and M-a): its board row's
     ``ended_at``, set and not cleared by a resume, every row naming it ended, and none made
-    after it ended (a resume names it again). ``None``: not ended, whatever its idleness."""
+    after it ended (a resume names it again). ``None``: not ended, whatever its idleness. When
+    its agent ended, where that was later (review of #1080): a ``/clear`` ends a session days
+    before its agent, and so does ``team prune``, and a restart takes the agent up again."""
     running: bool | None
     """A running process names it; ``None`` when the processes could not be read."""
     wrote: datetime | None
@@ -792,10 +826,54 @@ class _Liveness:
     """The board its own row is on, which what tidy frees of it counts to (#59)."""
 
 
-def _naming(store: ContextStore, session_id: str, every: list[FleetAgent]) -> list[FleetAgent]:
+class _Rows(list[FleetAgent]):
+    """Every project's fleet rows (:func:`_every_row`), by what ties them to each other. Read
+    once, never changed."""
+
+    @functools.cached_property
+    def by_session(self) -> dict[str, list[FleetAgent]]:
+        found: dict[str, list[FleetAgent]] = {}
+        for row in self:
+            if row.session_id is not None:
+                found.setdefault(row.session_id, []).append(row)
+        return found
+
+    @functools.cached_property
+    def by_label(self) -> dict[tuple[str, str], list[FleetAgent]]:
+        found: dict[tuple[str, str], list[FleetAgent]] = {}
+        for row in self:
+            found.setdefault((row.project_id, row.label), []).append(row)
+        return found
+
+    @functools.cached_property
+    def by_key(self) -> dict[str, list[FleetAgent]]:
+        found: dict[str, list[FleetAgent]] = {}
+        for row in self:
+            if (key := _first_spawn_key(row)) is not None:
+                found.setdefault(key, []).append(row)
+        return found
+
+
+def _first_spawn_key(row: FleetAgent) -> str | None:
+    """The key minted at an agent's first spawn, which every replacement of it replays
+    (``LaunchSpec.tmp_key``); ``None`` on a row recorded before there was one."""
+    return row.launch_spec.tmp_key if row.launch_spec is not None else None
+
+
+def _may_be_one_agent(row: FleetAgent, later: FleetAgent) -> bool:
+    """Whether ``later``, under ``row``'s label, may be the same agent (review of #1080). Two
+    keys tell two agents apart, except across a change of role or of agent program, where a
+    replacement gets a new one; and a row that does not say leaves it open."""
+    ours, theirs = _first_spawn_key(row), _first_spawn_key(later)
+    if ours is None or theirs is None or ours == theirs:
+        return True
+    return row.role != later.role or row.agent is None or row.agent != later.agent
+
+
+def _naming(store: ContextStore, session_id: str, every: _Rows) -> list[FleetAgent]:
     """The rows naming ``session_id``: its own, and the row it was before a ``/clear`` or a
     hand-over moved that row to another session (``store.FLEET_HELD``)."""
-    rows = [row for row in every if row.session_id == session_id]
+    rows = list(every.by_session.get(session_id, ()))
     known = {row.id for row in rows}
     # Read by its id too, whatever project lists it: a purged project's rows are listed by none.
     found = store.fleet_agent_for_session(session_id)
@@ -812,6 +890,37 @@ def _naming(store: ContextStore, session_id: str, every: list[FleetAgent]) -> li
     return rows
 
 
+def _carried_on(store: ContextStore, named: list[FleetAgent], every: _Rows) -> list[FleetAgent]:
+    """The rows that carry on the agent of ``named``, the rows naming a session (review of
+    #1080): what it left its folder to may still be used by. A restart or an account's move that
+    resumes makes a new row on the session the last one was on, wherever a ``/clear`` had taken
+    that since. One that starts afresh has the agent's key, whatever its label. The label alone
+    counts too, where the keys do not tell that it went to another agent
+    (:func:`_may_be_one_agent`): labels are used again, and some ``coder-1``, or a manager, is
+    nearly always there. The first that is live or paused is all there is to know."""
+    found = {row.id: row for row in named}
+    pending, asked = list(named), set[str]()
+    while pending:
+        row = pending.pop()
+        named_so = every.by_label.get((row.project_id, row.label), ())
+        same_key = every.by_key.get(_first_spawn_key(row) or "", ())
+        more = [
+            later
+            for later in (*same_key, *(each for each in named_so if _may_be_one_agent(row, each)))
+            if later.created_at >= row.created_at
+        ]
+        if not _held_by(more) and row.session_id is not None and row.session_id not in asked:
+            asked.add(row.session_id)
+            more += _naming(store, row.session_id, every)
+        for each in more:
+            if each.id not in found:
+                if _held_by([each]):
+                    return [each]
+                found[each.id] = each
+                pending.append(each)
+    return [row for row in found.values() if row not in named]
+
+
 class _HeldUnread(Exception):
     """A ``fleet-held:`` row that cannot be read: it HOLDS its session (review of #58)."""
 
@@ -820,11 +929,12 @@ def _liveness(
     store: ContextStore,
     session_id: str,
     directory: Path,
-    every: list[FleetAgent],
+    every: _Rows,
     commands: list[str] | None,
 ) -> _Liveness:
     try:
         rows = _naming(store, session_id, every)
+        carried = _carried_on(store, rows, every)
     except _HeldUnread:
         return _Liveness(held=True, ended_at=None, running=None, wrote=None)
     inside = _real(directory)
@@ -850,13 +960,18 @@ def _liveness(
                 row.ended_at is not None and row.ended_by in EXPLICIT_ENDS and row.created_at <= end
                 for row in rows
             )
+            and all(row.ended_by in EXPLICIT_ENDS for row in carried)
         ):
-            ended_at = end
+            ended_at = max(end, *(row.ended_at for row in (*rows, *carried) if row.ended_at))
     known = [moment for moment in wrote if moment is not None]
+    running = _named_running(session_id, commands)
+    if running is False and _is_numbered(directory):
+        # The old name had the id in it, so a program run out of the folder named the session.
+        running = _named_running(f"{directory.parent.name}/{directory.name}", commands)
     return _Liveness(
-        held=_held_by(rows) or working_there,
+        held=_held_by([*rows, *carried]) or working_there,
         ended_at=ended_at,
-        running=_named_running(session_id, commands),
+        running=running,
         wrote=max(known) if known else None,
         board=session.project_id if session is not None else None,
     )
@@ -864,7 +979,7 @@ def _liveness(
 
 def _session_trees(
     store: ContextStore,
-    every: list[FleetAgent],
+    every: _Rows,
     commands: list[str] | None,
     at: datetime,
     result: Plan,
@@ -872,9 +987,7 @@ def _session_trees(
     root = claude_accounts.tmp_root()
     sessions = _session_dirs(root)
     if sessions and commands is None:
-        result.kept.append(
-            Kept(SESSION_DIR, root, "the running processes could not be read: no session ended")
-        )
+        result.kept.append(Kept(SESSION_DIR, root, PROCESSES_UNREAD))
         return
     for directory in sessions:
         cachedir.in_time()
@@ -888,18 +1001,191 @@ def _session_trees(
         _one_session(directory, session_id, alive.ended_at, at, result, board=alive.board)
 
 
-def _repositories(directory: Path) -> list[Path]:
+# --- the same, in folders named by a number (DK1) ---------------------------------------------
+
+
+def _is_numbered(directory: Path) -> bool:
+    return directory.parent.name == claude_accounts.SCRATCH and not _is_session_id(directory.name)
+
+
+def _numbers(store: ContextStore) -> dict[str, str]:
+    """The number each session's scratch folder is named by (``claude_accounts.scratch_number``),
+    and that session, of every session this home knows. One that two sessions share is left
+    out: whose folder it is cannot be said, so it is kept."""
+    found: dict[str, str] = {}
+    twice: set[str] = set()
+    for session_id in store.every_session_id():
+        number = claude_accounts.scratch_number(session_id)
+        if found.setdefault(number, session_id) != session_id:
+            twice.add(number)
+    return {number: session_id for number, session_id in found.items() if number not in twice}
+
+
+def _numbered_dirs(root: Path, numbers: Mapping[str, str]) -> list[Path]:
+    """``<slot>/claude-<uid>/s/<number>/`` under the accounts' temp root, links never followed,
+    and only one whose number follows from a session this home knows."""
+    return [
+        path
+        for slot in _subdirs(root)
+        for user in _subdirs(slot)
+        if user.name.startswith("claude-")
+        for scratch in _subdirs(user)
+        if scratch.name == claude_accounts.SCRATCH
+        for path in _subdirs(scratch)
+        if path.name in numbers
+    ]
+
+
+@dataclass(frozen=True)
+class _Looked:
+    """What a periodic pass found in a numbered folder it frees nothing of now."""
+
+    at: datetime
+    kept: tuple[Kept, ...]
+
+
+@dataclass
+class _Numbered:
+    """How a periodic pass takes numbered folders; a person's ``rlx tidy`` has none of it, and
+    looks at each one now."""
+
+    stage: Literal["list", "wait", "free"]
+    """``list``: no pass has listed any yet, so what this one would free it lists alone
+    (:attr:`Plan.listed`). ``wait``: until a day after that, none is looked at. ``free``."""
+    looked: dict[Path, _Looked] = field(default_factory=dict)
+
+
+_NUMBERED: ContextVar[_Numbered | None] = ContextVar("numbered", default=None)
+
+
+def _numbered_trees(commands: list[str] | None, at: datetime, result: Plan) -> None:
+    """Ended sessions' numbered scratch folders, each judged as :func:`_session_trees` judges
+    one named by its session, once that session has been over for :data:`RESUMABLE`."""
+    how = _NUMBERED.get()
+    if how is not None and how.stage == "wait":
+        return
+    root = claude_accounts.tmp_root()
+    with store_session() as store:
+        numbers = _numbers(store)
+        folders = _numbered_dirs(root, numbers)
+        if folders and commands is None:
+            if not any(found.why == PROCESSES_UNREAD for found in result.kept):
+                result.kept.append(Kept(SESSION_DIR, root, PROCESSES_UNREAD))
+            return
+        every = _every_row(store) if folders else _Rows()
+        if how is not None:
+            here = set(folders)
+            how.looked = {path: seen for path, seen in how.looked.items() if path in here}
+        for directory in folders:
+            cachedir.in_time()
+            session_id = numbers[directory.name]
+            alive = _liveness(store, session_id, directory, every, commands)
+            if alive.held or alive.running is not False or alive.ended_at is None:
+                continue
+            moved = _last_moved(directory, alive.wrote, alive.ended_at)
+            if moved is None or at - moved < RESUMABLE:
+                continue
+            seen = how.looked.get(directory) if how is not None else None
+            if seen is not None and timedelta(0) <= at - seen.at < LOOK_AGAIN:
+                result.kept.extend(seen.kept)
+                continue
+            result.whose[directory] = _whose(store, session_id, every, alive.ended_at)
+            found = Plan(roots=result.roots, size_kept=result.size_kept)
+            _one_session(directory, session_id, alive.ended_at, at, found, board=alive.board)
+            result.kept.extend(found.kept)
+            result.ignored.extend(found.ignored)
+            if how is not None and how.stage == "list":
+                result.listed.extend(found.items)
+            else:
+                result.items.extend(found.items)
+                result.actions.extend(found.actions)
+            if how is not None and not found.items:
+                how.looked[directory] = _Looked(at, tuple(found.kept))
+
+
+def _whose(store: ContextStore, session_id: str, every: _Rows, ended_at: datetime) -> str:
+    row, _project = _session_of(store, session_id, every)
+    name = row.label if row is not None else f"session {session_id[:8]}"
+    return f"{name}, over since {ended_at.astimezone():%d %b %H:%M}"
+
+
+def first_list_path() -> Path:
+    """What the first pass that knows numbered folders would free of them, beside its stamp."""
+    return paths.watch_dir() / "tidy-first-list.txt"
+
+
+def _listing_stage(stamp: dict[str, Any], at: datetime) -> Literal["list", "wait", "free"]:
+    begins = _last_pass_at(stamp, "numbered_from")
+    if begins is None or begins - at > ANNOUNCED:  # none listed yet, or by a clock set back since
+        return "list"
+    return "wait" if at < begins else "free"
+
+
+def _announce_numbered(at: datetime, made: Plan) -> str | None:
+    """Write what the first pass would free of numbered folders (:attr:`Plan.listed`) to
+    :func:`first_list_path`, largest first, each with its size, whose it is and the rule, and
+    say it once: one plain note on the board most of it counts to, which wakes no one. Returns
+    when freeing begins, for the stamp; ``None`` where there was nothing to list, or where the
+    board did not take the line: the next pass lists again, as nobody was told. A list that
+    cannot be written raises: nothing is freed that was not listed."""
+    from aisquare.core import orchestrator
+
+    if not made.listed:
+        return None
+    begins = at + ANNOUNCED
+    when = f"{begins.astimezone():%d %b %H:%M}"
+    total = size_text(sum(item.bytes for item in made.listed))
+    lines = [
+        f"From {when} on, tidy frees these by itself: {total} in {len(made.listed)} places. They "
+        "are scratch folders of Claude Code sessions that are over, which tidy could not tell "
+        "from live ones before. To keep something, move it out of its folder before then.",
+        "",
+    ]
+    for item in sorted(made.listed, key=lambda item: (-item.bytes, str(item.path))):
+        lines += [
+            f"{size_text(item.bytes):>9}  {paths.shown(item.path)}",
+            f"           {made.of(item.path)}: {LISTED_WHY.get(item.rule, item.rule)}",
+        ]
+    file = first_list_path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    atomic.write_replacing(file, "\n".join(lines) + "\n", durable=False, keep_mode=False)
+    boards: dict[str, int] = {}
+    for item in made.listed:
+        if item.board is not None:
+            boards[item.board] = boards.get(item.board, 0) + item.bytes
+    if boards and orchestrator.team_enabled():
+        told = _say(
+            max(sorted(boards), key=lambda board: boards[board]),
+            f"tidy now knows the scratch folders of Claude Code sessions that are over. From {when}"
+            f" on it frees {total} of them by itself. The list, with why each may go: "
+            f"{paths.shown(file)}",
+        )
+        if not told:
+            return None
+    return begins.isoformat(timespec="seconds")
+
+
+PROCESSES_UNREAD = "the running processes could not be read: no session ended"
+LISTED_WHY = {
+    SESSION_DIR: "over for 7 days, nothing in it changed since, and no git repository in it",
+    SESSION_CACHE: "build output, which can be made again",
+    SESSION_CHECKOUT: "a git worktree with nothing in it that is only there",
+}
+
+
+def _repositories(directory: Path, *, bundles: bool = True) -> list[Path]:
     """Every git repository in ``directory``, ``directory`` itself among them when it is one:
     each folder holding a ``.git`` (a clone's, a worktree's or a submodule's) and each bare
     repository, and each bundle (``cachedir.is_bundle``: a repository in one file, manager
     #3697), the outermost only, links not followed (nor a Windows junction, JF2) and no mount
     walked (M3: one holds what no rule judges, :func:`_one_session`). A tag hides none (review
-    of #58, C2)."""
+    of #58, C2). Without ``bundles``, files are opened in tagged caches alone, which can go by
+    themselves (DK1)."""
     found: list[Path] = []
-    pending = [directory]
+    pending = [(directory, bundles)]
     device = cachedir._device(directory)
     while pending:
-        here = pending.pop()
+        here, opens = pending.pop()
         if _there(here / ".git") or cachedir._is_bare_repository(here):
             found.append(here)
             continue
@@ -909,13 +1195,18 @@ def _repositories(directory: Path) -> list[Path]:
                 entries = list(listing)
         except OSError:
             continue
+        files: list[os.DirEntry[str]] = []
+        opens = opens or (
+            any(entry.name == cachedir.TAG for entry in entries) and cachedir.is_cache_dir(here)
+        )
         for entry in entries:
             inner = Path(entry.path)
             if paths.lists_a_folder_of_its_own(entry):
                 if cachedir._device(inner) == device:
-                    pending.append(inner)
-            elif entry.is_file(follow_symlinks=False) and cachedir.is_bundle(inner):
-                found.append(inner)
+                    pending.append((inner, opens))
+            elif opens and entry.is_file(follow_symlinks=False):
+                files.append(entry)
+        found.extend(Path(path) for path in cachedir.bundles_in(files))
     return sorted(found)
 
 
@@ -1212,8 +1503,17 @@ def _one_session(
     rule keeps nothing in go, through git (hub #4443); every other repository is kept and listed
     with its size and why (a standalone one always, manager #3585); its caches holding no
     repository go, but those in a tree that goes, which are the tree's; and once it ended
-    :data:`EVIDENCE_TTL` ago, the whole directory, if it holds no repository at all."""
-    repositories = _repositories(directory)
+    :data:`EVIDENCE_TTL` ago, the whole directory, if it holds no repository at all.
+
+    A numbered folder (DK1) is searched for bundles outside its caches, which opens every file
+    in it, only where all else says it goes whole: they hold millions, and no other rule asks."""
+    if _is_numbered(directory):
+        due = at - ended_at >= EVIDENCE_TTL and _settled_a_week(directory, at)
+        repositories = _repositories(directory, bundles=False)
+        if due and not repositories:
+            repositories = _repositories(directory)
+    else:
+        repositories = _repositories(directory)
     going = _session_checkouts(directory, session_id, repositories, result, board)
     roots = result.roots
     if (
@@ -1268,14 +1568,19 @@ def _guarded(
 
     def checked() -> str | None:
         now = _now()
+        numbered = _is_numbered(directory)
         with store_session() as store:
+            if numbered and _numbers(store).get(directory.name) != session_id:
+                return "skipped: its number is no longer this session's alone"
             alive = _liveness(store, session_id, directory, _every_row(store), _command_lines())
         if alive.held or alive.running is not False or alive.ended_at is None:
             return "skipped: the session is no longer ended"
         if now - alive.ended_at < at_least:
             return "skipped: the session is no longer ended"
-        if alive.wrote is not None and now - alive.wrote < ENDED_IDLE:
+        if alive.wrote is not None and now - alive.wrote < (RESUMABLE if numbered else ENDED_IDLE):
             return "skipped: the session is no longer ended"
+        if numbered and now - alive.ended_at < RESUMABLE:
+            return "skipped: its agent can still be restarted"
         return run()
 
     return checked
@@ -1880,9 +2185,10 @@ def read_stamp() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _last_pass_at(stamp: dict[str, Any]) -> datetime | None:
+def _last_pass_at(stamp: dict[str, Any], key: str = "last_pass_at") -> datetime | None:
+    """When the last pass began, or with ``key`` ``"ended_at"`` when it ended."""
     try:
-        found = datetime.fromisoformat(str(stamp["last_pass_at"]))
+        found = datetime.fromisoformat(str(stamp[key]))
     except (KeyError, ValueError):
         return None
     return found if found.tzinfo is not None else None
@@ -1927,6 +2233,12 @@ def pass_lock() -> Path | None:
     return found[0] / f"{PASS_LOCK_PREFIX}{uid}.lock"
 
 
+_numbered = _Numbered("list")
+"""What this process's passes found in numbered folders (:class:`_Numbered`)."""
+_read_before = cachedir.ReadBefore()
+"""The files this process's passes have found to be no bundles (``cachedir.ReadBefore``)."""
+
+
 def periodic_pass(
     now: datetime | None = None, *, last_attempt: datetime | None = None
 ) -> PassReport | None:
@@ -1959,7 +2271,7 @@ def periodic_pass(
     every = settings.every_minutes
     if every <= 0:
         return None
-    at = now or _now()
+    at, started = now or _now(), time.monotonic()
     if not _due(at, settings, last_attempt):
         return None
     lock = pass_lock()
@@ -1968,7 +2280,8 @@ def periodic_pass(
     stamp = read_stamp()
     # A failed pass keeps the last full count (OA6), so the next one may still skip its walk,
     # and the last ask, so the day between two asks is still kept.
-    kept: dict[str, Any] = {key: stamp[key] for key in ("count", "ask") if key in stamp}
+    keys = ("count", "ask", "numbered_from")
+    kept: dict[str, Any] = {key: stamp[key] for key in keys if key in stamp}
     if last_count(stamp) is None:
         kept.pop("count", None)
     failed = {"last_pass_at": at.isoformat(timespec="seconds"), "failed": True, **kept}
@@ -1989,7 +2302,21 @@ def periodic_pass(
             early = not is_due(at, every, last_attempt=last_attempt)
             if a_home_move_runs():
                 return None  # never during a move of the home: it stays due (manager #3815)
-            made = plan(now=at, size_kept=False)
+            _read_before.begin()
+            _numbered.stage = _listing_stage(stamp, at) if DELETES else "free"
+            token = _NUMBERED.set(_numbered)
+            try:
+                with cachedir.remembering(_read_before):  # the plan alone: a delete reads afresh
+                    made = plan(now=at, size_kept=False)
+            finally:
+                _NUMBERED.reset(token)
+            unlisted = None
+            try:
+                begins = _announce_numbered(at, made)
+            except OSError as exc:  # a full disk: none of them goes, and the rest does (#1080)
+                begins, unlisted = None, f"{type(exc).__name__}: {exc}"
+            if begins is not None:
+                failed["numbered_from"] = stamp["numbered_from"] = begins
             began = _begin(at, made.roots, stamp)  # OA6: under the lock, one walk at a time
             if began.over:
                 _pytest_runs(at, made, dict(began.sizes))  # A7: only while over the limit
@@ -2009,8 +2336,13 @@ def periodic_pass(
             _write_stamp(
                 {
                     "last_pass_at": at.isoformat(timespec="seconds"),
+                    "ended_at": (at + timedelta(seconds=time.monotonic() - started)).isoformat(
+                        timespec="seconds"
+                    ),
                     **_totals(report),
                     **said,
+                    **{key: stamp[key] for key in ("numbered_from",) if key in stamp},
+                    **({"unlisted": unlisted} if unlisted is not None else {}),
                     "not_freed_paths": failing,
                     **({"early": True} if early else {}),
                 }
@@ -2200,19 +2532,25 @@ def _say_it(report: PassReport, done: Report) -> PassReport:
     no nudge. Said nowhere when no board is the pass's, and never raised out of it."""
     said = replace(report, receipt=receipt_text(report))
     board = receipt_board(done)
-    if board is None:
+    if board is None or not _say(board, said.receipt or ""):
         return said
+    return replace(said, board=board)
+
+
+def _say(board: str, text: str) -> bool:
+    """One plain ``note`` on ``board``, which wakes no one; whether it was written. Never
+    raised: a board that would not take its line costs the pass nothing."""
     from aisquare.core import orchestrator
     from aisquare.services import team as team_service
 
     try:
         if not orchestrator.team_enabled():
-            return said
+            return False
         with store_session() as store:
-            team_service._emit(store, board, "note", said.receipt or "")
+            team_service._emit(store, board, "note", text)
     except Exception:
-        return said  # the pass is done; a board that would not take its line costs it nothing
-    return replace(said, board=board)
+        return False
+    return True
 
 
 # --- the Doctor's look at the disk (#60) -----------------------------------------------------
@@ -2305,7 +2643,8 @@ def fresh_pass(at: datetime) -> _Fresh | None:
     pass frees nothing, :data:`DELETES`), or the stamp is stale, failed or torn, or its pass
     left anything (reviewer #4085, MINOR 2): what it left may be what its re-check declined (an
     agent back, a repository there now), which tidy would not free, so a dry run says what it
-    would."""
+    would. Nor one from before numbered folders are freed (:func:`_listing_stage`): it planned
+    none of what it listed, or could not list (DK1)."""
     if not DELETES:
         return None
     every = _settings().every_minutes
@@ -2316,6 +2655,9 @@ def fresh_pass(at: datetime) -> _Fresh | None:
     if last is None or stamp.get("failed") or last > at:
         return None
     if at - last >= timedelta(minutes=2 * every):
+        return None
+    begins = _last_pass_at(stamp, "numbered_from")
+    if stamp.get("unlisted") or (begins is not None and last < begins):
         return None
     freed, left = stamp.get("freed_bytes"), stamp.get("not_freed")
     if type(freed) is not int or type(left) is not int or left:
@@ -2495,6 +2837,13 @@ AUTO_LIMIT_SHARE = 0.10
 """The automatic limit's share of the free space: a tenth (OA6): 5 GB at 50 GB free."""
 COUNT_KEEPS = timedelta(hours=24)
 """How long a full count may stand in for a new one, under :func:`_count_holds`'s rule."""
+COUNT_RESTS = 20
+"""How many times as long as it took a full count rests before the next one, whatever it says
+(:func:`_rests`), up to :data:`COUNT_RESTS_AT_MOST`. One of a second or a minute is taken as often
+as before; one of ten minutes, of 217 GB, every three hours."""
+COUNT_RESTS_AT_MOST = timedelta(hours=3)
+"""The longest a count rests for its cost: what a second ask for room (:func:`_ask`) may come late
+by, for work that grows while rlx's folders are over their limit already."""
 
 
 def limit_bytes(setting: float | str, free: int | None) -> int | None:
@@ -2554,6 +2903,16 @@ class Count:
     """The free space when it was taken: the skip rule's baseline (:func:`_count_holds`)."""
     unreadable: tuple[str, ...] = ()
     """Roots that could not be listed: nothing in them was counted."""
+    limit: int | None = None
+    """The limit it was read against."""
+    out_of_turn: bool = False
+    """Taken while the one before it still rested (:func:`_rest_ends`), and it gave the same
+    answer, over the limit or under it: it rests in full."""
+
+    @property
+    def over(self) -> bool:
+        """Whether it left them over the limit it was read against."""
+        return self.limit is not None and self.bytes > self.limit
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -2563,6 +2922,10 @@ class Count:
             "free_bytes": self.free,
             "unreadable": list(self.unreadable),
         }
+
+    def for_stamp(self) -> dict[str, Any]:
+        """:meth:`as_json`, and what only the next pass reads."""
+        return {**self.as_json(), "limit_bytes": self.limit, "out_of_turn": self.out_of_turn}
 
 
 def last_count(stamp: dict[str, Any] | None = None) -> Count | None:
@@ -2582,13 +2945,15 @@ def last_count(stamp: dict[str, Any] | None = None) -> Count | None:
         return None
     if free is not None and type(free) is not int:
         return None
-    unreadable = found.get("unreadable") or []
+    unreadable, limit = found.get("unreadable") or [], found.get("limit_bytes")
     return Count(
         bytes=size,
         at=at,
         seconds=float(seconds),
         free=free,
         unreadable=tuple(str(root) for root in unreadable) if isinstance(unreadable, list) else (),
+        limit=limit if type(limit) is int else None,
+        out_of_turn=found.get("out_of_turn") is True,
     )
 
 
@@ -2604,6 +2969,29 @@ def _count_holds(last: Count, at: datetime, free: int | None, limit: int) -> boo
     if free is None or last.free is None:
         return False
     return (last.free - free) * 10 <= limit
+
+
+def _rests(last: Count, at: datetime) -> bool:
+    """Whether ``last`` cost too much to be taken again yet (:data:`COUNT_RESTS`, WT1). Where
+    rlx's folders stay over their limit, because live agents' work is in them, each pass walked
+    all of them again to find that out: 608 s of every 13 minutes."""
+    rest = min(timedelta(seconds=last.seconds * COUNT_RESTS), COUNT_RESTS_AT_MOST)
+    return timedelta(0) <= at - last.at < rest
+
+
+def _rest_ends(last: Count, free: int | None, limit: int) -> bool:
+    """Whether a new count could say something else than ``last``, so that its rest is over
+    (review of #1079): by the free space it found them under the limit and they are over it now,
+    a first crossing or a limit set lower; or it found them over it, and enough room was made
+    since to bring them under. A count that says the same after all ends no second rest: the
+    free space is the whole disk's, and one another program fills and empties would else have
+    them counted at every pass again."""
+    if last.out_of_turn:
+        return False
+    if not last.over:
+        return estimate(last, free) > limit
+    made = free - last.free if free is not None and last.free is not None else 0
+    return last.bytes - made <= limit
 
 
 @dataclass(frozen=True)
@@ -2622,14 +3010,19 @@ class _Began:
     last count holds, :func:`_count_holds`)."""
     sizes: tuple[tuple[Path, int], ...] = ()
     """What each entry of the counted roots took, by that walk (:attr:`_Measured.sizes`)."""
+    rests: bool = False
+    """The last count stands for a new one because of what it cost (:func:`_rests`): over the
+    limit by the :func:`estimate` from it, a pass frees all that it would by a new one."""
 
     @property
     def total(self) -> int:
-        return self.walked.bytes if self.walked is not None else 0
+        if self.walked is not None:
+            return self.walked.bytes
+        return estimate(self.last, self.free) if self.rests and self.last is not None else 0
 
     @property
     def over(self) -> bool:
-        return self.limit is not None and self.walked is not None and self.total > self.limit
+        return self.limit is not None and self.total > self.limit
 
     @property
     def stop(self) -> int:
@@ -2651,15 +3044,21 @@ def _begin(at: datetime, roots: Roots, stamp: dict[str, Any]) -> _Began:
         limit = limit_bytes(_settings().limit_gb, free)
         if limit is None or (last is not None and _count_holds(last, at, free, limit)):
             return _Began(last, True, free, limit)
+        resting = last is not None and _rests(last, at)
+        if last is not None and resting and not _rest_ends(last, free, limit):
+            return _Began(last, True, free, limit, rests=True)
         started = time.monotonic()
         trees = _measure(roots.trees, float("inf"))
         temp = _measure((*roots.temp, *roots.runs), float("inf"))  # one total: runs with temp
+        size = trees.bytes + temp.bytes
         walked = Count(
-            bytes=trees.bytes + temp.bytes,
+            bytes=size,
             at=at,
             seconds=round(time.monotonic() - started, 1),
             free=free,
             unreadable=tuple(str(root) for root in (*trees.unreadable, *temp.unreadable)),
+            limit=limit,
+            out_of_turn=last is not None and resting and last.over == (size > limit),
         )
     except Exception:
         return _Began(last)
@@ -2691,7 +3090,7 @@ def _after(
     Never raised out of: what fails keeps the last count and the last ask (a count that broke
     is no new crossing), and the pass is not the worse for it.
     """
-    kept: dict[str, Any] = {"count": began.last.as_json()} if began.last is not None else {}
+    kept: dict[str, Any] = {"count": began.last.for_stamp()} if began.last is not None else {}
     asked = stamp.get("ask")
     carried = {**kept, "ask": asked} if isinstance(asked, dict) else kept
     if not began.read:
@@ -2703,10 +3102,12 @@ def _after(
             "free_bytes": free,
             "limit_bytes": limit_bytes(_settings().limit_gb, free),
         }
+        if began.rests and began.last is not None:
+            return {**said, **_while_it_rests(began.last, done, began, stamp)}, {}
         if began.walked is None or began.limit is None:
             return said, {}
         ended = max(0, began.total - done.bytes)
-        said["count"] = replace(began.walked, bytes=ended, free=free).as_json()
+        said["count"] = replace(began.walked, bytes=ended, free=free).for_stamp()
         limit = began.limit
         if not DELETES or not (began.over or ended > limit):
             return said, {}
@@ -2729,6 +3130,30 @@ def _after(
     except Exception:
         return carried, {}
     return said, report
+
+
+def _while_it_rests(
+    last: Count, done: Report, began: _Began, stamp: dict[str, Any]
+) -> dict[str, Any]:
+    """What a pass under a count that rests (:func:`_rests`) puts in its stamp: that count, less
+    what it freed beyond what came since, which that count never held (review of #1079), and its
+    free space that much higher, so that the tick's :func:`estimate` goes on from both; and,
+    still over the limit by that estimate, the last pass's ``over`` and its ask, which nothing
+    new was learned about. Under it, neither: the next time over is a new crossing. The estimate
+    decides, and only the count's own figure is said (:func:`held_said`): what another program
+    wrote is in the one and not in the other."""
+    came = estimate(last, began.free) - last.bytes
+    counted = max(0, done.bytes - came)
+    free = None if last.free is None else last.free + counted
+    count = replace(last, bytes=max(0, last.bytes - counted), free=free)
+    said: dict[str, Any] = {"count": count.for_stamp()}
+    if began.limit is not None and began.total - done.bytes > began.limit:
+        over, asked = stamp.get("over"), stamp.get("ask")
+        if isinstance(over, dict) and count.bytes > began.limit:
+            said["over"] = {**over, "ended": count.bytes}
+        if isinstance(asked, dict):
+            said["ask"] = asked
+    return said
 
 
 @dataclass(frozen=True)
@@ -2822,8 +3247,9 @@ STOP_SHARE = 0.8
 and stops there. The next early pass needs the estimate over the limit again, so nothing loops
 around the line."""
 EARLY_FLOOR = timedelta(minutes=10)
-"""The least time between a pass's start and an early pass's: the file-events line's cadence
-(``services.file_events.LOOK_EVERY_S``)."""
+"""The least time between a pass's end and an early pass's start: the file-events line's cadence
+(``services.file_events.LOOK_EVERY_S``). Counted from the start before 0.10.8, it was over before
+a pass of 13 minutes was, and the next one followed at once, all day (WT1)."""
 RISE_BYTES = 10**9
 """After a pass that ended over its limit, how far the estimate must rise above where it left
 rlx's folders before the next early pass: 1 GB, what a receipt needs. No loop, no second line."""
@@ -2847,15 +3273,17 @@ def estimate(count: Count, free: int | None) -> int:
 def _early(at: datetime, settings: TidySettings, last_attempt: datetime | None) -> bool:
     """Whether a pass starts early, before its time (OA6): rlx's folders, by the tick's
     :func:`estimate`, are over their limit. At most once per :data:`EARLY_FLOOR` after a pass
-    began (the stamp's, or the runner's memory of one). After a pass that ended over the limit,
-    not until the estimate rises :data:`RISE_BYTES` above where it left them. With no full count
+    ended (the stamp's), or began (the runner's memory of one, and a stamp of 0.10.6's, which
+    does not say when it ended). After a pass that ended over the limit,
+    not until the estimate rises :data:`RISE_BYTES` above where it left them, nor while its count
+    rests (:func:`_rests`), except on a first crossing (:func:`_rest_ends`). With no full count
     yet (the first pass takes one), after a pass that raised, with no limit, or with a free
     space that cannot be read, never."""
     stamp = read_stamp()
     last = last_count(stamp)
     if last is None or stamp.get("failed"):
         return False  # a pass that raised is tried again on its interval, never early
-    for then in (_last_pass_at(stamp), last_attempt):
+    for then in (_last_pass_at(stamp), _last_pass_at(stamp, "ended_at"), last_attempt):
         if then is not None and then <= at and at - then < EARLY_FLOOR:
             return False
     if settings.limit_gb != "auto" and float(settings.limit_gb) <= 0:
@@ -2867,6 +3295,8 @@ def _early(at: datetime, settings: TidySettings, last_attempt: datetime | None) 
     limit = limit_bytes(settings.limit_gb, free)
     if limit is None:
         return False
+    if _rests(last, at) and not _rest_ends(last, free, limit):
+        return False  # an early pass is there to count, and this one costs too much for that
     guess = estimate(last, free)
     return guess > limit and (last.bytes <= limit or guess - last.bytes >= RISE_BYTES)
 
@@ -2930,6 +3360,7 @@ def _held(made: Plan, done: Report, began: _Began) -> list[Held]:
             real = _real(listed.root / WORKTREES_DIR)
             if real is not None:
                 trees[real] = listed.id
+        numbers: dict[str, str] | None = None
         temp_rows: dict[str, FleetAgent] = {}
         for each in rows:
             key = each.launch_spec.tmp_key if each.launch_spec is not None else None
@@ -2950,7 +3381,9 @@ def _held(made: Plan, done: Report, began: _Began) -> list[Held]:
                 name = f"{row.label}'s worktree" if row is not None else paths.shown(entry)
                 ended = "its tree is kept"
             elif _a_session_folder(entry, accounts):
-                row, project = _session_of(store, entry.name, rows)
+                numbers = _numbers(store) if numbers is None and _is_numbered(entry) else numbers
+                session_id = (numbers or {}).get(entry.name, entry.name)
+                row, project = _session_of(store, session_id, rows)
                 name = f"{row.label}'s session temp" if row is not None else paths.shown(entry)
                 ended = "tidy keeps its session's temp for now"
             else:
@@ -2971,19 +3404,20 @@ def _a_session_folder(entry: Path, accounts: Path | None) -> bool:
 
 
 def _session_of(
-    store: ContextStore, session_id: str, every: list[FleetAgent]
+    store: ContextStore, session_id: str, every: _Rows
 ) -> tuple[FleetAgent | None, str | None]:
-    """The fleet row whose session's temp folder is named ``session_id``: the rows naming it
-    (its own, and the one it was before a ``/clear``, :func:`_naming`), a live one first, then
-    the newest; and the project whose manager is asked about it: that row's, else the board
+    """The fleet row whose session's temp folder is named ``session_id``: of the rows naming it
+    (its own, and the one it was before a ``/clear``, :func:`_naming`) and those that carry its
+    agent on, which is why it stays (:func:`_carried_on`), a live one first, then the newest;
+    and the project whose manager is asked about it: that row's, else the board
     the session itself is on. ``(None, None)``: a session rlx knows nothing of, or a folder
     named by no session id, which is never looked up (the store reads an id's prefix too)."""
     if not _is_session_id(session_id):
         return None, None
-    try:
+    rows: list[FleetAgent] = []
+    with contextlib.suppress(_HeldUnread):
         rows = _naming(store, session_id, every)
-    except _HeldUnread:
-        rows = []
+        rows += _carried_on(store, rows, every)
     row = max(rows, key=lambda each: (each.ended_at is None, each.created_at), default=None)
     if row is not None:
         return row, row.project_id

@@ -32,6 +32,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
   the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
   was so for Kimi and Ergo accounts only. `--force` removes it all the same.
+- **rlx left idle no longer writes files for nothing.** Every rlx process replaced a small file
+  every five seconds only to say it still ran, and its service another to say how it was. On a Mac
+  each of those wears on the file-event service (`fseventsd`), which after enough of them stops
+  freeing memory and takes gigabytes. A Mac's rlx now writes the time in place, and the service
+  writes how it is when that changes, or once a minute. With no watcher running, an idle rlx's file
+  changes went from about 36 bursts a minute to one; with five sessions at work, from 88 to 58, all
+  of them things to record. This makes that macOS problem come later. It does not remove it: your
+  agents' own builds and tests write far more files than rlx does.
+- **`rlx watch` rests when there is nothing to do.** While rlx's folders stay over their size limit
+  because agents still use what is in them, the watcher counted them all again every few minutes,
+  and that took up to a third of a CPU core all day. It still frees what it may every hour. But a
+  count that took ten minutes is now taken again after about three hours, and files that Tidy has
+  read once are not read again until they change. It is taken sooner when the folders first go over
+  the limit, when you set a lower one, or when enough room was made to bring them under; but not
+  twice in those hours where it found nothing new. So mostly only when they grow while they are over
+  the limit already does something come later: the manager can be asked again up to about three
+  hours later than before, and what may be freed by then goes at the hourly pass, not within ten
+  minutes. The watcher also asks tmux once a look, not once for each agent. Whom it wakes, and what
+  it never frees, are as before.
+- **Tidy again frees the scratch folders of Claude Code sessions that are over.** Claude Code now
+  names each by a number, where it used the session's id, so Tidy could not tell whose one was and
+  kept them all. It works the number out from the sessions it knows and goes by the same rules as
+  before: tagged caches and clean worktrees go, a folder goes whole after seven quiet days, and a
+  repository or work that is nowhere else stays. A session has to be over for a day first, and its
+  agent with it: while the agent goes on in another session, or could be restarted, the folder
+  stays. A number that fits no session, or two, stays. The first time, Tidy frees nothing: it writes
+  a list of what would go and why, says so on the board, and starts a day later. `rlx tidy
+  --dry-run` shows the same list at any time.
+- **A merged task's agents leave the list by themselves.** Its coder, reviewer and tester used to
+  stay as *done* until you asked your manager to clear them. Now the manager closes a merged task
+  with `rlx task done <id> --merged`, and those that have finished go at once, one that still runs
+  when it has. In doubt an agent stays, and the board says why: another of its tasks is open, or
+  was closed without `--merged`, or it was given something to do since. A worktree with work found
+  nowhere else stays too, and is named. In the list a finished agent says what it waits for,
+  *done · #12 in review*, or that its task is closed.
 
 ## [0.10.7] - 2026-12-30
 

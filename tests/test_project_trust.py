@@ -390,6 +390,11 @@ def test_the_process_above_this_one_is_read() -> None:
     assert all(isinstance(env, Mapping) for env in above)
 
 
+OF_A_MARK = ("services/retire.py", "replace(mark, agents=tuple(waiting), said=said)")
+"""A merged task's mark has a ``said`` of its own (``services.retire._Mark``), and no press: this
+one call, word for word."""
+
+
 def test_only_the_apps_question_puts_an_answer_into_a_press() -> None:
     """The question's own screen answers it, and the notice of a yes takes one back."""
     where: dict[str, set[str]] = {"said": set(), "answer": set(), "take_back": set()}
@@ -398,8 +403,10 @@ def test_only_the_apps_question_puts_an_answer_into_a_press() -> None:
             if not isinstance(node, ast.Call):
                 continue
             name, module = ast.unparse(node.func), path.relative_to(SRC).as_posix()
-            if name.split(".")[-1] in ("PersonsPress", "replace") and any(
-                k.arg == "said" for k in node.keywords
+            if (
+                name.split(".")[-1] in ("PersonsPress", "replace")
+                and any(k.arg == "said" for k in node.keywords)
+                and (module, ast.unparse(node)) != OF_A_MARK
             ):
                 where["said"].add(module)
             if name.startswith("project_trust.") and name.split(".")[-1] in where:
