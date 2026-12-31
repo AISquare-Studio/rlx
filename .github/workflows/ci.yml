@@ -66,6 +66,10 @@ permissions:
 #            transcript and screen, on a loopback Messages stub; and an Amazon Ergo slot's
 #            turn through rlx's Bedrock bridge to a loopback fake Bedrock. claude-latest
 #            runs it on the newest release, nightly and by hand.
+#   opencode  opencode's native suite on the pinned release (tests/run_opencode_native.py):
+#            spawn, tell, questions, the guard, resume, fork, moving accounts, compaction and
+#            cost, on a loopback stand-in model. opencode-latest runs it on the newest
+#            release, nightly and by hand.
 #   outbox-windows  the outbox's Windows error handling and durable retry receipts,
 #            on the one test file (tests/test_outbox_portability.py).
 #   ci-ok    passes only when every job above did: the one check for branch
@@ -699,6 +703,69 @@ jobs:
       - name: Spawn, join the board, run a tool, stop and resume, a launch by hand, and its journals read
         run: python -m tests.run_kimi_native --version ${{ matrix.kimi }} --no-skips
 
+  opencode:
+    # opencode, experimental: the release its plugin, settings and screens were read on
+    # (tests/run_opencode_native.py's OPENCODE_VERSIONS). Its model is the suite's loopback
+    # stand-in: no login, no spend. rlx's plugin, guard and journal are JavaScript that opencode
+    # itself runs, so this job is the one place they run in it. A test that skipped fails
+    # it. Moving the pin is a row here and one in OPENCODE_VERSIONS.
+    # In two halves at once: together they took 16 to more than 20 minutes, by the runner.
+    name: opencode native integration (${{ matrix.opencode }}, part ${{ matrix.part }} of 2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        opencode: ["2.7.0"]
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install CLI, MCP, tmux and opencode
+        run: |
+          python -m pip install -e ".[dev,serve]"
+          sudo apt-get install -y tmux
+          npm install --global --prefix "$RUNNER_TEMP/opencode" @opencode/cli@${{ matrix.opencode }}
+          echo "$RUNNER_TEMP/opencode/bin" >> "$GITHUB_PATH"
+      - name: Spawn, tell, ask, guard, resume, fork, move, compact, and the cost read
+        run: python -m tests.run_opencode_native --version ${{ matrix.opencode }} --part ${{ matrix.part }}
+
+  opencode-latest:
+    # The same suite on opencode's newest release, nightly and by hand, as codex-latest is
+    # Codex's: a release comes every few days, and its drift shows here before a user meets it.
+    # It decides no pull request, and off those two does nothing and passes.
+    name: opencode native integration (latest, nightly, part ${{ matrix.part }} of 2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - name: Not the nightly or a run by hand
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+        run: echo "opencode's latest release is tested nightly and by hand, not on this ${{ github.event_name }}"
+      - uses: actions/checkout@v7
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      - name: Set up Python
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install CLI, MCP, tmux and opencode's latest release
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          python -m pip install -e ".[dev,serve]"
+          sudo apt-get install -y tmux
+          npm install --global --prefix "$RUNNER_TEMP/opencode" @opencode/cli@latest
+          echo "$RUNNER_TEMP/opencode/bin" >> "$GITHUB_PATH"
+      - name: The same suite on the latest opencode
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: python -m tests.run_opencode_native --any-version --part ${{ matrix.part }}
+
   codex-latest:
     # The same suite on Codex's newest release, nightly and by hand, so its drift shows
     # here before a user meets it, as claude-latest does for Claude Code: it decides no
@@ -981,7 +1048,7 @@ jobs:
     # than skip: a skipped job satisfies a required check. Anything but `success`
     # fails it, a skipped job included: nothing here is skipped on purpose.
     name: ci-ok
-    needs: [outbox-windows, lint, test, shards, coverage, codex, codex-latest, kimi, claude, claude-latest, package]
+    needs: [outbox-windows, lint, test, shards, coverage, codex, codex-latest, kimi, opencode, opencode-latest, claude, claude-latest, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

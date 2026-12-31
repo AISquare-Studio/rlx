@@ -61,6 +61,7 @@ from aisquare.core.agent_adapters.types import (
     AgentMark,
     AgentModelList,
     AgentScreen,
+    AgentStart,
     AgentTranscript,
     AnswerKey,
     AnswerKind,
@@ -74,14 +75,17 @@ from aisquare.core.agent_adapters.types import (
     InstallRoute,
     LastingInstall,
     LaunchPart,
+    MessageDoor,
     ModelOffer,
     NativeChoice,
     PermissionArgs,
     PermissionIntent,
     PriceTable,
+    ProjectAnswers,
     PromptRecord,
     ReleaseStage,
     SandboxWrites,
+    SessionCopy,
     SharedMemory,
     SharePart,
     SkillDirs,
@@ -115,7 +119,7 @@ from aisquare.core.pricing import Price, RequestTokens
 from aisquare.core.process_table import PaneProcesses
 from aisquare.core.shell_line import command_line
 from aisquare.core.usage import Usage
-from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, UsageWindow
+from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, SignIn, UsageWindow
 
 AGENT = "gemini-shaped"
 HOME_ENV = "GEMINI_CLI_HOME"
@@ -662,10 +666,12 @@ class GeminiShapedAccounts:
     agent = AGENT
     home_env = HOME_ENV
     extra_env: tuple[str, ...] = ()
+    home_paths: Mapping[str, str] = MappingProxyType({})
     plain_vars: Mapping[str, str] = {HOME_ENV: "AISQUARE_PLAIN_GEMINI_CLI_HOME"}
     dir_name = "gemini-shaped-accounts"
     plain_slot = -2
     plain_label = "plain gemini"
+    plain_runs = True
     install_command = "npm install -g @google/gemini-cli"
     network_usage = False
     legacy_slots = False
@@ -684,6 +690,7 @@ class GeminiShapedAccounts:
     )
     memory: SharedMemory | None = None
     trust = GeminiShapedTrust()
+    project_answers: ProjectAnswers | None = None  # it asks about a folder itself
 
     def keychain_item(self, account: ClaudeAccount) -> str | None:
         return None  # no Keychain item: oauth_creds.json is its login
@@ -698,6 +705,11 @@ class GeminiShapedAccounts:
 
     browser_sign_in_hint = ""
 
+    sign_ins: tuple[SignIn, ...] = ()
+
+    def sign_in_for(self, name: str | None, account: ClaudeAccount | None = None) -> SignIn | None:
+        return None
+
     opt_in = False  # every slot of it is an automatic pick's from the start
     limits_from_errors = False  # its readings are its limits
     regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
@@ -706,12 +718,20 @@ class GeminiShapedAccounts:
     def prepare_slot(self, home: Path, region: str | None) -> None:
         return None
 
+    def by_hand(
+        self, home: Path, folder: Path, argv: Sequence[str], env: dict[str, str]
+    ) -> AgentStart:
+        return AgentStart(list(argv))
+
     def refresh_args(self) -> tuple[str, ...]:
         return ()  # no quiet refresh: a stale token reads as it is
 
     def plain_home(self, home: Path, plain: Mapping[str, str]) -> Path:
         value = plain.get(HOME_ENV, "").strip()
         return Path(value).expanduser() if value else home
+
+    def plain_in_use(self, home: Path, plain: Mapping[str, str]) -> bool:
+        return False
 
     def launched_account(
         self, env: Mapping[str, str], accounts: Sequence[ClaudeAccount]
@@ -744,6 +764,9 @@ class GeminiShapedAccounts:
 
     def subscription(self, account: ClaudeAccount) -> str | None:
         return None
+
+    def pays_per_use(self, account: ClaudeAccount) -> bool:
+        return False
 
     def token_state(self, account: ClaudeAccount) -> str:
         return "ok" if self.signed_in(account) else "missing"
@@ -847,6 +870,7 @@ class GeminiShapedAdapter:
     dismiss_key = "Escape"
     key_spellings: Mapping[str, str] = {}
     undo_key: str | None = None
+    follows_colours: bool = False
     accounts = GeminiShapedAccounts()
     plugin = None
     mcp_registration = GeminiShapedMcp()
@@ -876,6 +900,9 @@ class GeminiShapedAdapter:
         (``config_home``, through its accounts' ``config_dir``)."""
         return config_home(self, home, env, explicit)
 
+    def upgrade_hint(self, binary: str) -> str:
+        return self.install_hint
+
     def layout_version(self, binary: str) -> str | None:
         return package_version(binary)
 
@@ -895,6 +922,7 @@ class GeminiShapedAdapter:
             entry["timeout"] = _milliseconds(spec.timeout)
         return entry
 
+    message_door: MessageDoor | None = None  # a message is typed at its prompt
     #: It runs every hook its settings hold: no trust to record.
     hook_trust: AgentHookTrust | None = None
 
@@ -1072,6 +1100,9 @@ class GeminiShapedAdapter:
     def default_model(self, home: Path | None = None) -> str | None:
         return None  # its own default
 
+    def held_back(self, folder: Path, home: Path) -> tuple[str, ...]:
+        return ()
+
     def default_intent(self, role: str) -> PermissionIntent | None:
         return None  # every agent's (``PermissionIntent.for_role``)
 
@@ -1153,6 +1184,18 @@ class GeminiShapedAdapter:
     def fork_args(self, native_session_id: str, transcript_path: Path | None) -> ForkArgs | None:
         return None
 
+    def copy_session(
+        self,
+        native_session_id: str,
+        *,
+        source: Path,
+        target: Path,
+        cwd: Path,
+        binary: str,
+        env: Mapping[str, str],
+    ) -> SessionCopy | None:
+        return None
+
     def adoptable(self, args: Sequence[str]) -> str | None:
         """``gemini --resume <id>``, as :meth:`resume_args` writes it."""
         if not any(executable_name(word) == self.binary for word in args):
@@ -1211,6 +1254,9 @@ class GeminiShapedAdapter:
         )
         file.write_text(json.dumps(merged_settings(settings, kept)), encoding="utf-8")
         return LaunchPart(env={SYSTEM_SETTINGS_ENV: str(file)}, notes=notes)
+
+    def launch_line(self, argv: list[str], env: dict[str, str], *, home: Path) -> AgentStart:
+        return AgentStart(argv)
 
     def unattended_env(self) -> Mapping[str, str]:
         return {}

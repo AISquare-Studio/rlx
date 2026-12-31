@@ -343,6 +343,7 @@ _KEEP_FILES: dict[str, str] = {
     "core/agent_adapters/claude_usage.py": "usage traces, recorded as data",
     "core/agent_adapters/codex_usage.py": "usage traces, recorded as data",
     "core/agent_adapters/kimi_usage.py": "usage traces, recorded as data",
+    "core/agent_adapters/opencode_usage.py": "usage traces, recorded as data",
 }
 #: ... and single literals, by the text they start with:
 _KEEP_TEXTS: dict[tuple[str, str], str] = {

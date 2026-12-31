@@ -1252,9 +1252,11 @@ def model_mismatch(
     return f"model {model} outside the {role} ladder ({ladder})"
 
 
-#: Model ids are ``claude-<family>-<version>``-shaped; anything else is untrusted
-#: text from a hook payload and never reaches another session's context.
-_MODEL_ID_MAX = 48
+#: Model ids are ``claude-<family>-<version>``-shaped, or ``provider/model`` with more parts
+#: where a provider names one so (opencode 2.7.0 lists 12,148, the longest of 79 characters);
+#: anything else is untrusted text from a hook payload and never reaches another session's
+#: context.
+_MODEL_ID_MAX = 96
 
 
 def clean_model_id(value: str | None) -> str | None:
@@ -1264,13 +1266,16 @@ def clean_model_id(value: str | None) -> str | None:
     ``aisquare hook session-start`` can set it — and is rendered into every
     teammate's injected context, so it is validated rather than escaped:
     a single line, bounded length, and only the characters real model ids use.
+    No address and no path: each part between slashes is a name.
     """
     if value is None:
         return None
     candidate = value.strip()
     if not candidate or len(candidate) > _MODEL_ID_MAX:
         return None
-    if not all(c.isalnum() or c in "-._[]:" for c in candidate):
+    if not all(c.isalnum() or c in "-._[]:/@~" for c in candidate):
+        return None
+    if not all(part.strip(".~") for part in candidate.split("/")):
         return None
     return candidate
 

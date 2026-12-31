@@ -1,0 +1,144 @@
+{
+ "_recorded": "opencode 2.7.0 in tmux with rlx's plugin (agent_adapters/opencode_plugin) against a stand-in model on 127.0.0.1, its account and workspace under a /private/tmp mkdtemp, 2026-12-30: the workspace's path renamed to /repo, nothing else changed. The events are the plugin's own.",
+ "events": {
+  "session_start": {
+   "payload": {
+    "hook_event_name": "session_start",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": 0,
+    "source": "startup"
+   },
+   "expect": {
+    "kind": "session_start",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "source": "startup"
+   }
+  },
+  "prompt": {
+   "payload": {
+    "hook_event_name": "prompt",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": 1798609428074,
+    "prompt": "TOOL shell {\"command\":\"echo asked-for\"} END"
+   },
+   "expect": {
+    "kind": "prompt",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": "1798609428074",
+    "prompt": "TOOL shell {\"command\":\"echo asked-for\"} END"
+   }
+  },
+  "attention": {
+   "payload": {
+    "hook_event_name": "attention",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": 1798609428074,
+    "asks": "permission",
+    "action": "shell",
+    "resources": [
+     "echo asked-for"
+    ]
+   },
+   "expect": {
+    "kind": "attention",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": "1798609428074",
+    "message": "opencode asks for approval: shell: echo asked-for"
+   }
+  },
+  "tool_done": {
+   "payload": {
+    "hook_event_name": "tool_done",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": 1798609428074
+   },
+   "expect": {
+    "kind": "tool_done",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": "1798609428074"
+   }
+  },
+  "stop": {
+   "payload": {
+    "hook_event_name": "stop",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": 1798609428074,
+    "stop_hook_active": false
+   },
+   "expect": {
+    "kind": "stop",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": "1798609428074",
+    "stop_hook_active": false
+   }
+  },
+  "turn_failed": {
+   "payload": {
+    "hook_event_name": "turn_failed",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": 1798609429188,
+    "error": "provider.quota",
+    "message": "quota exceeded"
+   },
+   "expect": {
+    "kind": "turn_failed",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": "1798609429188",
+    "error": "rate_limit",
+    "message": "quota exceeded"
+   }
+  },
+  "interrupt": {
+   "payload": {
+    "hook_event_name": "interrupt",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": 1798609429438,
+    "reason": "user"
+   },
+   "expect": {
+    "kind": "interrupt",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": "1798609429438",
+    "reason": "user"
+   }
+  },
+  "session_end": {
+   "payload": {
+    "hook_event_name": "session_end",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": 1798609429438,
+    "reason": "exit"
+   },
+   "expect": {
+    "kind": "session_end",
+    "session_id": "ses_b9b9fa4b-6214-4f19-805f-6e3595616d1f",
+    "cwd": "/repo",
+    "turn_id": "1798609429438",
+    "reason": "exit"
+   }
+  }
+ },
+ "version_output": "opencode v2.7.0\n",
+ "version": "2.7.0",
+ "hooks_off": null,
+ "lasting": {"files": {"opencode.json": "{\"mcp\": {\"servers\": {\"memory\": {\"type\": \"local\", \"command\": [\"uvx\", \"--from\", \"aisquare-cli\", \"aisquare\", \"serve\", \"--stdio\"]}, \"docs\": {\"type\": \"local\", \"command\": [\"npx\", \"docs-mcp\"]}}}}"}, "expect": [["mcp", "memory", true]]},
+  "accounts": {
+    "login": {"opencode.db": {"id": "crd_1", "integration": "opencode", "value": {"type": "oauth", "methodID": "device", "access": "made-up-one", "refresh": "made-up-one-refresh", "expires": 4102444800000, "metadata": {"server": "https://opencode.ai/console", "accountID": "acc_1", "email": "person@example.com", "orgID": "wrk_1", "orgName": "Test Org"}}}},
+    "relogin": {"opencode.db": {"id": "crd_2", "integration": "opencode", "value": {"type": "oauth", "methodID": "device", "access": "made-up-two", "refresh": "made-up-two-refresh", "expires": 4102444800000, "metadata": {"server": "https://opencode.ai/console", "accountID": "acc_1", "email": "person@example.com", "orgID": "wrk_1", "orgName": "Test Org"}}}}
+  }
+}

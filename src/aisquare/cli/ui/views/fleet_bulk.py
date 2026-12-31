@@ -35,7 +35,7 @@ runs it (``FleetApp.on_bulk_asked``) with the toasts :func:`agent_toast` and
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from typing import Any, ClassVar
 
@@ -52,11 +52,14 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import icons, names
 from aisquare.cli.ui.click_guard import GuardedButton
+from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.cli.ui.sidebar import STATE_CHIP, agent_name, project_name
 from aisquare.cli.ui.views.agent import AgentRestarted
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
 
+RESUME_VIA = "rlx app: Resume agents"
+"""Where a person's *Resume agents…* came from (``fleet.PersonsPress.via``)."""
 BULK_WORKER = "fleet-bulk"
 """The restart, stop, pause or resume of many agents: one at a time, wherever it was asked
 (Settings ▸ Fleet, a card's menu, a Settings tab), so each of them waits for it."""
@@ -620,6 +623,8 @@ def agent_toast(node: Widget | App[Any], receipt: fleet_service.BulkReceipt, act
     result = receipt.result
     if receipt.held is not None:
         return  # a person's restart, held (AD1): said plainly once the run is done
+    if receipt.asked is not None:
+        return  # waits for the person's answer: asked once the run is done
     if receipt.outcome == "failed":
         node.notify(
             f"could not {action} {named(receipt)}: {receipt.why}",
@@ -650,7 +655,9 @@ def report_toast(node: Widget | App[Any], event: Worker.StateChanged, action: st
         node.notify(
             summary_text(report),
             severity="error" if failed else ("information" if shown.ok else "warning"),
-            timeout=12 if not shown.ok or shown.of("skipped") or held_restarts(report) else 6,
+            timeout=12
+            if not shown.ok or shown.of("skipped") or held_restarts(report) or asked_starts(report)
+            else 6,
             markup=False,
         )
     elif event.state is WorkerState.ERROR:
@@ -666,7 +673,8 @@ def said(report: fleet_service.BulkReport) -> fleet_service.BulkReport:
     """``report`` without the agents the person unticked in the pick-list: leaving them was
     their choice, so they are neither counted as skipped nor listed (0.10.2: the toast listed
     each one as skipped, with the reason that it was not picked). Nor the restarts auto
-    admission held (AD1): those are said apart, in a person's words (:func:`not_started_said`)."""
+    admission held (AD1), nor those that wait for the person's answer about the project's own
+    code: those are said apart, in a person's words (:func:`not_started_said`)."""
     return replace(
         report,
         receipts=tuple(
@@ -674,6 +682,7 @@ def said(report: fleet_service.BulkReport) -> fleet_service.BulkReport:
             for receipt in report.receipts
             if not (receipt.outcome == "skipped" and receipt.why == fleet_service.NOT_CHOSEN)
             and receipt.held is None
+            and receipt.asked is None
         ),
     )
 
@@ -681,6 +690,36 @@ def said(report: fleet_service.BulkReport) -> fleet_service.BulkReport:
 def held_restarts(report: fleet_service.BulkReport) -> list[fleet_service.BulkReceipt]:
     """The restarts of a person's *Restart all…* auto admission held (AD1), in order."""
     return [receipt for receipt in report.receipts if receipt.held is not None]
+
+
+def asked_starts(report: fleet_service.BulkReport) -> list[fleet_service.BulkReceipt]:
+    """The restarts and resumes that wait for the person's answer about a project's own code."""
+    return [receipt for receipt in report.receipts if receipt.asked is not None]
+
+
+def ask_and_start_the_rest(
+    app: App[Any],
+    report: fleet_service.BulkReport,
+    plan: fleet_service.BulkPlan | None,
+    run: Callable[[fleet_service.BulkPlan, fleet_service.PersonsPress], object],
+    otherwise: Callable[[], object] | None = None,
+) -> bool:
+    """Whether ``report`` holds a start that waits for the person's answer about a project's own
+    code: then asked, one project at a time, and with the answer every start ``plan`` could not
+    make is made again (``run``): the ones auto admission held too, whose hold is read afresh.
+    *Cancel* leaves them (``otherwise``)."""
+    first = next((receipt.asked for receipt in asked_starts(report)), None)
+    if first is None or plan is None:
+        return False
+    left = {receipt.agent.id for receipt in (*asked_starts(report), *held_restarts(report))}
+    only = replace(plan, rows=tuple(row for row in plan.rows if row.agent.id in left))
+
+    def _run_the_rest(press: fleet_service.PersonsPress) -> None:
+        if not may_not_start(app):
+            run(only, press)
+
+    ask_and_press_again(app, first, _run_the_rest, cancelled=otherwise)
+    return True
 
 
 def not_started_said(receipts: Sequence[fleet_service.BulkReceipt]) -> str:
@@ -694,12 +733,14 @@ def not_started_said(receipts: Sequence[fleet_service.BulkReceipt]) -> str:
 def summary_text(report: fleet_service.BulkReport) -> str:
     """``restarted 4 · skipped 1 · failed 0``, then who was skipped and who failed, and why.
     An agent the person unticked is not in it (:func:`said`)."""
-    not_started = held_restarts(report)
+    not_started, waiting = held_restarts(report), asked_starts(report)
     report = said(report)
     parts = [report.summary()]
     first = not_started[0].held if not_started else None
     if first is not None:
         parts.append(f"{first.headline} {not_started_said(not_started)}")
+    if waiting:
+        parts.append(f"rlx asks you about their project first. {not_started_said(waiting)}")
     if report.signals:
         word = "projects paused" if report.action == "pause" else "projects no longer paused"
         parts.append(f"{word}: " + ", ".join(project_name(project) for project in report.signals))

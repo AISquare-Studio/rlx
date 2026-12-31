@@ -85,6 +85,12 @@ RLX_TYPES: dict[str, Door] = {
     "services/fleet.py::_stop_row": Door(RLXS, "the agent's exit command"),
     "services/tmux_panes.py::adopt": Door(RLXS, "the agent's exit command"),
     "services/fleet.py::attach_persona": Door(RLXS, "a persona's briefing"),
+    "services/fleet.py::_Goes.goes_on": Door(RLXS, "to go on, for one that was not moved"),
+    "services/fleet.py::_Goes.keep_unsaid": Door(
+        RLXS,
+        "what a stopped agent was not given, for the next one's board, and a word to its sender",
+    ),
+    "services/fleet.py::compact": Door(RLXS, "`/compact`, typed where the agent has no door"),
     "services/fleet.py::_tell_for_a_person": Door(
         RLXS, "what a manager is told to do: to wrap up, to carry on, to give a part away"
     ),
@@ -129,6 +135,7 @@ RLX_TYPES: dict[str, Door] = {
     "services/fleet.py::type_then_enter": Door(PASSES, "delivery's own, with the fleet's pause"),
     "services/fleet.py::PlacedPane.deliver_typed": Door(PASSES, "delivery's own, of a pane"),
     "services/fleet.py::PlacedPane.type_line": Door(PASSES, "delivery's own, of a pane"),
+    "services/fleet.py::_SessionDoor.hand": Door(PASSES, "handed to the session, not typed"),
     "services/captain/actions.py::_paste": Door(PASSES, "what the captain pastes"),
     "services/captain/actions.py::_tell": Door(PASSES, "what the captain tells"),
     "services/captain/actions.py::_ask_manager": Door(PASSES, "what the captain asks"),
@@ -146,7 +153,7 @@ RLX_TYPES: dict[str, Door] = {
 
 TYPES = frozenset(
     {
-        "paste", "send_literal", "type_line", "deliver_typed", "type_then_enter",
+        "paste", "send_literal", "type_line", "deliver_typed", "type_then_enter", "hand",
         "_queue_message", "queue_args", "write_prompt_file", "mark_origin", "_passed_on",
         "add_note", "_file_note", "send_keys", "send_bytes",
         "finish_task", "review_task", "reopen_task", "block_task",
@@ -284,6 +291,18 @@ def _kimi(theirs: bool, kind: str) -> Own:
     return Own(theirs, (record,))
 
 
+def _opencode(theirs: bool, given: Record | None = None, text: str = TEXT) -> Own:
+    """A message as rlx's plugin writes it to the session's journal, once its hook has passed."""
+    ident, item = "msg_1", {"text": text, **({"metadata": given} if given else {})}
+    records: tuple[Record, ...] = (
+        {"type": "queued", "id": ident, "item": {"kind": "prompt", **item}},
+        {"type": "turn", "state": "began"},
+        {"type": "prompt", "id": ident, **item},
+    )
+    after = AT + timedelta(seconds=0.4)
+    return Own(theirs, tuple({**one, "timestamp": after.isoformat()} for one in records), text)
+
+
 _ANOTHERS = f'<cross-session-message from="api">\n{TEXT}\n</cross-session-message>'
 _ENDED = "<task-notification>\nthe build is done\n</task-notification>"
 _NEW = {**started(TEXT, "typed", AT), "turnOrigin": "something_new"}
@@ -315,6 +334,15 @@ ITS_OWN: dict[str, dict[str, Own | str]] = {
         NOTICE: "its hook does not run: that turn has no row, and is nobody's",
         SESSION: "it has none",
         UNKNOWN: _kimi(True, "something_new"),
+    },
+    "opencode": {
+        TYPED: _opencode(True),
+        COMMAND: _opencode(True, text="Review the uncommitted changes."),
+        SCHEDULE: "a note, for which its hook does not run (rlx has it switched off)",
+        MISSED: "the same",
+        NOTICE: "a note too: that turn is nobody's",
+        SESSION: _opencode(False, {"origin": {"sessionID": "ses_other"}}),
+        UNKNOWN: _opencode(False, {"source": "something_new"}),
     },
 }
 """Each agent program's own ways, or why it has none. A prompt that rlx typed is found by its
@@ -377,6 +405,14 @@ def _rollout(text: str, at: datetime) -> Record:
                 "input": [{"type": "text", "text": text}],
             },
         ),
+        (
+            "opencode",
+            lambda text, at: {
+                **_opencode(True, text=text).records[0],
+                "id": text,
+                "timestamp": (at + timedelta(seconds=0.4)).isoformat(),
+            },
+        ),
     ],
 )
 def test_what_a_person_typed_is_read_back_in_their_words(
@@ -404,7 +440,8 @@ def test_what_a_running_turn_takes_in_starts_none(way: Any, tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
-    ("agent", "theirs"), [("claude-code", False), ("codex", True), ("kimi", True)]
+    ("agent", "theirs"),
+    [("claude-code", False), ("codex", True), ("kimi", True), ("opencode", False)],
 )
 def test_a_transcript_that_cannot_be_read(agent: str, theirs: bool, tmp_path: Path) -> None:
     for talk in (None, tmp_path / "gone.jsonl"):

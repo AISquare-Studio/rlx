@@ -244,12 +244,22 @@ LABEL_10 = "coder-1234"
         ),
         ("unauthorized: 401 Unauthorized", "{}'s login expired: open it to sign in"),
         ("billing_error: Credit balance is too low", "{} is out of credit: open it to move it"),
+        ("model_unavailable: a/b", "{} lacks its model: open it to pick one"),
         (OVERLOADED, "{}'s turn failed: open it to retry"),
         ("max_output_tokens: the response hit the limit", "{}'s turn failed: open it to retry"),
         ("server_error: check your billing or log in", "{}'s turn failed: open it to retry"),
         ("", "{}'s turn failed: open it to retry"),
     ],
-    ids=["login", "codex-login", "credit", "overloaded", "output", "message-not-read", "none"],
+    ids=[
+        "login",
+        "codex-login",
+        "credit",
+        "no-model",
+        "overloaded",
+        "output",
+        "message-not-read",
+        "none",
+    ],
 )
 def test_a_failed_turn_s_row_says_what_happened_and_the_one_thing_to_do(
     failure: str, said: str
@@ -315,6 +325,7 @@ def test_the_rows_words_are_plain_name_no_command_and_fit_the_lane() -> None:
     sentences = [
         needs.failed_turn_said(LABEL_10, "authentication_failed: expired"),
         needs.failed_turn_said(LABEL_10, "billing_error: no credit"),
+        needs.failed_turn_said(LABEL_10, "model_unavailable: a/b"),
         needs.failed_turn_said(LABEL_10, OVERLOADED),
         needs.not_restarted_said(LABEL_10),
     ]

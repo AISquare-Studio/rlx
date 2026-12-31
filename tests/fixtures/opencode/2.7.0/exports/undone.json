@@ -1,0 +1,133 @@
+{
+ "info": {
+  "id": "ses_undone",
+  "projectID": "a78e9276fdff25dc208739c6fd64e41dc8f6e122",
+  "cost": 0.0045000000000000005,
+  "tokens": {
+   "input": 3600,
+   "output": 90,
+   "reasoning": 0,
+   "cache": {
+    "read": 0,
+    "write": 0
+   }
+  },
+  "outcome": "succeeded",
+  "time": {
+   "created": 1798619037559,
+   "updated": 1798619038681,
+   "busy": 1798619038387,
+   "idle": 1798619038413
+  },
+  "title": "Native fixture",
+  "revert": {
+   "messageID": "msg_2c60c81d6001UizlDQzQrz7FiJ",
+   "files": []
+  },
+  "location": {
+   "directory": "/work/repo"
+  }
+ },
+ "messages": [
+  {
+   "id": "msg_2c60c7f7e001Ps4IFaKH530kOz",
+   "time": {
+    "created": 1798619037816
+   },
+   "text": "stays",
+   "files": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_2c60c8081001mXRZhSE6DOfVr5",
+   "time": {
+    "created": 1798619037828,
+    "firstToken": 1798619037838,
+    "streamed": 1798619037842,
+    "completed": 1798619037843
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "native fixture heard you: ok"
+    }
+   ],
+   "finish": "stop",
+   "rawFinish": "end_turn",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2c60c8095001fnoG0oX0fGkzEx",
+   "time": {
+    "created": 1798619037845
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  },
+  {
+   "id": "msg_2c60c81d6001UizlDQzQrz7FiJ",
+   "time": {
+    "created": 1798619038394
+   },
+   "text": "goes away",
+   "files": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_2c60c82bf001YBaLC0rMlr7qlF",
+   "time": {
+    "created": 1798619038401,
+    "firstToken": 1798619038407,
+    "streamed": 1798619038411,
+    "completed": 1798619038411
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "native fixture heard you: ok"
+    }
+   ],
+   "finish": "stop",
+   "rawFinish": "end_turn",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2c60c82cd001TDyGfRdEEUtfha",
+   "time": {
+    "created": 1798619038413
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  }
+ ]
+}

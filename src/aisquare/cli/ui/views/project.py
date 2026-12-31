@@ -46,6 +46,7 @@ from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.manager_dialogs import AddManager, CarryOn
 from aisquare.cli.ui.managers import ManagerSeat, grouped, is_up, seat_of
+from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.cli.ui.sidebar import ALIVE_STATES, agent_name, ordered_agents
 from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
@@ -71,6 +72,8 @@ if TYPE_CHECKING:
 
 SPAWN_WORKER = "spawn-manager"
 """Name of the worker that starts the manager; how its result is told apart."""
+MANAGER_VIA = "Spawn manager"
+"""Where a person pressed it (``fleet.PersonsPress.via``)."""
 
 SHARED_TABS = ("Project board", "Settings")
 """The tabs after Bossman's, in a project with several managers."""
@@ -667,28 +670,31 @@ class ManagerTab(Vertical):
 
     @on(Button.Pressed, "#start-manager")
     def _start_manager(self) -> None:
-        self.start()
+        self.start(self.its_press())
 
-    def start(self) -> None:
-        """Spawn the agent off the UI thread; the result arrives as a worker state."""
+    def start(self, press: fleet_service.PersonsPress) -> None:
+        """Spawn the agent off the UI thread, as the person's ``press`` (auto admission holds
+        neither a manager nor Bossman); the result arrives as a worker state."""
         self.query_one("#start-manager", Button).disabled = True
         # Measured here, on the UI thread, and handed to the worker: a widget's
         # size is read off the compositor, which is not thread-safe.
         size = self._pane_size()
         # exit_on_error=False: a FleetError is an answer to show, not a crash.
         self.run_worker(
-            lambda: self.spawned(size),
+            lambda: self.spawned(size, press),
             name=SPAWN_WORKER,
             thread=True,
             exit_on_error=False,
         )
 
-    def spawned(self, size: tuple[int, int] | None) -> fleet_service.SpawnReceipt | None:
+    def spawned(
+        self, size: tuple[int, int] | None, press: fleet_service.PersonsPress
+    ) -> fleet_service.SpawnReceipt | None:
         # The window is born the size of the pane that is about to show it
         # (#149): Claude Code's diff panel opens by itself past 144 columns, and
         # a window spawned at the old 200x50 default grew one before the pane's
         # first resize could shrink it — a panel the UI then could not close.
-        return fleet_service.spawn(self.project, "manager", size=size)
+        return fleet_service.spawn(self.project, "manager", size=size, press=press)
 
     def _pane_size(self) -> tuple[int, int] | None:
         """The size the manager pane will have; ``None`` before the tab has one (the default).
@@ -723,6 +729,9 @@ class ManagerTab(Vertical):
                         markup=False,
                     )
             self.refresh_from_service()
+        elif isinstance(event.worker.error, fleet_service.ProjectAsked):
+            self.asks_first()
+            ask_and_press_again(self.app, event.worker.error, self.start)
         elif event.state is WorkerState.ERROR:
             self.not_started(event.worker.error)
         if event.state in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
@@ -730,6 +739,14 @@ class ManagerTab(Vertical):
 
     def asked_to_start(self, receipt: object) -> None:
         """What came of :meth:`start`, which no error ended."""
+
+    @staticmethod
+    def its_press() -> fleet_service.PersonsPress:
+        """Its person's, who pressed its button or, Bossman's, opened its tab."""
+        return fleet_service.PersonsPress(via=MANAGER_VIA)
+
+    def asks_first(self) -> None:
+        """The person is asked about the project's own code, and nothing has started."""
 
     def not_started(self, error: BaseException | None) -> None:
         self.notify(

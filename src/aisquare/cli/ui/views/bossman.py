@@ -28,6 +28,7 @@ from aisquare.cli.ui.views.agent import AgentView
 from aisquare.cli.ui.views.project import SPAWN_WORKER, ManagerTab
 from aisquare.models import BOSSMAN, FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import bossman as bossman_service
+from aisquare.services import fleet as fleet_service
 
 
 def _how_it_ended(agent: FleetAgent) -> str:
@@ -191,7 +192,7 @@ class BossmanTab(ManagerTab):
             return
         _live, ended = self.its_rows(self.agents or ())
         if ended is None or ended.state != "paused":
-            self._begin(opened=True)
+            self._begin(self.its_press(), opened=True)
 
     def enter(self) -> None:
         """Enter on its tab opens it, but not the Enter of a sentence that its person was typing
@@ -201,16 +202,16 @@ class BossmanTab(ManagerTab):
             self.open()
         self._one_enter = True
 
-    def start(self) -> None:
-        self._begin(opened=False)
+    def start(self, press: fleet_service.PersonsPress) -> None:
+        self._begin(press, opened=False)
 
-    def _begin(self, *, opened: bool) -> None:
+    def _begin(self, press: fleet_service.PersonsPress, *, opened: bool) -> None:
         self.starting, self.refused, self._by_itself = True, None, False
         size = self._pane_size()
         self.show_frame(self.agents or ())
         self.run_worker(
             lambda: (
-                bossman_service.start_bossman(self.project, opened=opened, size=size)
+                bossman_service.start_bossman(self.project, opened=opened, size=size, press=press)
                 or bossman_service.stopped_bossman(self.project)
             ),
             name=SPAWN_WORKER,
@@ -224,6 +225,10 @@ class BossmanTab(ManagerTab):
             # One its person stopped waits for its button; else it runs, and the next frame has it.
             self._stopped = receipt is not None
             self.show_frame(self.agents or ())
+
+    def asks_first(self) -> None:
+        self.starting = False
+        self.show_frame(self.agents or ())
 
     def not_started(self, error: BaseException | None) -> None:
         self.starting, self.refused = False, str(error)

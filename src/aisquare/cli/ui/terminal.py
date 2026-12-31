@@ -233,7 +233,7 @@ from textual.widget import Widget
 
 from aisquare.cli.ui import toasts
 from aisquare.cli.ui.clipboard import ClipboardApp, characters, copy_and_tell
-from aisquare.core import instances, procs
+from aisquare.core import instances, procs, sgr
 from aisquare.core.clipboard import in_wsl
 from aisquare.core.keys import (
     EXTENDED_MINIMUM,
@@ -1490,6 +1490,9 @@ class TerminalPane(Widget, can_focus=True):
         """How the shown agent's screen says it waits to be continued
         (``AgentScreen.suspended_on_screen``), read off each frame this pane already has;
         ``None`` reads none. Set by the view as :attr:`key_spellings` is (CZ1)."""
+        self._follows_colours = False
+        self._colours_named: tuple[str, str, str] | None = None
+        """The pane, and the ground and text last named to tmux as its own."""
         self._listed_agent = False
         """The fleet's listing found the agent itself stopped, the pane's first process
         (``FleetAgentStatus.suspended``), as the view last said (:meth:`show_listed_stopped`)."""
@@ -1730,6 +1733,31 @@ class TerminalPane(Widget, can_focus=True):
         """
         super().notify_style_update()
         self._selection_bg = None
+        self._name_colours()
+
+    def follow_colours(self, follows: bool) -> None:
+        """Whether the agent this pane shows goes by the pane's own colours
+        (``AgentAdapter.follows_colours``), as the view last said."""
+        self._follows_colours = follows
+        self._name_colours()
+
+    def _name_colours(self) -> None:
+        """Tell tmux what this pane's ground and text are here, once for each pane and theme,
+        where the agent in it goes by them (:meth:`follow_colours`)."""
+        server, pane_id = self.server, self.pane_id
+        style = self.rich_style
+        if not self._follows_colours or not self.is_mounted or server is None or pane_id is None:
+            return
+        if style.bgcolor is None or style.color is None:
+            return
+        ground, ink = (each.get_truecolor().hex for each in (style.bgcolor, style.color))
+        if (named := (pane_id, ground, ink)) == self._colours_named:
+            return
+        self._colours_named = named
+        with contextlib.suppress(
+            TmuxError
+        ):  # a pane that is gone, or a tmux that is: its frame says so
+            server.name_colours(pane_id, ground, ink)
 
     def attach(self, pane_id: str | None) -> None:
         """Show ``pane_id`` (``None`` clears the pane) and restart the render loop."""
@@ -1741,6 +1769,7 @@ class TerminalPane(Widget, can_focus=True):
         if pane_id != self.pane_id:
             self._clear_render_cache()  # another pane's rows (#42)
         self.pane_id = pane_id
+        self._follows_colours, self._colours_named = False, None  # the view says it of this one
         self.scrollback = 0
         self.facts = None
         self.notice = None
@@ -1986,7 +2015,7 @@ class TerminalPane(Widget, can_focus=True):
         # A pane taller than the widget shows its LAST rows — the prompt lives
         # at the bottom — until the debounced resize brings the two in line.
         offset = max(0, len(capture.lines) - height)
-        lines = capture.lines[offset:]
+        lines = sgr.each_alone(capture.lines)[offset:]
         lines += [""] * (height - len(lines))
         wrapped = (capture.wrapped or [])[offset:]
         wrapped += [False] * (height - len(wrapped))
@@ -2396,12 +2425,13 @@ class TerminalPane(Widget, can_focus=True):
                     f"{self.label or 'This agent'} stopped: {STOPPED_FROM_ELSEWHERE}", markup=False
                 )
             else:
-                self.notify(f"{self.pane_id}: {notice}", severity="warning", markup=False)
+                name = self.label or self.pane_id
+                self.notify(f"{name}: {notice}", severity="warning", markup=False)
         return changed
 
     def _replaced_by_restart(self) -> bool:
-        """Whether a restart of the agent this pane shows is running: its pane going is the
-        restart's doing, and the restart's own toast says how it ended (or that it failed).
+        """Whether a restart, a pause or a move of the agent this pane shows is running: its pane
+        going is that one's doing, whose own toast says how it ended (or that it failed).
 
         Restarting the only agent warned ``%0: (pane gone)`` (0.10.1's exploratory test). The
         restart is a worker of the agent's view, around this pane (its header's Restart or
@@ -2409,7 +2439,8 @@ class TerminalPane(Widget, can_focus=True):
         agent's menu, which it is asked about (``restarting_pane``). The screen and the app
         are no view of one agent, so a restart they run of another agent is not this one's.
         """
-        from aisquare.cli.ui.views.agent import RESTART_WORKER  # that view imports this module
+        # That view imports this module.
+        from aisquare.cli.ui.views.agent import PAUSE_WORKER, RESTART_WORKER, moving_pane
 
         views = {
             node
@@ -2417,9 +2448,13 @@ class TerminalPane(Widget, can_focus=True):
             if isinstance(node, Widget) and not isinstance(node, Screen)
         }
         if any(
-            worker.name == RESTART_WORKER and not worker.is_finished and worker.node in views
+            worker.name in (PAUSE_WORKER, RESTART_WORKER)
+            and not worker.is_finished
+            and worker.node in views
             for worker in self.app.workers
         ):
+            return True
+        if self.server is not None and moving_pane(self.app, self.server.socket, self.pane_id):
             return True
         ask = getattr(self.app, "restarting_pane", None)
         return bool(callable(ask) and ask(self.server, self.pane_id))

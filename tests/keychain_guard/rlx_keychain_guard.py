@@ -101,8 +101,15 @@ HOME_NAME_PREFIXES = (".claude", ".codex", ".kimi-code")
 """Every entry of the real home whose name starts so is Claude Code's, Codex's or Kimi Code's
 state."""
 
-HOME_DIRS = (".aisquare", ".rlx")
-"""The real home's rlx homes: the fleet's and the hub's live state on the developer's machine."""
+HOME_DIRS = (
+    ".aisquare",
+    ".rlx",
+    os.path.join(".config", "opencode"),
+    os.path.join(".local", "share", "opencode"),
+    os.path.join(".local", "state", "opencode"),
+)
+"""The real home's rlx homes (the fleet's and the hub's live state on the developer's machine),
+and where opencode keeps its settings, its sign-ins and sessions, and its state."""
 
 REAL_DIR_VARS = (
     "CLAUDE_CONFIG_DIR",
@@ -110,14 +117,15 @@ REAL_DIR_VARS = (
     "AISQUARE_PLAIN_CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "KIMI_CODE_HOME",
+    "OPENCODE_CONFIG_DIR",
     "AISQUARE_HOME",
     "RLX_HOME",
 )
-"""The directories the shell may name for Claude Code, Codex, Kimi Code and rlx: guarded as it
-named them."""
+"""The directories the shell may name for Claude Code, Codex, Kimi Code, opencode and rlx: guarded
+as it named them."""
 
 CREDENTIAL_TOOLS = frozenset({"secret-tool", "cmdkey"})
-AGENT_BINARIES = frozenset({"claude", "codex", "kimi"})
+AGENT_BINARIES = frozenset({"claude", "codex", "kimi", "opencode"})
 
 ADVICE = (
     "no test may run the real macOS Keychain tool: use the suite's fake security"
@@ -128,7 +136,7 @@ ADVICE_BY_KIND = {
     "keychain": ADVICE,
     "credential-tool": "no test may run a credential store's tool (secret-tool, cmdkey)",
     "agent": (
-        "no test may run a real claude, codex or kimi: put a stand-in first on PATH"
+        "no test may run a real claude, codex, kimi or opencode: put a stand-in first on PATH"
         " (tests/fakebin.py, tests/fake_agent.py); only the native suites run the real ones"
     ),
     "home": (

@@ -34,7 +34,7 @@ from typing import Annotated, Any, Literal, NoReturn
 import typer
 from rich.table import Table
 from rich.text import Text
-from typer.core import TyperGroup
+from typer.core import TyperCommand, TyperGroup, TyperOption
 
 from aisquare.cli.common import expected_config_write_errors, fail, format_reset
 from aisquare.cli.fleet import not_interactive_reason
@@ -54,7 +54,7 @@ from aisquare.core.agent_adapters import (
     requested_adapter,
     stage_mark_of,
 )
-from aisquare.core.agent_adapters.types import held_secrets, stage_mark
+from aisquare.core.agent_adapters.types import AgentAdapter, held_secrets, stage_mark
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.spawn import LAUNCH_PID_ENV
 from aisquare.core.state import get_state
@@ -67,7 +67,7 @@ from aisquare.models import (
     ClaudeUsage,
     ProjectInfo,
 )
-from aisquare.services import account_provider
+from aisquare.services import account_provider, project_trust
 from aisquare.services import agents as agents_service
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
@@ -88,6 +88,22 @@ class _Accounts(TyperGroup):
         if experimental.kimi_enabled():
             return names
         return [name for name in names if name not in KIMI_ONLY_COMMANDS]
+
+
+class _Add(TyperCommand):
+    """``rlx accounts add``: its help has ``--provider``, and the agent it is for under
+    ``--agent``, only while an agent is on whose accounts sign in more than one way
+    (``AgentAccounts.sign_ins``), installed or not. Asked as the help is drawn, as
+    :class:`_Accounts` does; the option works when given."""
+
+    def format_help(self, ctx: Any, formatter: Any) -> None:
+        several = [each for each in adapters() if each.accounts and each.accounts.sign_ins]
+        for param in self.params:
+            if param.name == "provider" and isinstance(param, TyperOption):
+                param.hidden = not several
+            elif param.name == "agent" and isinstance(param, TyperOption):
+                param.help = whose_account_help(*several)
+        super().format_help(ctx, formatter)
 
 
 app = typer.Typer(
@@ -116,7 +132,7 @@ ProjectOpt = Annotated[
 ]
 
 
-def whose_account_help() -> str:
+def whose_account_help(*also: AgentAdapter) -> str:
     """``--agent``'s help: the default agent, then every other agent with account slots, by
     their ids, a beta one's with its mark (``types.stage_mark``): ``Whose account:
     claude-code (the default) or codex.`` Not an opt-in agent's (``AgentAccounts.opt_in``:
@@ -127,13 +143,15 @@ def whose_account_help() -> str:
     Drawn as this module is imported, so from the agents this build has (``registered``),
     never the ones offered (``adapters``): that walk asks an experimental agent's switch,
     which reads the config, and an import reads no file of a home. The two say the same
-    here: an agent behind a switch is an opt-in one."""
+    here: an agent behind a switch is an opt-in one. ``also`` are the opt-in ones to name where
+    the switches have been asked (:class:`_Add`)."""
     first = default_adapter()
     named = [f"{first.id}{stage_mark(first)} (the default)"]
     named += [
         f"{each.id}{stage_mark(each)}"
         for each in registered()
-        if each.accounts is not None and each is not first and not each.accounts.opt_in
+        if each in also
+        or (each.accounts is not None and each is not first and not each.accounts.opt_in)
     ]
     return f"Whose account: {' or '.join(named)}."
 
@@ -142,7 +160,7 @@ def _other_agents_choice(overview: AccountsOverview | None = None) -> str:
     """`` [--agent codex]``: the other agents with account slots ``accounts add`` takes,
     a beta one's with its mark (``types.stage_mark``); ``""`` with none. An opt-in agent's
     (Kimi Code's) only where ``overview`` lists its install, which it does where the agent is
-    installed or has a slot (``core.offered_agents``, decision 103)."""
+    installed or has a slot (decision 103), or is ticked in Settings (``core.agents_to_add``)."""
     first = default_adapter()
     offered = overview.installs if overview is not None else {}
     others = [
@@ -229,6 +247,15 @@ RegionOpt = Annotated[
         metavar="REGION",
     ),
 ]
+ProviderOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--provider",
+        help="opencode: sign in with a key of this provider (anthropic, openai, opencode-go, …) "
+        "and not with an OpenCode account. opencode asks for the key itself.",
+        metavar="NAME",
+    ),
+]
 KimiModelOpt = Annotated[
     str | None,
     typer.Option(
@@ -295,6 +322,8 @@ def _fail_not_installed(exc: Exception, agent: str = core.AGENT) -> NoReturn:
     """Refused with the agent's install command; Claude Code's error says ``claude`` as it
     always did (``AgentAccounts.legacy_slots``)."""
     accounts = core.kind(agent)
+    if isinstance(exc, accounts_service.AgentTooOld):
+        fail(str(exc), error="agent_too_old")
     error = "claude_not_installed" if accounts.legacy_slots else "agent_not_installed"
     fail(str(exc), error=error, hint=accounts.install_command)
 
@@ -348,8 +377,8 @@ def _usage_cells(usage: ClaudeUsage | None, *, now: datetime | None = None) -> t
     if not usage.available:
         return accounts_service.explain_usage(usage), "", ""
     if usage.spend is not None:  # pay per token (an Ergo slot): its dollars, no windows
-        estimate = f"{usage.spend.today_said} (estimate)"
-        return estimate, _DASH, f"{usage.spend.month_said} (estimate)"
+        mark = "" if usage.spend.counted else " (estimate)"
+        return f"{usage.spend.today_said}{mark}", _DASH, f"{usage.spend.month_said}{mark}"
     session = (
         accounts_service.NO_SESSION_LIMIT
         if usage.weekly_only
@@ -1450,10 +1479,8 @@ def _toggle(ref: str, *, disabled: bool) -> None:
     else:
         said = f"✓ {_who(account)} is enabled"
         if core.needs_opt_in(account):
-            # The enable is the slot's opt-in too: a provider-backed slot's note, else a Kimi
-            # Code CLI one's (it runs on Kimi Code).
-            note = claude_provided.enabled_note(account) or claude_kimi.ENABLED_NOTE
-            said += f" — {note}"
+            # The enable is the slot's opt-in too.
+            said += f" — {claude_provided.enabled_note(account)}"
         stdout_console().print(said, markup=False)
 
 
@@ -1469,7 +1496,7 @@ def enable(ref: SlotRef) -> None:
     _toggle(ref, disabled=False)
 
 
-@app.command("add")
+@app.command("add", cls=_Add)
 def add(
     agent: AgentOpt = None,
     browser: BrowserOpt = False,
@@ -1480,6 +1507,7 @@ def add(
     model: KimiModelOpt = None,
     slot: KimiSlotOpt = None,
     new: KimiNewOpt = False,
+    provider: ProviderOpt = None,
 ) -> None:
     """Add an account: a fresh slot, signed in through the agent's own login.
 
@@ -1533,6 +1561,18 @@ def add(
             error="usage",
             ref=whose,
         )
+    way = slots.sign_in_for(provider) if provider is not None else None
+    if provider is not None and way is None:
+        several = [a for a in core.account_agents() if core.kind(a).sign_ins]
+        fail(
+            f"no provider is called {provider!r}"
+            if whose in several
+            else f"--provider goes with {' or '.join(f'--agent {a}' for a in several)} only"
+            if several
+            else f"{core.agent_label(whose)} has one sign-in, its own login: no --provider",
+            error="usage",
+            ref=whose,
+        )
     if get_state().json_output:
         fail(
             "accounts add hands the terminal to Claude Code and has no --json form — "
@@ -1548,12 +1588,15 @@ def add(
             detail=reason,
         )
     try:
-        account = accounts_service.begin_sign_in(None, agent=whose, region=region)
+        account = accounts_service.begin_sign_in(
+            None, agent=whose, region=region, sign_in=way.name if way is not None else None
+        )
     except accounts_service.ClaudeNotInstalled as exc:
         _fail_not_installed(exc, whose)
     console = stderr_console()
     adapter = get_adapter(whose)
-    sign_in = slots.browser_sign_in_args() if browser else slots.sign_in_args()
+    own = core.sign_in_of(account)
+    sign_in = slots.browser_sign_in_args() if browser else own.args
     if not sign_in:  # it signs in from its own TUI (``AgentAccounts.sign_in_args``)
         console.print(
             f"Slot {account.slot} is ready. {adapter.label} opens now with its own login — "
@@ -1561,7 +1604,7 @@ def add(
             "the account."
         )
     else:
-        steps = BROWSER_STEPS if browser else slots.sign_in_steps
+        steps = BROWSER_STEPS if browser else own.steps
         console.print(
             f"Slot {account.slot} is ready. `{' '.join((adapter.binary, *sign_in))}` runs now "
             f"in it — {steps}, and this command records the account."
@@ -1571,6 +1614,9 @@ def add(
     except accounts_service.ClaudeNotInstalled as exc:
         accounts_service.abandon_sign_in(account)
         _fail_not_installed(exc, whose)
+    except (ValueError, OSError) as exc:  # `by_hand_env`: nothing was opened
+        accounts_service.abandon_sign_in(account)
+        fail(f"{exc}. Nothing was added.", error="agent_configuration")
     except KeyboardInterrupt:
         # The session guards itself against Ctrl-C; this is the belt to its
         # braces (Windows, a signal that arrived between the two calls): a slot
@@ -1814,8 +1860,8 @@ def remove(
         bool,
         typer.Option(
             "--force",
-            help="Remove a Kimi or Ergo account even while fleet agents, or an Ergo account's "
-            "Claude Code sessions, run on it (they lose its key).",
+            help="Remove an account even while fleet agents, or an Ergo account's Claude Code "
+            "sessions, run on it (they lose its sign-in).",
         ),
     ] = False,
 ) -> None:
@@ -1889,18 +1935,65 @@ def trust(
     any account of its agent that has it (`\\[accounts] share_trust`); this does it now,
     for every account. Only the folder's trust entry is written: in a Claude account's
     .claude.json, as a table appended to a Codex account's config.toml.
+
+    An agent that runs a project's own code and asks nobody starts without that code until
+    you trust the project. That yes is a person's alone: this asks you for it, at a terminal
+    of your own. In a script, in a window of rlx's or run by an agent it changes nothing on
+    those accounts; rlx asks you in its app instead.
     """
     if sync and folder is not None:
         fail("pass a folder, or --sync — not both", error="usage")
     if sync:
-        changes, gone = accounts_service.sync_trust()
+        changes, gone = accounts_service.sync_trust(ask=lambda agent: _no_person_here())
         _trust_report(changes, None, gone=gone)
         return
     target = (folder or Path.cwd()).expanduser()
     if not target.is_dir():
         fail(f"{target} is not a folder", error="no_such_folder", ref=str(target))
-    scope, changes = accounts_service.trust_everywhere(target)
+    scope, changes = accounts_service.trust_everywhere(
+        target, ask=lambda agent: _ask_for_a_yes(agent, target)
+    )
     _trust_report(changes, scope)
+
+
+def _no_person_here() -> str | None:
+    """Why no person can be asked here about a project's own code; ``None`` where one can."""
+    if project_trust.run_by_an_agent():
+        return project_trust.ONLY_A_PERSON
+    if get_state().json_output:
+        reason: str | None = "--json asks nothing"
+    else:
+        reason = not_interactive_reason()
+    if reason is None and project_trust.in_a_window_of_rlx():
+        reason = "this is a window of rlx's"
+    return None if reason is None else f"{project_trust.ONLY_A_PERSON} ({reason})"
+
+
+def _ask_for_a_yes(agent: str, folder: Path) -> str | None:
+    """Ask the person at this terminal whether ``agent`` may run what ``folder``'s project brings:
+    ``None`` for their yes, else why there is none."""
+    reason = _no_person_here()
+    if reason is not None:
+        return reason
+    console, label = stdout_console(), get_adapter(agent).label
+    parts = project_trust.brings(agent, folder)
+    if parts:
+        console.print(f"{label} runs or follows this in {folder}:", markup=False)
+        for part in parts:
+            console.print(
+                f"  {project_trust.one_line(part.name)}   {project_trust.one_line(part.what)}",
+                markup=False,
+                highlight=False,
+            )
+    else:
+        console.print(f"{folder} brings nothing for {label} now.", markup=False)
+    console.print(
+        "Trust it only if you know who wrote it. What it brings later runs without a question. "
+        "So does what turns up in the folders above it, until an agent's next start."
+    )
+    if typer.confirm(f"May every {label} agent there run it?", default=False):
+        return None
+    return "you did not say yes"
 
 
 def _trust_report(
@@ -1938,7 +2031,18 @@ def _trust_report(
                 head += f" (it covers {scope.folder})"
         else:
             head = "every trusted folder on every account that can hold it"
+        unanswered = dict.fromkeys(
+            get_adapter(change.account.agent).label
+            for change in changes
+            if change.outcome == "skipped"
+            and core.kind(change.account.agent).project_answers is not None
+        )
         mark, style = ("✗ ", "red") if failed else ("✓ ", "green")
+        if unanswered:
+            head += f", but not for {', '.join(unanswered)}"
+            mark, style = mark if failed else "! ", style if failed else "yellow"
+        if scope is not None and all(change.outcome == "skipped" for change in changes):
+            mark, style, head = "! ", "yellow", f"nothing was trusted: {scope.key}"
         console.print(Text.assemble((mark, style), head))
         for change in changes:
             words = _TRUST_WORDS[change.outcome]
@@ -2300,8 +2404,8 @@ def workspace_(ref: SlotRef, list_only: ListOnlyOpt = False) -> None:
     account = _resolve(ref)
     if core.kind(account.agent).profile is None:  # no profile, no workspace (SlotProfile)
         fail(
-            f"{core.label(account)} is a {core.agent_label(account.agent)} account: only a Kimi "
-            "Code CLI login is on a workspace",
+            f"{core.label(account)} is {core.with_article(core.agent_label(account.agent))} "
+            "account: only a Kimi Code CLI login is on a workspace",
             error="usage",
             ref=ref,
         )
@@ -2390,11 +2494,16 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
             error="no_json_form",
         )
     account = _resolve(slot)
-    found = accounts_service.install(account.agent)
-    if not found.installed or found.binary is None:
-        _fail_not_installed(accounts_service.not_installed(account.agent), account.agent)
+    try:
+        binary = accounts_service.startable(account.agent)
+    except accounts_service.ClaudeNotInstalled as exc:
+        _fail_not_installed(exc, account.agent)
+    try:
+        core.ready_home(account)
+    except (ValueError, OSError) as exc:
+        fail(str(exc), error="agent_configuration", ref=slot)
     identity = core.identity(account)
-    sign_in = core.kind(account.agent).sign_in_args()
+    sign_in = core.sign_in_of(account).args
     unsigned = (
         f"run it with `{' '.join(sign_in)}`"
         if sign_in
@@ -2410,7 +2519,18 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
     )
     for note in accounts_service.share_for_launch(account=account):
         stderr_console().print(f"accounts: {note}", style="dim")
-    env = accounts_service.session_env(account)
+    try:
+        start, env = accounts_service.by_hand(account, [binary, *ctx.args])
+    except (ValueError, OSError) as exc:
+        fail(str(exc), error="agent_configuration", ref=slot)
+    works_in = start.works_in or Path.cwd()
+    held_notes = list(start.notes)
+    if account.managed and (start.folder is None or start.works_in or start.folder == works_in):
+        held_notes += accounts_service.held_back(
+            get_adapter(account.agent), works_in, account.config_dir
+        )
+    for note in held_notes:
+        stderr_console().print(f"accounts: {note}", style="dim", markup=False)
     # Its credentials for every command it runs are left out (session_env), as by `rlx launch`.
     from aisquare.services import agent_launch
 
@@ -2430,7 +2550,7 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
         # lost with the tracing variables (`session_env`): never by a model id alone, which
         # may be an operator's own gateway's alias (#824's review, MINOR 5).
         rewritten = account_provider.on_provider(
-            [found.binary, *ctx.args], env, routed, agent=account.agent, inherited=os.environ
+            start.argv, env, routed, agent=account.agent, inherited=os.environ
         )
     except claude_kimi.ModelRefused as exc:
         fail(str(exc), error="agent_configuration", ref=slot)
@@ -2450,8 +2570,9 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
     for name in (capabilities.tool_shell_env, *capabilities.tool_shell_vars):
         if name is not None:
             env.pop(name, None)
-    agent_launch.name_tree(env, Path.cwd())
-    _exec(found.binary, rewritten.argv, env)
+    agent_launch.name_tree(env, works_in)
+    binary = agent_launch.go_to(start, binary)
+    _exec(binary, rewritten.argv, env)
 
 
 app.command(

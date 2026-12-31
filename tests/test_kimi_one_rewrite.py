@@ -74,7 +74,9 @@ def test_accounts_run_on_a_kimi_slot_asks_only_kimi_ids_with_thinking_on(
     kimi = _kimi(_claude("kimi@example.com"))
     anthropic = _claude("anthropic@example.com")
     monkeypatch.setattr(
-        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+        service,
+        "install",
+        lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude", too_old=None),
     )
     runs: list[tuple[list[str], dict[str, str]]] = []
     monkeypatch.setattr(
@@ -114,7 +116,9 @@ def test_a_fallback_model_on_a_kimi_slot_is_mapped_or_refused_as_the_model_is(
     kimi = _kimi(_claude("kimi@example.com"))
     anthropic = _claude("anthropic@example.com")
     monkeypatch.setattr(
-        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+        service,
+        "install",
+        lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude", too_old=None),
     )
     runs: list[list[str]] = []
     monkeypatch.setattr(

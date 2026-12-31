@@ -231,6 +231,7 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ("services/fleet.py", "_at_a_dialog"): _FLEET_OP,
     ("services/fleet.py", "tell"): _FLEET_OP,
     ("services/fleet.py", "unsent_detail"): "the project the listing reads, whose agent it is",
+    ("services/fleet.py", "unseen_detail"): "the project the listing reads, whose agent it is",
     ("services/fleet.py", "_at_input_box"): _FLEET_OP,
     ("services/fleet.py", "_dead_team_line"): (
         "the project of the manager restarted, whose dead team the line names (#38)"

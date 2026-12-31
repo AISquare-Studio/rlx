@@ -1,0 +1,656 @@
+{
+ "info": {
+  "id": "ses_app",
+  "projectID": "6f064a5fa2f468d89b44d4eb7c5c3c6310e29012",
+  "agent": "build",
+  "model": {
+   "id": "native-fixture",
+   "providerID": "stand",
+   "variant": "default"
+  },
+  "cost": 0.018,
+  "tokens": {
+   "input": 14400,
+   "output": 360,
+   "reasoning": 0,
+   "cache": {
+    "read": 0,
+    "write": 0
+   }
+  },
+  "outcome": "succeeded",
+  "time": {
+   "created": 1798618038854,
+   "updated": 1798618052760,
+   "busy": 1798618052719,
+   "idle": 1798618052763,
+   "viewed": 1798618052763
+  },
+  "title": "Native fixture",
+  "location": {
+   "directory": "/work/repo"
+  }
+ },
+ "messages": [
+  {
+   "id": "msg_2c5fd423d001WdGcXfh47kcSTk",
+   "time": {
+    "created": 1798618038898
+   },
+   "text": "one",
+   "files": [],
+   "agents": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_2c5fd4278001J6b6m0ZxaZjdR5",
+   "time": {
+    "created": 1798618038908,
+    "firstToken": 1798618038973,
+    "streamed": 1798618038975,
+    "completed": 1798618038987
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "native fixture heard you: ok"
+    }
+   ],
+   "snapshot": {
+    "start": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "end": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "files": []
+   },
+   "finish": "stop",
+   "rawFinish": "end_turn",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2c5fd42ce001zrMNukzm3f1hFq",
+   "time": {
+    "created": 1798618038990
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  },
+  {
+   "id": "msg_2c5fd44ee001bpChB5vMGfqyVo",
+   "time": {
+    "created": 1798618039549
+   },
+   "text": "[[bash echo asked]]",
+   "files": [],
+   "agents": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_2c5fd44ff0014xTewbvqzdujbD",
+   "time": {
+    "created": 1798618039552,
+    "firstToken": 1798618039577,
+    "streamed": 1798618039580,
+    "completed": 1798618039810
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "tool",
+     "id": "toolu_native_653775954354000",
+     "name": "shell",
+     "executed": false,
+     "state": {
+      "status": "completed",
+      "input": {
+       "command": "echo asked",
+       "description": "native fixture"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "asked\n"
+       }
+      ],
+      "metadata": {
+       "status": "completed",
+       "truncated": false,
+       "exit": 0
+      }
+     },
+     "time": {
+      "created": 1798618039578,
+      "ran": 1798618039579,
+      "completed": 1798618039798
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "end": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "files": []
+   },
+   "finish": "tool-calls",
+   "rawFinish": "tool_use",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2c5fd4606001ZiaVwSr7Gyr5iT",
+   "time": {
+    "created": 1798618039815,
+    "firstToken": 1798618039829,
+    "streamed": 1798618039831,
+    "completed": 1798618039846
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "native fixture done"
+    }
+   ],
+   "snapshot": {
+    "start": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "end": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "files": []
+   },
+   "finish": "stop",
+   "rawFinish": "end_turn",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2c5fd4628001AmYiu9qlhlHsvO",
+   "time": {
+    "created": 1798618039848
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  },
+  {
+   "id": "msg_2c5fd4bdf001fiCEPLDiGq5c3n",
+   "time": {
+    "created": 1798618041325
+   },
+   "text": "[[bash echo no]]",
+   "files": [],
+   "agents": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_2c5fd4bef001oi94w30H7nTofp",
+   "time": {
+    "created": 1798618041328,
+    "firstToken": 1798618041346,
+    "streamed": 1798618041351,
+    "completed": 1798618041487
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "tool",
+     "id": "toolu_native_653777730628458",
+     "name": "shell",
+     "executed": false,
+     "state": {
+      "status": "error",
+      "input": {
+       "command": "echo no",
+       "description": "native fixture"
+      },
+      "error": {
+       "type": "aborted",
+       "message": "The user declined this tool call"
+      }
+     },
+     "time": {
+      "created": 1798618041347,
+      "ran": 1798618041349,
+      "completed": 1798618041458
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "end": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "files": []
+   },
+   "finish": "error",
+   "rawFinish": "tool_use",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   },
+   "error": {
+    "type": "aborted",
+    "message": "Step interrupted"
+   }
+  },
+  {
+   "id": "msg_2c5fd4c91002Qv7D5SJj0hbSNN",
+   "time": {
+    "created": 1798618041489
+   },
+   "type": "idle",
+   "outcome": "interrupted"
+  },
+  {
+   "id": "msg_2c5fd51b2001xm2ut1v4vBbqGy",
+   "time": {
+    "created": 1798618042815
+   },
+   "text": "[[ask Which one?]]",
+   "files": [],
+   "agents": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_2c5fd51c1001P81CxzPN3v1AWc",
+   "time": {
+    "created": 1798618042818,
+    "firstToken": 1798618042832,
+    "streamed": 1798618042834,
+    "completed": 1798618043359
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "tool",
+     "id": "toolu_native_653779221161291",
+     "name": "question",
+     "executed": false,
+     "state": {
+      "status": "completed",
+      "input": {
+       "questions": [
+        {
+         "question": "Which one?",
+         "header": "Fixture",
+         "options": [
+          {
+           "label": "Yes",
+           "description": "go on"
+          },
+          {
+           "label": "No",
+           "description": "stop"
+          }
+         ]
+        }
+       ]
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "User has answered your questions: \"Which one?\"=\"No\". You can now continue with the user's answers in mind."
+       }
+      ],
+      "metadata": {
+       "answers": [
+        [
+         "No"
+        ]
+       ],
+       "truncated": false
+      }
+     },
+     "time": {
+      "created": 1798618042832,
+      "ran": 1798618042834,
+      "completed": 1798618043341
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "end": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "files": []
+   },
+   "finish": "tool-calls",
+   "rawFinish": "tool_use",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2c5fd53e3001QER2sjPzkuZiD4",
+   "time": {
+    "created": 1798618043364,
+    "firstToken": 1798618043383,
+    "streamed": 1798618043385,
+    "completed": 1798618043402
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "native fixture done"
+    }
+   ],
+   "snapshot": {
+    "start": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "end": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "files": []
+   },
+   "finish": "stop",
+   "rawFinish": "end_turn",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2c5fd5410001ytet6gW7GrnPN4",
+   "time": {
+    "created": 1798618043409
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  },
+  {
+   "id": "msg_2c5fd5bda001C4kfkCDPJ4cFGh",
+   "metadata": {
+    "background": true
+   },
+   "time": {
+    "created": 1798618045402,
+    "completed": 1798618045405
+   },
+   "type": "shell",
+   "shellID": "sh_2c5fd5bd6001E6EIslQuXwe24w",
+   "command": "echo mine",
+   "status": "exited",
+   "exit": 0,
+   "output": {
+    "output": "mine\n",
+    "cursor": 5,
+    "size": 5,
+    "truncated": false
+   }
+  },
+  {
+   "type": "compaction",
+   "id": "msg_2c5fd625d001up6cCu38rapie6",
+   "metadata": {
+    "keepID": "msg_2c5fd51b2001xm2ut1v4vBbqGy"
+   },
+   "time": {
+    "created": 1798618047082
+   },
+   "status": "completed",
+   "reason": "manual",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand",
+    "variant": "default"
+   },
+   "summary": "## Objective\n- (none)\n\n## Requirements\n- (none)\n\n## Decisions\n- (none)\n\n## Next Move\n- (none)",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2c5fd5bdf001NdGXoAqE7uhpBp",
+   "metadata": {
+    "source": "shell",
+    "shellID": "sh_2c5fd5bd6001E6EIslQuXwe24w",
+    "state": "completed",
+    "truncated": false,
+    "exit": 0
+   },
+   "time": {
+    "created": 1798618047098
+   },
+   "text": "The following shell command was executed by the user:\n<background-result kind=\"shell\" id=\"sh_2c5fd5bd6001E6EIslQuXwe24w\" state=\"completed\" command=\"echo mine\">\nmine\n\n</background-result>",
+   "type": "synthetic"
+  },
+  {
+   "id": "msg_2c5fd627d001ZenkFOefVoUO3h",
+   "time": {
+    "created": 1798618047102,
+    "firstToken": 1798618047140,
+    "streamed": 1798618047142,
+    "completed": 1798618047159
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "native fixture heard you: ok"
+    }
+   ],
+   "snapshot": {
+    "start": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "end": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "files": []
+   },
+   "finish": "stop",
+   "rawFinish": "end_turn",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2c5fd62ba0017QZzvvBbZefSJf",
+   "time": {
+    "created": 1798618047162
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  },
+  {
+   "id": "msg_2c5fd6698001SBcN6XWrmXG4dd",
+   "time": {
+    "created": 1798618048170
+   },
+   "text": "after the summary",
+   "files": [],
+   "agents": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_2c5fd66ac001LiconyDGtCA6BG",
+   "time": {
+    "created": 1798618048173,
+    "firstToken": 1798618048210,
+    "streamed": 1798618048212,
+    "completed": 1798618048228
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "native fixture heard you: ok"
+    }
+   ],
+   "snapshot": {
+    "start": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "end": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "files": []
+   },
+   "finish": "stop",
+   "rawFinish": "end_turn",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2c5fd66e80013lEgMbAur7WAnL",
+   "time": {
+    "created": 1798618048232
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  },
+  {
+   "id": "msg_2c5fd7865001BESfabFtF3X8Tn",
+   "time": {
+    "created": 1798618052722
+   },
+   "text": "instead of it",
+   "files": [],
+   "agents": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_2c5fd7874001ewC0IDQXEAtI7Q",
+   "time": {
+    "created": 1798618052727,
+    "firstToken": 1798618052747,
+    "streamed": 1798618052748,
+    "completed": 1798618052760
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "native-fixture",
+    "providerID": "stand",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "native fixture heard you: ok"
+    }
+   ],
+   "snapshot": {
+    "start": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "end": "0d8a474fc67971fb3dd7616e26323d3066442555",
+    "files": []
+   },
+   "finish": "stop",
+   "rawFinish": "end_turn",
+   "cost": 0.0015,
+   "tokens": {
+    "input": 1200,
+    "output": 30,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2c5fd789b001b7z8YN5EReDVna",
+   "time": {
+    "created": 1798618052763
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  }
+ ]
+}

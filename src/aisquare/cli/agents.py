@@ -340,10 +340,9 @@ def _known_or_refused(name: str) -> None:
 def _agent_said(name: str) -> str:
     """``a Codex agent``, as the spawn's line names one; an agent this release has no adapter
     for, by its name."""
-    from aisquare.core.agent_adapters import recorded_adapter
+    from aisquare.core import claude_accounts as accounts_core
 
-    known = recorded_adapter(name)
-    return f"a {known.label} agent" if known is not None else f"a {name} agent"
+    return f"{accounts_core.with_article(accounts_core.agent_label(name))} agent"
 
 
 def _list_roots(name: str | None) -> None:

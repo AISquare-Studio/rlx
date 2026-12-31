@@ -161,7 +161,7 @@ def test_the_catalog_holds_every_variable_that_moves_the_server_or_an_account(
         monkeypatch.setenv(accounts.home_env, "/elsewhere/home")
         assert core.default_account(agent=agent).config_dir != before_dir, agent
         monkeypatch.delenv(accounts.home_env)
-        for name in (accounts.home_env, *accounts.extra_env, *accounts.plain_vars.values()):
+        for name in (*core.account_vars(accounts), *accounts.plain_vars.values()):
             assert name in PLACE, (agent, name)
     assert codex_accounts.HOME_VAR in PLACE
 

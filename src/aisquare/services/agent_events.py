@@ -216,6 +216,7 @@ def _dispatch(
             native_session_id=event.session_id,
             account=account,
             config_dir=config_dir,
+            at_rest=event.at_rest,
         )
     if event.kind == "prompt":
         source = adapter.id
@@ -236,6 +237,7 @@ def _dispatch(
             agent=adapter.id,
             native_session_id=event.session_id,
             account=account,
+            handed=event.handed,
         )
     if event.kind == "stop":
         _note_turn(adapter, config_dir, None)
@@ -276,11 +278,13 @@ def _dispatch(
             metrics.close_turn(session_id)
     elif event.kind == "turn_failed":
         _note_turn(adapter, config_dir, event.message or "")
+        limited = event.error == "rate_limit"
         hooks.turn_failed(
             session_id=session_id,
             error=event.error,
             message=event.message,
             details=event.details,
+            notice=LimitNotice("session", event.lifts_at) if event.lifts_at and limited else None,
             transcript_path=usage,
             cwd=cwd,
             agent=adapter.id,

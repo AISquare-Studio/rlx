@@ -1951,7 +1951,7 @@ def _script_claude_sign_in(
     )
     account.config_dir.mkdir(parents=True)
 
-    def begin(slot: int | str | None, *, agent: str = core.AGENT) -> ClaudeAccount:
+    def begin(slot: int | str | None, *, agent: str = core.AGENT, **_: Any) -> ClaudeAccount:
         seen["begin"] = slot
         return account
 

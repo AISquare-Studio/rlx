@@ -20,8 +20,10 @@ moves to the beta agent by itself. A launch that names a Kimi model and no agent
 
 And never on an account that does not run it (:func:`runs_on`): a Kimi model runs on a
 Kimi-backed Claude Code slot or a Kimi Code CLI one, never an Anthropic or a Codex account
-(:func:`account_refusal`, :func:`agent_refusal`). Any other model is no concern of this
-module's: every answer here is the one before it for those.
+(:func:`account_refusal`, :func:`agent_refusal`). An agent that runs others' models
+(``capabilities.runs_others_models``) runs Kimi's by their provider's name where it is named: a
+plan of Kimi's is one of its providers. Any other model is no concern of this module's: every
+answer here is the one before it for those.
 """
 
 from __future__ import annotations
@@ -65,19 +67,30 @@ def kimi_model(model: str | None) -> bool:
     return bool(model) and is_kimi_model(str(model))
 
 
+def _runs_any(agent: str) -> bool:
+    """Whether ``agent`` runs others' models (``capabilities.runs_others_models``)."""
+    from aisquare.core.agent_adapters import get_adapter
+
+    try:
+        return get_adapter(agent).capabilities.runs_others_models
+    except ValueError:  # an agent this install does not know
+        return False
+
+
 def runs_on(account: ClaudeAccount, model: str | None) -> bool:
     """Whether ``account`` may run ``model``: any account any other model; a Kimi model only a
     Kimi-backed Claude Code slot (``claude_provider.is_kimi``: never another provider's, an
-    Amazon Ergo slot) or a Kimi Code CLI slot."""
+    Amazon Ergo slot), a Kimi Code CLI slot or one of an agent that runs others' models."""
     if not kimi_model(model):
         return True
-    return account.agent == _kimi_cli() or is_kimi(account)
+    return account.agent == _kimi_cli() or is_kimi(account) or _runs_any(account.agent)
 
 
 def home_runs(agent: str, model: str | None) -> bool:
     """Whether ``agent`` run on no slot (its own home, this shell's login) may run ``model``:
-    Kimi Code CLI's runs a Kimi model; Claude Code's and Codex's are no Kimi account."""
-    return not kimi_model(model) or agent == _kimi_cli()
+    Kimi Code CLI's runs a Kimi model, and one's that runs others' models; Claude Code's and
+    Codex's are no Kimi account."""
+    return not kimi_model(model) or agent == _kimi_cli() or _runs_any(agent)
 
 
 def model_refusal(adapter: AgentAdapter, model: str | None) -> str | None:

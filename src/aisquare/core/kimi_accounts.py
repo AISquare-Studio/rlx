@@ -66,10 +66,19 @@ from typing import TYPE_CHECKING, Any
 from aisquare.core import atomic, paths
 from aisquare.core.claude_accounts import FailedTurn, LimitNotice, LoginUnreadable
 from aisquare.core.claude_sharing import SharingError, TrustScope
-from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, PlanRefusal, UsageCause
+from aisquare.models import (
+    ClaudeAccount,
+    ClaudeIdentity,
+    ClaudeUsage,
+    PlanRefusal,
+    SignIn,
+    UsageCause,
+)
 
 if TYPE_CHECKING:
     from aisquare.core.agent_adapters.types import (
+        AgentStart,
+        ProjectAnswers,
         SharedMemory,
         SharePart,
         SlotProfile,
@@ -955,10 +964,12 @@ class KimiAccounts:
     agent = AGENT
     home_env = HOME_VAR
     extra_env: tuple[str, ...] = ()
+    home_paths: Mapping[str, str] = MappingProxyType({})
     plain_vars: Mapping[str, str] = PLAIN_VARS
     dir_name = "kimi-accounts"
     plain_slot = PLAIN_SLOT
     plain_label = "plain kimi"
+    plain_runs = True
     network_usage = True
     legacy_slots = False
     noun = "Kimi Code"
@@ -971,6 +982,7 @@ class KimiAccounts:
     plan_units: Mapping[str, float] = MappingProxyType({})
     reserves_for_person = False
     trust = KimiFolderTrust()
+    project_answers: ProjectAnswers | None = None  # it asks about a folder itself
 
     def keychain_item(self, account: ClaudeAccount) -> str | None:
         return None
@@ -990,6 +1002,11 @@ class KimiAccounts:
 
     browser_sign_in_hint = ""
 
+    sign_ins: tuple[SignIn, ...] = ()
+
+    def sign_in_for(self, name: str | None, account: ClaudeAccount | None = None) -> SignIn | None:
+        return None
+
     opt_in = True  # decision 100: never an automatic pick until the owner enables it
     limits_from_errors = True  # an idle slot's token is renewed by its next session alone
     regions: tuple[str, ...] = tuple(KIMI_REGIONS)  # global first: a new slot's unless told
@@ -998,9 +1015,19 @@ class KimiAccounts:
     def prepare_slot(self, home: Path, region: str | None) -> None:
         write_region(home, region or self.regions[0])
 
+    def by_hand(
+        self, home: Path, folder: Path, argv: Sequence[str], env: dict[str, str]
+    ) -> AgentStart:
+        from aisquare.core.agent_adapters.types import AgentStart
+
+        return AgentStart(list(argv))
+
     def plain_home(self, home: Path, plain: Mapping[str, str]) -> Path:
         value = plain.get(HOME_VAR, "").strip()
         return paths.expand_user(Path(value)) if value else home / HOME_DIR
+
+    def plain_in_use(self, home: Path, plain: Mapping[str, str]) -> bool:
+        return False
 
     def config_dir(self, slot_dir: Path) -> Path:
         return slot_dir  # KIMI_CODE_HOME names the home itself
@@ -1033,6 +1060,9 @@ class KimiAccounts:
         if tier is None and not signed_in(account):
             return None
         return claude_kimi.tier_label(tier)
+
+    def pays_per_use(self, account: ClaudeAccount) -> bool:
+        return False
 
     def token_state(self, account: ClaudeAccount) -> str:
         return token_state(account)

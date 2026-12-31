@@ -811,6 +811,10 @@ def connect(
     if not spec.connectable:
         # Before anything is read or written: no context ingested, nothing in
         # agents.json, no ~/.rlx created for a connection that installs nothing.
+        if spec.joins_at_launch:
+            raise UnsupportedAgentError(
+                f"{spec.label} needs no connecting: each agent rlx starts on it brings rlx along"
+            )
         planned = f"; support is planned for {spec.planned}" if spec.planned else ""
         raise UnsupportedAgentError(f"rlx can't connect {spec.label} yet{planned}")
     _make_first_run_dir(name, config_dir)

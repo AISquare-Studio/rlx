@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -29,7 +30,7 @@ from typing import Any
 
 from aisquare.core import atomic, locking, paths, regular_files, selfcli
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import adapters, get_adapter, registered
+from aisquare.core.agent_adapters import adapter_for_binary, adapters, get_adapter, registered
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
@@ -43,6 +44,8 @@ from aisquare.core.agent_adapters.types import (
     HookTrustLeft,
     PluginInstall,
     hook_args,
+    older_than_least,
+    too_old_words,
 )
 from aisquare.core.agent_adapters.types import version_in as native_version
 from aisquare.core.version import DISTRIBUTION, __version__
@@ -108,8 +111,15 @@ class AgentSpec:
 
     @property
     def connectable(self) -> bool:
-        """Whether ``agents connect`` installs anything: aisquare has hooks for this agent."""
-        return self.settings_path is not None
+        """Whether ``agents connect`` installs anything: aisquare has hooks for this agent, and
+        a file to put them in. opencode has none: each launch brings rlx's plugin with it."""
+        return self.settings_path is not None and bool(self.hooks)
+
+    @property
+    def joins_at_launch(self) -> bool:
+        """Whether there is nothing to connect because each launch brings rlx's part with it
+        (opencode's plugin): an agent aisquare drives, with no hooks to install."""
+        return self.settings_path is not None and not self.hooks
 
 
 def _home() -> Path:
@@ -740,7 +750,8 @@ def _without_aisquare(groups: list[Any]) -> list[Any]:
 
 
 def install_hooks(name: str, config_dir: Path | None = None) -> bool:
-    """Merge the agent's native hooks, keeping every other handler. False if unsupported.
+    """Merge the agent's native hooks, keeping every other handler. False if unsupported, or
+    where there are none to install (``AgentSpec.joins_at_launch``).
 
     Raises :class:`SettingsNotAnObjectError` for a settings file it must not
     rewrite, :class:`AgentSettingsError` for one that is not a regular file or whose
@@ -748,7 +759,7 @@ def install_hooks(name: str, config_dir: Path | None = None) -> bool:
     ``OSError`` or ``UnicodeDecodeError`` for one it cannot read.
     """
     spec = _spec(name, config_dir)
-    if spec is None or spec.settings_path is None:
+    if spec is None or spec.settings_path is None or spec.joins_at_launch:
         return False
     # Raises rather than lose what is in it.
     settings = settings_for_write(spec.settings_path, strict=hooks_shape_strict(name))
@@ -1249,10 +1260,14 @@ def connected(name: str, config_dir: Path | None = None, *, cwd: Path | None = N
     plugin is installed and enabled there, or, where that file has none of our hooks,
     installed at project or local scope for the repository a session started in ``cwd``
     loads it from. The switch comes first because it silences every route, the
-    plugin's included. Never raises.
+    plugin's included. An agent each launch brings rlx to (``AgentSpec.joins_at_launch``) is
+    connected where it is installed. Never raises.
     """
     if hooks_disabled(name, config_dir):
         return False
+    spec = _spec(name, config_dir)
+    if spec is not None and spec.joins_at_launch:
+        return on_path(name) is not None
     if hooks_installed(name, config_dir):
         return True
     plugin = plugin_of(name)
@@ -2065,11 +2080,13 @@ def _to_info(spec: AgentSpec, registry: dict[str, Any], *, ambient: bool = False
         ):
             sites.append(AgentHookSite(config_dir=directory, hooks_installed=True))
         is_connected = any(site.hooks_installed for site in sites)
-        # An agent that has never started has no config dir yet; its binary on PATH
-        # says it is installed, for the directory a session from this shell reads (never
-        # a --config-dir, which a typo could name), as `agents connect` treats it.
-        if not found and ambient and on_path(spec.name) is not None:
-            found = True
+    elif spec.joins_at_launch:
+        is_connected = connected(spec.name, spec.home)
+    # An agent that has never started has no config dir yet; its binary on PATH
+    # says it is installed, for the directory a session from this shell reads (never
+    # a --config-dir, which a typo could name), as `agents connect` treats it.
+    if not found and ambient and on_path(spec.name) is not None:
+        found = True
     route = hook_route(spec.name, _hook_dir(spec))
     plugin = plugin_of(spec.name) if route == ROUTE_BOTH else None
     install = plugin.installed(_hook_dir(spec)) if plugin is not None else None
@@ -2274,13 +2291,16 @@ def integration_readiness(name: str, config_dir: Path) -> tuple[str, str]:
 
     ``configured`` is :func:`connected`, the one "connected?" answer, so a plugin-only
     directory reads as configured here too, or ``unverified`` while the agent has not
-    trusted the plugin's hooks (``PluginInstall.trusted``).
+    trusted the plugin's hooks (``PluginInstall.trusted``). An agent with no hooks to install
+    (``AgentSpec.joins_at_launch``) keeps none of ours in its settings file, which is not read.
     """
     try:
         adapter = get_adapter(name)
     except ValueError:
         return "unsupported", "No terminal integration is available"
     spec = _spec(name, config_dir)
+    if spec is not None and spec.joins_at_launch:
+        return ("configured" if connected(name, config_dir) else "not_configured"), ""
     try:
         if spec is not None and spec.settings_path is not None:
             _inspected_settings(spec.settings_path, strict=hooks_shape_strict(name))
@@ -2586,7 +2606,89 @@ def same_install(binary: HookBinary) -> bool:
     return _same_install(binary)
 
 
-def hook_binary_version(argv: Sequence[str], *, timeout: float = 10.0) -> str | None:
+def agent_version(name: str, binary: str, *, timeout: float = 5.0) -> str | None:
+    """The version of agent ``name``'s install at ``binary``: what the install's layout names
+    (``AgentAdapter.layout_version``), else what the binary prints for its ``version_args``,
+    asked with a passing folder for each it would make (``capabilities.version_folders``).
+    ``None`` when neither answers."""
+    adapter = get_adapter(name)
+    named = adapter.layout_version(binary)
+    if named is not None:
+        return named
+    argv = [binary, *adapter.version_args]
+    folders = adapter.capabilities.version_folders
+    if not folders:
+        return hook_binary_version(argv, timeout=timeout)
+    try:
+        with tempfile.TemporaryDirectory(prefix="aisquare-", ignore_cleanup_errors=True) as made:
+            env = {**os.environ, **dict.fromkeys(folders, made)}
+            return hook_binary_version(argv, timeout=timeout, env=env)
+    except OSError:
+        return None
+
+
+_ASKED: dict[tuple[str, str, int, int], str] = {}
+"""The version each agent's program answered with, by the file it was then."""
+
+
+def release_of(name: str, binary: str) -> str | None:
+    """:func:`agent_version`, asked once for each file ``binary`` has been: the Accounts page
+    reads it on its two-second tick."""
+    try:
+        found = os.stat(binary)
+    except OSError:
+        return None
+    key = (name, binary, found.st_mtime_ns, found.st_size)
+    if key not in _ASKED:
+        version = agent_version(name, binary)
+        if version is None:
+            return None  # asked again: it may have been too busy to answer
+        _ASKED[key] = version
+    return _ASKED[key]
+
+
+def _outside_wsl() -> bool:
+    """Whether this is Windows itself, and not a WSL2 of it (which is Linux)."""
+    return sys.platform == "win32"
+
+
+def only_in_wsl(name: str) -> str | None:
+    """What is said of agent ``name`` on Windows outside WSL2, for one that runs only inside
+    (``capabilities.wsl_on_windows``); ``None`` for any other, and anywhere else."""
+    adapter = get_adapter(name)
+    if not adapter.capabilities.wsl_on_windows or not _outside_wsl():
+        return None
+    return (
+        f"on Windows {adapter.label} runs inside WSL2, not outside it: "
+        "install rlx there and start it from there"
+    )
+
+
+def too_old(name: str, binary: str) -> str | None:
+    """Why agent ``name`` is not started from its program at ``binary``: a release older than
+    the oldest AISquare drives, of an agent that is refused then
+    (``capabilities.refuses_older``). It says the version found, the oldest that works and how
+    to upgrade. Any release where the agent does not run at all (:func:`only_in_wsl`).
+    ``None``: it may start, an unknown version and a wrapper of another name included."""
+    elsewhere = only_in_wsl(name)
+    if elsewhere is not None:
+        return elsewhere
+    adapter = get_adapter(name)
+    least = adapter.capabilities.least_version
+    if not adapter.capabilities.refuses_older or adapter_for_binary(binary) is not adapter:
+        return None
+    version = release_of(name, binary)
+    if least is None or version is None or not older_than_least(adapter.capabilities, version):
+        return None
+    return f"{too_old_words(adapter.label, version, least)}. " + prog.shell_advice(
+        f"Upgrade it: {adapter.upgrade_hint(binary)}",
+        app=f"Upgrade it as {adapter.install_page} says",
+    )
+
+
+def hook_binary_version(
+    argv: Sequence[str], *, timeout: float = 10.0, env: Mapping[str, str] | None = None
+) -> str | None:
     """Run ``<program> --version`` and return the version it prints, or ``None``.
 
     A registered spawn seam (``core.spawn.SEAMS``), EXCLUDED and not stripped:
@@ -2606,6 +2708,7 @@ def hook_binary_version(argv: Sequence[str], *, timeout: float = 10.0) -> str | 
             errors="replace",
             timeout=timeout,
             check=False,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return None

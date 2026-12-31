@@ -216,6 +216,7 @@ from aisquare.cli.ui.theme import (
     theme_variable_defaults,
 )
 from aisquare.cli.ui.ticks import while_running, whole
+from aisquare.cli.ui.trust_notice import ProjectTrusted, TrustNotice
 from aisquare.cli.ui.update import (
     CHECK_WORKER,
     PLAN_WORKER,
@@ -260,10 +261,12 @@ from aisquare.cli.ui.views.doctor import (
 )
 from aisquare.cli.ui.views.fleet_bulk import (
     BULK_WORKER,
+    RESUME_VIA,
     BulkAsked,
     ConfirmBulk,
     agent_toast,
     applicable,
+    ask_and_start_the_rest,
     may_not_start,
     report_toast,
 )
@@ -2130,6 +2133,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._star = StarAsk(self) if star else None
         """The star engine (ST1, ``cli.ui.star_ask``): the asq a person opens has it
         (``run_ui``); an app a test builds has none unless it asks, so no test asks ``gh``."""
+        self._trust = TrustNotice(self) if star else None
+        """Each yes to a project's own code, shown once (``cli.ui.trust_notice``), in the asq a
+        person opens alone."""
         self._share = ShareAsk(self) if star else None
         """*Your week* pointed out (SHR1, ``cli.ui.share_ask``), in the asq a person opens alone, as
         the star's: never both in one run."""
@@ -2337,6 +2343,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._bulk_action: fleet_service.BulkAction = "pause"
         """What the shell's own :data:`BULK_WORKER` does (a card's pause or resume): the verb
         of its error toast."""
+        self._bulk_of: tuple[ProjectInfo, fleet_service.BulkPlan] | None = None
+        """Whose agents it paused or resumed last, and the plan its dialog showed."""
         self.captain_on = experimental.captain_enabled()
         """The experimental captain, read at the start: off, there is no Start captain, captain
         row or captain view, and no ui receiver is started (:meth:`on_mount`). Settings'
@@ -2417,6 +2425,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._star.star_opened()  # its good moments, from here on (ST1)
         if self._share is not None:
             self._share.share_opened()
+        if self._trust is not None:
+            self._trust.trust_opened()
         if self._whats_new_wanted and whats_new_service.releases_with_notes():
             from aisquare.cli.ui.whats_new import WhatsNew
 
@@ -5109,11 +5119,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._menu_actions[worker] = agent
 
     def restarting_pane(self, server: TmuxServer | None, pane_id: str | None) -> bool:
-        """Whether a restart an agent's menu started here (no view of it open: a project's
-        Manager tab may show it) is replacing the agent at ``pane_id`` on ``server``: that pane
-        then says nothing of going (``TerminalPane._replaced_by_restart``)."""
+        """Whether a restart or a pause an agent's menu started here (no view of it open: a
+        project's Manager tab may show it) is stopping the agent at ``pane_id`` on ``server``:
+        that pane then says nothing of going (``TerminalPane._replaced_by_restart``)."""
         return any(
-            worker.name == RESTART_WORKER
+            worker.name in (PAUSE_WORKER, RESTART_WORKER)
             and not worker.is_finished
             and agent.pane_id == pane_id
             and server is not None
@@ -5166,34 +5176,54 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         def confirmed(plan: fleet_service.BulkPlan | None) -> None:
             if plan is None or not plan.acts or may_not_start(self):
                 return
-
-            def tell(receipt: fleet_service.BulkReceipt) -> None:
-                with contextlib.suppress(Exception):  # a toast lost as asq quits, not an agent
-                    self.call_from_thread(agent_toast, self, receipt, action)
-
-            self._bulk_action = action
-            self.run_worker(
-                lambda: fleet_service.bulk(
-                    action,
-                    managers_only=plan.managers_only,
-                    shown=plan,
-                    on_receipt=tell,
-                    projects=[target],
-                ),
-                name=BULK_WORKER,
-                group=BULK_WORKER,
-                thread=True,
-                exit_on_error=False,
-            )
+            # A resume is a person's press, for the question about the project's own code.
+            press = fleet_service.PersonsPress(via=RESUME_VIA) if action == "resume" else None
+            self._run_bulk(target, plan, press)
 
         self.push_screen(ConfirmBulk(action, project), confirmed)
 
+    def _run_bulk(
+        self,
+        project: ProjectInfo,
+        plan: fleet_service.BulkPlan,
+        press: fleet_service.PersonsPress | None,
+    ) -> None:
+        """A card's pause or resume of ``project``'s agents, on the plan its dialog showed."""
+        action = plan.action
+
+        def tell(receipt: fleet_service.BulkReceipt) -> None:
+            with contextlib.suppress(Exception):  # a toast lost as asq quits, not an agent
+                self.call_from_thread(agent_toast, self, receipt, action)
+
+        self._bulk_action, self._bulk_of = action, (project, plan)
+        self.run_worker(
+            lambda: fleet_service.bulk(
+                action,
+                managers_only=plan.managers_only,
+                shown=plan,
+                on_receipt=tell,
+                projects=[project],
+                press=press,
+            ),
+            name=BULK_WORKER,
+            group=BULK_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
     def _bulk_done(self, event: Worker.StateChanged) -> None:
-        """A card's pause or resume is done: its summary, and the frame read again."""
+        """A card's pause or resume is done: its summary, and the frame read again. A resume
+        that waits for the person's answer about the project's own code asks it, and goes on."""
         if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
             return
         report_toast(self, event, self._bulk_action)
         self.refresh_data()
+        report = event.worker.result
+        if self._bulk_of is not None and isinstance(report, fleet_service.BulkReport):
+            project, plan = self._bulk_of
+            ask_and_start_the_rest(
+                self, report, plan, lambda rest, press: self._run_bulk(project, rest, press)
+            )
 
     def on_start_fresh(self, event: StartFresh) -> None:
         """*Start fresh…*, from a card's menu or a Settings tab: ask (:class:`ConfirmFresh`,
@@ -5676,7 +5706,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         it names started (``event.agent``: the Spawn dialog's), and the way back once it lands
         (``event.return_to``)."""
         await self.on_accounts_selected(AccountsSelected(return_to=event.return_to))
-        self.query_one("#accounts", AccountsView).begin_claude_sign_in(None, agent=event.agent)
+        view = self.query_one("#accounts", AccountsView)
+        view.begin_new_account(event.agent)
 
     def _content_switched(self, current: str | None) -> None:
         """Any other page than Accounts drops the way back: the user went elsewhere first. A
@@ -6414,6 +6445,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("settings")
 
+    def on_project_trusted(self, event: ProjectTrusted) -> None:
+        """A person's yes to a project's own code, given here: they are told once it is kept."""
+        event.stop()
+        if self._trust is not None:
+            self._trust.yes_given(event.yes)
+
     def on_maker_started(self, event: MakerStarted) -> None:
         """*Make it your own* started their agent: its row read now, and what it hands in watched
         for (``ShareAsk.watch_for_made``)."""
@@ -7090,11 +7127,13 @@ def _writing_workers() -> dict[str, str]:
         kimi_dialog,
         manager_dialogs,
         persona_dialogs,
+        project_code,
         provider_dialog,
         remote_workers,
         spawn,
         stop,
         suspended_bar,
+        trust_notice,
     )
     from aisquare.cli.ui.views import (
         accounts,
@@ -7147,6 +7186,8 @@ def _writing_workers() -> dict[str, str]:
         agent.PAUSE_WORKER: "an agent's pause",
         agent.MOVE_WORKER: "an agent's move to another account",
         suspended_bar.RESUME_WORKER: "a suspended agent's resume",
+        project_code.TAKE_BACK_WORKER: "an answer about a project's own code",
+        trust_notice.TRUST_ANSWER_WORKER: "an answer about a project's own code",
         fleet_bulk.BULK_WORKER: "a restart, stop, pause or resume of many agents",
         **_quit_menu_words(),
         tmux_page.ACT_WORKER: "Settings ▸ tmux's close or adopt of a window",
@@ -7191,6 +7232,7 @@ def _waited_reads() -> dict[str, str]:
         remote_workers,
         spawn,
         terminal,
+        trust_notice,
         whats_new,
         wrapped,
     )
@@ -7217,6 +7259,7 @@ def _waited_reads() -> dict[str, str]:
         settings_power_saver.MACHINE_WORKER: "the machine's size, for power saver's limits",
         settings_power_saver.NOW_WORKER: "rlx's share of the machine now",
         settings_power_saver.FILE_WORKER: "power saver's switch, as the file holds it",
+        trust_notice.TRUST_LOOK_WORKER: "the look at the projects you trust",
         _DOCTOR_WORKER: "the doctor's checks",
         FLEET_WORKER: "the sidebar's read of the fleet",
         CHECK_WORKER: "the release check",

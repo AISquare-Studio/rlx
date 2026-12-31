@@ -533,6 +533,8 @@ class UsageSpend(BaseModel):
     unpriced: int = 0
     """Requests this month whose model the price table has no row for: counted out of the
     figures, said beside them."""
+    counted: bool = Field(default=False, exclude_if=lambda value: value is False)
+    """The agent's own count, taken as it ran (opencode's), and no estimate of rlx's."""
 
     @property
     def said(self) -> str:
@@ -971,6 +973,24 @@ class ClaudeAccountStatus(BaseModel):
     refused: PlanRefusal | None = Field(default=None, exclude_if=lambda value: value is None)
     """Why a Kimi Code CLI login's workspace has no Kimi Code, and the fix
     (``SlotProfile.refused``); ``None`` otherwise, which a dump leaves out."""
+    pays_per_use: bool = Field(default=False, exclude_if=lambda value: value is False)
+    """An account of an agent that signs in to several providers (opencode's) is paid for by
+    use: no plan, no limit to show. A dump leaves it out of every other."""
+
+
+class SignIn(BaseModel):
+    """One way to sign in to an account (``AgentAccounts.sign_ins``)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    """What ``accounts add --provider`` takes, and the slot remembers."""
+    label: str
+    """What a person picks: ``OpenCode account``, ``Anthropic key``."""
+    args: tuple[str, ...]
+    """As ``AgentAccounts.sign_in_args``."""
+    steps: str
+    """As ``AgentAccounts.sign_in_steps``."""
 
 
 class ClaudeInstall(BaseModel):
@@ -979,6 +999,9 @@ class ClaudeInstall(BaseModel):
     installed: bool
     binary: str | None = None
     version: str | None = None
+    too_old: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Why rlx starts nothing on it: a release older than the oldest it drives
+    (``core.agents.too_old``). A dump leaves it out where there is none."""
 
 
 class AccountsOverview(BaseModel):
@@ -988,6 +1011,9 @@ class AccountsOverview(BaseModel):
     accounts: list[ClaudeAccountStatus] = Field(default_factory=list)
     installs: dict[str, ClaudeInstall] = Field(default_factory=dict)
     """Every agent with account slots, by adapter id — Claude Code's is ``claude`` too."""
+    own: list[ClaudeAccount] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The person's own homes that rlx starts no agent on (``AgentAccounts.plain_runs``:
+    opencode's), where there is one. A dump leaves them out where there is none."""
 
 
 # --- Collective Intelligence: the vocabularies both layers share --------------

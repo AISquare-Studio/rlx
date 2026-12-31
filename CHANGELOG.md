@@ -6,16 +6,40 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **opencode agents (experimental, off until you turn it on).** rlx runs
+  [opencode](https://opencode.ai) agents beside Claude Code and Codex. Install opencode, 2.7.0 or
+  newer, turn it on in Settings ▸ App settings ▸ Experimental or with `rlx config set
+  experimental.opencode true`, add an account, and start agents on it. They run on accounts you
+  add in rlx, never on your own opencode: *Add account* on the Accounts page, or `rlx accounts add
+  --agent opencode`, signs in with an OpenCode account or a provider's key, which opencode keeps
+  and rlx never sees. Where opencode is not installed yet, *Add account* says so, and where to get
+  it. rlx picks such an account by itself only once you enable it.
+  The Accounts page shows how much of an OpenCode Go limit is used, or what a key's sessions cost.
+  Doctor says which opencode is installed, whether it is new enough, and whether this machine's
+  settings keep rlx out of it. rlx starts nothing on an older opencode, and names the command that
+  upgrades it as it was installed. opencode has no sandbox: its commands run with your rights. A
+  project can bring plugins and MCP servers that opencode would run without asking: rlx starts it
+  without them until you say yes. The app asks you once a project, whichever button starts the
+  agent, and lists each command the project would run and each address it would send a provider's
+  requests to. In a terminal of your own, `rlx accounts trust` asks the same. rlx shows you each
+  yes once, with *Take back* beside it, and Settings lists them all. The
+  [guide](docs/opencode.md) has the rest.
+
 ### Fixed
 
+- **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
+  the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
+  was so for Kimi and Ergo accounts only. `--force` removes it all the same.
 - **rlx left idle no longer writes files for nothing.** Every rlx process replaced a small file
   every five seconds only to say it still ran, and its service another to say how it was. On a Mac
   each of those wears on the file-event service (`fseventsd`), which after enough of them stops
   freeing memory and takes gigabytes. A Mac's rlx now writes the time in place, and the service
-  writes how it is when that changes, or once a minute. An idle rlx's file changes went from about
-  36 bursts a minute to one; with five sessions at work, from 88 to 58, all of them things to
-  record. This makes that macOS problem come later. It does not remove it: your agents' own builds
-  and tests write far more files than rlx does.
+  writes how it is when that changes, or once a minute. With no watcher running, an idle rlx's file
+  changes went from about 36 bursts a minute to one; with five sessions at work, from 88 to 58, all
+  of them things to record. This makes that macOS problem come later. It does not remove it: your
+  agents' own builds and tests write far more files than rlx does.
 - **`rlx watch` rests when there is nothing to do.** While rlx's folders stay over their size limit
   because agents still use what is in them, the watcher counted them all again every few minutes,
   and that took up to a third of a CPU core all day. It still frees what it may every hour. But a

@@ -694,15 +694,14 @@ def _shown_command(args: Sequence[str]) -> str:
 
 
 def _sign_in_tokens() -> frozenset[str]:
-    """Every token of a registered agent's own sign-in (``AgentAccounts.sign_in_args``), as
-    the doctor's accounts rows write it after ``accounts run <n>``: Codex's ``login`` and
-    ``--device-auth``; none for an agent that signs in from its own TUI, Claude Code's."""
-    return frozenset(
-        token
-        for adapter in adapters()
-        if adapter.accounts is not None
-        for token in adapter.accounts.sign_in_args()
-    )
+    """Every token of a registered agent's own sign-in (``AgentAccounts.sign_in_args``, and each
+    of its ``sign_ins``), as the doctor's accounts rows write it after ``accounts run <n>``:
+    Codex's ``login`` and ``--device-auth``; none for an agent that signs in from its own TUI,
+    Claude Code's."""
+    kinds = [adapter.accounts for adapter in adapters() if adapter.accounts is not None]
+    ways = [kind.sign_in_args() for kind in kinds]
+    ways += [way.args for kind in kinds for way in kind.sign_ins]
+    return frozenset(token for args in ways for token in args)
 
 
 def _argv_for(known: _KnownFix, rest: str) -> tuple[str, ...] | None:

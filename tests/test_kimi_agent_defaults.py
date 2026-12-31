@@ -231,10 +231,10 @@ def test_a_configured_model_and_the_users_last_pick_win_over_the_default(
 ) -> None:
     """``[agents.models.kimi]`` over the last pick, the last pick over the default: the order
     every agent that keeps its own models has, K3.1 Pro under all of it. The pick here is an
-    alias of the user's own: the memory keeps no id with a ``/`` in it
-    (``harness.clean_model_id``, as before), so a ``kimi-code/…`` alias picked for one spawn
-    is that spawn's alone."""
+    alias of the user's own; a ``kimi-code/…`` one is kept as well."""
     account = _account(K31, K28, "kimi-code/k3.1-pro-highspeed")
+    model_memory.remember(model="kimi-code/k3.1-pro-highspeed", agent="kimi")
+    assert model_memory.remembered(agent="kimi").model == "kimi-code/k3.1-pro-highspeed"
     model_memory.remember(model="house-k28", agent="kimi")
     assert model_memory.remembered(agent="kimi").model == "house-k28"
 
