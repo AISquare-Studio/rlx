@@ -32,6 +32,7 @@ from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests import test_fleet_service as fleet_suite
 from tests.captain_screens import INPUT_BOX, MARK
+from tests.one_clock import one_clock
 from tests.test_fleet_service import FakeTmux, _board_session
 
 # The fleet suite's fixtures, bound here so pytest finds them for this module's tests.
@@ -48,12 +49,10 @@ OLDER = "Network's back. Carry on from where you stopped."
 
 @pytest.fixture
 def when(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
-    """The hooks' and the tick's clock (``team._now``, ``net_back._now``), a step ahead of the
-    store's own: a failure the hooks write is newer than its session's last hook."""
-    now = [datetime.now(UTC) + timedelta(seconds=2)]
-    monkeypatch.setattr(team_service, "_now", lambda: now[0])
-    monkeypatch.setattr(net_back, "_now", lambda: now[0])
-    return now
+    """One clock for the store, the hooks and the tick (:func:`tests.one_clock.one_clock`), a
+    step ahead of the real one: the hook's touch of its session and the failure it writes
+    after it are the test's stamps, however slow the runner."""
+    return one_clock(monkeypatch, datetime.now(UTC) + timedelta(seconds=2))
 
 
 def _waiting_coder(
@@ -67,6 +66,12 @@ def _waiting_coder(
     tmux.set_command(agent.pane_id, "claude")
     tmux.typed.clear()
     assert agent.session_id is not None
+    # The failure must be newer than what the spawn and the session just stamped with the real
+    # clock (the fleet's and this helper's own, not the test's): on a slow runner the setup
+    # above takes longer than the fixture's step ahead, and the tick then sees no failure to
+    # wait on. So the test's clock is at least as far ahead of the real one here as the
+    # fixture meant it to be.
+    when[0] = max(when[0], datetime.now(UTC) + timedelta(seconds=2))
     team_service.hook_stop_failure(
         agent.session_id,
         error="server_error",

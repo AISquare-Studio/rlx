@@ -245,22 +245,32 @@ def test_a_tunnel_without_the_binary_reports_instead_of_raising() -> None:
 # --- the subprocess lifecycle against a fake ngrok ----------------------------------------
 
 
-def fake_ngrok(tmp_path: Path, *lines: dict[str, Any] | float, linger: bool = True) -> list[str]:
+def fake_ngrok(
+    tmp_path: Path, *lines: dict[str, Any] | float | Path, linger: bool = True
+) -> list[str]:
     """A command that prints ``lines`` as ngrok's JSON log would, then (optionally) stays up.
 
     A number among them is a pause of that many seconds: ngrok retrying a session it could
-    not open yet, before it announces its tunnel.
+    not open yet, before it announces its tunnel. A path among them is a gate: the fake waits
+    until that file exists (60 s at most), so the test, and not a loaded runner, decides when
+    ngrok goes on.
     """
     script = tmp_path / "fake-ngrok.py"
     lines_out = [
         f"time.sleep({line})"
         if isinstance(line, float)
+        else (
+            f"deadline = time.monotonic() + 60\n"
+            f"while not os.path.exists({str(line)!r}) and time.monotonic() < deadline:\n"
+            "    time.sleep(0.02)"
+        )
+        if isinstance(line, Path)
         else f"print({json.dumps(json.dumps(line))}, flush=True)"
         for line in lines
     ]
     if linger:
         lines_out.append("time.sleep(60)")
-    script.write_text("import sys, time\n" + "\n".join(lines_out) + "\n")
+    script.write_text("import os, sys, time\n" + "\n".join(lines_out) + "\n")
     return [sys.executable, str(script)]
 
 
@@ -2247,7 +2257,8 @@ def test_a_url_ngrok_announces_after_the_wait_is_the_link_and_the_push_origin_al
     link, and push links had no origin, until Remote was turned off and on (r3 review of
     #243). A real tunnel's log reader hands it over whenever it comes."""
     server = fake_server()
-    command = fake_ngrok(tmp_path, 1.0, STARTED)
+    announce = tmp_path / "ngrok-may-announce"  # the gate: ngrok announces once it exists
+    command = fake_ngrok(tmp_path, announce, STARTED)
     controller = RemoteController(
         server=server,
         tunnel_factory=lambda port: NgrokTunnel(port, command=command),
@@ -2260,6 +2271,7 @@ def test_a_url_ngrok_announces_after_the_wait_is_the_link_and_the_push_origin_al
         assert controller.message == "ngrok did not announce a tunnel in time"
         assert controller.link_url() == f"http://127.0.0.1:8750/r/{server.token}/"
         assert server.public_urls == []
+        announce.touch()  # the URL comes after the wait, as the test reads it, however slow
         deadline = time.monotonic() + 15
         while controller.public_url is None and time.monotonic() < deadline:
             time.sleep(0.02)
