@@ -286,7 +286,8 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
     with contextlib.suppress(Exception), store_session() as store:
         if waiting:
             still = replace(mark, agents=tuple(waiting), said=said)
-            store.set_meta(f"{MERGED}{task.id}", still.dumped())
+            if still != mark:  # looked at every minute, for as long as one of them stays
+                store.set_meta(f"{MERGED}{task.id}", still.dumped())
         else:
             store.delete_meta(f"{MERGED}{task.id}")
     left = tuple(found for row in retired if (found := _work_left_by(row)) is not None)

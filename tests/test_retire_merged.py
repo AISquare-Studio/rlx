@@ -12,14 +12,16 @@ written by hand, the idle window crossed by moving auto-stop's clock.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
 from collections.abc import Callable
 
 import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import harness, orchestrator
+from aisquare.core import harness, orchestrator, paths
 from aisquare.core.config import WatchSettings, load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamTask
@@ -241,6 +243,42 @@ def test_one_that_still_runs_leaves_once_it_has_finished(
     _tick()
     assert _row(coder).ended_by == "stopped" and _listed(project) == {} and _marks() == {}
     assert len(_lines(project)) == 1
+
+
+def test_a_look_that_finds_nothing_new_writes_nothing(
+    tmux: FakeTmux, project: ProjectInfo, tree: list[tuple[int, int, str]]
+) -> None:
+    """The watcher looks once a minute for as long as an agent of the task stays, which may be for
+    days: here one that another open task needs, and one that still runs."""
+    coder, task = _coder_in_review(project, tmux)
+    _holds(project, coder)
+    _read_up(coder)
+    tester = _checker(project, tmux, "tester", task, assigned=True)
+    _runs_tests(tmux, tester, tree)
+    _park(project, coder)
+    out = " ".join(_done(task, "--merged").split())
+    assert f"kept {coder.label}" in out and f"once finished: {tester.label}" in out
+
+    with contextlib.closing(sqlite3.connect(paths.db_path())) as beside:
+
+        def written() -> int:  # moves with each change that another connection commits
+            return int(beside.execute("PRAGMA data_version").fetchone()[0])
+
+        before = written()
+        for _ in range(3):
+            # A minute later: SQLite passes over a write that changes nothing, its date included.
+            beside.execute("UPDATE team_meta SET updated_at = updated_at - 60")
+            beside.commit()
+            [looked] = retire.retire_waiting_agents()
+            assert (looked.running, [label for label, _ in looked.kept]) == (
+                (tester.label,),
+                [coder.label],
+            )
+        assert written() == before
+        tree.clear()
+        _tick()
+        assert written() > before, "the control"
+    assert _row(tester).ended_by == "stopped" and set(_listed(project)) == {coder.label}
 
 
 def test_a_reviewer_with_no_task_of_its_own_leaves_at_the_next_tick(
