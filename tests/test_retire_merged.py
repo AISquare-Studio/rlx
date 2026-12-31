@@ -287,7 +287,7 @@ def test_another_tasks_agents_are_not_looked_at(tmux: FakeTmux, project: Project
     coder, task = _coder_in_review(project, tmux)
     other = _coder_in_review_of(project, tmux, "something else")
     _park_all(project, coder, other)
-    # Talk about a task is not work on it, though nothing else keeps this one.
+    # Talk about a task is not work on it, though nothing else keeps this one: its own is dropped.
     for kind in ("note", "question"):
         team_service.add_note(
             "looks fine?", kind=kind, task_ref=task.id, session_ref=other.session_id
@@ -295,7 +295,7 @@ def test_another_tasks_agents_are_not_looked_at(tmux: FakeTmux, project: Project
     with store_session() as store:
         for each in store.team_tasks(project.id):
             if each.id != task.id:
-                store.set_task_status(each.id, "done")
+                store.set_task_status(each.id, "dropped")
     _done(task, "--merged")
     assert set(_listed(project)) == {other.label}
 
