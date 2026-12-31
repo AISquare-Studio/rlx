@@ -26,7 +26,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.ui import app as ui_app
 from aisquare.core import claude_screen, harness
-from aisquare.core.agent_adapters import adapters
+from aisquare.core.agent_adapters import registered
 from aisquare.core.config import FleetSettings
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
@@ -268,6 +268,30 @@ def test_a_message_that_waited_reaches_the_agent(
     assert (agent.pane_id, "paste", fleet_service.NUDGE_TEXT) in panes.tmux.typed
 
 
+@pytest.mark.parametrize("held_by", ["the person's switch", "the hourly limit"])
+def test_what_holds_back_a_wake_for_a_note_holds_this_one_back(
+    held_by: str,
+    panes: Panes,
+    agent: FleetAgent,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``team.wake_for_notes``: its next prompt hands the note over."""
+    panes.draw(agent.pane_id, PAGES["the-question"], ago=10)
+    assert not fleet_service.tell(project, agent.label, "please rebase").delivered
+    if held_by == "the hourly limit":
+        monkeypatch.setattr(team_service, "continuation_cap", lambda: 0)
+    else:
+        monkeypatch.setattr(team_service, "deliver_notes_at_turn_end", lambda: False)
+    panes.after[agent.pane_id] = shots.REAL_IDLE
+    _look(monkeypatch)
+    panes.tmux.printed(agent.pane_id, ago=timedelta(seconds=10))
+
+    assert _look(monkeypatch) == 1, "closed all the same"
+
+    assert panes.tmux.typed == []
+
+
 def test_an_agent_with_nothing_waiting_is_not_woken(
     panes: Panes, agent: FleetAgent, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -410,11 +434,12 @@ def test_no_key_where_the_agent_is_not_the_panes_program(
     assert panes.pressed == [] and _marks() == {}
 
 
-@pytest.mark.parametrize("other", [a.id for a in adapters() if a.id != "claude-code"] + [None])
+@pytest.mark.parametrize("other", [a.id for a in registered() if a.id != "claude-code"] + [None])
 def test_no_other_agents_pane_is_looked_at(
     other: str | None, panes: Panes, agent: FleetAgent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Codex, Kimi Code, any other, and one this install does not know."""
+    """Codex, Kimi Code, opencode, any other, its switch on or off, and one this install does not
+    know."""
     resolve = fleet_service.resolve_place
 
     def as_other(row: FleetAgent, *args: object, **kwargs: object) -> object:

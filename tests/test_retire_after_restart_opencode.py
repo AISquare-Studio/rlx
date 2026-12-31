@@ -97,6 +97,23 @@ def test_one_restarted_with_a_tell_in_its_first_message_is_still_its_closed_task
         assert store.get_meta(f"{FLEET_RETIRED_META}{back.id}") == closed
 
 
+def test_one_that_died_and_goes_on_as_a_copy_stays_for_its_other_task(team: Team) -> None:  # noqa: F811
+    """On another account, whose copy of the conversation is a new session."""
+    row, home = _at_rest(team), team.homes[1]
+    first = team_service.add_task("the first pull request", role="coder", cwd=team.project.root)[0]
+    team_service.claim_task(first.id, session_ref=row.session_id)
+    team_service.review_task(first.id, note="PR is up", session_ref=row.session_id)
+    team.tmux.die(row.pane_id, 1)
+    fleet_service.list_agents(team.project)
+    back = fleet_service.restart(team.project, row.label, account=str(home.slot)).started
+    team.hook("session_start", SECOND, home, source="startup", turn_id=0)
+    team.hook("prompt", SECOND, home, turn_id=1, prompt=_first_message(team))
+    team.hook("stop", SECOND, home, turn_id=1)
+    assert team.now(back).session_id != row.session_id
+    _merged_while_it_runs(team, team.now(back))
+    assert _looks(team) == [row.label]
+
+
 @pytest.mark.parametrize("told", [False, True], ids=["nothing waited", "a tell in its queue"])
 def test_one_moved_to_another_account_after_the_merge(
     team: Team,  # noqa: F811

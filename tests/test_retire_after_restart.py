@@ -447,6 +447,33 @@ def test_a_finished_agent_that_is_woken_is_wanted(
     assert "it was given something to do after the merge" in _lines(project)[-1].text
 
 
+@pytest.mark.parametrize("fresh", [False, True], ids=["resumed", "afresh"])
+@pytest.mark.parametrize("dies", [False, True], ids=["running", "dead"])
+def test_a_verdict_from_before_a_restart_still_ties_it_to_its_other_task(
+    dies: bool, fresh: bool, tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """A dead one that began a new conversation was no more the agent that had judged the other."""
+    agent, first = _on_a_task(project, tmux, "reviewer", tmp_path)
+    second, _ = team_service.add_task("the second pull request", role="coder", cwd=project.root)
+    if dies:
+        tmux.die(agent.pane_id, 1)
+        fleet_service.list_agents(project)
+        assert _row(agent).ended_by == "died"
+    fleet_service.restart(project, agent.label, fresh=fresh)
+    row = _up_again(project, tmux, agent.label)
+    assert (row.session_id != agent.session_id) is fresh
+    _judged(row, second)
+    _read_up(row)
+    _done(second, "--merged")
+    _tick()
+    _tick()
+    assert set(_listed(project)) == {agent.label}
+    assert f"{agent.label} stays: #{first.number} is still open" in _lines(project)[-1].text
+    with store_session() as store:
+        ran = store.session_runs(agent.session_id).get(str(agent.session_id))
+    assert ran is not None and len(ran.runs) == (1 if fresh else 2), "whose turns they are stays"
+
+
 def test_one_taken_over_as_another_role_is_wanted(
     tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
 ) -> None:
