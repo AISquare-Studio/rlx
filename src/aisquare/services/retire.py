@@ -21,13 +21,16 @@ thing, one ended too soon loses the next round of its other task. So one stays t
   say it is merged (a tester's, before the merge); or it asked something on one that is open; or
   a line addressed to it is unread;
 - was given something since (:func:`_given_since`): a prompt, a line addressed to it, a question
-  of its own. What the merge ends is the work there was. The merge itself starts no turn of theirs.
+  of its own. What the merge ends is the work there was. The merge itself starts no turn of theirs,
+  and the line rlx gives an agent that it starts again is nobody's word (:data:`_NOBODYS`).
 
 **When.** The command retires those that are parked (:func:`retire_merged_agents`). One that still
 runs is left to finish: the close leaves a mark (:data:`MERGED`), and the watcher's tick
 (:func:`retire_waiting_agents`) takes it once auto-stop has parked it. A task that is reopened
 takes the mark away, and an agent given something since leaves it: it is parked and wakes when
-told, like any other.
+told, like any other. One that rlx starts again meanwhile (a restart, a pause and its resume, a
+switch, a revive) is the same agent: the mark waits for it (:func:`_may_be_back`), and what the row
+before it was spawned for and judged still counts (:func:`merged_under`).
 
 Retired is what ``fleet stop`` of a parked agent does: its row ends, its transcript stays, its
 worktree waits for ``fleet reap``, which keeps one that holds work found nowhere else. The
@@ -55,13 +58,22 @@ MERGED = "autostop:merged:"
 task id (:class:`_Mark`)."""
 
 _HELD_KINDS = frozenset({"task_claimed", "task_review"})
-_ITS_OWN = frozenset({prompt_origin.AGENT_NOTICE, prompt_origin.AGENT_CONTINUATION})
+_NOBODYS = frozenset(
+    {
+        prompt_origin.AGENT_NOTICE,
+        prompt_origin.AGENT_CONTINUATION,
+        *(prompt_origin.compose_origin(by, prompt_origin.RESTART) for by in prompt_origin.AUTHORS),
+    }
+)
 """Turns that give an agent nothing: Claude Code's notice that a background job of the agent's own
-has ended, and a Stop that kept its turn going, with board news read for itself
-(``autostop.addressed_since``)."""
+has ended; a Stop that kept its turn going, with board news read for itself
+(``autostop.addressed_since``); and rlx's own line to an agent that it started again, whoever ran
+the restart. Not the line of a finished agent's wake: somebody wanted it."""
 _TURNS = 50
 _ONE_HOOK = timedelta(minutes=1)
 """How far a prompt's stamp may be from the start of the turn it began: one hook writes both."""
+_BETWEEN = timedelta(minutes=10)
+"""How long after its stop a restart or a switch may still be starting the replacement."""
 _NAMED = 3
 """How many tasks a line names before it counts the rest."""
 
@@ -254,8 +266,12 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
                     continue
                 parked = fleet.auto_parked(store, row) is not None
                 project = store.get_project(row.project_id)
-                if project is None or (row.ended_at is not None and not parked):
-                    continue  # stopped, reaped or died since: nothing of it is in the list
+                if project is None:
+                    continue
+                if row.ended_at is not None and not parked:
+                    if _may_be_back(store, row):
+                        waiting.append(session_id)
+                    continue  # else stopped or reaped since: nothing of it is in the list
                 need = _need_of(store, row, task) if parked else _Need()
                 since = None if need else moved_on or _given_since(store, row, mark)
             if need or since is not None:
@@ -329,6 +345,29 @@ def retirement_said(done: Retirement) -> list[str]:
     return lines
 
 
+def _now() -> datetime:
+    """The clock an ended row's age is read by (a test's fake one)."""
+    return datetime.now(UTC)
+
+
+def _may_be_back(store: ContextStore, row: FleetAgent) -> bool:
+    """Whether the ended ``row`` may yet be started again in its session: ``fleet pause`` holds
+    it, it died, or a restart or a switch stopped it and is starting its replacement, or could
+    not. Any other stop is announced on the board, and ends it."""
+    from aisquare.services import fleet
+
+    if row.ended_at is None or row.paused_at is not None:
+        return True
+    within = fleet.DEAD_RESTART_WITHIN
+    if row.ended_by == "stopped" and not fleet._replacement_failed(store, row):
+        within = _BETWEEN
+        if row.session_id is None or store.newest_session_event(
+            fleet.board_of_row(row), row.session_id, "agent_exited", since=row.ended_at
+        ):
+            return False
+    return _now() - row.ended_at <= within
+
+
 def _retiring_is_on() -> bool:
     return load_config().fleet.auto_stop_finished
 
@@ -336,8 +375,10 @@ def _retiring_is_on() -> bool:
 def merged_under(store: ContextStore, row: FleetAgent) -> str | None:
     """The task closed as merged while ``row`` ran, which it was spawned for or had claimed, and
     the last thing it was given: ``autostop.finished`` takes it for handed off, where no row
-    names it any more. ``None`` for one given something since, or handed another task to check
-    that is still open: auto-stop's own rules say when that one has finished."""
+    names it any more. For a ``row`` that rlx started after the close, one it had judged as well:
+    its verdict stands under the row before it, where ``finished`` does not look. ``None`` for one
+    given something since, or handed another task to check that is still open: auto-stop's own
+    rules say when that one has finished."""
     for key, raw in store.list_meta(MERGED).items():
         mark = _read_merged_mark(raw)
         if row.session_id is None or row.session_id not in mark.agents:
@@ -346,8 +387,10 @@ def merged_under(store: ContextStore, row: FleetAgent) -> str | None:
         if task is None or not _is_merged(store, task):
             continue
         sessions = store.sessions_of_fleet_agent(row.id)
+        again = mark.at is not None and row.created_at > mark.at
+        kinds = _HELD_KINDS | autostop.VERDICT_KINDS if again else _HELD_KINDS
         if task.id != _spawned_for_closed(store, row) and task.id not in {
-            each for each, _ in store.tasks_written_to(task.project_id, sessions, _HELD_KINDS)
+            each for each, _ in store.tasks_written_to(task.project_id, sessions, kinds)
         }:
             continue
         if _given_since(store, row, mark) is None and not _checks_another(store, sessions, task):
@@ -378,7 +421,7 @@ def _given_since(store: ContextStore, row: FleetAgent, mark: _Mark) -> str | Non
     if (
         session.prompted_at is not None
         and session.prompted_at > mark.at
-        and not _only_its_own_turns(store, session.id, mark.at, session.prompted_at)
+        and not _only_nobodys_turns(store, session.id, mark.at, session.prompted_at)
     ):
         return "it was given something to do after the merge"
     line = autostop.addressed_since(store, row, mark.seq)
@@ -390,16 +433,16 @@ def _given_since(store: ContextStore, row: FleetAgent, mark: _Mark) -> str | Non
     return f"it asked something after the merge (#{asked[0].seq})" if asked else None
 
 
-def _only_its_own_turns(
+def _only_nobodys_turns(
     store: ContextStore, session_id: str, since: datetime, prompted: datetime
 ) -> bool:
     """Whether every turn since ``since``, up to the one that ``prompted`` began, is one that
-    gave the agent nothing (:data:`_ITS_OWN`). No for a turn that was not recorded."""
+    gave the agent nothing (:data:`_NOBODYS`). No for a turn that was not recorded."""
     turns = store.turn_metrics(session_id=session_id, limit=_TURNS)  # the newest first
     began = [turn for turn in turns if turn.started_at > since]
     if not began or len(began) == _TURNS or prompted - began[0].started_at > _ONE_HOOK:
         return False
-    return all(turn.origin in _ITS_OWN for turn in began)
+    return all(turn.origin in _NOBODYS for turn in began)
 
 
 def _counted(names: Sequence[str]) -> str:
@@ -466,7 +509,8 @@ def _agents_on_merged(store: ContextStore, task: TeamTask, by: str | None) -> li
 
 
 def _spawned_for_closed(store: ContextStore, row: FleetAgent) -> str | None:
-    """The task that closed while ``row``, which was spawned for it, ran."""
+    """The task that closed while ``row``, which was spawned for it, ran, or while the row did
+    that it replaces (``fleet._respawn`` hands the record on)."""
     raw = store.get_meta(f"{FLEET_RETIRED_META}{row.id}")
     try:
         return str(json.loads(raw)["task"]) if raw is not None else None
@@ -530,6 +574,16 @@ def open_task_of(store: ContextStore, row: FleetAgent) -> TeamTask | None:
     """The first open task that still needs the parked ``row``, or ``None``. What keeps its seat
     is what may wake it (``fleet.wake_refusal``), and what the list names."""
     return next((task for task in _on_now(store, row) if task.status not in CLOSED_STATUSES), None)
+
+
+def unmerged_task_of(store: ContextStore, row: FleetAgent) -> TeamTask | None:
+    """The first closed task of the parked ``row`` that nobody said is merged, or ``None``: what
+    keeps it once none is open (:func:`_need_of`), and what the list then names."""
+    done = [task for task in _on_now(store, row) if task.status == "done"]
+    if not done:
+        return None
+    said = store.tasks_said_merged(done[0].project_id, [task.id for task in done])
+    return next((task for task in done if task.id not in said), None)
 
 
 def _need_of(store: ContextStore, row: FleetAgent, merged: TeamTask) -> _Need:
