@@ -937,8 +937,6 @@ def refuse_dismiss(
     if row.project_id != project_id or not (row.is_manager or row.is_bossman):
         raise NotYours("closing a question is the manager's of that agent: tell it")
     if row.is_manager:
-        if agent is not None and (agent.is_manager or agent.is_bossman):
-            raise NotYours(f"{label} is no agent of yours: its question is your person's to answer")
         refuse_agent(store, project_id, label, session_id)
     return True
 
