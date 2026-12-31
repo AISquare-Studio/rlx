@@ -199,19 +199,21 @@ class Watcher:
             return store.list_projects()
 
     def needs(self, now: datetime) -> list[WatchItem]:
+        from aisquare.services import fleet as fleet_service
         from aisquare.services import remote_needs
 
         sources = (
             self._needs_sources() if self._needs_sources else remote_needs.live_needs_sources()
         )
-        found = remote_needs.scan_needs_you(
-            sources,
-            now=now,
-            dismissed=remote_needs.load_needs_dismissals(),
-            first_seen=self.first_seen,
-            failing=self.failing,
-            kept=self.kept,
-        )
+        with fleet_service.one_answer_per_server():
+            found = remote_needs.scan_needs_you(
+                sources,
+                now=now,
+                dismissed=remote_needs.load_needs_dismissals(),
+                first_seen=self.first_seen,
+                failing=self.failing,
+                kept=self.kept,
+            )
         self.kept = list(found)
         return [
             WatchItem(
@@ -234,12 +236,14 @@ class Watcher:
     def stale(self, now: datetime) -> list[WatchItem]:
         if not self._stale:
             return []
+        from aisquare.services import fleet as fleet_service
         from aisquare.services.captain import queue
 
         sources = queue.StoreSources()
         projects = sources.projects()
         cursors = {p.id: sources.latest_seq(p.id) for p in projects}  # no events re-read
-        seen = queue.observe(sources, cursors=cursors, now=now)
+        with fleet_service.one_answer_per_server():
+            seen = queue.observe(sources, cursors=cursors, now=now)
         items = []
         for o in seen.observations:
             if o.kind != "stale":
@@ -483,6 +487,10 @@ class Watcher:
                     for done in autostop.reap_finished(autostop.every_project())
                     if done.stopped
                 ]
+            with contextlib.suppress(Exception):  # nor does a merged task's agent leaving (AR1)
+                from aisquare.services import retire
+
+                retire.retire_waiting_agents()
             with contextlib.suppress(Exception):  # nor does a wake (AS1)
                 from aisquare.services import autostop
 

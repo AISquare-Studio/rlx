@@ -179,7 +179,7 @@ def session_dir(
                     FleetAgent(
                         id=f"agt_{uuid.uuid4().hex[:26]}",
                         project_id=BOARD,
-                        label="reviewer-ended",
+                        label=f"reviewer-ended-{name[:8]}",  # an agent of its own
                         role="reviewer",
                         pane_id="%8",
                         session_id=name,
@@ -191,6 +191,62 @@ def session_dir(
                 )
         assert stored_ended(name), "inserted ended: end_session would stamp now"
     return found
+
+
+BY_ID = session_dir
+
+
+class _Numbered(type(Path())):  # type: ignore[misc]
+    """A numbered folder whose ``name`` is its session's id: the tests name rows, processes and
+    held sessions by it."""
+
+    @property
+    def name(self) -> str:
+        return str(self.__dict__.get("session") or super().name)
+
+
+def numbered(slot: int = 2, session: str | None = None, **how: Any) -> Path:
+    """:func:`session_dir`, where Claude Code makes it now (DK1): ``s/<number>``."""
+    made = BY_ID(slot, session, **how)
+    home = made.parent.parent / claude_accounts.SCRATCH
+    home.mkdir(exist_ok=True)
+    found = _Numbered(home / claude_accounts.scratch_number(made.name))
+    made.rename(found)
+    found.__dict__["session"] = made.name
+    return found
+
+
+def _of_a_session(test: Any) -> bool:
+    """Whether ``test`` makes a session's folder, itself or through :func:`_marked_pair`."""
+    return bool({"session_dir", "_marked_pair"} & {*test.__code__.co_names})
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """Every test of a session's folder runs on both layouts: the same rules, word for word."""
+    if _of_a_session(metafunc.function):
+        metafunc.parametrize("layout", ["by id", "by number"], indirect=True)
+
+
+@pytest.fixture(autouse=True)
+def layout(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Where :func:`session_dir` makes a folder. These tests say hours where a numbered one asks
+    a day, and free in the first pass, which only lists numbered ones: ``test_tidy_numbered``
+    has the tests of both."""
+    how = str(getattr(request, "param", "by id"))
+    if how == "by number":
+        monkeypatch.setattr(sys.modules[__name__], "session_dir", numbered)
+        monkeypatch.setattr(tidy, "RESUMABLE", tidy.ENDED_IDLE)
+        monkeypatch.setattr(tidy, "_listing_stage", lambda stamp, at: "free")
+    return how
+
+
+def test_a_sessions_folder_is_made_in_both_layouts(layout: str) -> None:
+    found = session_dir()
+    number = claude_accounts.scratch_number(found.name)
+    made = {"by id": found.name, "by number": f"{claude_accounts.SCRATCH}/{number}"}[layout]
+    assert str(found).endswith(f"/{made}") and (found / "scratchpad" / "notes.md").is_file()
+    here = [test for name, test in globals().items() if name.startswith("test_")]
+    assert sum(map(_of_a_session, here)) >= 55, "the tests of a session's folder run on both"
 
 
 def stored_ended(session: str) -> bool:

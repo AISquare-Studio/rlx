@@ -138,7 +138,8 @@ if TYPE_CHECKING:
 
 DONE_TIP = (
     "done · wakes when told: it had finished, so rlx stopped it. Its task, worktree and session "
-    "are kept; telling it, a note to it or its task reopened wakes it with its session."
+    "are kept; telling it, a note to it or its task reopened wakes it with its session. The row "
+    "says how its task stands; once your manager says its work is merged, it leaves the list."
 )
 """The tooltip of an agent's row auto-stop parked (AS1, ``FleetAgentStatus.done``): what its
 ``✓ done`` means, the words a narrow row has no room for."""
@@ -682,10 +683,10 @@ def agent_row_text(
     tail.append(chip, style=style)
     wakes = Text()
     if status.done:
-        # `✓ done · wakes when told`: the last words only where the label keeps its length.
+        # `✓ done · #12 in review`: the last words only where the label keeps its length.
         tail.append(" done", style=words)
-        if status.detail == fleet_service.DONE_DETAIL:
-            wakes = Text(" · wakes when told", style=words)
+        if status.detail is not None:
+            wakes = Text(status.detail.removeprefix("done"), style=words)
     elif status.state == "exited":
         # The mark alone read as "sleeping" (#138); the word says what happened.
         tail.append(" exited", style=words)

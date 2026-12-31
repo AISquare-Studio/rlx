@@ -27,8 +27,8 @@ The service is one more instance in the registry (``core.instances``, kind ``ser
 version gate counts it, a quit request stops it, and :func:`stop` and :func:`start` are what
 the home migration and ``rlx upgrade`` call. Beside its record it keeps ``<home>/service/``:
 ``service.lock``, held while it runs (one service per home), and ``status.json``, what
-``rlx service status`` reads, rewritten every :data:`STATUS_SECONDS`. Its log is
-``<logs>/service.log``.
+``rlx service status`` reads: looked at every :data:`STATUS_SECONDS`, and written when something
+in it changed, or for its times alone about once a minute. Its log is ``<logs>/service.log``.
 
 POSIX only in 0.10.2 (macOS, Linux, and Windows through WSL, where the fleet runs); rlxd
 brings native Windows in 0.10.3.
@@ -78,7 +78,12 @@ STATUS_NAME = "status.json"
 LOG_NAME = "service.log"
 
 STATUS_SECONDS = 5.0
-"""How often ``status.json`` is rewritten: as often as the registry's heartbeat."""
+"""How often the service looks whether ``status.json`` still says how it is, and writes it when
+it does not (:meth:`ServiceHost.write_status`)."""
+STATUS_AT_LEAST_SECONDS = 60.0
+"""How old its times (``written_at``, each part's ``last_run``) may get while nothing else in it
+changes. Rewritten for them alone every :data:`STATUS_SECONDS`, it was a quarter of the batches
+of changes that rlx's own files cost macOS's file-event service (``core.file_events``, FS2)."""
 REMOTE_FOLLOW_SECONDS = 2.0
 """How often Remote follows its saved switch, which a TUI flips (:class:`RemotePart`)."""
 REMOTE_RETRY_SECONDS: tuple[float, ...] = (2.0, 4.0, 8.0, 16.0, 32.0)
@@ -831,6 +836,8 @@ class ServiceHost:
         self._describe = describe or dict
         self._hosted = [_Hosted(part, 0.0, PartHealth("waiting", "not started")) for part in parts]
         self._status_due = 0.0
+        self._status_said: dict[str, Any] | None = None
+        self._status_at = 0.0
         self.started_at = datetime.now(UTC)
 
     @property
@@ -897,15 +904,32 @@ class ServiceHost:
         }
 
     def write_status(self) -> None:
+        """Write ``status.json`` when it does not say how the service is: something in it
+        changed, it is not there, or its times are :data:`STATUS_AT_LEAST_SECONDS` old."""
         if self._status_path is None:
             return
         try:
-            self._status_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            body = json.dumps(self.status_record())
-            atomic.write_replacing(self._status_path, body, durable=False, owner_only=True)
+            record = self.status_record()
+            said, now = _but_its_times(record), self._clock()
+            old = now - self._status_at >= STATUS_AT_LEAST_SECONDS
+            if old or said != self._status_said or not self._status_path.exists():
+                self._status_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                body = json.dumps(record)
+                atomic.write_replacing(self._status_path, body, durable=False, owner_only=True)
+                self._status_said, self._status_at = said, now  # only once it is written
         except OSError:
             _log.warning("the service's status could not be written", exc_info=True)
         roll_log_if_due()  # every STATUS_SECONDS: lines on fd 1 and 2 count too
+
+
+def _but_its_times(record: Mapping[str, Any]) -> dict[str, Any]:
+    """A status record without the times that move at every look: ``written_at`` and each part's
+    ``last_run``. Two that are equal so say the same of the service."""
+    parts = {
+        name: {key: value for key, value in part.items() if key != "last_run"}
+        for name, part in record["parts"].items()
+    }
+    return {**{key: value for key, value in record.items() if key != "written_at"}, "parts": parts}
 
 
 def _said(exc: BaseException) -> str:

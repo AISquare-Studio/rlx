@@ -158,6 +158,11 @@ WORK_LENGTH: Final = 80
 """The longest one-line account of a manager's part (``ManagerBoard.work``)."""
 
 
+class ManagersWord(RuntimeError):
+    """An agent that is no manager said that a task is merged (``task done --merged``), which
+    ends the task's agents (AR1). The message says what it can say instead."""
+
+
 class NotYours(RuntimeError):
     """An agent of one of several managers asked to change what is another's: its agents and its
     tasks are its own (MM0, D). The message says whose it is and how to ask. A person's command

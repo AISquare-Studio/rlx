@@ -820,7 +820,8 @@ def test_one_whose_task_closed_is_never_woken(
         fleet_service.tell(project, coder.label, TOLD)
     assert len(tmux.spawned) == spawned
     [status] = [s for s in fleet_service.list_agents(project) if s.agent.label == coder.label]
-    assert status.done and status.detail == fleet_service.DONE_CLOSED_DETAIL
+    assert status.done and status.done_closed
+    assert status.detail == f"done · #{task.number} closed"
     assert agent_view.pane_words(status) == agent_view.DONE_CLOSED_WORDS
 
 
@@ -857,19 +858,20 @@ def test_fleet_resume_and_a_reap_by_itself_leave_a_done_agent_and_fleet_reap_rem
 def test_the_sidebar_and_fleet_ls_show_the_done_row(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
-    coder, _ = _coder_in_review(project, tmux)
+    coder, task = _coder_in_review(project, tmux)
     _park(project, coder)
+    waits = f"#{task.number} in review"
 
     [status] = [s for s in fleet_service.list_agents(project) if s.agent.label == coder.label]
-    assert status.state == "paused" and status.done and status.detail == "done · wakes when told"
+    assert status.state == "paused" and status.done and status.detail == f"done · {waits}"
 
     row: Text = sidebar.agent_row_text(status)
-    assert row.plain.endswith("✓ done · wakes when told"), row.plain
+    assert row.plain.endswith(f"✓ done · {waits}"), row.plain
     narrow = sidebar.agent_row_text(status, width=24)
     assert narrow.plain.rstrip().endswith("✓ done"), "the words give way, the label stays"
     assert coder.label in narrow.plain
     line = fleet_cli._agent_line(status)
-    assert "✓ done" in line and "wakes when told" in line and "paused" not in line, line
+    assert "✓ done" in line and waits in line and "paused" not in line, line
     header = agent_view.info_line(status).plain
     assert "✓ done" in header and "paused" not in header, header
     assert agent_view.pane_words(status) == agent_view.DONE_WORDS
