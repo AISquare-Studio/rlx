@@ -4,6 +4,7 @@ the release still the same one at the end."""
 from __future__ import annotations
 
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -37,9 +38,14 @@ def test_ci_runs_the_suite_on_each_release_it_is_held_to_and_nightly_on_the_late
     assert tuple(releases) == run_opencode_native.OPENCODE_VERSIONS
     pinned = "${{ matrix.opencode }}"
     assert _installs("opencode") == [f"{PACKAGE}@{pinned}"]
-    assert f"python -m tests.run_opencode_native --version {pinned}" in _commands("opencode")
+    half = "--part ${{ matrix.part }}"
+    pinned_run = f"python -m tests.run_opencode_native --version {pinned} {half}"
+    assert pinned_run in _commands("opencode")
     assert _installs("opencode-latest") == [f"{PACKAGE}@latest"]
-    assert "python -m tests.run_opencode_native --any-version" in _commands("opencode-latest")
+    latest_run = f"python -m tests.run_opencode_native --any-version {half}"
+    assert latest_run in _commands("opencode-latest")
+    for job in ("opencode", "opencode-latest"):
+        assert jobs[job]["strategy"]["matrix"]["part"] == list(run_opencode_native.PARTS)
     assert {"opencode", "opencode-latest"} <= set(jobs["ci-ok"]["needs"])
 
 
@@ -83,6 +89,48 @@ def test_a_run_of_every_native_file_that_all_passed_is_a_pass(
     (words,) = ran
     here = {str(path) for path in Path(__file__).parent.glob("test_opencode_native*.py")}
     assert len(here) >= 3 and here <= set(words)
+
+
+def test_the_halves_are_every_native_file_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran = _runs(monkeypatch, PASSED, *["2.7.0"] * 4)
+    for part in run_opencode_native.PARTS:
+        assert run_opencode_native.run(["--any-version", "--part", str(part)]) == 0
+    halves = [[word for word in words if word.endswith(".py")] for words in ran]
+    assert all(halves), "a pytest that is given no file runs the whole suite"
+    every = [str(module) for module in run_opencode_native.NATIVE_MODULES]
+    assert sorted(file for half in halves for file in half) == every
+
+
+def test_a_run_that_is_cut_off_has_told_its_failure(tmp_path: Path) -> None:
+    """As CI's time limit does it: in the middle of the second test."""
+    (tmp_path / "test_cut_off.py").write_text(
+        "import time\n\ndef test_first():\n    assert 'why' == 'it failed'\n\n"
+        "def test_second():\n    time.sleep(20)\n",
+        encoding="utf-8",
+    )
+    settings = tmp_path / "pytest.ini"  # none of this suite's own
+    settings.write_text("[pytest]\n", encoding="utf-8")
+    words = [sys.executable, "-m", "pytest", *run_opencode_native.TOLD, "-c", str(settings)]
+    running = subprocess.Popen(
+        [*words, "-p", "no:cacheprovider", str(tmp_path)],
+        cwd=Path(__file__).parent.parent,
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    assert running.stdout is not None
+    said = ""
+    try:
+        for line in running.stdout:
+            said += line
+            if "E  " in line and "it failed" in line:
+                break
+    finally:
+        running.kill()
+        running.stdout.close()
+        running.wait()
+    assert "test_cut_off.py::test_first failed in its call:" in said
+    assert "short test summary" not in said, "told as it happened, not at the end"
 
 
 @pytest.mark.parametrize(

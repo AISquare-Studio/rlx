@@ -3,8 +3,11 @@
 ``python -m tests.run_opencode_native --version <v>`` checks that the ``opencode`` on PATH is
 ``<v>``, one of :data:`OPENCODE_VERSIONS`, runs every ``tests/test_opencode_native*.py`` with
 ``AISQUARE_TEST_OPENCODE=1``, and fails when a test failed or skipped, or none ran.
-``--any-version`` runs on whatever is installed. The model is a stand-in on loopback: no login,
-no spend.
+``--any-version`` runs on whatever is installed. ``--part 1`` and ``--part 2`` run one half each,
+for two jobs at once. The model is a stand-in on loopback: no login, no spend.
+
+A test is named as it starts and a failure told in full as it ends (``tests.failures_at_once``): a
+job stopped at its time limit has said so by then.
 """
 
 from __future__ import annotations
@@ -23,6 +26,15 @@ from aisquare.core.agent_adapters.types import version_in
 #: The opencode releases the beta is held to: the one its plugin, settings and screens were read on.
 OPENCODE_VERSIONS = ("2.7.0",)
 NATIVE_MODULES = tuple(sorted(Path(__file__).parent.glob("test_opencode_native*.py")))
+#: The one file that takes as long as all others together: 481 of 940 seconds on CI's runner,
+#: 30 December 2026. A new file goes to the others.
+LONGEST = "test_opencode_native.py"
+PARTS = {
+    1: tuple(module for module in NATIVE_MODULES if module.name == LONGEST),
+    2: tuple(module for module in NATIVE_MODULES if module.name != LONGEST),
+}
+
+TOLD = ("-v", "-ra", "-p", "tests.failures_at_once")
 
 
 def installed_version() -> str:
@@ -46,6 +58,7 @@ def run(argv: Sequence[str] | None = None) -> int:
     chosen = parser.add_mutually_exclusive_group(required=True)
     chosen.add_argument("--version", choices=OPENCODE_VERSIONS, help="the release installed")
     chosen.add_argument("--any-version", action="store_true", help="whatever is installed")
+    parser.add_argument("--part", type=int, choices=PARTS, help="this half alone")
     asked = parser.parse_args(argv)
     version = installed_version()
     if not asked.any_version and version != asked.version:
@@ -53,9 +66,9 @@ def run(argv: Sequence[str] | None = None) -> int:
     print(f"opencode {version}", flush=True)
     with tempfile.TemporaryDirectory(prefix="asq-opencode-check-") as directory:
         report = Path(directory) / "results.xml"
-        modules = [str(module) for module in NATIVE_MODULES]
+        modules = [str(module) for module in PARTS.get(asked.part, NATIVE_MODULES)]
         result = subprocess.run(
-            [sys.executable, "-m", "pytest", "-ra", *modules, f"--junitxml={report}"],
+            [sys.executable, "-m", "pytest", *TOLD, *modules, f"--junitxml={report}"],
             env={**os.environ, "AISQUARE_TEST_OPENCODE": "1"},
         )
         if result.returncode:

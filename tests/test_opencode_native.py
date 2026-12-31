@@ -570,20 +570,26 @@ def test_nothing_a_project_brings_runs_before_the_yes(
             kit.until(lambda: line in composer(row), "the line typed", row)
             kit.srv.run("send-keys", "-t", row.pane_id, "Enter")
             kit.until(lambda: line not in composer(row), "it went", row)
-            time.sleep(1)
-            kit.reaches("waiting", row)
 
-        def ran() -> set[str]:
+        def ran(trusted: bool) -> set[str]:
             row = kit.spawn("RUN echo a-command")
             assert "a-command" in kit.answered("RUN", row).results[-1]
             for command in commands:
                 typed(row, f"/{command} now")
+                # To the end of its own turn: at rest may still be said of the one before.
+                if not trusted:  # no command of that name: the line itself goes to the model
+                    kit.answered(f"/{command} now", row)
+                elif command == "line":
+                    kit.answered("their words", row)
+                else:  # what it loads is no model, so its turn fails
+                    kit.until(marks[command].exists, f"{command} loaded", row)
+                    kit.reaches("waiting", row)
             fleet.stop(kit.project, row.label)
             return {name for name, mark in marks.items() if mark.exists()}
 
-        assert ran() == set()
+        assert ran(trusted=False) == set()
         kit.trust()
-        assert ran() == set(KINDS) - {"window"}
+        assert ran(trusted=True) == set(KINDS) - {"window"}
 
 
 def test_no_message_runs_where_rlxs_plugin_did_not_load(

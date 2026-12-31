@@ -52,6 +52,13 @@ def tool_for(said: str) -> tuple[str, dict[str, str]] | None:
     return "subagent", {"agent": agent, "description": "try it", "prompt": prompt}
 
 
+def somebodys(message: dict[str, Any]) -> bool:
+    """Whether the person or rlx said it: opencode puts updates of its own among their words, at
+    any call, such as its list of tools once a server is up."""
+    ours = message["role"] == "user"
+    return ours and not text_of(message.get("content")).startswith("<system-update>")
+
+
 @dataclass(frozen=True)
 class Call:
     """One call of the main model, as opencode made it."""
@@ -62,7 +69,7 @@ class Call:
     def said(self) -> list[str]:
         """What the person (and rlx) said, oldest first."""
         messages = self.body["messages"]
-        return [text_of(m.get("content")) for m in messages if m["role"] == "user"]
+        return [text_of(m.get("content")) for m in messages if somebodys(m)]
 
     @property
     def tools(self) -> set[str]:
@@ -77,7 +84,7 @@ class Call:
     def results(self) -> list[str]:
         """What the tools answered since the last thing said."""
         messages = self.body["messages"]
-        last = max(n for n, m in enumerate(messages) if m["role"] == "user")
+        last = max(n for n, m in enumerate(messages) if somebodys(m))
         return [text_of(m.get("content")) for m in messages[last:] if m["role"] == "tool"]
 
 
