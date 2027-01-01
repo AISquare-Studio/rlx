@@ -547,6 +547,60 @@ def start_empty() -> Path:
     return home
 
 
+@dataclass(frozen=True)
+class Leads:
+    """What an uninstall that deletes the home may take of one that ``~/.rlx`` leads to."""
+
+    folder: Path | None
+    """The home's own folder, when it is there and is the one rlx put there; else the link goes
+    alone."""
+    stays: Path | None = None
+    """Where rlx's files are left, when they are."""
+    why: str | None = None
+    """Why they are, in a few words."""
+
+
+def to_delete(home: Path) -> Leads | None:
+    """What ``--purge`` takes of ``home``; ``None`` for a home that is no link of rlx's own (a
+    plain folder, a link the person made). Only the folder rlx made and went on using is ever
+    deleted: a link somebody changed by hand, another disk in its place and an older copy lead
+    a delete nowhere."""
+    place = read_place()
+    if place is None or home != Path.home() / paths.HOME_NAME or not os.path.islink(home):
+        return None
+    leads = Path(os.path.normpath(home.parent / os.readlink(home)))
+    if leads != place.folder:
+        return Leads(None, place.folder, f"{paths.shown(home)} leads to {leads} now")
+    away = home_away.why_no_home()
+    if away is not None:
+        why = "that disk is not connected" if away.kind == "away" else away.fact
+        return Leads(None, place.folder, why)
+    real = Path(os.path.realpath(home))
+    if real.name != FOLDER:
+        return Leads(None, place.folder, f"{real} is not a folder rlx made")
+    return Leads(real)
+
+
+def drop_the_link(home: Path) -> None:
+    """Take ``~/.rlx`` away, a link, and the small files beside it, never what it leads to."""
+    if os.path.islink(home):
+        os.unlink(home)
+    record = paths.place_record_path()
+    record.unlink(missing_ok=True)
+    for kept in record.parent.glob(f"{paths.HOME_NAME}-place-*.json"):
+        kept.unlink(missing_ok=True)
+
+
+def folders_left() -> list[Path]:
+    """The homes that stand beside ``~/.rlx`` since a move (``~/.rlx-before-<date>``): each holds
+    the person's files and logins as they were that day."""
+    return sorted(
+        found
+        for found in Path.home().glob(f"{paths.HOME_NAME}-before-*")
+        if found.is_dir() and not found.is_symlink()
+    )
+
+
 def _wants(text: str) -> Path | None:
     try:
         return own_folder_in(chosen_folder(text))

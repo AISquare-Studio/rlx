@@ -64,7 +64,7 @@ from aisquare.core.workspace import project_id_for
 from aisquare.models import ProjectInfo, SetupReport
 from aisquare.services import agents as agents_service
 from aisquare.services import explainability as explainability_service
-from aisquare.services import first_run_mark, install_route, onboarding
+from aisquare.services import first_run_mark, home_place, install_route, onboarding
 from aisquare.services import project as project_service
 
 
@@ -2632,6 +2632,12 @@ class UninstallPlan:
     the person removed stays removed after a reinstall; --purge takes it
     (:attr:`takes_the_app_entry_record`): the file for a machine-wide run, this home's record
     in it for a named home's (the manager's ruling on #8844)."""
+    leads: home_place.Leads | None = None
+    """Where the home is, when ``~/.rlx`` leads to a folder the person chose: what a purge takes
+    of it, and what it leaves."""
+    folders_left: tuple[Path, ...] = ()
+    """The homes a move to another folder left behind (``home_place.folders_left``): named, and
+    never deleted here."""
     account_homes: tuple[tuple[str, Path], ...] = ()
     """``(agent, home)`` for every account home inside the home whose login :attr:`accounts`
     does not describe (:func:`_account_homes`: a Codex slot's), each with its sign-in: a
@@ -3010,7 +3016,9 @@ def purge_refusal(home: Path, *, custom: bool) -> str | None:
     Every check is about the one mistake that cannot be undone, a recursive
     delete of the wrong directory:
     - a link (#198 plans links between account slots and ~/.claude, and a
-      delete led through one would take the target);
+      delete led through one would take the target), unless it is rlx's own, to the folder the
+      person keeps the home in: then that folder is asked about, or the link goes alone
+      (``home_place.to_delete``);
     - the user's home, or anything above it, or a filesystem root;
     - a directory with none of aisquare's markers;
     - ANY home AISQUARE_HOME moved elsewhere. A directory someone chose can hold
@@ -3023,7 +3031,12 @@ def purge_refusal(home: Path, *, custom: bool) -> str | None:
     if unreachable is not None:
         return f"{home} cannot be looked at ({unreachable})"
     if _is_link(home):
-        return f"{home} is a link — delete what it points at by hand if that is what you mean"
+        leads = home_place.to_delete(home)
+        if leads is None:
+            return f"{home} is a link — delete what it points at by hand if that is what you mean"
+        if leads.folder is None:
+            return None
+        home = leads.folder
     if not there:
         return None
     if not os.path.isdir(home):
@@ -3036,7 +3049,7 @@ def purge_refusal(home: Path, *, custom: bool) -> str | None:
         return f"{home} is the root of a filesystem"
     if resolved in user_home.parents:
         return f"{home} contains your home directory"
-    if not any(os.path.isfile(home / marker) for marker in HOME_MARKERS):
+    if not any(os.path.isfile(home / marker) for marker in (*HOME_MARKERS, paths.MARK)):
         return f"{home} holds none of {', '.join(HOME_MARKERS)}, so it is not an rlx home"
     if custom:
         return (
@@ -3820,6 +3833,8 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         package_reason=install_route.not_removable(route),
         home=home,
         home_exists=_home_there(home)[0],
+        leads=home_place.to_delete(home),
+        folders_left=tuple(home_place.folders_left()) if only is None else (),
         home_entries=entries,
         accounts=_accounts_kept(),
         keychain=accounts_core.keychain_platform(),
@@ -4103,21 +4118,30 @@ def _purge(home: Path) -> tuple[bool, str | None]:
     """Delete the home, after asking the guard again right before the delete.
 
     ``shutil.rmtree`` never follows a link inside the tree — it removes the link —
-    and refuses a link at the top; the guard has already refused that one.
+    and refuses a link at the top; the guard has already refused that one. A home in a folder
+    the person chose goes with that folder, never with what is beside it, and the link last.
     """
     refusal = purge_refusal(home, custom=custom_home(home))
     if refusal is not None:
         return False, refusal
+    leads = home_place.to_delete(home)
+    folder = home if leads is None else leads.folder
+    last = (*HOME_MARKERS, paths.MARK)
     try:
         # The markers LAST: a delete that stops partway leaves them, so the retry
         # the report promises is still recognised as an aisquare home (review of
         # #253). A link is unlinked, never followed; rmtree inside does the same.
-        for child in sorted(home.iterdir(), key=lambda entry: entry.name in HOME_MARKERS):
-            if _is_link(child) or not child.is_dir():
-                child.unlink()
-            else:
-                shutil.rmtree(child)
-        home.rmdir()
+        if folder is not None:
+            for child in sorted(
+                folder.iterdir(), key=lambda e: last.index(e.name) if e.name in last else -1
+            ):
+                if _is_link(child) or not child.is_dir():
+                    child.unlink()
+                else:
+                    shutil.rmtree(child)
+            folder.rmdir()
+        if leads is not None:
+            home_place.drop_the_link(home)
     except OSError as exc:
         return False, f"{home} was only partly deleted ({exc})"
     return True, None

@@ -1217,6 +1217,9 @@ def _uninstall_plan_json(plan: lifecycle_service.UninstallPlan) -> dict[str, Any
         "shared_unseen": [str(directory) for directory in plan.shared_unseen],
         "home": {
             "path": str(plan.home),
+            "folder": None if plan.leads is None else _path_or_none(plan.leads.folder),
+            "folder_kept": None if plan.leads is None else _path_or_none(plan.leads.stays),
+            "older_folders": [str(folder) for folder in plan.folders_left],
             "exists": plan.home_exists,
             "entries": len(plan.home_entries),
             "accounts": list(plan.accounts),
@@ -1301,7 +1304,34 @@ def _package_kept(report: lifecycle_service.UninstallReport) -> str | None:
     return None
 
 
+def _path_or_none(path: Path | None) -> str | None:
+    return None if path is None else str(path)
+
+
+def _home_named(plan: lifecycle_service.UninstallPlan) -> str:
+    """The home by the folder a person knows it by: the one they chose, where they did."""
+    leads = plan.leads
+    if leads is None:
+        return str(plan.home)
+    if leads.folder is None:
+        return f"{plan.home}, the link alone"
+    return f"{leads.folder} and {plan.home}, which leads there"
+
+
+def _what_stays(plan: lifecycle_service.UninstallPlan, *, purged: bool) -> list[str]:
+    """What of rlx's files no uninstall takes, each with why, for the person to delete."""
+    lines = []
+    leads = plan.leads
+    if purged and leads is not None and leads.stays is not None:
+        lines.append(f"{leads.stays} stays, with your files and logins in it: {leads.why}")
+    for folder in plan.folders_left:
+        lines.append(f"{folder} stays: your files and logins as they were before a move")
+    return [f"{line}. Delete it by hand if you do not want it" for line in lines]
+
+
 def _home_line(plan: lifecycle_service.UninstallPlan) -> str:
+    if plan.leads is not None and plan.leads.folder is None:
+        return f"{_home_named(plan)} ({plan.leads.why})"
     count = len(plan.home_entries)
     what = f"{count} entr{'ies' if count != 1 else 'y'}: your memory, boards and settings"
     if plan.accounts:
@@ -1310,7 +1340,7 @@ def _home_line(plan: lifecycle_service.UninstallPlan) -> str:
     for agent, count in homes.items():
         label = lifecycle_service.agent_label(agent)
         what += f", and {count} {label} account home{'s' if count != 1 else ''}, sign-ins included"
-    return f"{plan.home} — {what}"
+    return f"{_home_named(plan)} — {what}"
 
 
 def _plugin_answers_line(answers: Path) -> str:
@@ -1396,6 +1426,8 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
     offer = not plan.purge and plan.purge_refusal is None
     if plan.home_exists and not plan.purges:
         _say(f"  {_home_line(plan)}{' (delete it too with --purge)' if offer else ''}")
+    for line in _what_stays(plan, purged=plan.purges):
+        _say(f"  {line}")
     if not plan.deletes_answers:
         with_it = " (and this with it)" if plan.home_exists else " (delete it with --purge)"
         for answers in plan.plugin_answers:
@@ -1512,11 +1544,14 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
     for path in report.key_rules_taken:
         _say(f"✓ rlx's rules about your Amazon Ergo key taken out of {path}")
     if report.purged:
-        _say(f"✓ deleted {plan.home}")
+        _say(f"✓ deleted {_home_named(plan)}")
     elif report.purge_error is not None:
-        _say(f"✗ {plan.home} was not deleted: {report.purge_error}")
+        _say(f"✗ {_home_named(plan)} was not deleted: {report.purge_error}")
     elif plan.home_exists:
-        _say(f"· kept {plan.home} — delete it by hand if you do not want it")
+        kept = plan.leads.folder or plan.leads.stays if plan.leads is not None else plan.home
+        _say(f"· kept {kept} — delete it by hand if you do not want it")
+    for line in _what_stays(plan, purged=report.purged):
+        _say(f"· {line}")
     for answers in plan.plugin_answers if report.answers_deleted else ():
         if answers in answers_errors:
             _say(f"⚠ {answers} was not deleted: {answers_errors[answers]}")
@@ -1571,7 +1606,7 @@ def _uninstall_question(plan: lifecycle_service.UninstallPlan) -> str | None:
         files = _listed([str(path) for path in plan.key_rules])
         steps.append(f"take rlx's rules about your Amazon Ergo key out of {files}")
     if plan.purges:
-        steps.append(f"DELETE {plan.home}")
+        steps.append(f"DELETE {_home_named(plan)}")
     if plan.deletes_answers:
         steps.extend(f"DELETE {answers}" for answers in plan.plugin_answers)
     if plan.takes_the_app_entry_record and plan.app_entry_record is not None:
