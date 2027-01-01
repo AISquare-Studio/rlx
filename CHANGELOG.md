@@ -111,9 +111,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tmux did not answer, it slept until the next news. Now rlx asks again every few seconds, as it does
   where several managers run.
 - **A note from you always wakes an agent that was woken as often as the hour allows** (`[fleet]
-  max_continuations_per_hour`), and one from its manager does up to twice that. Any other waits for
-  the agent's next prompt or the next note of a later hour, so that two that thank one another still
-  come to rest, and `rlx note` tells the sender so.
+  max_continuations_per_hour`), and one from its manager does up to twice that number in three
+  hours. Any other waits for the agent's next prompt or the next note of a later hour, so that two
+  that thank one another still come to rest. `rlx note` tells the sender so, and a manager that
+  `rlx fleet tell` still reaches the agent.
   Agents that were already running when you updated are covered by all of this. Your rlx has to be
   open, or its service running.
 - **A manager whose turn failed is woken for what came meanwhile.** After an API error, such as an

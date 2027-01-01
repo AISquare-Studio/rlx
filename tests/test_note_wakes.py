@@ -683,7 +683,7 @@ def test_a_note_that_speaks_for_a_person_wakes_it_past_the_hours_limit(
     assert _pasted(tmux, agent) == 1
 
 
-def test_a_managers_work_gets_through_up_to_twice_the_hours_limit(
+def test_a_managers_work_gets_through_up_to_twice_the_limit_in_three_hours(
     tmux: FakeTmux,
     claude_on_path: Path,
     project: ProjectInfo,
@@ -706,11 +706,21 @@ def test_a_managers_work_gets_through_up_to_twice_the_hours_limit(
         _later(tmux, agent)
 
     past = team_service.unheard(_post(project, "task 6 is yours", to=agent.label, by=manager))
-    assert past is not None and "has had all its wakes of this hour" in past
+    assert past is not None and "has had all its wakes of three hours" in past
     assert "fleet tell" in past and past.endswith("` reaches it now")
     assert fleet_service.retry_deferred_nudges() == 0 and _pasted(tmux, agent) == 5
+    for hours in (1, 2):
+        _an_hour_on(monkeypatch, hours)
+        again = _post(project, f"task 6, {hours}", to=agent.label, by=manager)
+        assert "fleet tell" in (team_service.unheard(again) or ""), "each time"
+    assert _pasted(tmux, agent) == 5
+
     assert team_service.unheard(_post(project, "stop, please", to=agent.label)) is None
     assert _pasted(tmux, agent) == 6
+    _stop(agent, project)
+    _an_hour_on(monkeypatch, 3)
+    assert team_service.unheard(_post(project, "task 7", to=agent.label, by=manager)) is None
+    assert _pasted(tmux, agent) == 7, "three hours on it is woken as usual"
 
 
 def test_a_note_within_the_limit_or_to_a_role_is_just_shared(

@@ -291,7 +291,10 @@ def _thank_one_another(
     first = 60 - datetime.now(tz=UTC).minute
     night.later = timedelta(minutes=first)
     team_service.add_note("thank you", to_role="coder-1", cwd=night.project.root)
+    last = 0
     for minute in range(0, 8 * 60, every):
+        if minute - last > 30 and minute % 15:
+            continue  # both at rest for half an hour: a look each quarter will do
         night.passes(first + minute)
         for label, other in (("coder-1", "manager"), ("manager", "coder-1")):
             me = pair[label].session_id or ""
@@ -300,6 +303,7 @@ def _thank_one_another(
             if session is None or session.state != "working":
                 continue
             turns[label][minute // 60] += 1
+            last = minute
             team_service.add_note(
                 f"thank you, {minute}", to_role=other, session_ref=me, cwd=night.project.root
             )
@@ -310,17 +314,22 @@ def _thank_one_another(
 @pytest.mark.parametrize("night", ["claude"], indirect=True)
 @pytest.mark.parametrize(
     ("every", "hours"),
-    [(3, [10, 0, 0, 0, 0, 0, 0, 0]), (6, [10, 0, 0, 0, 0, 0, 0, 0])],
-    ids=["in-half-an-hour", "as-the-hour-ends"],
+    [
+        (1, [60, 0, 0, 0, 0, 0, 0, 0]),
+        (2, [30, 30, 0, 0, 0, 0, 0, 0]),
+        (3, [20, 20, 20, 0, 0, 0, 0, 0]),
+    ],
+    ids=["a-turn-a-minute", "every-two", "every-three"],
 )
 def test_a_manager_and_its_agent_that_thank_one_another_come_to_rest(
     every: int, hours: list[int], night: Night, awake: dict[str, FleetAgent]
 ) -> None:
     """Each wake is a turn, and each turn a note to the other. A manager's wakes have no limit, and
-    its note wakes its agent past the first one: they went on all night. Up to twice the limit now.
+    its note wakes its agent past the first one: they went on all night. Up to twice the limit in
+    three hours now: by the hour, none of these paces was ever stopped.
     The manager reads that its note waits as it writes it. A line of its own 15 minutes later was
     a turn, in the next hour by then, and began the round anew."""
-    night.monkeypatch.setattr(team_service, "continuation_cap", lambda: 5)
+    assert team_service.continuation_cap() == 30
 
     turns = _thank_one_another(night, awake, every=every)
 
