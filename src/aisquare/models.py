@@ -2445,6 +2445,11 @@ class LaunchSpec(BaseModel):
     (``spawn(follows=…)``). This launch never ran it, so none of its turns is this one's
     (``store.session_runs``). Per launch, never replayed. ``None`` for every other launch, and on
     a spec recorded before it."""
+    asked_by: str | None = None
+    """Who asked for the agent first, as its first start's ``FleetAgent.spawned_by`` said, on every
+    start that brings it back: a restart, a resume, a move to another account or model, whoever made
+    it, where ``spawned_by`` names that one (``services.questions.asked_for_by``). ``None`` on a
+    first start, and on a spec recorded before it."""
 
 
 class FleetAgent(BaseModel):

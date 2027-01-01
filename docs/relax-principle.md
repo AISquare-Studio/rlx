@@ -95,10 +95,12 @@ Each of these is rlx at work, or another agent's to act on. None takes a row, a 
   dismiss <label> --question <id> "…"`); every yes is yours, in the window. A manager's own
   question goes to Bossman in the same way, where he runs. It is `waiting`, yours, at once where
   nobody can answer it: no manager runs, or it is paused, at its limit, out of reach or at a
-  question itself; you started the agent; it is a folder's trust. So is one that rlx cannot read,
-  within a minute, and any that still stands after 10 minutes (`rlx config set
-  fleet.manager_answers_minutes`; `0`: every question is yours at once). The board says each no in
-  one line: who, to what, and what the agent was told;
+  question itself; you asked for the agent, or the captain did at your word, whoever started it
+  again since; it is a folder's trust. So is one that rlx cannot read, within a minute, and any that
+  still stands after 10 minutes (`rlx config set fleet.manager_answers_minutes`; `0`: every question
+  is yours at once). Once it is yours it stays so until it is gone, though a manager that is there
+  again is told of it and may still say no. The board says each no in one line: who, to what, and
+  what the agent was told;
 - a read that failed outright (a store locked for a moment fails it as well as tmux would): its
   host says so in a quiet notice.
 

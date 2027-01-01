@@ -2021,15 +2021,19 @@ def _say_no(
     """``fleet dismiss --question``: the no, and the words after it."""
     from aisquare.services import bossman
 
-    said = bossman.passed_on(target, label, words, session_ref=as_session)
+    said, at_the_panel = (
+        bossman.passed_on(target, label, text, session_ref=as_session)
+        for text in (words, f"{questions.LEAVE_THAT_CALL} {words}")
+    )
     try:
-        with _words_of(as_session, said):
+        with _words_of(as_session, said, at_the_panel):
             done = questions.answer_no(
                 target,
                 label,
                 question,
                 words,
                 said=said,
+                at_the_panel=at_the_panel,
                 sender=as_session,
                 by_an_agent=by_an_agent,
             )
