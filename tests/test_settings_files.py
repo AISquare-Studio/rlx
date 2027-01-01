@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,7 +25,14 @@ from aisquare.cli.ui.move_files import DeleteOlder, MoveFiles
 from aisquare.cli.ui.views.doctor import DoctorView
 from aisquare.cli.ui.views.settings_files import FilesPlace
 from aisquare.core import home_away, paths
-from aisquare.services import home_change, home_copy, home_forecast, home_migration, project_trust
+from aisquare.services import (
+    home_change,
+    home_copy,
+    home_forecast,
+    home_migration,
+    project_trust,
+    tidy,
+)
 from aisquare.services.home_migration import WhatPauses
 from aisquare.services.home_place import WHO_CAN_READ, PlaceRefused
 from tests.test_home_change import Fleet, fleet, login, note, notes, whole
@@ -307,3 +315,33 @@ def test_what_tidy_frees_counts_only_what_lies_in_the_home(fleet: Fleet, tmp_pat
         SimpleNamespace(path=tmp_path / "elsewhere", bytes=7),
     ]
     assert home_forecast.freed_first(SimpleNamespace(items=items)) == 5  # type: ignore[arg-type]
+
+
+def test_tidy_goes_first_and_only_when_the_move_is_real(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What nobody uses is never copied, and looking at what a move takes frees nothing."""
+    done: list[str] = []
+    count = home_forecast.count_files
+
+    def counted(*args: Any, **options: Any) -> home_forecast.Size:
+        done.append("count")
+        return count(*args, **options)
+
+    def freed(plan: object) -> object:
+        done.append("free")
+        return SimpleNamespace(bytes=3 * 10**9)
+
+    monkeypatch.setattr(project_trust, "run_by_an_agent", lambda above=None: False)
+    monkeypatch.setattr(home_forecast, "count_files", counted)
+    monkeypatch.setattr(tidy, "plan", lambda **_: None)
+    monkeypatch.setattr(tidy, "apply", freed)
+    words = ["move-home", "--to", str(fleet.disk("one")), "--yes", "--tidy"]
+
+    looked = CliRunner().invoke(rlx, [*words, "--dry-run"])
+    assert looked.exit_code == 0 and done == ["count"], looked.output
+    done.clear()
+    moved = CliRunner().invoke(rlx, words)
+
+    assert moved.exit_code == 0 and done == ["free", "count"], moved.output
+    assert "freed 3.0 GB first" in moved.output and fleet.home.is_symlink()
