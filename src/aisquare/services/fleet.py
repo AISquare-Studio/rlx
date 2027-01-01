@@ -26824,7 +26824,9 @@ def _wake_at_its_prompt(
     says, as a listing reads it (#123): a turn that Esc ended fires no Stop in Claude Code. Once its
     window was quiet for :data:`AFTER_ESC`; and, where its hooks are no word any more, whatever the
     window draws, a clock in its status line say. There its box must have been idle for as long,
-    unless the board's last word is that it waits: an Esc may have ended a long turn just now."""
+    unless the board's last word is that it waits: an Esc may have ended a long turn just now. A
+    post goes by a window that printed nothing for as long: where no app, service or ``rlx watch``
+    runs, no net asks."""
     if facts is None or not _its_agent(row, facts):
         return False  # not the agent, or the id is another agent's on another server
     view = _PaneView(facts.dead, facts.dead_status, facts.current_command, facts.last_output)
@@ -26843,9 +26845,10 @@ def _wake_at_its_prompt(
     )
     if holds and state in ("working", "waiting") and not _hooks_fresh(session, now):
         waits = session.state == "waiting"
-        if not waits and not missed:
-            return False  # the net asks
-        if not idle_box():
+        if not missed:
+            if not waits and (facts.last_output is None or now - facts.last_output < AFTER_ESC):
+                return False  # the net asks
+        elif not idle_box():
             _idle_since.pop(session.id, None)
         elif waits or _idle_for(session, now) >= AFTER_ESC:
             state = "waiting"
