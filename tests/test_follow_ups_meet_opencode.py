@@ -3,6 +3,7 @@ agent for a note goes through it, and nothing is typed or pressed in its window.
 Code's question looked for there (``services.teach_auto_mode``)."""
 
 import json
+import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -22,6 +23,8 @@ from tests.test_opencode_fleet import (
     _at_rest,
     team,  # noqa: F401 - fixture, by name
 )
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="its agents run in WSL2 there")
 
 NOTE = "the new head is up, please read it again"
 

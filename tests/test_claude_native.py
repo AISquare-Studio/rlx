@@ -1080,13 +1080,15 @@ def test_real_claude_code_launch_argv_env_and_settings_for_the_default_role(nati
     assert f"--session-id {row.session_id} " in args, args
     assert f"--name {row.label} " in args, args
     # PK1: the role's deny set and the rules against killing by name or pattern, one token;
-    # and one ``--settings``, the skill listing's size beside rlx's kill guard hook.
+    # and one ``--settings``: the skill listing's size, Claude Code's switch for its "Teach auto
+    # mode" question (TA1), and rlx's kill guard hook.
     denied = sorted({*FLEET_DENY_TOOLS, *DENY_RULES})
     assert f"--disallowedTools={' '.join(denied)} " in args, args
     assert args.count("--settings ") == 1, args
     settings, _ = json.JSONDecoder().raw_decode(args, args.index("--settings ") + 11)
     [guard] = settings.pop("hooks")["PreToolUse"]
-    assert settings == {"skillListingMaxDescChars": 1}, settings
+    switch = {"auto-mode-setup": "off"}
+    assert settings == {"skillListingMaxDescChars": 1, "skillOverrides": switch}, settings
     [hook] = guard.pop("hooks")
     assert guard == {"matcher": KILL_GUARD_MATCHER}, guard
     assert hook["command"].endswith(f"-m {KILL_GUARD_MODULE} --pid-env CLAUDE_PID"), hook

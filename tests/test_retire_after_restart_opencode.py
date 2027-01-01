@@ -3,6 +3,7 @@ any other does, but for one thing of its own: a tell that opencode had not given
 the first message of the one in its place (``fleet._with_the_unsaid``), and is still somebody's."""
 
 import json
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -25,6 +26,8 @@ from tests.test_opencode_fleet import (
 )
 from tests.test_opencode_screen import rows as recorded
 from tests.test_retire_merged import _done
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="its agents run in WSL2 there")
 
 LATER = timedelta(minutes=30)
 TOLD = "check the login page too"
