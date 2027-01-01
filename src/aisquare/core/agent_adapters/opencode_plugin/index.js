@@ -23,8 +23,8 @@
 // they said on its line, with the `session` that is for. No rlx is told. Or
 // `once` alone: a single answer with no window and no rlx to tell (`once.js`).
 //
-// `tui.js` beside it is the part that runs in the window, and `apart.js` what holds in any other
-// folder than those two.
+// `tui.js` beside it is the part that runs in the window, which ends once this one's process is
+// gone (`served.js`), and `apart.js` what holds in any other folder than those two.
 //
 // opencode unloads a plugin and loads it again while an agent works, whenever one before it in its
 // list changes (2.7.0, `core/src/plugin.ts`): the next load goes on with what this one knew
@@ -43,6 +43,7 @@ import { byHand } from "./hand.js"
 import { openJournal } from "./journal.js"
 import { keepModels } from "./models.js"
 import { once } from "./once.js"
+import { serves } from "./served.js"
 
 const LOOK_MS = 1_000 // behind the watch of the door
 const LOOK_ALONE_MS = 250 // where the door cannot be watched
@@ -148,6 +149,7 @@ export default {
     const { shell = {} } = ctx.options ?? {}
     if (ctx.options?.once) return once(ctx)
     if (!window) return
+    if (door) quiet(() => serves({ door, key }))
     const cwd = ctx.location?.directory ?? process.cwd()
     if (cwd === window) return begin(ctx)
     if (!same(cwd, folder))

@@ -618,7 +618,7 @@ def test_a_message_of_another_launch_is_left_alone(tmp_path: Path) -> None:
         print([readdirSync(`${dir}/door`).sort(), opencode.prompts])
         """,
     )
-    assert left == [["1.json", "2.done"], ["yours"]]
+    assert left == [["1.json", "2.done", "k.server"], ["yours"]]
     assert json.loads((tmp_path / "door" / "1.json").read_text())["text"] == "not yours"
 
 

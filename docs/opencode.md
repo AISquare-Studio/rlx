@@ -84,6 +84,10 @@ cannot see the box. `rlx fleet stop --force` stops the agent all the same.
 **An agent that ends as it starts is reported as that.** rlx says why, and the agent's row keeps the
 reason. Put it right, then `rlx fleet restart <label>`.
 
+**An agent whose opencode loses its own server reads as crashed.** opencode's window would stay open
+without one, and nothing would reach the agent. rlx closes the window after a few seconds and says
+so in it. *Restart* goes on with the same session; a line you had not sent is gone.
+
 **Your own `OPENCODE_…` variables are for the commands an agent runs.** The agent's own opencode
 starts without them, since they could point it at another account or other settings.
 

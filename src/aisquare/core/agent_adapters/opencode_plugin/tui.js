@@ -8,11 +8,16 @@
 //
 // One a person opened by hand (`hand`) goes to any session of the folder it was opened for, and
 // its first screen is that folder's, not that of the one it started in.
+//
+// A launch's window ends with its server (`served.js`), a person's own does not: they see it.
+import { writeSync } from "node:fs"
 import { same } from "./apart.js"
 import { askOnlyFor } from "./ask.js"
+import { whileServed } from "./served.js"
 
 const LOOK_MS = 250
 const WHY = "This window stays on its rlx agent's session. For another one, start another agent."
+const ENDED = "opencode's own server is gone, so rlx closed this window.\n"
 
 const byHand = ({ client, data, ui: { router, toast } }, { session, window, folder, first }) => {
   const works = askOnlyFor(client, [folder, window], data.session.get)
@@ -93,7 +98,13 @@ export default {
       solid.createEffect(stay)
       return dispose
     })
+    const unwatch = whileServed(mine, () => {
+      process.exitCode = 1 // a crash to rlx, which offers Restart
+      process.once("exit", () => writeSync(2, ENDED))
+      context.renderer.destroy()
+    })
     return () => {
+      unwatch()
       clearInterval(timer)
       unfollow?.()
       stop()
