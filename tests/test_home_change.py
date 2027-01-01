@@ -669,6 +669,7 @@ def test_the_home_in_use_is_never_deleted_even_if_it_says_it_is_part_of_a_copy(
     home_change._write_part_mark(changed.folder, steps)
     _leave_steps(fleet, way="between", **{name: str(changed.folder)})
     home_change.finish_what_broke_off()
+    assert fleet.home.resolve() == changed.folder and changed.folder.is_dir()
     whole(fleet.home)
 
 

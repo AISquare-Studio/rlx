@@ -148,6 +148,9 @@ narrowing their environment would be change without a reason:
   * ``services/home_migration.py::_lock_held`` — ``lsof -w -t -- <index.lock>``: whether a
     live process holds git's lock in a worktree the home's move paused an agent in, before
     the move removes a stale one (0.10.2.1). Pids, no model.
+  * ``services/home_place.py::_refuse_by_trying`` — this Python, with a few lines of ours that
+    try in a folder the person chose whether its disk can hold rlx's home (0.10.8). In a
+    process of its own, as a disk that stops answering would hold ours. No model.
   * ``services/install_route.py::exec_replace`` — ``uv tool uninstall``, the
     last step of ``aisquare uninstall``, which this process becomes.
   * ``core/selfcli.py::exec_self`` — asq handing its terminal to ``aisquare
@@ -466,6 +469,13 @@ SEAMS: dict[str, Seam] = {
         "`lsof -w -t -- <index.lock>`: whether a live process holds git's lock in a worktree "
         "the home's move paused an agent in, before it removes a stale one (since 0.10.2.1). Pids, "
         "no model",
+        strips_identity=True,
+    ),
+    "aisquare/services/home_place.py::_refuse_by_trying": Seam(
+        EXCLUDED,
+        "this Python with a few lines of ours that try whether a disk can hold rlx's home "
+        "(0.10.8), in a process of its own, as a disk may stop answering. No model process; run "
+        "untraced",
         strips_identity=True,
     ),
     "aisquare/services/service_host.py::_spawn_service": Seam(

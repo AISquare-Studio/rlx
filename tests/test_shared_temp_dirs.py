@@ -63,6 +63,9 @@ SHARED: dict[str, tuple[int, str]] = {
     ),
     "core/launch_seal.py": (1, "dir= explicit: a probe beside the record"),
     "services/explainability_ops.py": (1, "dir= explicit: doctor's scratch beside its target"),
+    "core/swap.py": (1, "dir= explicit: two folders that try the exchange, where it will be"),
+    "services/home_copy.py": (1, "dir= explicit: a file that measures the disk of a move"),
+    "services/home_place.py": (1, "dir= explicit: what a home needs, tried on the chosen disk"),
     "services/personas.py": (3, "dir= explicit beside the destination; two docstring lines"),
     "services/remote_server.py": (2, "dir= explicit beside the destination; a docstring line"),
     # Models of what a sandboxed agent may write: read TMPDIR on purpose, and agree with the

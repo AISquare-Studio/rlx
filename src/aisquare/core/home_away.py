@@ -30,6 +30,7 @@ from aisquare.core import disks, paths
 from aisquare.core import program as prog
 from aisquare.core.home_mark import Mark, Place, read_mark, read_place
 from aisquare.core.locking import is_locked
+from aisquare.core.shell_line import command_line
 
 Kind = Literal["away", "closed", "other", "unlinked", "moving"]
 
@@ -120,7 +121,7 @@ def _through_the_link(home: Path) -> Away | None:
         "other",
         folder,
         f"rlx's files are in {folder}, but {changed}.",
-        f"If that is right, run `{prog.word()} move-home --to {_quoted(folder.parent)}`.",
+        _to_lead_there("If that is right, run `{}`.", folder.parent),
         usable=True,
     )
 
@@ -190,7 +191,7 @@ def _unlinked() -> Away | None:
         "unlinked",
         place.folder,
         f"rlx's files are in {place.folder}, and ~/{paths.HOME_NAME}, which led there, is gone.",
-        f"`{prog.word()} move-home --to {_quoted(place.folder.parent)}` leads there again.",
+        _to_lead_there("`{}` leads there again.", place.folder.parent),
     )
 
 
@@ -201,11 +202,12 @@ def _leads_to(home: Path) -> Path:
         return home
 
 
-def _quoted(path: Path) -> str:
-    """``path`` as a shell takes it."""
-    import shlex
-
-    return shlex.quote(str(path))
+def _to_lead_there(words: str, folder: Path) -> str:
+    """``words`` with the command that leads ``~/.rlx`` to the home in ``folder``, as a shell takes
+    it; nothing in the app, which has a button for it."""
+    return prog.shell_advice(
+        words.format(command_line([prog.word(), "move-home", "--to", str(folder)]))
+    )
 
 
 def needs_mending() -> bool:

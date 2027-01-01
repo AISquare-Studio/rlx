@@ -31,6 +31,7 @@ from uuid import uuid4
 
 from aisquare.core import disks, home_away, paths
 from aisquare.core.home_mark import Mark, Place, read_mark, read_place, write_mark, write_place
+from aisquare.core.spawn import untraced_env
 
 FOLDER = "rlx-home"
 """rlx's own folder in the one the person chose."""
@@ -218,7 +219,7 @@ def _refuse_by_name(folder: Path, chosen: Path) -> None:
     home = Path.home() / paths.HOME_NAME
     for name in (home, Path.home() / paths.OLD_HOME_NAME):
         real = Path(os.path.realpath(name))
-        if real in folder.parents or Path(os.path.abspath(chosen)) == name:
+        if real in folder.parents or Path(os.path.normpath(chosen)) == name:
             raise PlaceRefused(f"{chosen} is in rlx's own folder, {paths.shown(name)}")
     for at in folder.parents:
         if os.path.lexists(at / ".git"):
@@ -369,6 +370,7 @@ def _refuse_by_trying(folder: Path, disk: disks.Disk | None) -> None:
             text=True,
             stdin=subprocess.DEVNULL,
             timeout=_TRY_TIMEOUT,
+            env=untraced_env(),
         )
         short = json.loads(run.stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

@@ -159,7 +159,7 @@ def look_before_moving(text: str, *, needs: int = 0) -> Change:
     old_first = here != plain_home()
     if not swap.can_exchange(Path.home()):
         raise PlaceRefused("the disk your own folder is on cannot switch two folders in one step")
-    if os.path.abspath(home_place.chosen_folder(text)) == str(plain_home()):
+    if os.path.normpath(home_place.chosen_folder(text)) == str(plain_home()):
         return _look_back(source, needs)
     if home_place.own_folder_in(home_place.chosen_folder(text)) == source:
         raise PlaceRefused(f"rlx's files are in {source} already")

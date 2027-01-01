@@ -294,6 +294,6 @@ def target_is_home(folder: str) -> bool:
         wanted = home_place.own_folder_in(chosen)
     except PlaceRefused:
         return False
-    if os.path.abspath(chosen) == str(home_change.plain_home()):
+    if os.path.normpath(chosen) == str(home_change.plain_home()):
         return not os.path.islink(chosen)
     return str(wanted) == str(paths.home_of()[0].resolve())
