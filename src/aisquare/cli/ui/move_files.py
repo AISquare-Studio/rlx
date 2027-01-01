@@ -155,7 +155,7 @@ class MoveFiles(ModalScreen[Wanted | None]):
         if looking:
             box.label = "Looking for what nothing uses any more…"
         elif frees:
-            box.label = f"First free {shown_bytes(frees)} that nothing uses any more"
+            box.label = f"First free {shown_bytes(frees)} that ended agents and sessions left"
             if was_looking:
                 box.value = True
 

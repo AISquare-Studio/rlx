@@ -190,16 +190,16 @@ def _refuse_a_home_that_is_away(ctx: typer.Context) -> None:
     from aisquare.core import home_away
 
     away = home_away.why_no_home()
-    if away is None:
-        if home_away.needs_mending():
-            from aisquare.services import home_change  # lazy: hardly ever
-
-            with contextlib.suppress(OSError, sqlite3.Error):
-                home_change.mend()
-        return
     words = list(ctx.meta.get(DISPATCHED_WORDS, []))
-    if words[:1] == ["hook"]:
+    if away is not None and words[:1] == ["hook"]:
         raise typer.Exit(0)
+    if home_away.needs_mending():
+        from aisquare.services import home_change  # lazy: hardly ever
+
+        with contextlib.suppress(OSError, sqlite3.Error):
+            home_change.mend()
+    if away is None:
+        return
     if words[:2] == ["service", "run"]:
         return
     opens_the_app = ctx.invoked_subcommand in (None, "ui") or words[:2] == ["fleet", "ui"]

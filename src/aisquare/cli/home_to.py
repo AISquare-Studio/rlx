@@ -101,6 +101,9 @@ def _make_the_move(folder: str, forecast: home_forecast.Forecast, json_output: b
         except PlaceRefused as exc:
             shown.stop_showing()
             fail(f"rlx's files were not moved: {exc.reason}", error="home_move_refused")
+        except home_change.DiskGoneBehindIt as exc:
+            shown.stop_showing()
+            fail(exc.reason, error="home_away")
         except home_change.ChangeFailed as exc:
             shown.stop_showing()
             for line in exc.resumed if not json_output else ():

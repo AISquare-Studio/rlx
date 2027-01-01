@@ -851,6 +851,10 @@ MARK = "place.json"
 """The home's own small file that says which home it is, once it has been in a folder of the
 person's choice (``services.home_place``)."""
 
+PART_MARK = "part-copy.json"
+"""The first file in a copy of a home that is being made, which says that it is part of one. It is
+taken away before the copy can be the home (``services.home_delete``)."""
+
 
 def read_small_object(path: Path) -> dict[str, object] | None:
     """The JSON object in the small file at ``path``; ``None`` where there is none to read."""
@@ -1540,6 +1544,11 @@ def place_steps_path() -> Path:
     """What a move of the home to another folder has done so far (``services.home_change``),
     beside the home: readable whichever folder ``~/.rlx`` is at that moment."""
     return Path.home() / f"{HOME_NAME}-move-steps.json"
+
+
+def place_listing_path() -> Path:
+    """What such a move has copied, while it runs: the names of all files of the home."""
+    return Path.home() / f"{HOME_NAME}-place-listing"
 
 
 def shown(path: Path) -> str:

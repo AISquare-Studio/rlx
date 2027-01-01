@@ -146,9 +146,13 @@ and says in one sentence why a folder will not do:
 - there is less than 1 GB free;
 - the folder is on another computer, in a git repository, or copied by a cloud service (iCloud,
   Dropbox, OneDrive, Google Drive);
-- an `rlx-home` folder there has something in it already.
+- an `rlx-home` folder there has something in it already;
+- the folder is in an older copy of rlx's files, or among rlx's files themselves.
 
-Whoever holds the disk can read the sign-ins on it, so encrypt it. The small file
+Whoever holds the disk can read the sign-ins on it, so encrypt it. macOS often sets a disk up so
+that every user of the Mac can read everything on it, encrypted or not. rlx says so before you say
+yes. To change that, select the disk in Finder, choose File ▸ Get Info and untick *Ignore ownership
+on this volume*. The small file
 `~/.rlx-place.json` says which folder the link leads to and which home was there. On Windows rlx
 cannot do this yet.
 
@@ -160,7 +164,8 @@ left there. *Change…* moves them. In a terminal it is `rlx move-home --to /Vol
 `AISQUARE_HOME` names the home, the row says so, and you change the place there.
 
 Before anything happens rlx says how much it copies, how long that may take at the speed of that
-disk, and what it pauses. It offers to free first what `rlx tidy` would free. Then:
+disk, and what it pauses. It offers to free first what `rlx tidy` would free, large scratch folders
+of sessions that are over included: `rlx tidy --dry-run` lists it. Then:
 
 1. it copies everything while your agents go on working. This is the long part. Ctrl-C stops it, and
    nothing has changed;
@@ -170,13 +175,20 @@ disk, and what it pauses. It offers to free first what `rlx tidy` would free. Th
 
 The files as they were stay where they were: beside `~/.rlx` as `~/.rlx-before-<date>`, or on the
 other disk as `rlx-home-before-<date>`. rlx does not use that folder any more and never deletes it by
-itself. Once all is well, *Delete…* in the same place in Settings deletes it. Programs rlx does not
+itself. Once all is well, *Delete…* in the same place in Settings deletes it, unless something was
+written to it since or another home of rlx's is in it: then it stays, and rlx says why. To have your
+files in your own folder again, name `~/.rlx`, not the older folder. Programs rlx does not
 know of that still have the old files open are not stopped: what they write to the old store is
 refused, and a file they change in the last moment comes along.
 
 If rlx or the computer stops in the middle, your files are whole in one of the two places, and
 `~/.rlx` leads to them. The next start says **Resume your agents** where some were paused;
-`rlx move-home` does the same.
+`rlx move-home` does the same. So it is too when the disk is taken out just as `~/.rlx` was led to it:
+nothing is lost, and `rlx move-home` finishes it once the disk is back.
+
+A move that stopped right before its last step can leave a whole copy, as `rlx-home` on the disk or
+`.rlx-home-part-…` beside `~/.rlx`. rlx cannot know later that you never used it, so it keeps it and
+names it. Delete it yourself if you do not need it.
 
 A git worktree that an agent made inside rlx's own folder while it was on another disk is known to
 its repository by that disk's path. After a move, run `git worktree repair <folder>` in that
@@ -185,8 +197,8 @@ repository if git calls it missing.
 ### When the disk is not connected
 
 rlx makes no new files then, and starts nothing. Each command says where the files are, hooks of
-running agents do nothing, and the service and the app wait and go on by themselves once the disk is
-back. What agents write on their board until then is not kept.
+running agents do nothing, and the service, the watcher and the app wait and go on by themselves once
+the disk is back. What agents write on their board until then is not kept.
 
 Quit rlx and stop its agents before you take the disk out. A program that reads its store at the
 moment the disk goes is ended by the system, rlx too. Nothing that was saved is lost by that.

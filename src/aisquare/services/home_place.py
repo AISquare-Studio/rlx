@@ -30,10 +30,20 @@ from pathlib import Path
 from uuid import uuid4
 
 from aisquare.core import disks, home_away, paths
-from aisquare.core.home_mark import Mark, Place, read_mark, read_place, write_mark, write_place
+from aisquare.core.home_mark import (
+    Mark,
+    Place,
+    read_mark,
+    read_place,
+    record_kept_aside,
+    records_kept_aside,
+    write_mark,
+    write_place,
+)
 from aisquare.core.spawn import untraced_env
+from aisquare.services import home_delete
 
-FOLDER = "rlx-home"
+FOLDER = home_delete.OWN_FOLDER
 """rlx's own folder in the one the person chose."""
 
 LEAST_ROOM = 1_000_000_000
@@ -42,11 +52,14 @@ LEAST_ROOM = 1_000_000_000
 WHO_CAN_READ = "Whoever holds that disk can read your sign-ins on it, so encrypt it."
 """What the person is told of a home on another disk."""
 
+EVERY_USER_CAN_READ = (
+    "As that disk is set up now, every user of this Mac can read them too, encrypted or not. To "
+    "change that, open its Get Info window in Finder and untick Ignore ownership on this volume."
+)
+"""And of one on a disk that forgets whose each file is (``core.disks.Disk.for_every_user``)."""
+
 _TRY_TIMEOUT = 60.0
 """The longest the tries on a disk may take, in seconds: a disk that sleeps wakes in it."""
-
-_LEFT_BY_FINDER = frozenset({".DS_Store", ".localized"})
-"""What macOS puts into a folder by itself: one with nothing else is empty."""
 
 
 class PlaceUnsure(Exception):
@@ -76,6 +89,15 @@ class Target:
     disk: disks.Disk | None
     other_disk: bool
     """Whether it is on another disk than the person's own folder."""
+
+    @property
+    def for_every_user(self) -> bool:
+        return self.disk is not None and self.disk.for_every_user
+
+
+def who_can_read(*, other_disk: bool, for_every_user: bool) -> list[str]:
+    """What the person is told, before they say yes, of who else can read the home there."""
+    return [WHO_CAN_READ] * other_disk + [EVERY_USER_CAN_READ] * for_every_user
 
 
 # --- which folder ---------------------------------------------------------------------------------
@@ -221,6 +243,7 @@ def _refuse_by_name(folder: Path, chosen: Path) -> None:
         real = Path(os.path.realpath(name))
         if real in folder.parents or Path(os.path.normpath(chosen)) == name:
             raise PlaceRefused(f"{chosen} is in rlx's own folder, {paths.shown(name)}")
+    _refuse_a_place_in_a_home(folder, chosen)
     for at in folder.parents:
         if os.path.lexists(at / ".git"):
             raise PlaceRefused(
@@ -235,6 +258,23 @@ def _refuse_by_name(folder: Path, chosen: Path) -> None:
         )
 
 
+def _refuse_a_place_in_a_home(folder: Path, chosen: Path) -> None:
+    """Refuse a folder somewhere in an older copy of the home, in any other home or in part of a
+    copy: whoever deletes that one would delete this home with it."""
+    for at in folder.parents:
+        mark = read_mark(at)
+        if mark is not None and mark.left is not None:
+            raise PlaceRefused(
+                f"{chosen} is in an older copy of rlx's files, {paths.shown(at)}, which you may "
+                f"want to delete. To have rlx's files in your own folder again, name "
+                f"~/{paths.HOME_NAME}"
+            )
+        if mark is not None or any(
+            os.path.lexists(at / name) for name in (home_delete.STORE_NAME, paths.PART_MARK)
+        ):
+            raise PlaceRefused(f"{chosen} is in a folder of rlx's own files, {paths.shown(at)}")
+
+
 def _refuse_what_is_there(folder: Path) -> None:
     """Refuse a folder with something in it. One that holds only the mark of a home that was
     never used is a start that did not finish, and is taken up."""
@@ -243,10 +283,11 @@ def _refuse_what_is_there(folder: Path) -> None:
     if not folder.exists():
         return
     try:
-        held = {name for name in os.listdir(folder) if not name.startswith("._")}
+        held = {
+            name for name in os.listdir(folder) if not home_delete.put_there_by_the_system(name)
+        }
     except OSError as exc:
         raise PlaceRefused(f"{folder} cannot be opened ({os.strerror(exc.errno or 0)})") from exc
-    held -= _LEFT_BY_FINDER
     if held <= {paths.MARK}:
         return
     mark = read_mark(folder)
@@ -254,6 +295,12 @@ def _refuse_what_is_there(folder: Path) -> None:
         raise PlaceRefused(
             f"{folder} holds an older copy of rlx's files, left there on {mark.left}: delete it "
             "first, or choose another folder"
+        )
+    mine = read_mark(Path.home() / paths.HOME_NAME)
+    if mark is not None and mine is not None and mark.id == mine.id:
+        raise PlaceRefused(
+            f"{folder} holds a whole copy of rlx's files, which rlx never deletes by itself: take "
+            "it away yourself, or choose another folder"
         )
     if paths.MARK in held or held & {*paths.NEW_LAYOUT_MARKERS, *paths.OLD_LAYOUT_MARKERS}:
         raise PlaceRefused(f"{folder} holds the files of another rlx: choose another folder")
@@ -420,6 +467,12 @@ class Started:
     home: Path
     folder: Path
     other_disk: bool
+    for_every_user: bool = False
+
+
+def _started_in(home: Path, folder: Path) -> Started:
+    disk = disks.disk_of(folder)
+    return Started(home, folder, _on_another_disk(folder), disk is not None and disk.for_every_user)
 
 
 def start_home_in(text: str, *, sure: bool = False) -> Started:
@@ -439,7 +492,7 @@ def start_home_in(text: str, *, sure: bool = False) -> Started:
         return _start_on_what_is_there(text, away, sure=sure)
     here = read_place()
     if here is not None and home.is_symlink() and _wants(text) == here.folder:
-        return Started(home, here.folder, _on_another_disk(here.folder))
+        return _started_in(home, here.folder)
     for name in (home, Path.home() / paths.OLD_HOME_NAME):
         if os.path.lexists(name):
             raise PlaceRefused(f"rlx's files are in {paths.shown(name)} already")
@@ -464,7 +517,7 @@ def start_home_in(text: str, *, sure: bool = False) -> Started:
         raise PlaceRefused(
             f"{paths.shown(home)} could not be made ({os.strerror(exc.errno or 0)})"
         ) from exc
-    return Started(home, folder, target.other_disk)
+    return Started(home, folder, target.other_disk, target.for_every_user)
 
 
 def _new_mark(home: Path) -> Mark:
@@ -480,11 +533,11 @@ def _bring_out_the_record(text: str) -> None:
     """The small file of a home the person once started without (:func:`start_empty`), in its
     place again, when the folder they name is that one's and there is no other home now."""
     folder, record = _wants(text), paths.place_record_path()
-    for kept in sorted(record.parent.glob(f"{paths.HOME_NAME}-place-*.json")):
+    for kept in records_kept_aside():
         place, mark = read_place(kept), None if folder is None else read_mark(folder)
         if place is None or mark is None or place.folder != folder:
             continue
-        if (mark.id, mark.count, mark.left) == (place.id, place.count, None):
+        if home_away.not_the_home(place, mark, folder) is None:
             os.rename(kept, record)
             return
 
@@ -497,7 +550,7 @@ def _start_on_what_is_there(text: str, away: home_away.Away, *, sure: bool) -> S
     if place is None or away.kind not in ("unlinked", "other") or _wants(text) != place.folder:
         raise PlaceRefused(away.said)
     mark = read_mark(place.folder)
-    if mark is None or (mark.id, mark.count, mark.left) != (place.id, place.count, None):
+    if mark is None or home_away.not_the_home(place, mark, place.folder) is not None:
         raise PlaceRefused(
             f"{place.folder} does not hold rlx's files as they were: connect the disk that has them"
         )
@@ -506,10 +559,11 @@ def _start_on_what_is_there(text: str, away: home_away.Away, *, sure: bool) -> S
         raise PlaceUnsure(changed)
     write_mark(place.folder, replace(mark, computer=disks.computer_id()))
     disk = disks.disk_of(place.folder)
-    write_place(replace(place, volume=disks.volume_id(disk) if disk is not None else None))
+    volume = disks.volume_id(disk) if disk is not None else None
+    write_place(replace(place, count=mark.count, volume=volume))
     if not os.path.lexists(home):
         home.symlink_to(place.folder, target_is_directory=True)
-    return Started(home, place.folder, _on_another_disk(place.folder))
+    return _started_in(home, place.folder)
 
 
 def use_what_is_there(*, sure: bool = False) -> Started:
@@ -534,8 +588,9 @@ def start_empty() -> Path:
 
     The new home is made whole beside the link first, so that a crash leaves the one or the
     other."""
-    home, place, away = Path.home() / paths.HOME_NAME, read_place(), home_away.why_no_home()
-    if away is None or away.kind == "moving":
+    home, place = Path.home() / paths.HOME_NAME, home_away.where_it_is()
+    away = home_away.why_no_home()
+    if away is None or away.kind == "moving" or home_away.moves_now():
         raise PlaceRefused("rlx's files are there again" if away is None else away.said)
     made = home.with_name(f"{home.name}-new-{uuid4().hex[:8]}")
     made.mkdir(mode=0o700)
@@ -546,18 +601,27 @@ def start_empty() -> Path:
             os.unlink(home)  # the link, never what it leads to
         os.rename(made, home)  # refused where a folder with anything in it stands
     except OSError as exc:
-        shutil.rmtree(made, ignore_errors=True)
+        with contextlib.suppress(OSError, home_delete.MustStay):
+            home_delete.take_away_an_empty_start(made)
         raise PlaceRefused(f"{home} could not be made ({exc.strerror or exc})") from exc
     set_the_record_aside(place)
+    set_the_steps_aside()
     return home
 
 
 def set_the_record_aside(place: Place | None) -> None:
-    """Keep the small file of a home the person goes on without under another name."""
-    record = paths.place_record_path()
+    """Keep what the small file says of a home the person goes on without under another name."""
     if place is not None:
         with contextlib.suppress(OSError):
-            os.rename(record, record.with_name(f"{paths.HOME_NAME}-place-{place.id}.json"))
+            write_place(place, record_kept_aside(place))
+            paths.place_record_path().unlink(missing_ok=True)
+
+
+def set_the_steps_aside() -> None:
+    """The steps of a move that broke off are of a home the person goes on without."""
+    for path in (paths.place_steps_path(), paths.place_listing_path()):
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -598,10 +662,9 @@ def drop_the_link(home: Path) -> None:
     """Take ``~/.rlx`` away, a link, and the small files beside it, never what it leads to."""
     if os.path.islink(home):
         os.unlink(home)
-    record = paths.place_record_path()
-    record.unlink(missing_ok=True)
-    for kept in record.parent.glob(f"{paths.HOME_NAME}-place-*.json"):
-        kept.unlink(missing_ok=True)
+    for record in (paths.place_record_path(), *records_kept_aside()):
+        record.unlink(missing_ok=True)
+    set_the_steps_aside()
 
 
 def folders_left() -> list[Path]:

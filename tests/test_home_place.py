@@ -13,6 +13,7 @@ import shutil
 import stat
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -293,6 +294,29 @@ def test_a_new_home_is_a_link_and_everything_stays_spelled_from_it(person: Path,
         ".rlx",
         ".rlx-place.json",
     ]
+
+
+@posix
+@pytest.mark.parametrize("everyone", [False, True])
+def test_a_disk_that_every_user_of_the_computer_can_read_is_said(
+    person: Path, ssd: Path, monkeypatch: pytest.MonkeyPatch, everyone: bool
+) -> None:
+    real = disks.disk_of
+
+    def set_up_so(folder: Path) -> disks.Disk | None:
+        found = real(folder)
+        return None if found is None else replace(found, for_every_user=everyone)
+
+    monkeypatch.setattr(disks, "disk_of", set_up_so)
+    made = CliRunner().invoke(app, ["move-home", "--to", str(ssd)])
+    assert made.exit_code == 0, made.output
+    said = " ".join(made.output.split())
+    assert (home_place.EVERY_USER_CAN_READ in said) is everyone
+    another = ssd.with_name("another")
+    another.mkdir()
+    looked = CliRunner().invoke(app, ["move-home", "--to", str(another), "--dry-run"])
+    assert looked.exit_code == 0, looked.output
+    assert (home_place.EVERY_USER_CAN_READ in " ".join(looked.output.split())) is everyone
 
 
 @posix

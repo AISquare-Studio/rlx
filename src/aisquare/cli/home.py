@@ -19,7 +19,7 @@ from typing import Annotated, Any, NoReturn
 import typer
 
 from aisquare.cli.common import fail
-from aisquare.core import paths
+from aisquare.core import home_away, paths
 from aisquare.core import program as prog
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
@@ -87,7 +87,11 @@ def migrate_home(
     ] = None,
     tidy_first: Annotated[
         bool,
-        typer.Option("--tidy", help="With --to: free what rlx tidy would, before the copy."),
+        typer.Option(
+            "--tidy",
+            help="With --to: free what rlx tidy would, before the copy. rlx tidy --dry-run lists "
+            "it.",
+        ),
     ] = False,
     reopen: Annotated[
         bool, typer.Option("--reopen", hidden=True, help="Open the app again after it.")
@@ -121,6 +125,9 @@ def migrate_home(
             return
         _start_in(to, sure=yes)
         return
+    away = home_away.why_no_home()
+    if away is not None:  # there is nothing here to lay out, finish or put back
+        fail(away.said, error=f"home_{away.kind}", detail=away.said)
     if rollback:
         try:
             undone = home_migration.roll_back_move()
@@ -257,8 +264,10 @@ def _start_in(folder: str, *, sure: bool) -> None:
         )
         return
     _say_home(f"rlx keeps its files in {started.folder}. {paths.shown(started.home)} leads there.")
-    if started.other_disk:
-        _say_home(home_place.WHO_CAN_READ)
+    for line in home_place.who_can_read(
+        other_disk=started.other_disk, for_every_user=started.for_every_user
+    ):
+        _say_home(line)
 
 
 def _say_pauses(what: home_migration.WhatPauses) -> None:

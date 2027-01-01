@@ -7,7 +7,6 @@ Said in the same words by ``rlx move-home --to`` and by App settings (``cli.ui.m
 
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
 import stat
@@ -18,7 +17,7 @@ from pathlib import Path
 
 from aisquare.core import home_away, paths
 from aisquare.core.home_mark import read_mark
-from aisquare.services import home_change, home_copy, home_place, tidy
+from aisquare.services import home_change, home_copy, home_delete, home_place, tidy
 from aisquare.services.home_change import Change
 from aisquare.services.home_migration import WhatPauses
 from aisquare.services.home_place import PlaceRefused, shown_bytes
@@ -91,8 +90,9 @@ class Forecast:
             f"Copies {shown_bytes(self.size.bytes)} to {paths.shown(self.change.folder)} first, "
             f"in {how_long(self.seconds)}. Everything goes on running, and you can stop it.",
         ]
-        if self.change.other_disk:
-            said.append(home_place.WHO_CAN_READ)
+        said += home_place.who_can_read(
+            other_disk=self.change.other_disk, for_every_user=self.change.for_every_user
+        )
         said.append(
             f"The files as they are now stay in {paths.shown(self.change.before)}, until you "
             "delete them."
@@ -163,32 +163,24 @@ def older() -> list[Older]:
 
 def delete_older(folder: Path, *, stop: Callable[[], bool] = lambda: False) -> None:
     """Delete one of :func:`older`, which the person asked for by its name; :class:`PlaceRefused`
-    while rlx's files themselves are not where they belong. Its sign-ins in the system's own store
-    are the home's still, so nothing but the folder goes. Its mark goes last: one that is stopped
-    is offered again."""
+    while rlx's files themselves are not where they belong, and where the one rule for deleting
+    keeps it (``home_delete``). Its sign-ins in the system's own store are the home's still, so
+    nothing but the folder goes. One that is stopped is offered again."""
     away = home_away.why_no_home()
     if away is not None:
         raise PlaceRefused(away.said)
     if home_change.left_by_a_crash() is not None:
         raise PlaceRefused("a move of rlx's files stopped before its end: finish it first")
-    here = paths.aisquare_home()
-    if not (here / "rlx.db").is_file() or os.path.realpath(folder) == os.path.realpath(here):
+    if home_away.moves_now():
+        raise PlaceRefused("rlx's files are being moved right now: wait until that is done")
+    if not (paths.aisquare_home() / home_delete.STORE_NAME).is_file():
         raise PlaceRefused("rlx's files themselves are not there")
     if folder not in [one.folder for one in older()]:
         raise PlaceRefused(f"{folder} is not an older copy of rlx's files")
-    for entry in sorted(os.scandir(folder), key=lambda entry: entry.name):
-        if stop():
-            return
-        if entry.name == paths.MARK:
-            continue
-        if entry.is_dir(follow_symlinks=False):
-            home_change.remove_tree(Path(entry.path))
-        else:
-            os.unlink(entry.path)
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(folder / paths.MARK)
     try:
-        folder.rmdir()
+        home_delete.delete_an_older_copy(folder, stop=stop)
+    except home_delete.MustStay as exc:
+        raise PlaceRefused(exc.reason) from exc
     except OSError as exc:
         raise PlaceRefused(f"{folder} could not be deleted whole ({exc.strerror})") from exc
 

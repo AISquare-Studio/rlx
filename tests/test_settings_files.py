@@ -35,7 +35,12 @@ from aisquare.services import (
     tidy,
 )
 from aisquare.services.home_migration import WhatPauses
-from aisquare.services.home_place import WHO_CAN_READ, PlaceRefused
+from aisquare.services.home_place import (
+    EVERY_USER_CAN_READ,
+    WHO_CAN_READ,
+    PlaceRefused,
+    Target,
+)
 from tests.test_home_change import Fleet, fleet, login, note, notes, whole
 from tests.ui_workers import settle_until
 
@@ -72,6 +77,7 @@ def test_the_dialog_says_what_the_move_takes_and_hands_it_to_the_command(
 ) -> None:
     async def on_the_page() -> None:
         monkeypatch.setattr("aisquare.services.home_place._on_another_disk", lambda folder: True)
+        monkeypatch.setattr(Target, "for_every_user", True)
         monkeypatch.setattr(home_forecast, "freed_first", lambda plan: 3_000_000_000)
         disk, app = fleet.disk("one"), Page()
         async with app.run_test(size=size) as pilot:
@@ -96,6 +102,7 @@ def test_the_dialog_says_what_the_move_takes_and_hands_it_to_the_command(
             )
             lines = text(app, "#move-lines")
             assert str(disk.resolve() / "rlx-home") in lines and WHO_CAN_READ in lines
+            assert EVERY_USER_CAN_READ in lines
             assert "you can stop it" in lines and "coder-1" in lines and "~/.rlx-before-" in lines
             assert "3.0 GB" in str(app.screen.query_one("#move-tidy", Checkbox).label)
             ok = button(app, "#move-next")

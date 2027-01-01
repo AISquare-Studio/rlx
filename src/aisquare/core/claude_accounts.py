@@ -755,6 +755,15 @@ def next_free_slot() -> int:
     return slot
 
 
+def highest_slot() -> int:
+    """The highest number an agent's slot has, or a folder where slots are; 0 for none."""
+    numbers = [account.slot for account in all_managed_accounts()]
+    for agent in account_agents():
+        with contextlib.suppress(OSError):
+            numbers += [int(name) for name in os.listdir(accounts_root(agent)) if name.isdecimal()]
+    return max(numbers, default=0)
+
+
 def create_account(
     agent: str = AGENT, *, region: str | None = None, sign_in: str | None = None
 ) -> ClaudeAccount:

@@ -899,6 +899,11 @@ class AlreadyWatching(RuntimeError):
     """Another watcher holds this home's lock; the message names it."""
 
 
+class HomeLeft(RuntimeError):
+    """The home :func:`run` watches is not there any more, or is another one (``home_away.Watch``):
+    why. The command waits for it and starts anew."""
+
+
 def running_pid() -> int | None:
     """The pid of the watcher running for this home, or ``None``: one holds the lock. ``-1``
     for a holder that left no pid file. ``flock`` is per open file, so asking from this
@@ -945,8 +950,7 @@ def run(
     gone = home.left()
     if gone is not None:  # the lock is the old home's: nothing of another one is this one's
         os.close(fd)
-        on_error(f"the watcher stops: {gone}")
-        return
+        raise HomeLeft(gone)
     stop = False
     kept = KeptOpen()
 
@@ -965,8 +969,7 @@ def run(
         while not stop:
             left = home.left()
             if left is not None:
-                on_error(f"the watcher stops: {left}")
-                break
+                raise HomeLeft(left)
             kept.keep()  # every other process's look at the store then costs no file events
             try:
                 on_tick(watcher.tick())
@@ -978,7 +981,7 @@ def run(
                 waited += 1.0
     finally:
         kept.close()
-        for path in (pid_path(), release_path()):
+        for path in (pid_path(), release_path()) if home.left() is None else ():
             with contextlib.suppress(OSError):
                 path.unlink()
         os.close(fd)

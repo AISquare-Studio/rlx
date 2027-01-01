@@ -1,5 +1,5 @@
-"""rlx's service while its home's disk is not connected (0.10.8): it lets go of the home, waits,
-and goes on by itself. The watcher stops."""
+"""rlx's service and its watcher while their home's disk is not connected (0.10.8): each lets go of
+the home, waits, and goes on by itself."""
 
 from __future__ import annotations
 
@@ -133,6 +133,33 @@ def test_the_command_runs_through_a_disk_pulled_and_connected_again(kept: Kept) 
     assert b"Traceback" not in log.read_bytes(), log.read_text("utf-8", "replace")
 
 
+def test_a_watcher_runs_through_a_disk_pulled_and_connected_again(kept: Kept) -> None:
+    """The real process too: nobody starts a watcher that stopped with its disk."""
+    log, pid = kept.person / "stderr", watch.pid_path().relative_to(kept.link)
+    env = {**os.environ, "HOME": str(kept.person), "DO_NOT_TRACK": "1"}
+    with log.open("wb") as err:
+        watcher = subprocess.Popen(
+            selfcli.argv_for(["watch", "--interval", "1"]),
+            env=env,
+            stderr=err,
+            stdout=subprocess.DEVNULL,
+        )
+    try:
+        _until((kept.folder / pid).exists, "it runs", within=40)
+        kept.pull()
+        before = kept.everything()
+        _until(lambda: b"watcher waits: rlx's files are in" in log.read_bytes(), "it waits")
+        assert watcher.poll() is None and kept.everything() == before
+        (kept.disk.with_name("drawer") / "rlx-home" / pid).unlink(missing_ok=True)
+        kept.plug()
+        _until((kept.folder / pid).exists, "it runs again", within=60)
+        assert watcher.poll() is None
+    finally:
+        watcher.terminate()
+        watcher.wait(30)
+    assert b"Traceback" not in log.read_bytes(), log.read_text("utf-8", "replace")
+
+
 def test_the_log_of_a_home_that_is_gone_takes_no_more_lines(
     kept: Kept, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -172,10 +199,10 @@ def test_the_watcher_stops_when_its_home_is_gone(
             kept.pull()
 
     monkeypatch.setattr(watch, "Watcher", _Nothing)
-    watch.run(interval=0.01, on_tick=ticked, on_error=said.append)
+    with pytest.raises(watch.HomeLeft, match=r"rlx's files are in .* not connected"):
+        watch.run(interval=0.01, on_tick=ticked, on_error=said.append)
 
-    assert len(ticks) == 2 and len(said) == 1
-    assert said[0].startswith("the watcher stops: rlx's files are in")
+    assert len(ticks) == 2 and said == []
 
 
 def test_a_home_moved_to_another_folder_is_let_go_of_too(kept: Kept, tmp_path: Path) -> None:
@@ -197,7 +224,6 @@ def test_a_watcher_whose_home_goes_before_it_has_the_lock_takes_no_other(
     """It may wait for the lock, and the home may go meanwhile and another stand in its place, with
     a watcher of its own."""
     takes = locking.acquire
-    said: list[str] = []
 
     def after_a_wait(fd: int, *, wait_s: float) -> None:
         monkeypatch.setattr(locking, "acquire", takes)
@@ -213,8 +239,8 @@ def test_a_watcher_whose_home_goes_before_it_has_the_lock_takes_no_other(
 
     monkeypatch.setattr(watch, "Watcher", _Nothing)
     monkeypatch.setattr(locking, "acquire", after_a_wait)
-    watch.run(interval=0.01, on_tick=ticked, on_error=said.append)
+    with pytest.raises(watch.HomeLeft):
+        watch.run(interval=0.01, on_tick=ticked)
 
-    assert len(said) == 1 and said[0].startswith("the watcher stops: ")
     assert watch.pid_path().read_text("utf-8") == "5151", "the other home's watcher is left alone"
     assert watch.release_path().read_text("utf-8") == "5151 0.10.8"

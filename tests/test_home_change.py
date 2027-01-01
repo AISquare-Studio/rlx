@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -39,6 +40,8 @@ from aisquare.services import (
     diagnostics,
     home_change,
     home_copy,
+    home_delete,
+    home_forecast,
     home_migration,
     home_place,
     lifecycle,
@@ -85,7 +88,7 @@ class Fleet:
             for found in self.root.rglob("*")
             if ".rlx-home-part-" in found.name
             or found.name.startswith((".rlx-move-", ".rlx-place-listing", ".rlx-new-"))
-            or found.name == home_change.PART_MARK
+            or found.name == paths.PART_MARK
             or found.name.startswith((".rlx-try-", ".rlx-speed-"))
             or (found.name.startswith(".rlx-home-move-") and not free_lock_too)
         ]
@@ -459,8 +462,8 @@ def test_a_program_that_writes_across_the_switch_is_refused_and_never_lost_unsai
         writer.wait(30)
     assert said == "refused: rlx keeps its files in another folder now\n"
     assert notes(fleet.home) == ["before"] == notes(changed.before)
-    assert home_change.is_closed(changed.before / "rlx.db")
-    assert not home_change.is_closed(fleet.home / "rlx.db")
+    assert home_delete.is_closed(changed.before / "rlx.db")
+    assert not home_delete.is_closed(fleet.home / "rlx.db")
     note(fleet.home, "after")
     assert notes(fleet.home) == ["before", "after"]
 
@@ -537,12 +540,11 @@ def test_a_file_written_in_both_folders_keeps_the_home_s_own_and_is_named(
 ) -> None:
     real = home_change._settle_the_homes
 
-    def and_both_write(steps: home_change.Steps, highest: int = 0) -> Path:
-        before = real(steps, highest)
-        for folder, token in ((before, 2), (fleet.home, 3)):
+    def and_both_write(steps: home_change.Steps) -> None:
+        real(steps)
+        for folder, token in ((Path(steps.before), 2), (fleet.home, 3)):
             path = folder / "accounts" / "claude" / "2" / ".credentials.json"
             path.write_text(json.dumps({"token": token}), encoding="utf-8")
-        return before
 
     monkeypatch.setattr(home_change, "_settle_the_homes", and_both_write)
     changed = fleet.move(fleet.disk("one"))
@@ -770,7 +772,7 @@ def test_an_older_folder_put_back_by_hand_is_opened_by_the_next_command(fleet: F
     before = fleet.move(fleet.disk("one")).before
     fleet.home.unlink()
     before.rename(fleet.home)
-    assert home_change.is_closed(fleet.home / "rlx.db"), "control"
+    assert home_delete.is_closed(fleet.home / "rlx.db"), "control"
     done = CliRunner().invoke(app, ["status"])
     assert done.exit_code == 0, done.output
     note(fleet.home, "goes on")
@@ -858,10 +860,11 @@ def _run_until(
                     mine = count[0]
                     if mine == number and not after:
                         os._exit(9)
-                    result = real(*args, **kwargs)
-                    if mine == number:
-                        os._exit(9)
-                    return result
+                    try:
+                        return real(*args, **kwargs)
+                    finally:  # one that fails, as a file that is gone already, is a step too
+                        if mine == number:
+                            os._exit(9)
 
                 return step
 
@@ -890,6 +893,7 @@ def test_ended_at_any_step_the_next_run_finishes_or_undoes_it(
     offered and comes back, nothing is left, and the move can be made again."""
     monkeypatch.setattr(home_place, "_refuse_by_trying", lambda folder, disk: None)
     monkeypatch.setattr(swap, "can_exchange", lambda folder: True)
+    monkeypatch.setattr(home_copy, "flush", lambda folder: None)  # a program ends, no computer
     fleet.move(fleet.disk("start")) if way != "out" else None
     target = "~/.rlx" if way == "back" else str(fleet.disk("target"))
     number = part + 1 - PARTS
@@ -923,9 +927,11 @@ def _one_crash(
     if paused is not None:
         fleet.runs = not any(agent.state == "paused" for agent in paused.agents)
         assert left is not None and refusal is None, at
+    said: list[str] = []
     if steps is not None or paused is not None:
-        home_migration.move_home(pause=True)
+        home_migration.move_home(pause=True, say=said.append)
     assert home_migration.pause_left() is None, at
+    _only_a_whole_copy_stays(fleet, said, at)
     assert fleet.leftovers(free_lock_too=steps is None) == [], at
     assert lifecycle.home_move_left() == (None, None), at
     assert fleet.runs, f"{at}: the agent came back"
@@ -939,10 +945,22 @@ def _one_crash(
     return reached
 
 
+def _only_a_whole_copy_stays(fleet: Fleet, said: list[str], at: str) -> None:
+    """A run that ended between the copy's own mark and the switch leaves one that is whole. The
+    next run cannot know that it was never used: it keeps it and says so, and the person may take
+    it away."""
+    stores = [*fleet.root.glob("*/rlx-home/rlx.db"), *fleet.person.glob(".rlx-home-part-*/rlx.db")]
+    for copy in [store.parent for store in stores]:
+        if copy.resolve() == fleet.home.resolve():
+            continue
+        assert home_mark.read_mark(copy) is not None and notes(copy) == ["before"], at
+        assert [line for line in said if str(copy) in line and "whole copy" in line], (at, said)
+        assert copy not in [one.folder for one in home_forecast.older()], at
+        shutil.rmtree(copy)
+
+
 def _put_back(fleet: Fleet, way: str, switched: bool) -> None:
     """As it was before the crash, for the next one."""
-    import shutil
-
     if switched:
         fleet.runs = True
         if way == "out":

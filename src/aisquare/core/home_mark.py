@@ -101,11 +101,21 @@ def read_place(record: Path | None = None) -> Place | None:
     )
 
 
-def write_place(place: Place) -> None:
+def write_place(place: Place, record: Path | None = None) -> None:
+    """``record``: as in :func:`read_place`."""
     _write_small(
-        paths.place_record_path(),
+        record or paths.place_record_path(),
         {"version": _VERSION, **asdict(place), "folder": str(place.folder)},
     )
+
+
+def records_kept_aside() -> list[Path]:
+    """The small files of the homes the person went on without, which are where they were."""
+    return sorted(Path.home().glob(f"{paths.HOME_NAME}-place-*.json"))
+
+
+def record_kept_aside(place: Place) -> Path:
+    return Path.home() / f"{paths.HOME_NAME}-place-{place.id}.json"
 
 
 def _write_small(path: Path, body: dict[str, Any]) -> None:

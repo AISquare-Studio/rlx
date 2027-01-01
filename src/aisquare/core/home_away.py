@@ -101,12 +101,12 @@ def _through_the_link(home: Path) -> Away | None:
             "again.",
         )
     mark = read_mark(home)
-    place = _by_the_steps(home, mark) or read_place()
+    place = where_it_is()
     if place is None:
         return None  # a link the person made themselves: whatever it leads to is the home
     if mark is None and not os.access(home, os.R_OK | os.X_OK):
         return Away("closed", folder, _closed(folder))
-    wrong = _not_the_home(place, mark)
+    wrong = not_the_home(place, mark, folder)
     if wrong is not None:
         return Away(
             "other",
@@ -126,27 +126,48 @@ def _through_the_link(home: Path) -> Away | None:
     )
 
 
-def _by_the_steps(home: Path, mark: Mark | None) -> Place | None:
-    """Where the home is, by the steps of a move that switched ``~/.rlx`` and stopped before it
-    wrote that down: only when it is the folder ``~/.rlx`` leads to, and holds what the move put
-    there."""
+def where_it_is() -> Place | None:
+    """Where the home is, its disk connected or not: by the file beside ``~/.rlx``. Where that
+    names another folder than ``~/.rlx`` leads to, or is not there, by the steps of a move that
+    switched ``~/.rlx`` and stopped before it wrote that file."""
+    home, place = Path.home() / paths.HOME_NAME, read_place()
+    if place is not None and _leads_to(home) == place.folder:
+        return place
+    return _by_the_steps(home) or place
+
+
+def _by_the_steps(home: Path) -> Place | None:
+    """Only where ``~/.rlx`` leads to the very folder the move was to switch it to: it did, and
+    the link says so with the disk away too."""
     steps = paths.read_small_object(paths.place_steps_path())
     if steps is None:
         return None
     folder, which, count = steps.get("folder"), steps.get("id"), steps.get("count")
-    volume = steps.get("volume")
+    volume, highest = steps.get("volume"), steps.get("highest")
     if not (isinstance(folder, str) and isinstance(which, str) and isinstance(count, int)):
         return None
-    if os.readlink(home) != folder or mark is None or (mark.id, mark.count) != (which, count):
+    try:
+        if os.readlink(home) != folder:
+            return None
+    except OSError:
         return None
-    return Place(Path(folder), which, count, volume if isinstance(volume, str) else None)
+    return Place(
+        Path(folder),
+        which,
+        count,
+        volume if isinstance(volume, str) else None,
+        highest if isinstance(highest, int) else 0,
+    )
 
 
-def _not_the_home(place: Place, mark: Mark | None) -> str | None:
-    """What tells the folder that is there from the home that was; ``None``: it is that home."""
+def not_the_home(place: Place, mark: Mark | None, folder: Path) -> str | None:
+    """What tells the folder that is there from the home that was; ``None``: it is that home.
+    In the very folder the small file names, a higher number is the home's too: its own mark is
+    written first (``home_change._count_on_from``)."""
     if mark is None or mark.id != place.id:
         return "it does not hold rlx's files"
-    if mark.count != place.count or mark.left is not None:
+    later = mark.count > place.count and folder == place.folder
+    if mark.left is not None or not (later or mark.count == place.count):
         return "it holds an older copy of rlx's files"
     return None
 
@@ -211,12 +232,13 @@ def _to_lead_there(words: str, folder: Path) -> str:
 
 
 def needs_mending() -> bool:
-    """Whether the home in use is one that a move left behind, or that a move which broke off may
-    have closed for writing: ``services.home_change.mend`` makes it a home again. One or two looks
-    at small files, as every command asks."""
-    if os.path.lexists(paths.place_steps_path()):
+    """Whether the home in use is one that a move left behind, that a move which broke off may
+    have closed for writing, or that still says it is part of a copy: ``services.home_change.mend``
+    makes it a home again. A few looks at small files, as every command asks."""
+    home = Path.home() / paths.HOME_NAME
+    if os.path.lexists(paths.place_steps_path()) or os.path.lexists(home / paths.PART_MARK):
         return True
-    mark = read_mark(Path.home() / paths.HOME_NAME)
+    mark = read_mark(home)
     return mark is not None and mark.left is not None
 
 

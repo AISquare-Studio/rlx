@@ -95,7 +95,10 @@ def _as_made(database: bytes) -> tuple[int, int, int]:
 class _Listing:
     """The source as it was when each thing in it was copied: one line for each path."""
 
+    _closed = False
+
     def __init__(self, path: Path) -> None:
+        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))  # it has the name of every file
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self._db.executescript(
             "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;"
@@ -159,8 +162,18 @@ class _Listing:
             self._db.execute("COMMIT")
 
     def close(self) -> None:
-        self.commit()
-        self._db.close()
+        if not self._closed:
+            self.commit()
+            self._db.close()
+            self._closed = True
+
+
+def _which(folder: Path) -> tuple[int, int] | None:
+    """Which folder it is, whatever its name; ``None`` for none."""
+    with contextlib.suppress(OSError):
+        found = os.stat(folder)
+        return found.st_dev, found.st_ino
+    return None
 
 
 class Copy:
@@ -189,8 +202,7 @@ class Copy:
         self._round = 0
         self._linked: dict[tuple[int, int], bytes] = {}
         self.kept: list[str] = []
-        top = os.stat(source)
-        self._top = (top.st_dev, top.st_ino)
+        self._top, self._target_top = _which(source), _which(target)
 
     def close(self) -> None:
         self._listing.close()
@@ -255,6 +267,8 @@ class Copy:
             if info is None or stat.S_ISDIR(info.st_mode):
                 continue
             there = os.path.join(self._to, path)
+            if _which(self.target) != self._target_top:  # else folders are made where a disk was
+                raise CopyFailed("a disk is not connected any more")
             if not self._as_it_was_left(path, there):
                 self.kept.append(os.fsdecode(path))
                 continue

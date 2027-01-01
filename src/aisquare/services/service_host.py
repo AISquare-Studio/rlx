@@ -1138,11 +1138,15 @@ HOME_LOOK_SECONDS = 10.0
 
 
 def wait_for_the_home(
-    stop: threading.Event | None = None, *, every: float = HOME_LOOK_SECONDS, signals: bool = True
+    stop: threading.Event | None = None,
+    *,
+    every: float = HOME_LOOK_SECONDS,
+    signals: bool = True,
+    who: str = SERVICE,
 ) -> bool:
     """Wait while the home cannot be used (``home_away``), so the service a login starts goes on
-    by itself once the disk is connected; ``False`` when it was asked to stop first. Writes
-    nothing: why it waits goes to stderr, once for each reason."""
+    by itself once the disk is connected, and the watcher too (``who``); ``False`` when it was
+    asked to stop first. Writes nothing: why it waits goes to stderr, once for each reason."""
     away = home_away.why_no_home()
     if away is None:
         return True
@@ -1153,7 +1157,7 @@ def wait_for_the_home(
             if away.said != said:
                 said = away.said
                 with contextlib.suppress(OSError, ValueError):
-                    print(f"the {SERVICE} waits: {said}", file=sys.stderr, flush=True)
+                    print(f"the {who} waits: {said}", file=sys.stderr, flush=True)
             if stopping.wait(every):
                 return False
             away = home_away.why_no_home()

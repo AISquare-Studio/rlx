@@ -62,6 +62,9 @@ class Disk:
     """How it is formatted, in the system's word: ``apfs``, ``exfat``, ``ext4``."""
     network: bool = False
     """Whether it is in another computer."""
+    for_every_user: bool = False
+    """Whether the system was told to forget whose each file on it is, as macOS often does for a
+    disk that can be pulled out: every user of this computer may then read all of them."""
 
     @property
     def shown_kind(self) -> str | None:
@@ -109,6 +112,7 @@ def computer_id() -> str | None:
 # --- macOS --------------------------------------------------------------------------------------
 
 _MNT_LOCAL = 0x00001000
+_MNT_IGNORE_OWNERSHIP = 0x00200000
 
 
 class _StatFs(ctypes.Structure):
@@ -165,6 +169,7 @@ def _mac_disk_of(folder: Path) -> Disk | None:
         top=Path(os.fsdecode(found.f_mntonname)),
         kind=found.f_fstypename.decode("ascii", "replace") or None,
         network=not found.f_flags & _MNT_LOCAL,
+        for_every_user=bool(found.f_flags & _MNT_IGNORE_OWNERSHIP),
     )
 
 

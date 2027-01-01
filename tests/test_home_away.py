@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
@@ -22,7 +23,7 @@ from aisquare.cli.app import app
 from aisquare.core import claude_accounts, disks, home_away, home_mark, paths
 from aisquare.core.locking import held, open_lock_file
 from aisquare.core.workspace import project_id_for
-from aisquare.services import home_place
+from aisquare.services import home_change, home_delete, home_place
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="a link and POSIX modes")
 
@@ -144,11 +145,17 @@ def test_another_folder_in_its_place_is_not_the_home(kept: Kept) -> None:
     left = home_away.why_no_home()
     assert left is not None and left.said == older.said
 
-    before = kept.everything()
+    store = sqlite3.connect(kept.folder / "rlx.db", isolation_level=None)
+    store.execute("CREATE TABLE notes (body TEXT)")
+    home_change._close_for_good(store)
+    store.close()
+
+    before, mark = kept.everything(), home_mark.read_mark(kept.folder)
     assert CliRunner().invoke(app, ["status"]).exit_code == 1
     refused = CliRunner().invoke(app, ["move-home", "--to", str(kept.disk), "--yes"])
     assert refused.exit_code == 1, refused.output
-    assert kept.everything() == before
+    assert kept.everything() == before and home_mark.read_mark(kept.folder) == mark
+    assert home_delete.is_closed(kept.folder / "rlx.db")
 
 
 @pytest.mark.parametrize("what", ["computer", "disk"])

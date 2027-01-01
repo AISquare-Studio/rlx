@@ -31,11 +31,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   another disk. The installer asks once, on a machine rlx has never set up: Enter keeps `~/.rlx`,
   and `--home FOLDER` names the folder in a script. `~/.rlx` then leads to the folder `rlx-home`
   that rlx makes there. rlx tries the disk first and says in one sentence when it will not do: a
-  disk formatted as exFAT or FAT cannot keep your sign-ins private. Later, App settings ▸ User
+  disk formatted as exFAT or FAT cannot keep your sign-ins private. It also says when every user of
+  the Mac could read them there. Later, App settings ▸ User
   preferences ▸ Disk shows where the files are, and *Change…* moves them, to another disk or back
   (`rlx move-home --to FOLDER`). It says first how much it copies, how long that takes and what it
   pauses. Your agents go on working during the copy, and pause only for the last part. The files as
-  they were stay beside the new ones until you delete them. While the disk is not connected, rlx
+  they were stay beside the new ones until you delete them, and rlx never deletes a folder that may
+  be in use or hold a home. While the disk is not connected, rlx
   says so, makes nothing new, and goes on by itself once it is back. On Windows rlx cannot do this
   yet. The [guide](docs/home-layout.md#a-home-on-another-disk) has the rest.
 
