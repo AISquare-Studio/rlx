@@ -18,10 +18,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from aisquare.cli.app import app
 from aisquare.core import harness
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, ProjectInfo, TeamSession
+from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamSession
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from aisquare.services.fleet import NUDGE_TEXT
@@ -45,8 +47,8 @@ THE_NOTE = "the new head is up, please read it again"
 
 def _post(
     project: ProjectInfo, text: str, *, to: str | None, kind: str = "note", by: str | None = None
-) -> None:
-    team_service.add_note(text, kind=kind, to_role=to, session_ref=by, cwd=project.root)
+) -> TeamEvent:
+    return team_service.add_note(text, kind=kind, to_role=to, session_ref=by, cwd=project.root)
 
 
 def _session(agent: FleetAgent) -> TeamSession:
@@ -618,6 +620,73 @@ def test_an_error_with_nothing_for_it_or_of_the_network_leaves_none(
     assert guards._deferred(agent) is None and tmux.typed == []
 
 
+def _an_hour_on(monkeypatch: pytest.MonkeyPatch, hours: int) -> None:
+    monkeypatch.setattr(team_service, "_now", lambda: datetime.now(tz=UTC) + timedelta(hours=hours))
+
+
+def _has_had_its_wakes(agent: FleetAgent) -> None:
+    with store_session() as store:
+        key = team_service.continuation_key(agent.session_id or "", datetime.now(tz=UTC))
+        store.set_meta(key, str(team_service.continuation_cap()))
+
+
+def test_a_note_past_the_hours_limit_is_tried_once_more_when_the_hour_turns(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    awake: dict[str, FleetAgent],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It was not tried again, and its sender read only "shared". Once: with all of the next hour's
+    wakes, two that thank one another would go on hour by hour."""
+    agent = guards._waiting(tmux, project, "coder")
+    awake[agent.pane_id] = agent
+    _has_had_its_wakes(agent)
+    monkeypatch.chdir(project.root)
+    shared = CliRunner().invoke(app, ["note", THE_NOTE, "--to", agent.label])
+    assert shared.exit_code == 0 and "✓ shared" in shared.output
+    assert f"{agent.label} has had all its wakes of this hour" in shared.output
+    assert fleet_service.retry_deferred_nudges() == 0 and _pasted(tmux, agent) == 0
+
+    _an_hour_on(monkeypatch, 1)
+    assert fleet_service.retry_deferred_nudges() == 1 and _pasted(tmux, agent) == 1
+    _stop(agent, project)
+    _later(tmux, agent)
+    assert team_service.unheard(_post(project, "and thank you", to=agent.label)) is not None
+    assert fleet_service.retry_deferred_nudges() == 0 and _pasted(tmux, agent) == 1
+
+
+def test_a_note_within_the_limit_or_to_a_role_is_just_shared(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, awake: dict[str, FleetAgent]
+) -> None:
+    agent = guards._waiting(tmux, project, "coder")
+    awake[agent.pane_id] = agent
+    assert team_service.unheard(_post(project, THE_NOTE, to=agent.label)) is None
+    _has_had_its_wakes(agent)
+    assert team_service.unheard(_post(project, THE_NOTE, to="tester")) is None
+
+
+def test_our_line_that_no_enter_takes_is_left_alone_after_a_while(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """Each look pressed Enter twice on it and took four seconds, in which no other was woken."""
+    for role in ("coder", "manager"):
+        agent = guards._waiting(tmux, project, role, news=False)
+        tmux.screens[agent.pane_id] = guards._box(fleet_service.NUDGE_TEXT)
+        _post(project, THE_NOTE, to=agent.label)
+        with store_session() as store:
+            for ago, pressed in ((1, True), (16, False)):
+                since = datetime.now(tz=UTC) - timedelta(minutes=ago)
+                store.set_meta(
+                    f"{fleet_service.NUDGE_DEFERRED}{agent.session_id}", since.isoformat()
+                )
+                store.delete_meta(f"nudge:{agent.session_id}")
+                tmux.typed.clear()
+                fleet_service.retry_deferred_nudges()
+                keys = [key for pane, _, key in tmux.typed if pane == agent.pane_id]
+                assert ("Enter" in keys) is pressed, (role, ago, tmux.typed)
+
+
 def test_nothing_is_typed_before_its_first_message_came(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, awake: dict[str, FleetAgent]
 ) -> None:
@@ -635,6 +704,26 @@ def test_nothing_is_typed_before_its_first_message_came(
 
     assert THE_NOTE in _prompt(agent, project), "its first message brings it"
     assert fleet_service.retry_deferred_nudges() == 0 and guards._deferred(agent) is None
+
+
+def test_nor_while_its_first_message_is_still_to_be_sent_again(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, awake: dict[str, FleetAgent]
+) -> None:
+    """No turn took it, and the row says so: the note's wake began a turn without its brief."""
+    agent = fleet_service.spawn(project, "coder", worktree=False, prompt="fix the parser").agent
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = guards._box()
+    awake[agent.pane_id] = agent
+    _post(project, THE_NOTE, to=agent.label)
+    assert fleet_service._first_prompt_unsent(agent, "no turn began")
+    before = list(tmux.typed)
+
+    assert fleet_service.retry_deferred_nudges() == 0 and tmux.typed == before
+    with store_session() as store:
+        row = store.get_fleet_agent(agent.id)
+    assert row is not None and row.first_prompt == "unsent"
+    assert THE_NOTE in _prompt(agent, project)
 
 
 def test_what_a_wake_leaves_goes_with_the_session(
@@ -664,7 +753,7 @@ def test_two_agents_that_answer_one_another_come_to_rest(
 ) -> None:
     """Each wake is a turn, and each turn a note to the other: they count against
     ``[fleet] max_continuations_per_hour``, with the turns a note kept going. The last note
-    waits for a prompt; nobody is told that it was read."""
+    waits for the next hour or a prompt; nobody is told that it was read."""
     monkeypatch.setattr(team_service, "continuation_cap", lambda: 5)
     pair = [guards._waiting(tmux, project, role) for role in ("coder", "tester")]
     awake.update({agent.pane_id: agent for agent in pair})
@@ -685,7 +774,8 @@ def test_two_agents_that_answer_one_another_come_to_rest(
 
     assert 5 <= turns <= 10, turns
     assert [_session(agent).state for agent in pair] == ["waiting", "waiting"]
-    assert [guards._deferred(agent) for agent in pair] == [None, None], "no tick asks again"
+    typed = len(tmux.typed)
+    assert fleet_service.retry_deferred_nudges() == 0 and len(tmux.typed) == typed
     assert any("thank you" in _prompt(agent, project) for agent in pair), "its next prompt has it"
 
 

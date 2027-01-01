@@ -188,6 +188,7 @@ from aisquare.services import (
     delivery,
     explainability_ops,
     handoff,
+    held_wakes,
     install_route,
     manager_seat,
     managers,
@@ -8362,6 +8363,12 @@ def spawn(
     # name it (AW1). Every window, not only a move's: a resume on the slot a session was
     # moved to is asked again, as that slot never records itself as the session's owner.
     env.update(selected.adapter.account_move_env())
+    # Nobody may be watching its pane, and rlx (rightly) never types into a question that
+    # stands there, so one of the agent's own that is no work's holds all that rlx would type
+    # (`unattended_env`). Claude Code's session-rating survey kept every wake from a manager for
+    # 36 hours, results and all, and every voice line from the captain (T1e). The screen's
+    # refusal (`typing_refused`) stays the backstop.
+    env.update(selected.adapter.unattended_env())
     # What its permission sets in its environment, where it has no flag for it
     # (`PermissionArgs.env`: a read-only Kimi Code agent's, which its hook reads).
     env.update(permission_env)
@@ -8378,12 +8385,6 @@ def spawn(
         # root (`_spawn_board_and_hub`), lands the launcher on the home board, which
         # the store keeps captured (T2).
         env["AISQUARE_HOME"] = env["RLX_HOME"] = str(paths.aisquare_home().resolve())
-        # Nobody may be watching its pane, which is answered from a phone: a prompt of the
-        # agent's own there holds it (`unattended_env`). Claude Code's session-rating survey
-        # drew in the captain's pane mid-conversation, and send (rightly) never types into a
-        # dialog: every voice line was refused, and from the phone the owner cannot answer
-        # it (T1e). The screen's refusal (`modal_on_screen`) stays the backstop.
-        env.update(selected.adapter.unattended_env())
         # The experimental switch as THIS process has it, when it has it. The window's
         # launcher looks the bundled `captain` persona up again, and with the switch set
         # only in the starting shell — the server started without it — the window said
@@ -14194,6 +14195,8 @@ class _Listing:
     box (``net_back.row_net``: ``FleetAgentStatus.net`` and its ``detail``)."""
     asked: Mapping[str, str] = field(default_factory=dict)
     """The question each agent stands at, by row id, as stored (``services.questions``, QM1)."""
+    held: Mapping[str, str] = field(default_factory=dict)
+    """The wake that is held back from each agent for long, by row id (``services.held_wakes``)."""
 
 
 NOT_RESTARTED_WINDOW = timedelta(hours=1)
@@ -14331,6 +14334,7 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         *_wrapping_up(store, agents, {**by_id, **sessions}),
         net=_net_now(store) if failed_turns else None,
         asked=questions.marks(store),
+        held=held_wakes.marks(store),
     )
 
 
@@ -14559,6 +14563,8 @@ def _statuses(
     statuses = _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+    # First, as an agent's question is for no manager that cannot be woken for it.
+    statuses = held_wakes.with_the_person(statuses, listing.held)
     return questions.with_their_managers(statuses, listing.asked, now)
 
 
@@ -15553,6 +15559,8 @@ def _at_a_dialog(
     )
     if adapter is not None and not _answered_in_its_pane(shown):
         key = _KEY_SAID.get(adapter.dismiss_key, adapter.dismiss_key)
+        if shown == claude_screen.RATING_SAID:
+            key = claude_screen.RATING_DISMISS_KEY
         close = "Close" if pasted else "close"
         return f"{came}{close} it with {key} in its pane{attach} and {again}"
     answer = "Answer" if pasted else "answer"
@@ -26830,6 +26838,8 @@ def _wake_at_its_prompt(
     # whose Enter was dropped, an older rlx's too, and the line typed there more than
     # once by posts at the same moment (WK1).
     ours = delivery.wakes_in_box(server, pane.pane_id, agent=row.agent) if reads_box else ()
+    if ours and _takes_no_enter(store, session.id, now):
+        return False
     if pane.door is None and (
         _dialog_on_its_screen(pane, row) is not None
         or delivery.draft_guard(
@@ -26938,6 +26948,8 @@ def send_left_wake(agent: FleetAgent) -> bool:
     if not ours:
         return False
     with store_session() as store:
+        if _takes_no_enter(store, agent.session_id, _now()):
+            return False
         done = pane.deliver_typed(
             NUDGE_TEXT,
             row.label,
@@ -26970,6 +26982,14 @@ def _hold(store: ContextStore, session: TeamSession, now: datetime) -> None:
     prompted = session.prompted_at
     if not since or (prompted is not None and datetime.fromisoformat(since) <= prompted):
         store.set_meta(key, now.isoformat())
+
+
+def _takes_no_enter(store: ContextStore, session_id: str, now: datetime) -> bool:
+    """Whether the wake line of ours that stands in ``session_id``'s box is left there: its wake is
+    held for so long that somebody is told of it (``held_wakes.AFTER``), and every look pressed
+    Enter on it, some four seconds in which no other agent was woken."""
+    since = store.get_meta(f"{NUDGE_DEFERRED}{session_id}")
+    return now - datetime.fromisoformat(since) >= held_wakes.AFTER if since else False
 
 
 def _claim(store: ContextStore, key: str, last: str | None, now: datetime) -> bool:
@@ -27006,6 +27026,7 @@ def retry_deferred_nudges(*, scheduled_only: bool = False) -> int:
     if not scheduled_only:  # the service's pass; asq's frame looks by itself (TA1)
         teach_auto_mode.close_waiting()
         questions.look()
+        held_wakes.look()
     return send_deferred_nudges(targets) + (tend_managers() if tend else 0)
 
 

@@ -65,8 +65,8 @@ def _window(spawned: dict[str, Any]) -> dict[str, Any]:
 def test_off_a_declared_captain_spawns_as_a_coder_does_and_more_than_once(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, declared_captain: None
 ) -> None:
-    """One per home, the home's ``AISQUARE_HOME`` and survey switch in the window, and the
-    project's root as its hub: all the captain's, none a declared role's."""
+    """One per home, the home's ``AISQUARE_HOME`` in the window, and the project's root as its
+    hub: all the captain's, none a declared role's. The survey's switch is every window's."""
     fleet_service.spawn(project, "coder", worktree=False)
     first = fleet_service.spawn(project, "captain", worktree=False).agent
     second = fleet_service.spawn(project, "captain", worktree=False).agent
@@ -74,7 +74,7 @@ def test_off_a_declared_captain_spawns_as_a_coder_does_and_more_than_once(
     assert first.label != second.label, "no one-per-home rule"
     coder_window, captain_window = _window(tmux.spawned[0]), _window(tmux.spawned[1])
     assert captain_window == coder_window, "the same board, hub and environment as a coder"
-    assert "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY" not in captain_window["env"]
+    assert captain_window["env"]["CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY"] == "1"
 
 
 def test_off_a_declared_captain_that_loses_its_label_is_relabelled_as_any_role(

@@ -2050,20 +2050,25 @@ def _wake_the_named(event: TeamEvent) -> None:
     """Wake the agent that the note ``event``, just written, names by its label or its session's
     id (:func:`wake_for_notes`, which asks whether it is for that one alone). An observer of the
     write, as :func:`_nudge_manager`."""
-    to = (event.to_role or "").strip().lower()
-    if not to or event.kind not in NOTE_KINDS:
+    if event.kind not in NOTE_KINDS:
         return
     with suppress(Exception):
         with store_session() as store:
-            named = [
-                row
-                for row in store.live_fleet_agents()
-                if (row.board or row.project_id) == event.project_id
-                and to in _addresses_of(row)
-                and row.session_id != event.session_id
-            ]
+            named = _named_by(store, event)
         for row in named:
             wake_for_notes(row)
+
+
+def _named_by(store: ContextStore, event: TeamEvent) -> list[FleetAgent]:
+    """The running agents that ``event`` names by a name of their own, but its writer."""
+    to = (event.to_role or "").strip().lower()
+    return [
+        row
+        for row in (store.live_fleet_agents() if to else ())
+        if (row.board or row.project_id) == event.project_id
+        and to in _addresses_of(row)
+        and row.session_id != event.session_id
+    ]
 
 
 def _addresses_of(row: FleetAgent) -> set[str]:
@@ -2079,9 +2084,8 @@ def _note_waiting(store: ContextStore, row: FleetAgent) -> TeamEvent | None:
 
     By its own names. A label that another agent there answers to as its role ("coder", beside
     "coder-2") addresses the role, and a note to a role wakes nobody. A manager and Bossman are
-    woken their own way. Not where the person turned the turn-end delivery off, nor past
-    ``[fleet] max_continuations_per_hour``, which these wakes count against, so that two agents
-    that thank one another come to rest: its next prompt hands it the note then."""
+    woken their own way. Not where the person turned the turn-end delivery off, or allows these
+    wakes no turn an hour (:func:`wakes_used_up`): its next prompt hands it the note then."""
     if row.is_manager or row.is_bossman or row.ended_at is not None or row.session_id is None:
         return None
     me = store.get_session(row.session_id)
@@ -2109,13 +2113,24 @@ def _note_waiting(store: ContextStore, row: FleetAgent) -> TeamEvent | None:
         not notes
         or not deliver_notes_at_turn_end()
         or not orchestrator.delta_enabled()
-        or _count(store.get_meta(continuation_key(me.id, _now()))) >= continuation_cap()
+        or continuation_cap() < 1
     ):
         return None
     return notes[-1]
 
 
+def wakes_used_up(store: ContextStore, session_id: str, when: datetime) -> bool:
+    """Whether ``session_id`` has had the turns of ``when``'s hour that begin without a prompt of a
+    person's (``[fleet] max_continuations_per_hour``). A wake for a note counts against them, so
+    that two agents that thank one another come to rest."""
+    return _count(store.get_meta(continuation_key(session_id, when))) >= continuation_cap()
+
+
 _NOTES_LOOKED_AT = 200
+
+
+FIRST_MESSAGE_OPEN = ("pending", "unsent")
+"""``FleetAgent.first_prompt`` while its agent has not taken its first message."""
 
 
 def wake_for_notes(row: FleetAgent) -> bool:
@@ -2124,10 +2139,11 @@ def wake_for_notes(row: FleetAgent) -> bool:
     Whether it was woken now. Never raises.
 
     Asked when a note is written, when a turn ended that held one back, and by what sends held
-    nudges (``fleet.send_deferred_nudges``) for one that a draft, a dialog, a pause of the fleet or
-    a wake just sent was in the way of. One in a turn is left alone: that turn's end hands them
-    over. One at a question keeps the wake that was held for it, and gets none. A manager and
-    Bossman are woken their own way, and the wake held for one is that way's to send."""
+    nudges (``fleet.send_deferred_nudges``) for one that a draft, a dialog, a pause of the fleet,
+    the hour's limit or a wake just sent was in the way of. One in a turn is left alone: that
+    turn's end hands them over. One at a question keeps the wake that was held for it, and gets
+    none. A manager and Bossman are woken their own way, and the wake held for one is that way's
+    to send."""
     if row.is_manager or row.is_bossman:
         return False
     try:
@@ -2141,12 +2157,22 @@ def wake_for_notes(row: FleetAgent) -> bool:
                 if store.get_meta(mark):
                     store.set_meta(mark, "")
                 return False
-            if fleet_paused(store, row) or row.first_prompt == "pending":
-                # Both pass. A first message on its way brings the note itself, and the prompt of
-                # a wake typed before it would be taken for it.
+            if (
+                fleet_paused(store, row)
+                or row.first_prompt in FIRST_MESSAGE_OPEN
+                or wakes_used_up(store, me.id, _now())
+            ):
+                # All pass. A first message on its way, or still to be sent again, brings the note
+                # itself, and the prompt of a wake typed before it would be taken for it.
                 if me.state == "waiting":
                     fleet._hold(store, me, _now())
                 return False
+            # A wake that an earlier hour had no turn left for is the only one of this hour:
+            # two agents that thank one another would go on for all of its turns, hour by hour.
+            held = store.get_meta(mark)
+            last_one = bool(held) and wakes_used_up(
+                store, me.id, datetime.fromisoformat(held or "")
+            )
             before = store.get_meta(f"nudge:{me.id}")
             last = datetime.fromisoformat(before) if before else None
             # The prompt of a wake sent a moment ago is on its way, and reads this note too.
@@ -2165,7 +2191,8 @@ def wake_for_notes(row: FleetAgent) -> bool:
             typed = after is not None and after != before
             if after is not None and typed and _first_to_count(store, me.id, after):
                 key = continuation_key(me.id, _now())
-                store.set_meta(key, str(_count(store.get_meta(key)) + 1))
+                used = continuation_cap() if last_one else _count(store.get_meta(key)) + 1
+                store.set_meta(key, str(used))
             if not woken and me.state == "waiting" and (typed or due):
                 fleet._hold(store, me, _now())
             elif me.state != "attention" and store.get_meta(mark):
@@ -2177,14 +2204,22 @@ def wake_for_notes(row: FleetAgent) -> bool:
 
 
 def _hold_for_notes(store: ContextStore, session_id: str) -> None:
-    """Hold a wake for the agent whose turn just ended on an error, with a note to it alone unread:
-    no Stop ran to hand it over. For what sends held nudges, never typed from the hook, as rlx may
-    be about to start this agent again (``one_model.turn_failed``). After a failure of the
-    network's, rlx's own continue brings it."""
+    """Hold a wake for the agent whose turn just ended on an error, with a note to it alone unread,
+    or a manager with news (:func:`pending_wake`): no Stop ran to hand it over. For what sends held
+    nudges, never typed from the hook, as rlx may be about to start this agent again
+    (``one_model.turn_failed``). After a failure of the network's, rlx's own continue brings it.
+    Bossman's look finds what he has not read by itself (``bossman.wake_bossmen``)."""
     from aisquare.services import fleet  # lazy: it imports this module
 
     row, me = store.fleet_agent_for_session(session_id), store.get_session(session_id)
-    if row is not None and me is not None and _note_waiting(store, row) is not None:
+    if row is None or me is None:
+        return
+    if row.is_manager:
+        news = pending_wake(store, me)
+        waits = news.held or news.now is not None
+    else:
+        waits = _note_waiting(store, row) is not None
+    if waits:
         fleet._hold(store, me, _now())
 
 
@@ -3312,11 +3347,20 @@ def add_note(
 
 def unheard(event: TeamEvent) -> str | None:
     """Why nobody reads the post ``event``, just written, and whom to write to instead
-    (``managers.unheard``); ``None`` where someone does, or where it cannot be told."""
+    (``managers.unheard``), or why the agent it names reads it only later (:func:`wakes_used_up`);
+    ``None`` where someone does, or where it cannot be told."""
     if event.to_role is None:
         return None
     with suppress(Exception), store_session() as store:
-        return managers_service.unheard(store, event)
+        why = managers_service.unheard(store, event)
+        if why is not None:
+            return why
+        for row in _named_by(store, event):
+            if _note_waiting(store, row) and wakes_used_up(store, row.session_id or "", _now()):
+                return (
+                    f"{row.label} has had all its wakes of this hour: it reads this in the next, "
+                    "or with its next prompt"
+                )
     return None
 
 

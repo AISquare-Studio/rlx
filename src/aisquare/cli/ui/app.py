@@ -307,6 +307,7 @@ from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import (
     diagnostics,
     first_run_mark,
+    held_wakes,
     install_route,
     net_back,
     one_model,
@@ -1018,6 +1019,7 @@ def _read_fleet(
                 one_model.switch_waiting()
             teach_auto_mode.close_waiting()  # Claude Code's one question rlx answers (TA1)
             questions.look()  # and those their managers are told of (QM1)
+            held_wakes.look()  # a wake that something held back for long (NW2)
     return _FleetRead(
         capturing,
         projects,

@@ -1045,8 +1045,8 @@ class ClaudeCodeAdapter:
         return AgentStart(argv)
 
     def unattended_env(self) -> Mapping[str, str]:
-        """No session-rating survey (``How is Claude doing this session?``), which drew in the
-        captain's pane mid-conversation, where nothing may type and no phone can answer."""
+        """No session-rating survey (``How is Claude doing this session?``): it stands above the
+        input box until a person answers it, and nothing may type there meanwhile."""
         return MappingProxyType({"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"})
 
     def account_move_env(self) -> Mapping[str, str]:

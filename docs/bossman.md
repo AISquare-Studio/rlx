@@ -82,7 +82,8 @@ says so in a line.
 
 ## What wakes it
 
-Your message, and a post addressed to it (`rlx note "…" --to bossman`). A manager's routine news
+Your message, a post addressed to it (`rlx note "…" --to bossman`), and a line of `rlx watch`'s
+about a manager that is gone or silent, which that manager could not read. A manager's routine news
 does not, nor does a post to all managers. What a manager asks Bossman is not in *Needs you* as
 well, unless Bossman is not running to hear it.
 

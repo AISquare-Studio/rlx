@@ -67,7 +67,7 @@ from aisquare.models import (
     TeamEvent,
     TeamSession,
 )
-from aisquare.services import questions
+from aisquare.services import held_wakes, questions
 from aisquare.services.transcript import (
     _TAIL_NOTHING,
     PendingTool,
@@ -957,6 +957,27 @@ def _needs_unseen_item(
     )
 
 
+def _needs_held_wake_item(
+    status: FleetAgentStatus, *, project: ProjectInfo, name: str, now: datetime
+) -> NeedsItem:
+    """The card of an agent that cannot be woken (``held_wakes.with_the_person``), one each time it
+    cannot, named by its last prompt: nothing else moves while it waits. No quick answer, as a
+    draft is not to be sent unread, nor a dialog answered unseen."""
+    agent, session, detail = status.agent, status.session, status.detail or ""
+    prompted = session.prompted_at if session is not None else None
+    return _needs_item(
+        "permission",
+        f"held-wake:{agent.id}:{prompted.isoformat() if prompted is not None else '-'}",
+        project=project,
+        agent=agent,
+        reason=f"{name} can't be woken: clear its window",
+        excerpt=detail,
+        detail={"text": detail},
+        since=now,
+        push_after=now,
+    )
+
+
 _SCREEN_DIALOG_PUSH_DELAY = _TRUST_PUSH_DELAY
 """How long after a scan first saw it a dialog only the agent's screen shows waits for its
 push (:func:`_needs_screen_dialog_item`), as the folder-trust question does: one drawn at a
@@ -1236,6 +1257,8 @@ def needs_from_agent(
     unseen = _needs_unseen_item(status, project=project, name=name)
     if unseen is not None:
         return [unseen]
+    if status.state == "attention" and (status.detail or "").startswith(held_wakes.CANT_BE_WOKEN):
+        return [_needs_held_wake_item(status, project=project, name=name, now=now)]
     pending = _needs_pending(tail, agent)
     attention = _needs_attention(status) and not _needs_on_its_screen(status)
     reader = _needs_reader(agent)

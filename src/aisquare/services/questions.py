@@ -216,6 +216,16 @@ def _answers_for(
         return None
     else:
         taking = fleet._taking_manager(statuses, now, agent.manager)
+    return can_take(taking, agent, statuses)
+
+
+def can_take(
+    taking: FleetAgent | None, agent: FleetAgent, statuses: Sequence[FleetAgentStatus]
+) -> FleetAgent | None:
+    """``taking``, of ``statuses``, where it reads what ``agent`` writes, and stands at nothing that
+    somebody has to clear first."""
+    from aisquare.services import fleet
+
     if taking is None or fleet._board_of_row(taking) != fleet._board_of_row(agent):
         return None
     its = next(status for status in statuses if status.agent.id == taking.id)

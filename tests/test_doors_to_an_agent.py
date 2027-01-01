@@ -106,6 +106,7 @@ RLX_TYPES: dict[str, Door] = {
         RLXS, "a finding of the doctor's, which they pressed Ask manager for"
     ),
     "services/questions.py::_tell": Door(RLXS, "that an agent asks in its window"),
+    "services/held_wakes.py::_tell": Door(RLXS, "that an agent cannot be woken, and why"),
     "services/captain/actions.py::_wololo": Door(RLXS, "the task the captain moved to it"),
     "services/captain/actions.py::_press": Door(RLXS, "the captain's one key at a dialog"),
     "services/fleet.py::PlacedPane.press": Door(RLXS, "a dialog's own key: no text"),
