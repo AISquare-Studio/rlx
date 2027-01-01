@@ -18,7 +18,11 @@ A home from before it (``~/.aisquare``) keeps the layout it was made in until H2
 
 WHERE the home is: ``$RLX_HOME``, else ``$AISQUARE_HOME`` (the name before it, still honoured),
 else ``~/.rlx`` if it exists, else ``~/.aisquare`` if it exists, else ``~/.rlx`` (a new user).
-A variable naming ``~/.aisquare`` itself, by any spelling, is read as no variable (#31).
+A variable naming ``~/.aisquare`` itself, by any spelling, is read as no variable (#31), and so is
+one naming the folder ``~/.rlx`` leads to, where the person keeps the home elsewhere (0.10.8,
+``services.home_place``): ``~/.rlx`` is the home's one name. A ``~/.rlx`` that leads nowhere is that
+home with its disk away, never none: no other home is read or made in its place
+(``core.home_away``).
 A variable's leading ``~`` is expanded as pathlib does, but one naming a user this machine does
 not have (``~nosuchuser/x``) is kept as written (PH1): such a home is no home, and
 :func:`ensure_home` refuses to make it.
@@ -803,7 +807,11 @@ def home_of(
     directory, when it is not this one's (``core.instance_scan``)."""
     named = named_home(environment)
     base = Path.home() if user_home is None else user_home
-    if named is not None and not _names_the_old_default(named, base):
+    if (
+        named is not None
+        and not _names_the_old_default(named, base)
+        and not _names_where_the_home_is_kept(named, base)
+    ):
         return named, layout_of(named)
     # No variable, or one naming ~/.aisquare itself by any spelling (a link to it, a trailing
     # slash, resolved): the default home, read exactly as a process without the variable reads
@@ -815,12 +823,63 @@ def home_of(
     # --purge` left ~/.aisquare a link to nothing it refused the default home as in the way
     # (the reviewer's MAJOR 1, round 4).
     new = base / HOME_NAME
-    if new.exists():
+    if os.path.lexists(new) or os.path.lexists(base / PLACE_RECORD):
         return new, NEW
     old = base / OLD_HOME_NAME
-    if old.exists():
+    if os.path.exists(old):
         return old, OLD
     return new, NEW
+
+
+def _names_where_the_home_is_kept(named: Path, base: Path) -> bool:
+    """Whether ``named`` is the folder ``base``'s ``~/.rlx`` leads to, by the two paths' text:
+    the disk it is on may be away. Only while ``~/.rlx`` is a link (one ``readlink`` else)."""
+    try:
+        leads = os.readlink(base / HOME_NAME)
+    except (OSError, ValueError):
+        return False
+    return _made_absolute(named) in (
+        _made_absolute(base / HOME_NAME / os.pardir / leads),
+        Path(os.path.realpath(base / HOME_NAME)),
+    )
+
+
+PLACE_RECORD = f"{HOME_NAME}-place.json"
+"""The small file beside ``~/.rlx`` that says which folder it leads to (``core.home_mark``)."""
+
+MARK = "place.json"
+"""The home's own small file that says which home it is, once it has been in a folder of the
+person's choice (``services.home_place``)."""
+
+
+def read_small_object(path: Path) -> dict[str, object] | None:
+    """The JSON object in the small file at ``path``; ``None`` where there is none to read."""
+    import json
+
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def as_known(path: Path) -> Path:
+    """``path``, with its links followed, as project ids have always spelled it: a path in a
+    home that moved to another folder is spelled from the name the home was known by before.
+    Any other path, and any path of a home that never moved, is as it is.
+
+    The home and two folders in it are projects of rlx's own (the captain's board, *Your week*),
+    and a project's id is made from its path: a move would have left their boards behind."""
+    home = aisquare_home()
+    mark = read_small_object(home / MARK)
+    known = None if mark is None else mark.get("known_as")
+    if not isinstance(known, str) or not known:
+        return path
+    try:
+        real = Path(os.path.realpath(home))
+        return Path(known) / path.relative_to(real)
+    except (OSError, ValueError):
+        return path
 
 
 def default_home(environment: Mapping[str, str] | None = None) -> Path:
@@ -1474,7 +1533,13 @@ def place_record_path() -> Path:
     """The small file beside ``~/.rlx`` that says which folder it leads to, while the home is in
     a folder of the person's choice (``services.home_place``). Outside the home: it is read
     when the home's disk is away."""
-    return Path.home() / f"{HOME_NAME}-place.json"
+    return Path.home() / PLACE_RECORD
+
+
+def place_steps_path() -> Path:
+    """What a move of the home to another folder has done so far (``services.home_change``),
+    beside the home: readable whichever folder ``~/.rlx`` is at that moment."""
+    return Path.home() / f"{HOME_NAME}-place-steps.json"
 
 
 def shown(path: Path) -> str:

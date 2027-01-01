@@ -76,7 +76,7 @@ from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import launch_seal, paths
 from aisquare.core import program as prog
 from aisquare.core.atomic import write_replacing
-from aisquare.core.locking import acquire, open_lock_file, unlock
+from aisquare.core.locking import acquire, is_locked, open_lock_file, unlock
 from aisquare.core.version import release_name
 from aisquare.models import ClaudeAccount
 
@@ -713,7 +713,7 @@ def _later_daemons(root: Path) -> list[str]:
     for lock in locks:
         if not _DAEMON_ID.fullmatch(lock.stem):
             continue  # its `.gate.lock`, held a moment while one registers: no process of its own
-        held = _lock_file_held(lock)
+        held = is_locked(lock)
         if held is False:
             continue
         named = _later_daemon_named(lock)
@@ -722,29 +722,6 @@ def _later_daemons(root: Path) -> list[str]:
         else:
             found.append(f"{named} runs on the home: quit it")
     return found
-
-
-def _lock_file_held(lock: Path) -> bool | None:
-    """Whether a running process holds ``lock``, as a later release's own reader asks it
-    (``core.registry``'s ``lock_held``): ``None`` when it cannot be told."""
-    try:
-        fd = open_lock_file(lock, create=False)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return None
-    try:
-        acquire(fd, wait_s=0)
-    except TimeoutError:
-        return True
-    except OSError:
-        return None
-    else:
-        with contextlib.suppress(OSError):
-            unlock(fd)
-        return False
-    finally:
-        os.close(fd)
 
 
 def _later_daemon_named(lock: Path) -> str:

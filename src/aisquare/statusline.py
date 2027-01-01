@@ -59,7 +59,8 @@ TIMES = "\N{MULTIPLICATION SIGN}"
 
 def home() -> Path:
     """rlx's home, as ``core.paths.aisquare_home`` finds it, without importing it: ``$RLX_HOME``,
-    else ``$AISQUARE_HOME``, else ``~/.rlx`` if it is there, else ``~/.aisquare`` if it is,
+    else ``$AISQUARE_HOME``, else ``~/.rlx`` if it is there, or a link whose disk is not, else
+    ``~/.aisquare`` if it is,
     else ``~/.rlx``. Its cache is ``cache/`` in either layout (``core.paths``). A variable naming
     a user this machine does not have (``~nosuchuser/x``) is kept as written, as
     ``core.paths.expand_user`` keeps it, where ``Path.expanduser`` raised (PH1): the status
@@ -72,7 +73,9 @@ def home() -> Path:
             except RuntimeError:
                 return Path(override)
     new = Path.home() / ".rlx"
-    if new.exists():
+    # A link whose disk is away is the home too, and so is one somebody took away while the
+    # file beside it says where the home is: no other is read.
+    if os.path.lexists(new) or os.path.lexists(f"{new}-place.json"):
         return new
     old = Path.home() / ".aisquare"
     return old if old.exists() else new

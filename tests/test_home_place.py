@@ -20,7 +20,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import disks, paths
+from aisquare.core import disks, home_mark, paths
 from aisquare.services import home_place
 from aisquare.services.home_place import PlaceRefused
 
@@ -299,12 +299,12 @@ def test_a_new_home_is_a_link_and_everything_stays_spelled_from_it(person: Path,
 def test_the_two_small_files_say_which_home_it_is(person: Path, ssd: Path) -> None:
     started = home_place.start_home_in(str(ssd))
 
-    place, mark = home_place.read_place(), home_place.read_mark(started.folder)
+    place, mark = home_mark.read_place(), home_mark.read_mark(started.folder)
     assert place is not None and mark is not None
     assert (place.folder, place.id, place.count) == (ssd / "rlx-home", mark.id, 1)
-    assert mark.known_as == str(person / ".rlx") and mark.left is None
+    assert mark.known_as == os.path.realpath(person) + "/.rlx" and mark.left is None
     assert mark.computer == disks.computer_id()
-    for small in (paths.place_record_path(), started.folder / home_place.MARK):
+    for small in (paths.place_record_path(), started.folder / paths.MARK):
         assert stat.S_IMODE(small.stat().st_mode) == 0o600, small
 
 
@@ -320,12 +320,12 @@ def test_a_start_that_stopped_before_its_link_is_taken_up(
         crash.setattr(Path, "symlink_to", killed)
         with pytest.raises(KeyboardInterrupt):
             home_place.start_home_in(str(ssd))
-    first = home_place.read_mark(ssd / "rlx-home")
+    first = home_mark.read_mark(ssd / "rlx-home")
     assert first is not None and not os.path.lexists(person / ".rlx"), "no home yet"
 
     started = home_place.start_home_in(str(ssd))
 
-    again = home_place.read_mark(started.folder)
+    again = home_mark.read_mark(started.folder)
     assert again is not None and again.id == first.id
     assert home_place.start_home_in(str(ssd)) == started, "said twice, made once"
 
@@ -344,7 +344,10 @@ def test_no_new_home_is_made_beside_one_that_is_there_or_away(
     result = CliRunner().invoke(app, ["--json", "move-home", "--to", str(ssd)])
 
     assert result.exit_code == 1 and json.loads(result.stdout)["error"] == "home_place_refused"
-    with pytest.raises(PlaceRefused, match=f"rlx's files are in ~/{there} already"):
+    why = f"rlx's files are in ~/{there} already"
+    if away and there == ".rlx":
+        why = f"rlx's files are in {person}/unplugged/rlx-home, and that disk is not connected"
+    with pytest.raises(PlaceRefused, match=why):
         home_place.start_home_in(str(ssd))
     assert list(ssd.iterdir()) == [] and not paths.place_record_path().exists()
 

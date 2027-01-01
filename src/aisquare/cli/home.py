@@ -100,7 +100,7 @@ def migrate_home(
     """
     json_output = get_state().json_output
     if to is not None:
-        _start_in(to)
+        _start_in(to, sure=yes)
         return
     if rollback:
         try:
@@ -209,10 +209,20 @@ def migrate_home(
     _move(drop_cache=drop_cache, say=say)
 
 
-def _start_in(folder: str) -> None:
-    """``--to``: a new home in the person's folder, which the installer asks for."""
+def _start_in(folder: str, *, sure: bool) -> None:
+    """``--to``: a new home in the person's folder, which the installer asks for; or the home
+    that is there, led to again."""
     try:
-        started = home_place.start_home_in(folder)
+        try:
+            started = home_place.start_home_in(folder, sure=sure)
+        except home_place.PlaceUnsure as exc:
+            asked = f"rlx's files are there, but {exc.changed}."
+            if get_state().json_output or not _stdin_is_a_terminal():
+                fail(f"{asked} If that is right, add --yes", error="home_place_unsure")
+            if not typer.confirm(f"{asked} Use them here?", default=False):
+                _say_home("nothing changed")
+                return
+            started = home_place.start_home_in(folder, sure=True)
     except home_place.PlaceRefused as exc:
         fail(exc.reason, error="home_place_refused")
     except OSError as exc:

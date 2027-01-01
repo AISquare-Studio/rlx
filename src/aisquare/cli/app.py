@@ -120,6 +120,8 @@ def main_callback(
     ctx.obj = state
     if not _asks_for_help(list(ctx.meta.get(DISPATCHED_WORDS, []))):
         _refuse_a_home_naming_no_user(ctx.invoked_subcommand)
+    if ctx.invoked_subcommand not in _WITHOUT_ITS_HOME and not _only_asks(ctx):
+        _refuse_a_home_that_is_away(ctx.invoked_subcommand)
     if ctx.invoked_subcommand not in _THROUGH_A_MOVE and not _only_asks(ctx):
         _refuse_a_half_moved_home(ctx.invoked_subcommand)
     if ctx.invoked_subcommand is None:
@@ -152,6 +154,26 @@ def _scope_to_its_launch(ctx: typer.Context) -> None:
 #: The commands that run while the home's move is unfinished: the move itself, and the upgrade,
 #: which runs it (#31).
 _THROUGH_A_MOVE = frozenset({"move-home", "upgrade"})
+
+
+#: The commands that run while the home cannot be used: the one that brings it back or starts
+#: anew, the one that takes rlx away, and the service, which waits for the home by itself.
+_WITHOUT_ITS_HOME = frozenset({"move-home", "uninstall", "service"})
+
+
+def _refuse_a_home_that_is_away(command: str | None) -> None:
+    """Start no command while the home's disk is not connected, or something else stands where
+    it was (``core.home_away``): one would make a new empty home, or write into the wrong one.
+    A hook does nothing and says nothing, so no agent is held up by it. Bare ``rlx`` at a
+    terminal waits on a page of its own; everything else says where the home is."""
+    from aisquare.core import home_away
+
+    away = home_away.why_no_home()
+    if away is None:
+        return
+    if command == "hook":
+        raise typer.Exit(0)
+    fail(away.said, error=f"home_{away.kind}", hint=away.said)
 
 
 def _only_asks(ctx: typer.Context) -> bool:

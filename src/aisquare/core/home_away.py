@@ -1,0 +1,186 @@
+"""Whether rlx's home can be used now, asked before any command, hook or window touches it
+(0.10.8, the home in a folder of the person's choice: ``services.home_place``).
+
+``~/.rlx`` may lead to a folder on a disk that can be pulled out. While it is away rlx does
+nothing: it makes no new home, reads no other one, and says in one sentence where the home is.
+:func:`why_no_home` tells five cases apart, as each has another way out:
+
+- ``away``: the link leads to nothing. The disk is not connected, or has another name now;
+- ``closed``: the system does not let this program look (macOS asks for removable disks);
+- ``other``: a folder is there, and it is not the home that was: another disk, an older copy;
+- ``unlinked``: ``~/.rlx`` is gone, and the file beside it says where the home is;
+- ``moving``: another rlx is moving the home right now, in the short part where nothing may
+  be written (``services.home_change``).
+
+A home that is a plain folder costs two looks at the disk. Reads only, and imports only
+small modules of ``core``: every hook asks it.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import stat
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from aisquare.core import disks, paths
+from aisquare.core import program as prog
+from aisquare.core.home_mark import Mark, Place, read_mark, read_place
+from aisquare.core.locking import is_locked
+
+Kind = Literal["away", "closed", "other", "unlinked", "moving"]
+
+
+@dataclass(frozen=True)
+class Away:
+    """Why the home cannot be used now."""
+
+    kind: Kind
+    folder: Path
+    """Where the home is."""
+    said: str
+    """What a person is told, in one or two sentences."""
+    usable: bool = False
+    """``other`` only: it is the home that was, on another disk or computer than before, and the
+    person may say that it is to be used (``rlx move-home --to``)."""
+
+
+def why_no_home() -> Away | None:
+    """Why this process's home cannot be used now; ``None`` when it can, and for a home a
+    variable names, which is that variable's to say."""
+    home, _layout = paths.home_of()
+    if home != Path.home() / paths.HOME_NAME:
+        return None
+    moving = _being_moved()
+    if moving is not None:
+        return moving
+    try:
+        link = stat.S_ISLNK(os.lstat(home).st_mode)
+    except FileNotFoundError:
+        return _unlinked()
+    except OSError:
+        return None  # its own folder cannot be read: every command says that in its own way
+    return _through_the_link(home) if link else None
+
+
+def _through_the_link(home: Path) -> Away | None:
+    folder = _leads_to(home)
+    try:
+        os.stat(home)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            return Away("closed", folder, _closed(folder))
+        return Away(
+            "away",
+            folder,
+            f"rlx's files are in {folder}, and that disk is not connected. Connect it, then try "
+            "again.",
+        )
+    place = read_place()
+    if place is None:
+        return None  # a link the person made themselves: whatever it leads to is the home
+    mark = read_mark(home)
+    if mark is None and not os.access(home, os.R_OK | os.X_OK):
+        return Away("closed", folder, _closed(folder))
+    wrong = _not_the_home(place, mark)
+    if wrong is not None:
+        return Away(
+            "other",
+            folder,
+            f"{folder} is there, but {wrong}. rlx leaves it alone. Connect the disk that has "
+            "them, then try again.",
+        )
+    changed = what_changed(home, place, mark)
+    if changed is None:
+        return None
+    return Away(
+        "other",
+        folder,
+        f"rlx's files are in {folder}, but {changed}. If that is right, run "
+        f"`{prog.word()} move-home --to {_quoted(folder.parent)}`.",
+        usable=True,
+    )
+
+
+def _not_the_home(place: Place, mark: Mark | None) -> str | None:
+    """What tells the folder that is there from the home that was; ``None``: it is that home."""
+    if mark is None or mark.id != place.id:
+        return "it does not hold rlx's files"
+    if mark.count != place.count or mark.left is not None:
+        return "it holds an older copy of rlx's files"
+    return None
+
+
+def what_changed(home: Path, place: Place, mark: Mark | None) -> str | None:
+    """What is not as it was around the home, which is there: its disk, or the computer. Two
+    disks can hold the same home once one was copied, and a home used on two computers is two
+    homes; so the person says it, never rlx."""
+    if mark is not None and mark.computer is not None and mark.computer != disks.computer_id():
+        return "they were last used on another computer"
+    if place.volume is not None:
+        disk = disks.disk_of(home)
+        now = disks.volume_id(disk) if disk is not None else None
+        if now is not None and now != place.volume:
+            return "on another disk than before, maybe a copy of it"
+    return None
+
+
+def _closed(folder: Path) -> str:
+    said = f"rlx's files are in {folder}, and this computer does not let rlx read them."
+    if sys.platform == "darwin":
+        return (
+            f"{said} Allow it in System Settings, Privacy & Security, Files and Folders, under "
+            "Removable Volumes, then try again."
+        )
+    return f"{said} Check who may open that folder, then try again."
+
+
+def _unlinked() -> Away | None:
+    place = read_place()
+    if place is None:
+        return None  # no home here yet
+    return Away(
+        "unlinked",
+        place.folder,
+        f"rlx's files are in {place.folder}, and ~/{paths.HOME_NAME}, which led there, is gone. "
+        f"`{prog.word()} move-home --to {_quoted(place.folder.parent)}` leads there again.",
+    )
+
+
+def _leads_to(home: Path) -> Path:
+    try:
+        return Path(os.path.normpath(home.parent / os.readlink(home)))
+    except OSError:
+        return home
+
+
+def _quoted(path: Path) -> str:
+    """``path`` as a shell takes it."""
+    import shlex
+
+    return shlex.quote(str(path))
+
+
+# --- a move of the home that runs ----------------------------------------------------------------
+
+SWITCHING = "switching"
+"""The one part of a move in which nothing may be written to the home."""
+
+
+def _being_moved() -> Away | None:
+    """The move that is switching the home now: by its steps file, and only while the process
+    that wrote it lives on holding the move's lock. One that broke off holds nothing."""
+    steps = paths.read_small_object(paths.place_steps_path())
+    if steps is None or steps.get("stage") != SWITCHING:
+        return None
+    lock, folder = steps.get("lock"), steps.get("folder")
+    if not isinstance(lock, str) or not isinstance(folder, str) or not is_locked(Path(lock)):
+        return None
+    return Away(
+        "moving",
+        Path(folder),
+        f"rlx's files are moving to {folder} right now. Try again in a few minutes.",
+    )

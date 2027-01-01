@@ -4,12 +4,8 @@ leading to it (0.10.8).
 ``~/.rlx`` stays the home's one name. It becomes a link to the folder the person chose, so every
 path rlx, its hooks and its agents hold stays as it is spelled, and so does every name made from
 one (Claude Code names a login's Keychain item by its folder's path). Nothing else says where the
-home is: no setting, no variable. Two small files are for telling one home from another:
-
-- :data:`MARK`, in the home: its id, how many times it has moved, the name it is known by and
-  the computer it belongs to (:class:`Mark`);
-- ``~/.rlx-place.json``, beside the link: the folder, and the id and the count that were there
-  (:class:`Place`). It is there only while the home is elsewhere.
+home is: no setting, no variable. Two small files tell one home from another
+(``core.home_mark``), one in the home and one beside the link.
 
 rlx always has a folder of its own, :data:`FOLDER`, in what the person chose: a disk's own top
 folder holds other things, and nobody can tell its folder from an empty one once the disk is
@@ -30,26 +26,20 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
 
-from aisquare.core import disks, paths
-from aisquare.core.atomic import write_replacing
+from aisquare.core import disks, home_away, paths
+from aisquare.core.home_mark import Mark, Place, read_mark, read_place, write_mark, write_place
 
 FOLDER = "rlx-home"
 """rlx's own folder in the one the person chose."""
-
-MARK = "place.json"
-"""The home's own file that says which home it is."""
 
 LEAST_ROOM = 1_000_000_000
 """The free room a disk needs for a home, whatever its size: 1 GB."""
 
 WHO_CAN_READ = "Whoever holds that disk can read your sign-ins on it, so encrypt it."
 """What the person is told of a home on another disk."""
-
-_VERSION = 1
 
 _TRY_TIMEOUT = 60.0
 """The longest the tries on a disk may take, in seconds: a disk that sleeps wakes in it."""
@@ -58,39 +48,20 @@ _LEFT_BY_FINDER = frozenset({".DS_Store", ".localized"})
 """What macOS puts into a folder by itself: one with nothing else is empty."""
 
 
+class PlaceUnsure(Exception):
+    """Something has changed around the home, and only the person can say that it is right."""
+
+    def __init__(self, changed: str) -> None:
+        super().__init__(changed)
+        self.changed = changed
+
+
 class PlaceRefused(Exception):
     """The folder will not do, or the home cannot go there now: why, and the way out."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
-
-
-@dataclass(frozen=True)
-class Mark:
-    """Which home a folder holds (:data:`MARK`)."""
-
-    id: str
-    count: int = 1
-    """How many places it has had: raised at each move, so the folder it left is told from the
-    one it lives in."""
-    known_as: str = ""
-    """The name everything in it is spelled from: ``/Users/name/.rlx``."""
-    computer: str | None = None
-    """The computer it belongs to (``core.disks.computer_id``)."""
-    left: str | None = None
-    """When the home moved away from this folder, if it did: what is here is the old one."""
-
-
-@dataclass(frozen=True)
-class Place:
-    """Where the home is, as ``~/.rlx-place.json`` keeps it."""
-
-    folder: Path
-    id: str
-    count: int = 1
-    volume: str | None = None
-    """The disk it is on (``core.disks.volume_id``)."""
 
 
 @dataclass(frozen=True)
@@ -104,61 +75,6 @@ class Target:
     disk: disks.Disk | None
     other_disk: bool
     """Whether it is on another disk than the person's own folder."""
-
-
-# --- the two small files --------------------------------------------------------------------------
-
-
-def _object_in(path: Path) -> dict[str, Any] | None:
-    try:
-        found = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return found if isinstance(found, dict) else None
-
-
-def read_mark(home: Path) -> Mark | None:
-    """Which home is in the folder ``home``; ``None`` where none says so."""
-    found = _object_in(home / MARK)
-    if found is None or not isinstance(found.get("id"), str):
-        return None
-    count, computer, left = found.get("count"), found.get("computer"), found.get("left")
-    return Mark(
-        id=found["id"],
-        count=count if isinstance(count, int) else 0,
-        known_as=str(found.get("known_as") or ""),
-        computer=computer if isinstance(computer, str) else None,
-        left=left if isinstance(left, str) else None,
-    )
-
-
-def write_mark(home: Path, mark: Mark) -> None:
-    _write_small(home / MARK, {"version": _VERSION, **asdict(mark)})
-
-
-def read_place() -> Place | None:
-    """Where ``~/.rlx`` leads, by the file beside it; ``None`` for a home that is not elsewhere."""
-    found = _object_in(paths.place_record_path())
-    if found is None or not all(isinstance(found.get(key), str) for key in ("folder", "id")):
-        return None
-    count, volume = found.get("count"), found.get("volume")
-    return Place(
-        folder=Path(found["folder"]),
-        id=found["id"],
-        count=count if isinstance(count, int) else 0,
-        volume=volume if isinstance(volume, str) else None,
-    )
-
-
-def write_place(place: Place) -> None:
-    _write_small(
-        paths.place_record_path(),
-        {"version": _VERSION, **asdict(place), "folder": str(place.folder)},
-    )
-
-
-def _write_small(path: Path, body: dict[str, Any]) -> None:
-    write_replacing(path, json.dumps(body, indent=1) + "\n", keep_mode=False, owner_only=True)
 
 
 # --- which folder ---------------------------------------------------------------------------------
@@ -330,9 +246,9 @@ def _refuse_what_is_there(folder: Path) -> None:
     except OSError as exc:
         raise PlaceRefused(f"{folder} cannot be opened ({os.strerror(exc.errno or 0)})") from exc
     held -= _LEFT_BY_FINDER
-    if held <= {MARK}:
+    if held <= {paths.MARK}:
         return
-    if MARK in held or held & {*paths.NEW_LAYOUT_MARKERS, *paths.OLD_LAYOUT_MARKERS}:
+    if paths.MARK in held or held & {*paths.NEW_LAYOUT_MARKERS, *paths.OLD_LAYOUT_MARKERS}:
         raise PlaceRefused(f"{folder} holds the files of another rlx: choose another folder")
     raise PlaceRefused(f"{folder} has files in it already: choose another folder")
 
@@ -498,9 +414,11 @@ class Started:
     other_disk: bool
 
 
-def start_home_in(text: str) -> Started:
+def start_home_in(text: str, *, sure: bool = False) -> Started:
     """A new home in the folder the person named, with ``~/.rlx`` leading to it. Only on a
     machine that has no home: :class:`PlaceRefused` where there is one, or a variable names it.
+    One that is there and could not be used is taken back (:func:`_take_back`; ``sure``: the
+    person said that what changed around it is right).
 
     The link is made last and in one step. Stopped before it, the run leaves a folder that
     holds only its mark, which the next run takes up, and no home."""
@@ -508,6 +426,9 @@ def start_home_in(text: str) -> Started:
     if variable is not None:
         raise PlaceRefused(f"{variable} says where rlx's files are: change it there")
     home = Path.home() / paths.HOME_NAME
+    away = home_away.why_no_home()
+    if away is not None:
+        return _take_back(text, away, sure=sure)
     here = read_place()
     if here is not None and home.is_symlink() and _wants(text) == here.folder:
         return Started(home, here.folder, _on_another_disk(here.folder))
@@ -521,7 +442,7 @@ def start_home_in(text: str) -> Started:
     begun = read_mark(folder)
     mark = Mark(
         id=begun.id if begun is not None else uuid.uuid4().hex,
-        known_as=str(home),
+        known_as=str(Path(os.path.realpath(home.parent)) / home.name),
         computer=disks.computer_id(),
     )
     write_mark(folder, mark)
@@ -534,6 +455,29 @@ def start_home_in(text: str) -> Started:
             f"{paths.shown(home)} could not be made ({os.strerror(exc.errno or 0)})"
         ) from exc
     return Started(home, folder, target.other_disk)
+
+
+def _take_back(text: str, away: home_away.Away, *, sure: bool) -> Started:
+    """The home that is there again, in the folder the person named: ``~/.rlx`` leads to it once
+    more, and what changed around it is taken as right once the person says so. Only the home
+    that was there: the same id and the same count."""
+    home, place = Path.home() / paths.HOME_NAME, read_place()
+    if place is None or away.kind not in ("unlinked", "other") or _wants(text) != place.folder:
+        raise PlaceRefused(away.said)
+    mark = read_mark(place.folder)
+    if mark is None or (mark.id, mark.count, mark.left) != (place.id, place.count, None):
+        raise PlaceRefused(
+            f"{place.folder} does not hold rlx's files as they were: connect the disk that has them"
+        )
+    changed = home_away.what_changed(place.folder, place, mark)
+    if changed is not None and not sure:
+        raise PlaceUnsure(changed)
+    write_mark(place.folder, replace(mark, computer=disks.computer_id()))
+    disk = disks.disk_of(place.folder)
+    write_place(replace(place, volume=disks.volume_id(disk) if disk is not None else None))
+    if not os.path.lexists(home):
+        home.symlink_to(place.folder, target_is_directory=True)
+    return Started(home, place.folder, _on_another_disk(place.folder))
 
 
 def _wants(text: str) -> Path | None:
