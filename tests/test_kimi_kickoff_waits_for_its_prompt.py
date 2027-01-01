@@ -7,7 +7,7 @@ kimi_kickoff.json``): a kickoff pasted and entered as it starts is gone, its box
 session made; one pasted at its prompt sits in its box (a row a line, or its chip for a long
 one) until its Enter takes it.
 
-Now the spawn waits (bounded, ``PROMPT_TIMEOUT``) for its empty prompt (KB3's reader,
+Now the spawn waits (bounded, ``START_TIMEOUT``) for its empty prompt (KB3's reader,
 ``kimi_screen``: ``AgentScreen.ready``, no dialog over it), pastes, reads the box for the text,
 presses Enter, and reads the box again: an Enter that left it there is pressed ONCE more, and
 a kickoff still there after that is said plainly, unsent (``AgentScreen.composer_on_screen``).
@@ -29,6 +29,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from aisquare.cli import launch
 from aisquare.core import claude_sharing
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.agent_adapters.kimi_screen import SCREEN, composer_text
@@ -76,10 +77,18 @@ class KimiPane:
     it, but the first ``swallow`` Enters, which are lost (a key dropped under load)."""
 
     def __init__(
-        self, clock: Clock, *, ready_at: float, swallow: int = 0, ack_after: float = 0.0
+        self,
+        clock: Clock,
+        *,
+        ready_at: float,
+        swallow: int = 0,
+        ack_after: float = 0.0,
+        runs_at: float = 0.0,
+        undrawn: tuple[str, ...] = ("", "", ""),
     ) -> None:
         self.clock, self.ready_at, self.swallow = clock, ready_at, swallow
         self.ack_after = ack_after
+        self.runs_at, self.undrawn = runs_at, undrawn
         self.box = ""
         self.sent: list[str] = []
         self.sent_at: float | None = None
@@ -92,7 +101,7 @@ class KimiPane:
 
     def rows(self) -> list[str]:
         if not self.ready:
-            return [""] * 3
+            return list(self.undrawn)
         if not self.box:
             return list(IDLE["rows"])
         for shown in (SHORT, LONG, PARAGRAPH):
@@ -104,7 +113,7 @@ class KimiPane:
         return PaneFacts(
             pane_id="%1", width=120, height=40, cursor_x=0, cursor_y=0, cursor_visible=True,
             alternate_on=False, history_size=0, dead=False, dead_status=None, in_mode=False,
-            current_command="kimi", title="",
+            current_command="kimi" if self.clock.now >= self.runs_at else "python3.13", title="",
         )  # fmt: skip
 
     # --- the TmuxServer calls the fleet makes ---------------------------------------------
@@ -199,16 +208,64 @@ def test_a_kickoff_waits_for_kimis_prompt_then_lands(
 def test_the_wait_for_its_prompt_is_bounded_and_says_so(
     monkeypatch: pytest.MonkeyPatch, clock: Clock
 ) -> None:
-    """A Kimi Code that never draws its prompt holds the spawn for ``PROMPT_TIMEOUT`` at most,
-    and the receipt says the kickoff was typed past it, as Claude Code's does."""
+    """A Kimi Code that never draws anything holds the spawn for ``START_TIMEOUT`` at most, as
+    Claude Code's start does, and the receipt says the kickoff was typed past it."""
     pane = KimiPane(clock, ready_at=math.inf)
     typed, notes, _ = _type(monkeypatch, pane, SHORT["pasted"])
-    assert clock.now <= fleet_service.PROMPT_TIMEOUT + 15, clock.now
+    assert clock.now <= fleet_service.START_TIMEOUT + 15, clock.now
     assert (
-        f"Kimi Code did not draw its input box within {fleet_service.PROMPT_TIMEOUT:.0f} s "
+        f"Kimi Code did not draw its input box within {fleet_service.START_TIMEOUT:.0f} s "
         "— prompt typed anyway"
     ) in notes
     assert typed[0] == "yes" and pane.sent == []
+
+
+LAUNCHER = (
+    "agent temp: …/tmp/cmkxmb would be 51 bytes",
+    "Launching kimi as coder on the",
+    "w board…",
+)
+"""What ``rlx launch`` leaves on the screen until the agent draws over it, wrapped as a narrow pane
+does."""
+
+
+@pytest.mark.parametrize("runs_at", [0.0, 45.0], ids=["running, nothing drawn", "not running yet"])
+@pytest.mark.parametrize("undrawn", [("", "", ""), LAUNCHER], ids=["blank", "the launcher's words"])
+def test_a_kickoff_waits_for_a_start_of_a_minute(
+    monkeypatch: pytest.MonkeyPatch, clock: Clock, runs_at: float, undrawn: tuple[str, ...]
+) -> None:
+    """KM1: past 20 s the kickoff was given up, or typed into a pane with no TUI yet, and lost: a
+    busy machine's agent stood at its empty prompt and its task never began."""
+    pane = KimiPane(clock, ready_at=60.0, runs_at=runs_at, undrawn=undrawn)
+    typed, notes, done = _type(monkeypatch, pane, PARAGRAPH["pasted"])
+    assert typed == ("yes", True), notes
+    assert pane.sent == [PARAGRAPH["pasted"]] and min(pane.pasted_at) >= 60.0
+    assert (pane.enters, notes, done) == (1, [], [])
+
+
+def test_a_kimi_code_whose_box_rlx_cannot_read_costs_the_short_wait_alone(
+    monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    """A later release may draw its box another way: it has drawn something, so the spawn is not
+    held for two minutes each time, only for the ``PROMPT_TIMEOUT`` it always was."""
+    other = ("Welcome to Kimi Code 9", "[ type here ]", "")
+    pane = KimiPane(clock, ready_at=math.inf, undrawn=other)
+    typed, notes, _ = _type(monkeypatch, pane, SHORT["pasted"])
+    assert clock.now <= fleet_service.PROMPT_TIMEOUT + 15, clock.now
+    assert any("did not draw its input box within 20 s" in note for note in notes), notes
+    assert typed[0] == "yes"
+
+
+def test_the_launchers_last_words_are_the_ones_the_wait_knows() -> None:
+    """``_undrawn`` reads what ``rlx launch`` prints last: both of its endings."""
+    source = Path(launch.__file__).read_text(encoding="utf-8")
+    assert 'f"Launching {resolution.binary}{whose} as "' in source
+    for end in ("on the w board…", "with no board row (context.db unreadable)…"):
+        assert end.rsplit(" ", 1)[1] in source
+        assert fleet_service._undrawn(["note", f"Launching kimi as coder {end}", "", ""])
+    assert fleet_service._undrawn(["", ""])
+    assert not fleet_service._undrawn([f"Launching kimi as coder {end}", "Welcome to Kimi Code"])
+    assert not fleet_service._undrawn(list(IDLE["rows"]))
 
 
 def test_a_kickoff_its_box_let_go_of_waits_for_its_slow_acknowledgement(

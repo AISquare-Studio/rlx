@@ -50,6 +50,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   most ten lines, it stayed unsent in the agent's input box, and every later message to that agent
   became a board note. rlx now knows how Kimi Code shows such a text, sends it, and still never
   sends a long text that you pasted there yourself. (#1044)
+- **A Kimi Code agent that starts slowly still gets its task.** On a busy machine Kimi Code can take
+  longer than 20 seconds to draw its prompt. rlx gave up then: the agent stood at an empty prompt,
+  its first message was never sent, and its task never began. rlx now waits up to two minutes, as it
+  does for Claude Code.
 - **A Kimi Code agent whose turn is over no longer shows as working or needing you.** An answer
   that reached rlx after the turn had failed, for example on a used-up quota, or after you stopped
   it with Esc, put the agent back to *working* for good, and an approval request could leave *needs
