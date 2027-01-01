@@ -103,9 +103,39 @@ def test_a_box_of_more_than_one_row_or_none_holds_no_suggestion() -> None:
     rows = _rows(SUGGESTED[0])
     at = next(n for n, row in enumerate(rows) if WORDS in row and "│" in row)
     taller = [*rows[: at + 1], rows[at].replace(" > ", "   "), *rows[at + 1 :]]
-    assert kimi_screen.composer_text(kimi_screen.plain_rows(taller)) != ""
+    assert kimi_screen.plain_rows(taller) == plain_rows(taller), "both rows are somebody's"
     for none in ([], ["", ""], rows[:at], ["\x1b[38;5;242mrun the tests now\x1b[39m"]):
         assert kimi_screen.plain_rows(none) == plain_rows(none)
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+@pytest.mark.parametrize(
+    ("drawn", "suggested"),
+    [
+        (f"<C>{WORDS}<E>", True),
+        (f"\x1b[1m<C>{WORDS}<E>\x1b[22m", False),  # bold, as a command is
+        (f"\x1b[7m<C>{WORDS}<E>\x1b[27m", False),  # reversed
+        (f"\x1b[48;5;236m<C>{WORDS}<E>\x1b[49m", False),  # on a ground
+        (f"<C>{WORDS}<E> and more", False),  # more in no colour
+        (f"<C>{WORDS}<E>\x1b[38;5;9m and more<E>", False),  # more in another
+        (WORDS, False),
+    ],
+    ids=["as drawn", "bold", "reversed", "on a ground", "more plain", "more coloured", "plain"],
+)
+def test_what_is_drawn_in_any_other_way_is_somebodys(
+    theme: str, drawn: str, suggested: bool
+) -> None:
+    """No screen recorded so far: a later Kimi Code's, or a theme's. In doubt it is a draft, which
+    keeps a message out for now; a draft taken for a suggestion would be typed into."""
+    rows = list(_rows(next(what for what in SUGGESTED if theme in what)))
+    at = next(n for n, row in enumerate(rows) if WORDS in row and "│" in row)
+    before, after = rows[at].split(WORDS)
+    colour = before[before.rindex("\x1b[38") :]
+    assert after.startswith("\x1b[39m"), "the recorded run ends where its colour does"
+    said = drawn.replace("<C>", colour).replace("<E>", "\x1b[39m")
+    rows[at] = before.removesuffix(colour) + said + after.removeprefix("\x1b[39m")
+    assert (kimi_screen.input_text(rows) == "") is suggested
+    assert (kimi_screen.plain_rows(rows) != plain_rows(rows)) is suggested, "a draft stays whole"
 
 
 def test_every_other_agents_rows_are_the_same_rows_without_their_escapes() -> None:
