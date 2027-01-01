@@ -965,6 +965,7 @@ def test_a_second_stop_at_the_same_moment_leaves_the_park_alone(
     when: str,
     second: str | None,
     tmux: FakeTmux,
+    claude_on_path: Path,
     project: ProjectInfo,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
