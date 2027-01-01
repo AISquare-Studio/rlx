@@ -10,9 +10,11 @@ the person's, in the window. A manager's own question goes to Bossman, where one
 - :func:`with_their_managers` is what a listing says meanwhile: the row waits and "asks its
   manager", which is no need of the person's (``services.needs``), so there is no dot, no bell and
   no push. It is the person's, at once, where nobody else can take it: no manager there, or one
-  paused, at its limit, out of reach or at a question itself; an agent a person started. So is a
-  question that rlx cannot read, within the minute, and every one that still stands after ``[fleet]
-  manager_answers_minutes`` (``0``: all are the person's at once, as before).
+  paused, at its limit, out of reach or at a question itself; an agent that a person asked for,
+  whoever started it again since. So is a question that rlx cannot read, within the minute, and
+  every one that still stands after ``[fleet] manager_answers_minutes`` (``0``: all are the
+  person's at once, as before). Once the person was called it stays theirs until it is gone; their
+  agent's manager is told of it all the same, as soon as there is one that can answer.
 - :func:`answer_no` is the answer: the question is read again, and only that one gets its own least
   answer, one key, once. Then the words go in as a message. The panel gets no key: the message is
   the no, as the agent goes on with it and the blocked call does not run.
@@ -30,12 +32,14 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, NamedTuple
 
+from aisquare.core import program as prog
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.agent_adapters.types import screen_of
 from aisquare.core.claude_screen import strip_escapes
 from aisquare.core.config import load_config
 from aisquare.core.redaction import redact
 from aisquare.core.store import ContextStore, store_session
+from aisquare.core.tmux import TmuxError
 from aisquare.models import (
     BOSSMAN,
     FleetAgent,
@@ -46,6 +50,7 @@ from aisquare.models import (
     TeamTask,
 )
 from aisquare.services import managers
+from aisquare.services.project import fleet_command
 
 if TYPE_CHECKING:
     from aisquare.services.fleet import Placed
@@ -67,6 +72,9 @@ SHOWN: Final = 160
 """How many characters of what an agent wants to run stand in the line to its manager."""
 SHORT: Final = 160
 """The longest words typed under the panel: a longer text pushes the input box off the screen."""
+LEAVE_THAT_CALL: Final = "No, leave that call."
+"""What a no at the panel begins with. The words are all the agent gets there, and "go ahead" alone
+would read as leave to run what was blocked."""
 
 ASKS_ITS_MANAGER: Final = "asks its manager"
 ASKS_BOSSMAN: Final = "asks Bossman"
@@ -94,7 +102,10 @@ class Mark(NamedTuple):
     """When it was first read."""
     panel: bool = False
     persons: bool = False
-    """It is the person's now: nobody else can answer it, or a no did not make it go."""
+    """The person was called for it, and it stays theirs: nobody else could answer it, or none did
+    in time, or a no did not make it go."""
+    told: bool = False
+    """Its agent's manager, or Bossman, was told of it."""
     answered: bool = False
     """Its key is taken: no second one is pressed."""
 
@@ -166,8 +177,22 @@ def read(agent: FleetAgent, lines: Sequence[str]) -> Question | None:
 # --- who takes it --------------------------------------------------------------------------------
 
 
-def _started_by_a_person(agent: FleetAgent) -> bool:
-    return agent.spawned_by in (None, "user")
+NO_AGENTS: Final = frozenset({"user", "captain", "usage-limit", "revive", "auto-stop", "one-model"})
+"""Every ``FleetAgent.spawned_by`` that names no agent's session: a person, the captain, who starts
+an agent on a person's word, and rlx itself, which starts again one that was there."""
+
+
+def asked_for_by(agent: FleetAgent) -> str | None:
+    """Who asked for ``agent`` first, as its first start's ``spawned_by`` said, whoever started it
+    again since (``LaunchSpec.asked_by``)."""
+    spec = agent.launch_spec
+    return (spec.asked_by if spec is not None else None) or agent.spawned_by
+
+
+def _a_persons(agent: FleetAgent) -> bool:
+    """Whether a person asked for ``agent``. So too where only rlx's own name is left, of one that
+    it started again before it kept who had asked: its question rings, as it did then."""
+    return asked_for_by(agent) in {None, *NO_AGENTS}
 
 
 def _answers_for(
@@ -175,7 +200,7 @@ def _answers_for(
 ) -> FleetAgent | None:
     """Who answers ``agent``'s questions now, of ``statuses``, its project's rows: its own manager,
     or Bossman for a manager. ``None``, so the person: neither runs, or it takes nothing now, or
-    it stands at a question itself; the agent is one a person started, or Bossman."""
+    it stands at a question itself; the agent is one a person asked for, or Bossman."""
     from aisquare.services import fleet
 
     if agent.is_bossman:
@@ -187,7 +212,7 @@ def _answers_for(
             if status.agent.is_bossman and status.state in ("working", "waiting")
         ]
         taking = seats[-1].agent if seats else None
-    elif _started_by_a_person(agent):
+    elif _a_persons(agent):
         return None
     else:
         taking = fleet._taking_manager(statuses, now, agent.manager)
@@ -210,9 +235,9 @@ def with_their_managers(
     now as one that waits, saying so. A panel "Run anyway?" that nobody answered in time reads as
     the person's: no hook tells of it, so its row read as waiting before."""
     asking = [status for status in statuses if _asks(status, marked)]
-    within = manager_answers() if asking else None
-    if within is None:
+    if not asking:
         return statuses
+    within = manager_answers() or timedelta(0)
     shown = {
         status.agent.id: _as_shown(status, marked.get(status.agent.id), statuses, within, now)
         for status in asking
@@ -273,7 +298,7 @@ def look() -> int:
         return 0
     _next_look = time.monotonic() + EVERY
     try:
-        return _look_at_all() if manager_answers() is not None else 0
+        return _look_at_all()
     except Exception:
         _log.warning("the look for the agents' questions failed", exc_info=True)
         return 0
@@ -320,9 +345,7 @@ def _look_at_all() -> int:
 def _may_ask(row: FleetAgent, session: TeamSession | None, held: Mapping[str, str]) -> bool:
     """Whether ``row``'s screen is worth a look: its hook told of a question, one was read before,
     or it waits, where Claude Code may draw its panel."""
-    if session is None or session.ended_at is not None or row.is_bossman:
-        return False
-    if not row.is_manager and _started_by_a_person(row):
+    if session is None or session.ended_at is not None:
         return False
     return row.id in held or session.state in ("attention", "waiting")
 
@@ -336,16 +359,11 @@ def _look_at_one(
     lines = placement.pane.captured()
     question = read(placement.agent, lines)
     if question is None:
-        if last is not None:
-            _no_panel[row.id] = last
-        with store_session() as store:
-            if raw is not None:
-                store.delete_meta(MARK + row.id, expected=raw)
-            if session.state == "attention" and _at_rest(placement, lines, last):
-                # Esc in the window answered it, which no hook tells of: it waits, as its box says.
-                store.replace_session_state(session.id, "attention", "waiting")
+        _is_gone(placement, session, last, raw, lines)
         return False
-    if mark is not None and mark.id == question.id and not _is_over(mark, session):
+    if mark is not None and (mark.id != question.id or _is_over(mark, session)):
+        mark = None  # another question's
+    if mark is not None and (mark.answered or (mark.persons and mark.told)):
         return False
     from aisquare.services import fleet
 
@@ -353,33 +371,67 @@ def _look_at_one(
         project = store.get_project(row.project_id)
     if project is None:
         return False
-    now = _utc()
-    to = _answers_for(placement.agent, fleet.list_agents(project), now)
-    if to is None:
-        return False  # the person's, as ever; asked again at the next look
-    fresh = Mark(question.id, now, panel=question.no is None).as_stored()
+    now, within = _utc(), manager_answers()
+    to = None
+    if within is not None:
+        to = _answers_for(placement.agent, fleet.list_agents(project), now)
+    fresh = Mark(
+        question.id,
+        now if mark is None else mark.since,
+        panel=question.no is None,
+        persons=to is None or _was_called(mark, session, within or timedelta(0), now),
+        told=to is not None,
+    )
+    if mark is not None and mark.told:
+        to, fresh = None, fresh._replace(told=True)
+    if fresh == mark:
+        return False
     with store_session() as store:
-        key = MARK + row.id
-        taken = _set(store, key, raw, fresh)
-    if not taken:
-        return False  # another looker's
+        taken = _set(store, MARK + row.id, raw, fresh.as_stored())
+    if not taken or to is None:
+        return False  # another looker's, or nobody's but the person's, or told before
     try:
         _tell(project, placement.agent, session, to, question)
     except Exception:  # nobody was told: the next look asks again, and the person is called soon
-        with store_session() as store:
-            store.delete_meta(key, expected=fresh)
+        _give_back(row, raw if mark is not None else None)
         raise
     return True
 
 
-def _at_rest(placement: Placed, lines: Sequence[str], last: datetime | None) -> bool:
-    """Whether ``placement``'s pane, ``lines``, shows its input box with no turn running, and has
-    printed nothing for a moment, so that a question about to be drawn is not missed."""
+def _was_called(mark: Mark | None, session: TeamSession, within: timedelta, now: datetime) -> bool:
+    """Whether the person was called for a question by now, as a listing does it: their need then
+    stays, where a manager can answer only now."""
+    if mark is not None:
+        return mark.persons or now - mark.since >= within
+    told_of = session.state == "attention"
+    return told_of and now - session.last_seen_at >= min(UNTOLD, within)
+
+
+def _is_gone(
+    placement: Placed,
+    session: TeamSession,
+    last: datetime | None,
+    raw: str | None,
+    lines: Sequence[str],
+) -> None:
+    """No question stands on ``placement``'s screen (``lines``). Where rlx had read one, and the
+    input box is up with no turn running, an Esc in the window answered it, which no hook tells of:
+    the agent waits. What a hook said the agent needs, and rlx never read there, stays."""
     from aisquare.services import fleet
     from aisquare.services.captain import screen as pane_screen
 
-    still = last is not None and _utc() - last > fleet.ACTIVITY_WINDOW
-    return still and pane_screen.ready(placement.agent, lines)
+    row = placement.row
+    if last is not None:
+        _no_panel[row.id] = last
+    if raw is None:
+        return
+    esc = session.state == "attention" and pane_screen.ready(placement.agent, lines)
+    if esc and (last is None or _utc() - last <= fleet.ACTIVITY_WINDOW):
+        return  # drawn a moment ago, and the next question may be about to be: looked at again
+    with store_session() as store:
+        store.delete_meta(MARK + row.id, expected=raw)
+        if esc:
+            store.replace_session_state(session.id, "attention", "waiting")
 
 
 def _tell(
@@ -392,10 +444,9 @@ def _tell(
     """The board's one line to ``to``, in ``agent``'s name, which wakes them as every note to them
     does (``team.add_note``). No question on the board: that would stay open there, a card of the
     person's once the manager is gone, long after the one in the window was answered."""
-    from aisquare.services import project as project_service
     from aisquare.services import team as team_service
 
-    command = project_service.fleet_command("dismiss", project, agent.label)
+    command = fleet_command("dismiss", project, agent.label)
     team_service.add_note(
         f"{agent.label} asks in its window: {question.wants} (question {question.id}). Read it "
         f"whole: `{command}`",
@@ -450,15 +501,17 @@ def answer_no(
     asked: str,
     words: str,
     *,
-    said: str | None = None,
+    said: str,
+    at_the_panel: str,
     sender: str | None = None,
     by_an_agent: bool = False,
 ) -> Answered:
     """Answer the question ``asked`` in ``label``'s window with a no, and tell the agent ``words``,
-    how to go on (``said``: as it reads there, ``bossman.passed_on``). :class:`Refused`, nothing
-    pressed, where another question stands there now, or none, where a person is at the window, and
-    where it was answered before. ``by_an_agent``: a manager or Bossman asked, who leave it alone
-    while the person has this switched off."""
+    how to go on: ``said`` as it reads there (``bossman.passed_on``), and ``at_the_panel`` the same
+    after :data:`LEAVE_THAT_CALL`. :class:`Refused`, nothing pressed, where another question stands
+    there now, or none, where a person is at the window, where it was answered before, and for words
+    that the agent would take as a command. ``by_an_agent``: a manager or Bossman asked, who leave
+    it alone while the person has this switched off."""
     from aisquare.services import delivery, fleet
 
     if by_an_agent and manager_answers() is None:
@@ -466,24 +519,42 @@ def answer_no(
             "off", f"your person has switched this off: {label}'s question is theirs to answer"
         )
     placement = fleet.placed_agent(project, label)
-    said = said or words
-    fleet._refuse_an_agents_setting_command(project, label, said, sender)  # before any key
-    command = delivery.typed_command(placement.agent.agent, said)
-    if command is not None:
-        raise Refused("command", f"not told to {label}: {command}. Nothing was pressed")
+    opener = delivery.opener(words)
+    if opener in _OPENS_A_COMMAND:
+        raise Refused(
+            "command",
+            f"not told to {label}: it takes a line that opens with {opener} as a command, not as "
+            f"how to go on. Say it without the {opener} first. Nothing was pressed",
+        )
     question = read(placement.agent, placement.pane.captured())
     question = _the_one(question, asked, label)
     raw = _claim(placement.row, question)
     try:
         _press(placement, question, label)
+        if question.no is None:
+            how = _go_on(project, placement, question, at_the_panel, sender)
     except BaseException:
         _give_back(placement.row, raw)
         raise
     if question.no is not None:
-        _wait_until_gone(placement, question, label)
-    how = _go_on(project, placement, question, said, sender)
+        try:
+            _wait_until_gone(placement, question, label)
+            how = _go_on(project, placement, question, said, sender)
+        except (fleet.FleetError, TmuxError) as exc:
+            _record(placement.row, question, None, sender)
+            raise Refused(
+                "not_told",
+                f"no was pressed in {label}'s window, but your words did not reach it ({exc})"
+                + prog.shell_advice(
+                    f': say how it is to go on with `{fleet_command("tell", project, label)} "…"`'
+                ),
+            ) from exc
     _record(placement.row, question, words, sender)
     return Answered(placement.agent, question, how)
+
+
+_OPENS_A_COMMAND: Final = ("/", "!")
+"""What makes a line typed into Claude Code or Codex one of their own commands."""
 
 
 def _the_one(question: Question | None, asked: str, label: str) -> Question:
@@ -513,9 +584,9 @@ def _claim(row: FleetAgent, question: Question) -> str | None:
                 "If it still stands in a moment, it is your person's to answer",
                 question,
             )
-        since = mark.since if mark is not None and same else _utc()
-        mine = Mark(question.id, since, panel=question.no is None, answered=True).as_stored()
-        taken = _set(store, key, raw, mine)
+        if mark is None or not same:
+            mark = Mark(question.id, _utc(), panel=question.no is None)
+        taken = _set(store, key, raw, mark._replace(answered=True).as_stored())
     if not taken:
         raise Refused("answered", f"{row.label}'s question is being answered just now", question)
     return raw
@@ -623,8 +694,9 @@ def _go_on(
     return told.how
 
 
-def _record(row: FleetAgent, question: Question, words: str, sender: str | None) -> None:
-    """One line on the board for the person: who said no to what, and what they told the agent."""
+def _record(row: FleetAgent, question: Question, words: str | None, sender: str | None) -> None:
+    """One line on the board for the person: who said no to what, and what they told the agent
+    (``None``: that did not reach it)."""
     from aisquare.services import fleet
     from aisquare.services import team as team_service
 
@@ -633,6 +705,7 @@ def _record(row: FleetAgent, question: Question, words: str, sender: str | None)
     team_service.hook_notice(
         fleet._board_of_row(row),
         f"{by.label if by is not None else 'you'} said no to {row.label}'s question in its window "
-        f"({question.wants}) and told it: {' '.join(words.split())}",
+        f"({question.wants}) and "
+        + ("could not tell it more" if words is None else f"told it: {' '.join(words.split())}"),
         session_id=row.session_id,
     )

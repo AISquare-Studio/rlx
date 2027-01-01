@@ -89,9 +89,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that asks in its window whether it may run something rang your bell, also where its manager could
   have told it to leave that alone. rlx now tells the manager, who can say no and how to go on
   instead; meanwhile the agent's row says "asks its manager" and nothing rings. A yes stays yours, in
-  the window. You are called at once where no manager can answer, or for an agent you started
-  yourself, and after 10 minutes in any case. This holds for Claude Code and Codex agents, and for
-  the panel "Run anyway?" with which Claude Code asks about a command that auto mode blocked: it
+  the window. You are called at once where no manager can answer, or for an agent you asked for
+  yourself, whoever has started it again since, and after 10 minutes in any case; once you were
+  called, the question stays yours until it is gone. This holds for Claude Code and Codex agents, and
+  for the panel "Run anyway?" with which Claude Code asks about a command that auto mode blocked: it
   stood there with nothing telling you. A manager's own question goes to Bossman where he runs. The
   board says each no in one line. `rlx config set fleet.manager_answers_minutes` sets the minutes;
   `0` brings every question to you at once, as before.
