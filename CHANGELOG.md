@@ -128,8 +128,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   max_continuations_per_hour`), and one from its manager does up to twice that. Any other waits for
   the agent's next prompt or the next note of a later hour, so that two that thank one another still
   come to rest, and `rlx note` tells the sender so.
-  Agents that were already running when you updated are covered by all of this. Your rlx has to be
-  open, or its service running.
+  What this list says of waking covers agents that were already running when you updated too; the
+  session-rating question goes with their next start. Your rlx has to be open, or its service
+  running.
 - **A manager whose turn failed is woken for what came meanwhile.** After an API error, such as an
   overloaded one, a manager waited for the next news, and what its agents had reported during that
   turn lay unread. Any other agent is woken for its notes then, and now a manager is for its news.
