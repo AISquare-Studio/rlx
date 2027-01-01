@@ -11,13 +11,16 @@ It makes rlx delete more on everyone's machine, so most of this is what stays.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -31,6 +34,7 @@ from aisquare.core import cachedir, claude_accounts, paths
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamEvent
 from aisquare.services import agent_tmp, tidy
+from aisquare.services import fleet as fleet_service
 from tests import test_tidy as by_id
 from tests.test_fleet_service import _git
 from tests.test_tidy import BOARD, BY_ID, HOUR, TAG, aged, numbered, planned, rules, tag
@@ -50,6 +54,8 @@ no_background_git = by_id.no_background_git
 DAY = timedelta(days=1)
 OLD = 10 * DAY
 PERIODIC_PASS = tidy.periodic_pass
+COMMAND_LINES = tidy._command_lines
+"""The real reader of the process list, kept before the suite's fixture gives it a made-up one."""
 LAYOUTS = pytest.mark.parametrize("make", [BY_ID, numbered], ids=["by id", "by number"])
 
 
@@ -162,7 +168,7 @@ def test_rlxs_other_folders_in_the_home_go_too(tmp_path: Path, kind: str) -> Non
         path.mkdir(parents=True)
         aged(path, DAY)
     else:
-        path = _ended_agents_temp()
+        path = ended_agents_temp()
     made = planned(tmp_path)
     assert rules(made)[path] == kind
     report = tidy.apply(made)
@@ -170,7 +176,7 @@ def test_rlxs_other_folders_in_the_home_go_too(tmp_path: Path, kind: str) -> Non
     assert not path.exists()
 
 
-def _ended_agents_temp() -> Path:
+def ended_agents_temp() -> Path:
     key = "a" * agent_tmp.KEY_LENGTH
     temp = paths.agent_tmp_dir(key)
     (temp / "left").mkdir(parents=True)
@@ -387,6 +393,192 @@ def test_a_list_that_cannot_be_written_frees_none_by_id(monkeypatch: pytest.Monk
             assert "by_id_from" not in tidy.read_stamp()
 
 
+# --- what happens during the last looks ------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _meanwhile(
+    patched: pytest.MonkeyPatch, where: Any, name: str, happens: Callable[[], object]
+) -> Iterator[None]:
+    """``happens`` once, as the first ``where.name`` ends: in a large folder that takes minutes."""
+    real = getattr(where, name)
+    done: list[str] = []
+
+    def looks(*args: Any, **how: Any) -> Any:
+        found = real(*args, **how)
+        if not done:
+            done.append(name)
+            happens()
+        return found
+
+    with patched.context() as patch:
+        patch.setattr(where, name, looks)
+        yield
+    assert done == [name], "it was asked"
+
+
+@contextlib.contextmanager
+def _back(
+    how: str, folder: Path, board: ProjectInfo, patched: pytest.MonkeyPatch
+) -> Iterator[Callable[[], object]]:
+    """A session's agent comes back: what does it, and ends it after. The process is a real one,
+    and the real process list is read for it."""
+    started: list[subprocess.Popen[bytes]] = []
+    if how == "a process that names it":
+        patched.setattr(tidy, "_command_lines", COMMAND_LINES)
+
+    def starts() -> None:
+        sleeps = [sys.executable, "-c", "import time; time.sleep(60)", "--resume", folder.name]
+        started.append(subprocess.Popen(sleeps))
+
+    does: dict[str, Callable[[], object]] = {
+        "a live row": lambda: by_id.row(board, folder.name, created_at=datetime.now(UTC)),
+        "a live row that works in it": lambda: by_id.row(board, str(uuid.uuid4()), cwd=folder),
+        "a process that names it": starts,
+    }
+    try:
+        yield does[how]
+    finally:
+        for process in started:
+            process.kill()
+            process.wait(30)
+
+
+BACK = pytest.mark.parametrize(
+    "back", ["a live row", "a live row that works in it", "a process that names it"]
+)
+
+
+def _skipped(made: tidy.Plan, path: Path) -> str:
+    """Why the delete left ``path``, which the plan had promised: a choice, and no failure."""
+    assert path in rules(made), made.kept
+    report = tidy.apply(made)
+    [why] = [why for item, why in report.not_freed if item.path == path]
+    assert why.startswith("skipped: ") and not report.failed
+    return why
+
+
+@LAYOUTS
+@BACK
+@pytest.mark.parametrize(
+    "look", [(cachedir, "holds_repository"), (tidy, "_unsettled")], ids=["bundles", "quiet week"]
+)
+def test_a_session_that_comes_back_during_the_last_looks_keeps_its_folder(
+    tmp_path: Path,
+    board: ProjectInfo,
+    make: Any,
+    back: str,
+    look: tuple[Any, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Coming back writes nothing into its folder, so no look at the folder sees it (review of
+    the largest folders' delete)."""
+    folder = make(ended=OLD)
+    _copy(folder / "scratchpad" / "pr-7")
+    aged(folder, OLD)
+    before = by_id.every_path(folder)
+    made = planned(tmp_path)
+    with _back(back, folder, board, monkeypatch) as comes, _meanwhile(monkeypatch, *look, comes):
+        assert "no longer ended" in _skipped(made, folder)
+    assert [path.parts[-1] for path in folder.parent.iterdir()] == [folder.parts[-1]]
+    assert by_id.every_path(folder) == before
+
+
+@LAYOUTS
+@BACK
+@pytest.mark.parametrize("part", ["cache", "worktree", "worktree, its caches gone"])
+def test_a_session_that_comes_back_during_the_last_look_keeps_each_part_of_it(
+    tmp_path: Path,
+    repo: Path,
+    board: ProjectInfo,
+    make: Any,
+    back: str,
+    part: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = make(ended=3 * DAY)
+    where = folder / "scratchpad" / "part"
+    if part == "cache":
+        tag(where)
+        look: tuple[Any, str] = (tidy, "_session_cache")
+    else:
+        by_id._scratch_worktree(repo, where)
+        tag(where / "target")
+        look = (tidy, "_why_linked_kept")
+        if part != "worktree":
+            look = (fleet_service, "_remove_untracked_caches")
+    aged(folder, 3 * DAY)
+    made = planned(tmp_path)
+    with _back(back, folder, board, monkeypatch) as comes, _meanwhile(monkeypatch, *look, comes):
+        assert "no longer ended" in _skipped(made, where)
+    assert where.is_dir() and (part != "worktree" or (where / "target").is_dir())
+
+
+@pytest.mark.parametrize("by", ["tidy", "the sweep at an agent's end"])
+def test_an_agent_that_comes_back_during_the_last_look_keeps_its_own_temp(
+    tmp_path: Path, by: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart takes the same folder up again."""
+    temp = ended_agents_temp()
+    with store_session() as store:
+        [old] = [row for row in store.fleet_agents(BOARD) if row.cwd == temp]
+    now = datetime.now(UTC)
+
+    def comes() -> None:
+        again = {"id": "agt_again", "created_at": now, "ended_at": None, "ended_by": None}
+        with store_session() as store:
+            store.upsert_fleet_agent(old.model_copy(update=again))
+
+    made = planned(tmp_path)
+    with _meanwhile(monkeypatch, cachedir, "holds_repository", comes):
+        if by == "tidy":
+            assert _skipped(made, temp) == tidy.AGENT_BACK
+        else:
+            assert agent_tmp.sweep_ended() == []
+    assert (temp / "left").is_dir()
+
+
+@pytest.mark.parametrize("make", [BY_ID, numbered, None], ids=["by id", "by number", "its temp"])
+def test_a_project_that_comes_during_the_last_look_keeps_its_folder(
+    tmp_path: Path, make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass can take hours, and somebody start an agent of their own in an old copy."""
+    folder = make(ended=OLD) if make is not None else ended_agents_temp()
+    (folder / "pr-7").mkdir()
+    aged(folder, OLD)
+    made = planned(tmp_path)
+    with _meanwhile(
+        monkeypatch, cachedir, "holds_repository", lambda: _a_project_at(folder / "pr-7")
+    ):
+        assert tidy.A_PROJECTS in _skipped(made, folder)
+    assert (folder / "pr-7").is_dir()
+
+
+@LAYOUTS
+def test_a_captain_who_starts_after_the_plan_keeps_nothing(tmp_path: Path, make: Any) -> None:
+    """The home becomes a project: still none that keeps rlx's own folders in it."""
+    folder = make(ended=OLD)
+    aged(folder, OLD)
+    made = planned(tmp_path)
+    _home_row()
+    assert [item.path for item in tidy.apply(made).freed] == [folder]
+
+
+@LAYOUTS
+def test_a_worktree_whose_main_is_known_only_by_the_last_look_keeps_its_folder(
+    tmp_path: Path, repo: Path, make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its ``.git`` was emptied, and the repository that lists it became a project meanwhile."""
+    folder = make(ended=OLD)
+    tree = by_id._scratch_worktree(repo, folder / "scratchpad" / "tree")
+    (tree / ".git").write_text("", encoding="utf-8")
+    aged(folder, OLD)
+    made = planned(tmp_path)
+    with _meanwhile(monkeypatch, tidy, "_unsettled", lambda: _a_project_at(repo)):
+        assert _skipped(made, folder) == tidy.A_REPOSITORY_NOW
+    assert (tree / ".git").is_file()
+
+
 # --- a copy with an empty .git ----------------------------------------------------------------
 
 
@@ -432,6 +624,28 @@ def test_any_other_git_file_keeps_its_folder(tmp_path: Path, make: Any, dot: str
     aged(folder, OLD)
     made = _stays(tmp_path, folder)
     assert _why(made, copy) in (tidy.NOT_A_WORKTREE, tidy.NEVER_A_REPOSITORY)
+
+
+@LAYOUTS
+@pytest.mark.parametrize("mark", [".hg", ".jj", ".svn"])
+@pytest.mark.parametrize("when", ["planned", "after the plan"])
+def test_a_clone_of_another_system_is_kept_like_one_of_git(
+    tmp_path: Path, make: Any, mark: str, when: str
+) -> None:
+    folder = make(ended=OLD)
+    clone = folder / "scratchpad" / "clone"
+    clone.mkdir()
+    if when == "planned":
+        (clone / mark).mkdir()
+        aged(folder, OLD)
+        assert _why(_stays(tmp_path, folder), clone) == tidy.NEVER_A_REPOSITORY
+        return
+    aged(folder, OLD)
+    made = planned(tmp_path)
+    (clone / mark).mkdir()
+    aged(folder, OLD)
+    assert _skipped(made, folder) == tidy.A_REPOSITORY_NOW
+    assert (clone / mark).is_dir()
 
 
 @LAYOUTS
@@ -530,7 +744,7 @@ def test_what_changes_after_the_plan_keeps_it(
 
 def test_every_other_rule_still_takes_an_empty_git_for_a_repositorys(tmp_path: Path) -> None:
     """An ended agent's temp goes ten minutes after it, a cache before the seven days."""
-    temp = _ended_agents_temp()
+    temp = ended_agents_temp()
     _copy(temp / "left" / "pr-7")
     aged(temp, OLD)
     recent = numbered(ended=2 * DAY)

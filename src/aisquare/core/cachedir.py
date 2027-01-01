@@ -29,7 +29,7 @@ import shutil
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -280,6 +280,7 @@ def holds_repository(
     *,
     below_only: bool = False,
     names_none: Callable[[Path], bool] | None = None,
+    marks: Collection[str] = (),
 ) -> bool:
     """Whether a git repository of any kind is at or anywhere under ``path``: a ``.git`` (a
     clone's directory, a worktree's or a submodule's file, ``.GIT`` on a case-insensitive disk),
@@ -289,8 +290,9 @@ def holds_repository(
     repository inside it counts. A folder or a file that cannot be read (#3804), or a folder
     on another filesystem (a mount: no rule crosses one, M3), is taken to hold one: kept.
     ``names_none``: asked of each ``.git``, by its path; one it says yes of is a file like any
-    other, and the walk goes on past it. Only ``rlx tidy``'s rule for a session's whole folder
-    passes one: for everyone else any ``.git`` is a repository's."""
+    other, and the walk goes on past it. ``marks``: names that mark a repository as ``.git``
+    does, of other systems. Only ``rlx tidy``'s rule for a session's whole folder passes either:
+    for everyone else any ``.git`` is a repository's, and nothing else."""
     device = _device(path)
     if device is None:
         return True
@@ -306,6 +308,8 @@ def holds_repository(
         except OSError:
             return True
         files: list[os.DirEntry[str]] = []
+        if marks and any(entry.name in marks for entry in entries):
+            return True
         for entry in entries:
             if _is_git(entry.name):
                 if top and below_only:
