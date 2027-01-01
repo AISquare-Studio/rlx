@@ -417,6 +417,9 @@ class Provider:
     a beta kind is added, picked and run as a stable one is. Where a person chooses or sees
     the kind, its name carries :attr:`stage_mark` (the owner, 2026-12-15: Kimi Code and Amazon
     Ergo ship as beta in 0.10.5)."""
+    offered: bool = True
+    """Whether rlx adds a new account of this kind. ``False`` for Claude Code on a Kimi key since
+    0.10.8, whose place Kimi Code takes: one there is stays as it is, its key replaced in place."""
 
     @property
     def stage_mark(self) -> str:
@@ -476,6 +479,7 @@ KIMI_ROW: Final = Provider(
     service=SERVICE,
     retired=RETIRED_MODELS,
     release_stage="beta",
+    offered=False,
 )
 
 ERGO_ROW: Final = Provider(

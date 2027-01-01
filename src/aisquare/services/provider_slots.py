@@ -134,7 +134,7 @@ def target(name: str, slot: str | None, *, new: bool) -> ClaudeAccount | None:
                 f"slot {account.slot} is not {_article(spec.short)} account — its key cannot be "
                 "replaced"
             )
-            if name != provider_core.KIMI:  # rlx adds no new one of Kimi's (0.10.8)
+            if spec.offered:
                 said += f"; add {_article(spec.short)} account without --slot"
             raise ProviderError(said)
         return account

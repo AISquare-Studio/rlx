@@ -46,7 +46,8 @@ def test_the_runner_reads_them_without_the_scenario() -> None:
         "assert not {'tests.test_kimi_native_e2e', 'tests.conftest', 'aisquare'} & set(sys.modules)"
     )
     root = Path(__file__).resolve().parents[1]
-    subprocess.run([sys.executable, "-c", code], cwd=root, check=True, timeout=60)
+    read = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, timeout=60)
+    assert read.returncode == 0, read.stderr.decode()
 
 
 @pytest.mark.parametrize("ends", [pytest.skip, pytest.exit])
