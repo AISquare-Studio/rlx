@@ -170,6 +170,7 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ("cli/fleet.py", "attach"): _TARGET,
     ("cli/fleet.py", "_show_question"): _TARGET,
     ("services/questions.py", "_tell"): "the asking agent's own project, by its row",
+    ("services/questions.py", "answer_no"): _TARGET,
     ("cli/fleet.py", "stop"): _TARGET,
     ("cli/fleet.py", "show_conversation"): _TARGET,
     ("services/fleet.py", "_open_board"): _FLEET_OP,

@@ -7224,6 +7224,7 @@ def spawn(
     part: managers.Part | None = None,
     rlxs_line: bool = False,
     follows: str | None = None,
+    asked_by: str | None = None,
 ) -> SpawnReceipt:
     """Start an agent for ``project`` in the fleet's tmux server and record it.
 
@@ -7237,6 +7238,8 @@ def spawn(
 
     ``follows`` is the session the agent ran as before, where it goes on in another and there are
     no claims to take: it had ended. For its launch record alone (``LaunchSpec.took_over``).
+    ``asked_by`` is who asked first for the agent that this start brings back, which goes there too
+    (``LaunchSpec.asked_by``).
 
     ``rlxs_line``: ``prompt`` is rlx's own line to an agent that it starts again, and nobody's word
     (``prompt_origin.starts_again``).
@@ -8636,6 +8639,7 @@ def spawn(
             # one it had; a new agent's, a fork's included, is new (#57).
             tmp_key=agent_tmp.key_for(spec, fork=fork),
             took_over=takes_over or follows,
+            asked_by=asked_by,
         )
         if launch_spec.tmp_key is not None:
             env[TMP_KEY_ENV] = launch_spec.tmp_key
@@ -21078,6 +21082,7 @@ def _respawn(
         manager=_its_manager(agent),
         # Whatever asked for it, it is this agent back, never a new one beside it (#1014).
         brings_back=agent.id,
+        asked_by=questions.asked_for_by(agent),
         # What it runs now, over the recorded launch: a `/model` made since is kept.
         running=_running(agent, session),
         model=model,
