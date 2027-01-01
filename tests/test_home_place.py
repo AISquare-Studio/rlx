@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import disks, home_mark, paths
-from aisquare.services import home_place
+from aisquare.services import home_place, project_trust
 from aisquare.services.home_place import PlaceRefused
 
 posix = pytest.mark.skipif(sys.platform == "win32", reason="a link and POSIX modes")
@@ -334,8 +334,10 @@ def test_a_start_that_stopped_before_its_link_is_taken_up(
 @pytest.mark.parametrize("there", [".rlx", ".aisquare"])
 @pytest.mark.parametrize("away", [False, True], ids=["folder", "link-to-nothing"])
 def test_no_new_home_is_made_beside_one_that_is_there_or_away(
-    person: Path, ssd: Path, there: str, away: bool
+    person: Path, ssd: Path, there: str, away: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """One that is there is moved, which the command asks for first; off a terminal it stops."""
+    monkeypatch.setattr(project_trust, "run_by_an_agent", lambda above=None: False)
     if away:
         (person / there).symlink_to(person / "unplugged" / "rlx-home")
     else:
@@ -343,7 +345,8 @@ def test_no_new_home_is_made_beside_one_that_is_there_or_away(
 
     result = CliRunner().invoke(app, ["--json", "move-home", "--to", str(ssd)])
 
-    assert result.exit_code == 1 and json.loads(result.stdout)["error"] == "home_place_refused"
+    error = "home_place_refused" if away else "home_move_unconfirmed"
+    assert result.exit_code == 1 and json.loads(result.stdout)["error"] == error, result.output
     why = f"rlx's files are in ~/{there} already"
     if away and there == ".rlx":
         why = f"rlx's files are in {person}/unplugged/rlx-home, and that disk is not connected"
