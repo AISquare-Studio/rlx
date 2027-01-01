@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -18,7 +19,7 @@ from aisquare.cli.app import app
 from aisquare.cli.ui.views import settings_captain
 from aisquare.cli.ui.views.accounts import account_kinds, name_text
 from aisquare.core import agents as agent_core
-from aisquare.core import claude_accounts, config, experimental, kimi_accounts
+from aisquare.core import claude_accounts, config, experimental, kimi_accounts, program
 from aisquare.core.agent_adapters import (
     adapters,
     claude_kimi,
@@ -219,6 +220,40 @@ def _row_says(account: ClaudeAccount) -> str:
         if (status.account.agent, status.account.slot) == (account.agent, account.slot)
     ]
     return name_text(status).plain
+
+
+def test_a_new_account_says_that_it_is_not_enabled_until_it_is(
+    fake_home: Path, runner: CliRunner
+) -> None:
+    """tester-108's walk: signed in and in the list, and nothing said that rlx does not pick it by
+    itself. The list marks it and names the command, its JSON too, and the page's row says it; a
+    Claude Code account beside it waits for nobody and says nothing."""
+    beside = claude_accounts.create_account()
+    account = claude_accounts.create_account(KIMI)
+    _sign_in(account.config_dir, "a-new-one")
+
+    def listed() -> tuple[str, dict[str, Any]]:
+        shown = rendered.plain(runner.invoke(app, ["accounts"], terminal_width=300).output)
+        rows = json.loads(runner.invoke(app, ["--json", "accounts", "list"]).output)["accounts"]
+        (own,) = [row for row in rows if row["account"]["agent"] == KIMI]
+        assert not [row for row in rows if row is not own and "enable" in row], rows
+        return shown, own
+
+    line = f"account {account.slot} on Kimi Code is out of automatic selection until you opt it in"
+    enable = program.words("accounts", "enable", str(account.slot))
+    shown, row = listed()
+    assert f"{line}: {enable};" in shown and shown.count("(auto off)") == 1, shown
+    assert row["enable"] == enable
+    assert "\nnot enabled" in _row_says(account) and "not enabled" not in _row_says(beside)
+
+    assert runner.invoke(app, ["accounts", "enable", str(account.slot)]).exit_code == 0
+    shown, row = listed()
+    assert line not in shown and "(auto off)" not in shown and "enable" not in row
+    assert "not enabled" not in _row_says(account)
+    assert runner.invoke(app, ["accounts", "disable", str(account.slot)]).exit_code == 0
+    shown, _ = listed()
+    assert "(disabled)" in shown and "(auto off)" not in shown
+    assert "\ndisabled" in _row_says(account) and "not enabled" not in _row_says(account)
 
 
 @pytest.mark.parametrize("variable", [None, "0", "1"])

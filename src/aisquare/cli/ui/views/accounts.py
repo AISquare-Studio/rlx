@@ -955,9 +955,9 @@ def kept_tooltip(
 DISABLED_WORD = "disabled"
 """What a disabled account's name cell says on its second line (:func:`name_text`)."""
 NOT_ENABLED_WORDS = "not enabled"
-"""What it says there of an account that an earlier rlx enabled and this one does not pick by
-itself (``core.enabled_before``): its agent's switch was off at the update. Its person knew it as
-enabled, so the row says so; the hover says what *Enable* does."""
+"""What it says there of an account rlx does not pick by itself until its person enables it
+(``core.auto_selectable``): a new Kimi Code one, a slot on another provider's key, one that an
+earlier rlx enabled behind a switch left off. The hover says what *Enable* does."""
 
 BETA_MEANS = "it works, it is new, and it may change"
 """What a beta kind of account is, for a person: the name's hover on its row says it."""
@@ -985,7 +985,8 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     Cyan, dim while the account is disabled, and :data:`DISABLED_WORD` under it, dim: in words,
     at every width. At #824's head a disabled row said so by its dimmed name alone wherever the
     table is narrow (120 columns and less), its *Enable* folded into its ⋯ (K1T, seq 8711;
-    K2b's addendum 3); the row is two lines tall, so the name is never cut for it.
+    K2b's addendum 3); the row is two lines tall, so the name is never cut for it. An account
+    that waits for its person's *Enable* says :data:`NOT_ENABLED_WORDS` in the same place.
 
     An account of a beta kind (Claude Code on a Kimi key, Amazon Ergo: :func:`stage_word`) says
     ``beta`` on that line too, dim, after ``disabled`` where both are said: the word the add
@@ -1006,7 +1007,7 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     under = []
     if account.disabled:
         under = [DISABLED_WORD]
-    elif core.enabled_before(account) and not core.auto_selectable(account):
+    elif not core.auto_selectable(account):
         under = [NOT_ENABLED_WORDS]
     under += [word] if (word := stage_word(status)) else []
     if under:
