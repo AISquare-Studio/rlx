@@ -713,7 +713,7 @@ def test_a_managers_work_gets_through_up_to_a_number_of_notes_in_three_hours(
             f"{agent.label} has had 6 notes from you in three hours: it reads this with its next "
             "prompt. Only if it cannot wait: `"
         )
-        assert "fleet tell" in past and past.endswith("` reaches it now")
+        assert "fleet tell" in past and past.endswith(f'{agent.label} "…"` reaches it now')
     assert fleet_service.retry_deferred_nudges() == 0 and _pasted(tmux, agent) == 6
 
     assert team_service.unheard(_post(project, "stop, please", to=agent.label)) is None
