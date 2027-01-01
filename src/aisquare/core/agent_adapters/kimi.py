@@ -529,14 +529,17 @@ class KimiAdapter:
 
     def hook_entry(self, spec: HookSpec, command: str) -> dict[str, Any]:
         """``{"type": "command", "command", "timeout"}``, seconds: one ``[[hooks]]`` table
-        once :mod:`kimi_config` writes it. :data:`ASKS_HOOK`'s command is this interpreter's
-        ``-E -P -m aisquare`` (:func:`selfcli.isolated_argv_for`), never the console script:
+        once :mod:`kimi_config` writes it. Its program is this interpreter's ``-P -m
+        aisquare`` (:func:`selfcli.argv_for`), never the console script: a hook that ends with
+        2 is a hook's no to Kimi Code, and 2 is how Python ends on a script that is away, as
+        ours is for a moment while rlx is replaced by a newer one. 2.9.0 then never ended the
+        turn. A module that is away ends with 1, and the turn goes on.
+
+        :data:`ASKS_HOOK`'s has ``-E`` too (:func:`selfcli.isolated_argv_for`):
         ``aisquare.__main__`` runs it before the CLI is imported, as it runs before every
         Bash call, and ``-E`` keeps a ``PYTHONPATH`` the agent's work sets from naming
         another ``aisquare`` for it."""
-        if spec.command == kimi_asks.HOOK:
-            command = _lean_hook(command)
-        return command_entry(spec, command)
+        return command_entry(spec, _by_module(command, spec.command))
 
     def lasting_installs(self, home: Path) -> tuple[LastingInstall, ...]:
         """The servers of ``home``'s ``mcp.json`` that run aisquare. It has no command that
@@ -1027,17 +1030,17 @@ def _as_dicts(settings: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _lean_hook(command: str) -> str:
-    """``command`` (``<aisquare> hook kimi-asks …``) with its program this interpreter's
-    ``-E -P -m aisquare``; as it was where it names no ``hook kimi-asks``."""
+def _by_module(command: str, hook: str) -> str:
+    """``command`` (``<aisquare> hook <hook> …``) with this interpreter's ``-m aisquare`` as its
+    program (:meth:`KimiAdapter.hook_entry`); as it was where it names no such hook."""
     from aisquare.core import selfcli
     from aisquare.core.agents import quote_hook_word
 
-    head, said, tail = command.rpartition(f" hook {kimi_asks.HOOK}")
+    head, said, tail = command.rpartition(f" hook {hook}")
     if not said or not head:
         return command
-    program = " ".join(quote_hook_word(word) for word in selfcli.isolated_argv_for([]))
-    return program + said + tail
+    invoke = selfcli.isolated_argv_for if hook == kimi_asks.HOOK else selfcli.argv_for
+    return " ".join(quote_hook_word(word) for word in invoke([])) + said + tail
 
 
 def _failure(payload: Mapping[str, Any]) -> str | None:

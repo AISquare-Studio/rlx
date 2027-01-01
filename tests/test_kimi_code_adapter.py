@@ -10,6 +10,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import shlex
+import subprocess
+import sys
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,7 +24,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from aisquare.core import agents, launch_seal, prompt_origin
-from aisquare.core.agent_adapters import get_adapter, kimi, kimi_config
+from aisquare.core.agent_adapters import get_adapter, kimi, kimi_asks, kimi_config
 from aisquare.core.agent_adapters.types import PermissionIntent
 from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
@@ -143,6 +147,32 @@ def _launch(home: Path, tmp_path: Path) -> None:
     """A fleet launch's settings written into ``home``, as a spawn writes them."""
     part = KIMI.fleet_settings(home, [])
     KIMI.settings_layer(part.settings, tmp_path / "unused", home=home, env={}, cwd=tmp_path)
+
+
+def test_a_hook_whose_rlx_is_away_for_a_moment_is_no_hooks_no(tmp_path: Path) -> None:
+    """Kimi Code takes a hook that ends with 2 for its no: a prompt is blocked (2.9.0 then never
+    ends the turn), a ``Stop`` sends the agent round again. 2 is how Python ends on a script that
+    is away, as ``bin/aisquare`` is while rlx is replaced, so no hook runs it: each runs this
+    interpreter's ``-m aisquare``, which ends with 1 where the module is away."""
+    home = tmp_path / "kimi"
+    home.mkdir()
+    assert agents.install_hooks("kimi", home)
+    hooks = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))["hooks"]
+    assert {hook["event"] for hook in hooks} >= {"SessionStart", "UserPromptSubmit", "Stop"}
+    for hook in hooks:
+        program, *args = shlex.split(hook["command"])
+        module = args.index("-m")
+        assert program == sys.executable and args[module + 1] == "aisquare", hook
+        assert "-P" in args[:module], "a project's own aisquare folder is never run"
+        assert ("-E" in args[:module]) == (kimi_asks.HOOK in args), hook
+
+    prompt = next(hook for hook in hooks if hook["event"] == "UserPromptSubmit")
+    program, *args = shlex.split(prompt["command"])
+    env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    away = subprocess.run(  # -S: no site-packages, so no aisquare
+        [program, "-S", *args], cwd=tmp_path, env=env, capture_output=True, timeout=60
+    )
+    assert away.returncode == 1 and b"No module named aisquare" in away.stderr
 
 
 def test_disconnect_takes_back_the_launch_settings_and_leaves_the_operators_files(
