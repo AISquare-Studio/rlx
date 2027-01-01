@@ -217,8 +217,12 @@ def test_any_other_agents_is_told_to_its_manager_once(held: Held) -> None:
         "coder-2`. If only your person can clear it, ask them"
     )
     assert held.pair.nudged() == ["docs"], "whose agent it is"
-    assert held.need("coder-2") is None, "nothing rings"
-    assert held.look(after=60) == 0 and len(held.told()) == 1
+    assert held.look(after=30) == 0 and held.need("coder-2") is None, "nothing rings"
+
+    managers_suite._read_up(held.pair.now()["docs"])
+    assert held.look(after=32) == 1 and len(held.told()) == 1
+    assert held.need("coder-2") == needs.WAITING, "its manager could not clear it either"
+    assert held.look(after=90) == 0
 
 
 def _stopped(held: Held) -> None:
@@ -309,21 +313,176 @@ def test_nor_of_a_wake_that_waits_for_a_schedule_or_a_paused_fleet(
     assert held.look(after=317) == 2
 
 
-def test_one_past_the_hours_limit_is_told_as_any_other(held: Held) -> None:
-    """Nothing is in its window, and a tell still reaches it."""
+def _past_its_limit(held: Held, *, hour: int = 0, rows: list[str] | None = None) -> None:
+    """A note of another agent's for ``coder-2``, which had all the wakes of that hour."""
     row = held.pair.now()["coder-2"]
+    another = [r for r in held.pair.now().values() if r.role == "tester"] or [
+        held.pair.start("tester", spawned_by=held.pair.docs.session_id)
+    ]
+    held.pair.tmux.typed.clear()
+    when = datetime.now(tz=UTC) + timedelta(hours=hour)
     with store_session() as store:
-        for hour in (0, 1):
-            when = datetime.now(tz=UTC) + timedelta(hours=hour)
-            key = team_service.continuation_key(row.session_id or "", when)
-            store.set_meta(key, str(team_service.continuation_cap()))
-    held.holds("coder-2", guards._box())
+        key = team_service.continuation_key(row.session_id or "", when)
+        store.set_meta(key, str(team_service.continuation_cap()))
+    held.shows("coder-2", guards._box() if rows is None else rows)
+    with held.monkeypatch.context() as then:
+        then.setattr(team_service, "_now", lambda: when)
+        team_service.add_note(
+            f"thank you, {hour}",
+            to_role="coder-2",
+            session_ref=another[0].session_id,
+            cwd=held.project.root,
+        )
+    assert held.pair.nudged() == []
+
+
+def test_one_past_the_hours_limit_is_told_to_its_manager_alone(held: Held) -> None:
+    """Nothing is in its window. Two that thank one another have come to rest: no need of a
+    person's."""
+    _past_its_limit(held)
     held.look()
 
     assert held.look(after=16) == 1
     (told,) = held.told()
     assert told.text.startswith("coder-2 can't be woken: it has had all its wakes of this hour.")
-    assert "fleet tell" in told.text and "fleet peek" not in told.text
+    assert "fleet tell" in told.text and told.text.endswith("` reaches it now")
+    assert "fleet peek" not in told.text
+    for later in (32, 90, 130, 150, 480, 500):
+        managers_suite._read_up(held.pair.now()["docs"])
+        assert held.look(after=later) == 0 and held.need("coder-2") is None, later
+
+    fleet_service.stop(held.project, "docs", force=True)
+    assert held.look(after=501) == 1 and held.need("coder-2") == needs.WAITING
+
+
+def test_the_hours_limit_is_told_once_while_it_lasts(held: Held) -> None:
+    """Each hour of a night cost its manager a note and a turn."""
+    told = 0
+    for hour in range(5):
+        _past_its_limit(held, hour=hour)
+        for minute in (0, 16, 40):
+            told += held.look(after=60 * hour + minute)
+            managers_suite._read_up(held.pair.now()["docs"])
+        row = held.pair.now()["coder-2"]
+        team_service.hook_prompt_heartbeat(row.session_id or "", held.project.root)
+        _board_session(row, "waiting")
+        told += held.look(after=60 * hour + 50)
+    assert told == 1 and len(held.told()) == 1
+
+    _past_its_limit(held, hour=9)
+    assert held.look(after=541) == 0 and held.look(after=557) == 1, "hours later it is news again"
+
+
+def test_what_stands_in_a_window_past_the_limit_is_said_too(held: Held) -> None:
+    """It said that a tell reaches it now, and the draft was in the way of that as well."""
+    _past_its_limit(held, rows=guards._box("please leave"))
+    held.look()
+
+    assert held.look(after=16) == 1
+    (told,) = held.told()
+    assert "with its next prompt. And a draft is in its input box. See its window: `" in told.text
+    assert "fleet peek" in told.text and "fleet tell" not in told.text
+
+
+def test_a_draft_that_holds_its_managers_note_past_the_limit_is_told_anew(held: Held) -> None:
+    _past_its_limit(held, rows=guards._box("please leave"))
+    held.look()
+    assert held.look(after=16) == 1
+    managers_suite._read_up(held.pair.now()["docs"])
+    held.note("coder-2", "from a person")
+
+    assert held.look(after=17) == 0 and held.look(after=33) == 1
+    said = [event.text for event in held.told()]
+    assert len(said) == 2
+    assert any("can't be woken: a draft is in its input box" in text for text in said)
+
+
+def test_the_person_has_it_as_soon_as_the_manager_that_was_told_is_gone(held: Held) -> None:
+    held.holds("coder-1")
+    held.look()
+    assert held.look(after=16) == 1 and held.need("coder-1") is None
+
+    _stopped(held)
+
+    assert held.look(after=17) == 1 and held.need("coder-1") == needs.WAITING
+
+
+def test_a_window_that_prints_for_a_moment_does_not_ring_it_again(held: Held) -> None:
+    """One that printed once in ten minutes rang twelve times in two hours for one survey."""
+    _cannot_be_woken(held)
+    row = held.pair.now()["manager"]
+    with store_session() as store:
+        then = (datetime.now(tz=UTC) - timedelta(minutes=40)).isoformat()
+        store._conn.execute(  # type: ignore[attr-defined]
+            "UPDATE team_session SET last_seen_at = ? WHERE id = ?", (then, row.session_id)
+        )
+        store._conn.commit()  # type: ignore[attr-defined]
+    held.pair.tmux.output_at[row.pane_id] = datetime.now(tz=UTC)
+    with store_session() as store:
+        bare = fleet_service.status_of(row)
+    assert bare.state == "working"
+
+    assert held.need("manager") == needs.WAITING
+
+
+def test_one_that_goes_out_in_the_same_pass_is_not_told(
+    held: Held, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its manager read that the window takes no message, of an agent that was at work again."""
+    held.holds("coder-1")
+    held.look()
+    row = held.pair.now()["coder-1"]
+    keys = held.pair.tmux.send_keys
+
+    def begins_a_turn(pane_id: str, *pressed: str) -> None:
+        keys(pane_id, *pressed)
+        if pane_id == row.pane_id and pressed == ("Enter",):
+            team_service.hook_prompt_heartbeat(row.session_id or "", held.project.root)
+
+    monkeypatch.setattr(held.pair.tmux, "send_keys", begins_a_turn)
+    held.shows("coder-1", guards._box())
+    later = datetime.now(tz=UTC) + timedelta(minutes=16)
+    monkeypatch.setattr(held_wakes, "_next_look", 0.0)
+    monkeypatch.setattr(held_wakes, "_utc", lambda: later)
+
+    assert fleet_service.retry_deferred_nudges() == 1 and held.told() == []
+
+
+@pytest.mark.parametrize("step", ["_held_for", "_look_at"])
+def test_one_agent_that_cannot_be_asked_hides_no_other(held: Held, step: str) -> None:
+    held.holds("coder-1")
+    held.holds("coder-2")
+    held.look()
+    assert len(held.marks()) == 2
+    asked = getattr(held_wakes, step)
+
+    def fails(*given: object) -> object:
+        about = next(each for each in given if hasattr(each, "label") or hasattr(each, "row"))
+        row = getattr(about, "row", about)
+        if row.label == "coder-1":  # type: ignore[attr-defined]
+            raise RuntimeError("it cannot be read")
+        return asked(*given)
+
+    with held.monkeypatch.context() as broken:
+        broken.setattr(held_wakes, step, fails)
+        assert held.look(after=16) == 1
+    (told,) = held.told()
+    assert told.text.startswith("coder-2 ")
+    assert held.look(after=17) == 1, "and its time went on meanwhile"
+
+
+def test_a_pause_of_the_fleet_does_not_have_the_same_draft_told_again(held: Held) -> None:
+    held.holds("coder-1", guards._box("please leave"))
+    held.look()
+    assert held.look(after=16) == 1
+    with held.monkeypatch.context() as paused:
+        paused.setattr(team_service, "fleet_paused", lambda *_: True)
+        assert held.look(after=18) == 0
+    managers_suite._read_up(held.pair.now()["manager"])
+    for later in (19, 30, 36):
+        held.look(after=later)
+    assert len(held.told()) == 1, "and the person has it by now"
+    assert held.need("coder-1") == needs.WAITING
 
 
 def test_bossmans_is_the_persons_too(held: Held) -> None:
@@ -389,7 +548,7 @@ def test_two_that_look_at_once_tell_once(held: Held, monkeypatch: pytest.MonkeyP
     held.holds("coder-1")
     held.look()
     with store_session() as store:
-        (one,) = held_wakes._held(store)
+        (one,) = held_wakes._held(store)[0].values()
     raw = held.marks()[one.row.id]
     mark = held_wakes.read_mark(raw)
     assert mark is not None

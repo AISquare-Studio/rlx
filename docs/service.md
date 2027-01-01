@@ -18,7 +18,9 @@ window, at the Mac or over SSH, and:
 - the **usage sweep** for *Usage & stats*, and the anonymous usage shipment (when sharing is
   on), keep running.
 
-Limit hand-overs, the watcher and the captain never needed a window, and still don't.
+Limit hand-overs, the watcher and the captain never needed a window, and still don't. As it starts, the
+service also restarts a detached watcher (`rlx watch --detach`) that an older rlx left running, as the
+app does.
 
 ## Commands
 

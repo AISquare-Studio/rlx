@@ -447,7 +447,8 @@ class Reattached:
     stopped or was refused (review of #748, MINOR 4). Read for such a press only."""
     watcher: str | None = None
     """The release the fleet's watcher keeps after an update that moved rlx
-    (``watch.Status.left_on``); ``None`` when none runs or it runs this one. The upgrade's own
+    (``watch.Status.left_on``); ``None`` when none runs, it runs this one, or an older one, whose
+    place this start of rlx gives to a new one (``watch.renew``). The upgrade's own
     last line says it too, which a one-click update that worked shows nobody."""
 
     @property
@@ -636,7 +637,9 @@ def _watcher_left(press: Press) -> str | None:
     from aisquare.services import watch
 
     try:
-        return watch.watch_status().left_on(__version__)
+        found = watch.watch_status()
+        # An older one is this start's to restart, or to speak of (``watch.renew``).
+        return None if found.older_than(__version__) else found.left_on(__version__)
     except Exception:
         return None
 

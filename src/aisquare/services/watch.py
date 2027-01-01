@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import signal
 import stat
@@ -68,6 +69,14 @@ SOURCE_TIMEOUT = 60.0
 """Seconds an operator's source command may run in one tick."""
 DETACHED_SESSION = "asq-watch"
 """The tmux session ``watch --detach`` runs the watcher in, on the fleet's own server."""
+OLD_ENDS_WITHIN = 3600.0
+"""Seconds a watcher that takes over waits for the one before it, which ends between two looks."""
+TAKES_OVER_WITHIN = 10.0
+"""Seconds :func:`renew` looks on as the new watcher starts."""
+LEFT_SAID = "watch:left-said"
+"""``team_meta``: the watcher, and the release, that :func:`renew_at_the_apps_start` told of."""
+
+_log = logging.getLogger(__name__)
 
 _sleep: Callable[[float], None] = time.sleep
 
@@ -960,18 +969,69 @@ def running_pid() -> int | None:
         os.close(fd)
 
 
+def _take_over(fd: int, old: int) -> None:
+    """Hold the lock ``fd`` after the watcher ``old``, which is asked to stop and finishes the look
+    it is on first. ``TimeoutError`` where another took its place, or it has not ended within
+    :data:`OLD_ENDS_WITHIN`."""
+    if running_pid() == old:
+        with contextlib.suppress(OSError):
+            os.kill(old, signal.SIGTERM)
+    until = time.monotonic() + OLD_ENDS_WITHIN
+    while True:
+        try:
+            return locking.acquire(fd, wait_s=0)
+        except TimeoutError:
+            if running_pid() not in (old, -1, None) or time.monotonic() >= until:
+                raise
+        _sleep(0.2)
+
+
+def _window_of(pid: int) -> str | None:
+    """The pane in which the detached watcher ``pid`` runs: asked while it does, as tmux names no
+    process for a window whose program ended."""
+    from aisquare.services import fleet as fleet_service
+
+    with contextlib.suppress(Exception):
+        server = fleet_service.server(fleet_service.settings())
+        for each in server.windows_or_raise(DETACHED_SESSION):
+            if not each.dead and server.pane_pid(each.pane_id) == pid:
+                return each.pane_id
+    return None
+
+
+def _close_the_old_window(pane_id: str) -> None:
+    """Close the window of the watcher before this one, which rlx's tmux keeps after its end."""
+    from aisquare.services import fleet as fleet_service
+
+    with contextlib.suppress(Exception):
+        server = fleet_service.server(fleet_service.settings())
+        for _ in range(50):  # up to 5 s: it let go of the lock just before it ends
+            facts = server.pane_facts(pane_id)
+            if facts is None:
+                return
+            if facts.dead:
+                return server.kill_window(pane_id)
+            _sleep(0.1)
+
+
 def run(
     *,
     interval: float | None = None,
     on_tick: Callable[[TickReport], None],
     on_error: Callable[[str], None] = lambda said: None,
+    after: int | None = None,
 ) -> None:
     """The watcher's loop, holding this home's lock for its whole life; returns on
-    SIGTERM or SIGINT. Raises :class:`AlreadyWatching`."""
+    SIGTERM or SIGINT. ``after``: in the place of the watcher with that pid, which is asked to
+    stop (:func:`renew`). Raises :class:`AlreadyWatching`."""
     watch_dir().mkdir(parents=True, exist_ok=True)
     fd = locking.open_lock_file(lock_path())
+    before = _window_of(after) if after is not None else None
     try:
-        locking.acquire(fd, wait_s=0)
+        if after is None:
+            locking.acquire(fd, wait_s=0)
+        else:
+            _take_over(fd, after)
     except TimeoutError as exc:
         os.close(fd)
         pid = running_pid()
@@ -992,6 +1052,8 @@ def run(
         pid_path().write_text(str(os.getpid()), encoding="utf-8")
         with contextlib.suppress(ValueError):  # not the main thread (tests)
             signal.signal(signal.SIGTERM, stopping)
+        if before is not None:
+            _close_the_old_window(before)
         watcher = Watcher()
         every = interval or watcher.settings.interval_seconds
         while not stop:
@@ -1086,6 +1148,86 @@ def restart_detached() -> int:
     return detach()
 
 
+def renew() -> str | None:
+    """At the start of the app and of the service: a detached watcher that an older release started
+    gives its place to one of this release. A process keeps the code it started with, so an update
+    reached it only when somebody restarted it. The line for the person where rlx leaves it as it
+    is, saying what to do; ``None`` where there is nothing to say. Never raises.
+
+    The new one stands in a window of its own beside the old before that is asked to stop
+    (:func:`_take_over`). So rlx's tmux server never loses its last window, which would end it,
+    and one that does not start leaves the old one at work. Left alone: a watcher of this release
+    or a newer one, one that a person runs in a terminal, and, from an SSH login on a Mac, any."""
+    try:
+        return _renew()
+    except Exception:
+        _log.warning("the watcher of an older release was not looked at", exc_info=True)
+        return None
+
+
+def _renew() -> str | None:
+    from aisquare.core import login_session
+    from aisquare.services import fleet as fleet_service
+
+    found = watch_status()
+    if found.pid is None or not found.older_than(__version__):
+        return None
+    runs = f"The fleet watcher still runs {found.left_on(__version__)}"
+    config = fleet_service.settings()
+    server = fleet_service.server(config)
+    standing = [each for each in server.windows_or_raise(DETACHED_SESSION) if not each.dead]
+    if found.pid not in [server.pane_pid(each.pane_id) for each in standing]:
+        if running_pid() != found.pid:
+            return None  # another start has replaced it since
+        return f"{runs}, in a terminal of your own: stop it there and start it again"
+    takes_over = f"watch-{found.pid}"  # by its name: the session has other homes' watchers too
+    if takes_over in [each.name for each in standing]:
+        return None  # another start opened it
+    if login_session.remote_session() is True:
+        return f"{runs}. Over SSH rlx leaves it as it is: open rlx at the Mac, which restarts it"
+    failed = f"{runs}, as a new one did not start: restart it from the Doctor"
+    try:
+        window = fleet_service.open_window(
+            server,
+            DETACHED_SESSION,
+            name=takes_over,
+            cwd=Path.home(),
+            command=selfcli.argv_for(["watch", "--take-over", str(found.pid)]),
+            config=config,
+        )
+    except Exception:
+        _log.warning("no window for the new watcher", exc_info=True)
+        return failed
+    until = time.monotonic() + TAKES_OVER_WITHIN
+    while time.monotonic() < until:
+        if running_pid() not in (found.pid, -1, None):
+            return None
+        facts = server.pane_facts(window.pane_id)
+        if (facts is None or facts.dead) and running_pid() == found.pid:
+            _log.warning("the new watcher ended as it started")
+            server.kill_window(window.pane_id)
+            return failed
+        _sleep(0.2)
+    return None  # it stands there, and waits for the look that the old one is on
+
+
+def renew_at_the_apps_start() -> str | None:
+    """:func:`renew`, and its line once for each watcher and release, for the app to say: the
+    service has nobody to tell, and the Doctor's row says it for as long as it is so."""
+    said = renew()
+    if said is None:
+        return None
+    mine = f"{running_pid()} {__version__}"
+    try:
+        with store_session() as store:
+            if store.get_meta(LEFT_SAID) == mine:
+                return None
+            store.set_meta(LEFT_SAID, mine)
+    except Exception:
+        _log.debug("whether the watcher was told of is not known", exc_info=True)
+    return said
+
+
 @dataclass(frozen=True)
 class Status:
     pid: int | None
@@ -1104,6 +1246,15 @@ class Status:
         if self.release is None:
             return "an older rlx"
         return None if self.release == version else release_name(self.release)
+
+    def older_than(self, version: str) -> bool:
+        """Whether the running watcher's release is one before ``version``: a start of rlx puts one
+        of its own in its place (:func:`renew`). One that recorded none is from before 0.10.6."""
+        from aisquare.services import install_route
+
+        if self.pid is None or self.pid < 0:
+            return False
+        return self.release is None or install_route.is_newer(version, self.release) is True
 
     def age(self, now: datetime | None = None) -> timedelta | None:
         if self.last_scan_at is None:
