@@ -807,7 +807,11 @@ It can't be added again: rlx offers Kimi Code instead. If you only want agents o
 - **0.10.6 and 0.10.7** offer Kimi Code only while it is turned on there (`rlx config set
   experimental.kimi true`). With that off, your Kimi Code accounts are out of sight, not gone. rlx
   0.10.8 leaves that setting in your config as it was, and does nothing with it.
-- **0.10.5 and older** don't know Kimi Code. Its accounts are out of sight there too.
+- **0.10.5 and older** don't know Kimi Code. Run `rlx agents disconnect kimi` before you go back:
+  rlx's check stays in Kimi Code's own config otherwise, and with no rlx that knows it, Kimi Code
+  refuses every Bash, Write and Edit call, in the sessions you start yourself too. If you already
+  went back, install 0.10.6 or newer again, disconnect, and then go back. Your Kimi Code accounts
+  are out of sight there too.
 - **0.10.2.1 and older** don't know a Claude Code account on a Kimi key either. They read one as
   signed out, but still launch it when something names it, and then your shell's Anthropic
   credentials may go to Kimi. Before you go back that far, make sure that no role binding, default
