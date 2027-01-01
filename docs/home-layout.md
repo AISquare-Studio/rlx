@@ -152,6 +152,77 @@ Whoever holds the disk can read the sign-ins on it, so encrypt it. The small fil
 `~/.rlx-place.json` says which folder the link leads to and which home was there. On Windows rlx
 cannot do this yet.
 
+### Moving it later, and back
+
+Settings ▸ App settings ▸ User preferences ▸ Disk shows where rlx's files are and how much room is
+left there. *Change…* moves them. In a terminal it is `rlx move-home --to /Volumes/SSD`, and
+`--dry-run` says what it would take. `~/.rlx` as the folder brings them back. Where `RLX_HOME` or
+`AISQUARE_HOME` names the home, the row says so, and you change the place there.
+
+Before anything happens rlx says how much it copies, how long that may take at the speed of that
+disk, and what it pauses. It offers to free first what `rlx tidy` would free. Then:
+
+1. it copies everything while your agents go on working. This is the long part. Ctrl-C stops it, and
+   nothing has changed;
+2. it pauses your agents, the watcher and the service, as the move of an old home does
+   ([below](#what-runs-on-the-home-is-paused)), and copies what has changed since;
+3. it makes `~/.rlx` lead to the new folder, in one step, and resumes everything.
+
+The files as they were stay where they were: beside `~/.rlx` as `~/.rlx-before-<date>`, or on the
+other disk as `rlx-home-before-<date>`. rlx does not use that folder any more and never deletes it by
+itself. Once all is well, *Delete…* in the same place in Settings deletes it. Programs rlx does not
+know of that still have the old files open are not stopped: what they write to the old store is
+refused, and a file they change in the last moment comes along.
+
+If rlx or the computer stops in the middle, your files are whole in one of the two places, and
+`~/.rlx` leads to them. The next start says **Resume your agents** where some were paused;
+`rlx move-home` does the same.
+
+A git worktree that an agent made inside rlx's own folder while it was on another disk is known to
+its repository by that disk's path. After a move, run `git worktree repair <folder>` in that
+repository if git calls it missing.
+
+### When the disk is not connected
+
+rlx makes no new files then, and starts nothing. Each command says where the files are, hooks of
+running agents do nothing, and the service and the app wait and go on by themselves once the disk is
+back. What agents write on their board until then is not kept.
+
+Quit rlx and stop its agents before you take the disk out. A program that reads its store at the
+moment the disk goes is ended by the system, rlx too. Nothing that was saved is lost by that.
+
+If the disk does not come back, the app's page offers two ways on:
+
+- *Use those of 2027-01-01…*, while a `~/.rlx-before-2027-01-01` is there: rlx goes on from the files
+  as they were that day;
+- *Start empty…*: a new, empty rlx. It asks you to type `start empty`, and you sign in to your
+  accounts again.
+
+Neither touches the disk. To go back to what is on it later, quit rlx, put the `~/.rlx` you have then
+aside under another name, and run `rlx move-home --to` with that disk.
+
+rlx uses only the files that were there. Another rlx's folder, an older copy, or a copy of the disk is
+never taken without a word: it says what is different, and asks where that may be right.
+
+`rlx uninstall --purge` deletes the folder `~/.rlx` leads to and the link, and nothing beside them. It
+names the older folders, which stay. With the disk away it deletes only the link, and says so.
+
+### Trying it with your own disk (a Mac, two minutes)
+
+macOS asks once whether a program may read a removable disk, and rlx's service runs without a
+window, so look at this once with the disk you mean to use:
+
+1. In Settings, *Change…* to a folder on the disk. Once rlx is open again, the same row shows that
+   folder.
+2. If macOS asks whether rlx, your terminal or Python may use files on a removable volume, allow it.
+3. Run `rlx service status`: it runs. Run `rlx doctor`: nothing about the home is red.
+4. Log out and in again, with the disk connected, and run `rlx service status` once more.
+
+If macOS refused the service, rlx says *this computer does not let rlx read them* and names the
+setting: System Settings ▸ Privacy & Security ▸ Files and Folders, under Removable Volumes. It does not
+say that the disk is not connected. Allow it there. If the service still does not run, log out and in
+once.
+
 ## Moving a home from before 0.10.2
 
 An old home works where it is and as it is, and rlx does not ask you to move it. To move it,

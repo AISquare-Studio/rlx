@@ -72,7 +72,8 @@ class MoveFiles(ModalScreen[Wanted | None]):
         self._here = here
         """The folder they are in now, as it is shown."""
         self._counted_size: Size | None = None
-        self._frees = 0
+        self._frees: int | None = None
+        """What Tidy would free first, once it has looked."""
         self._asked: str | None = None
         """The folder that is looked at, once its size is known too."""
         self._forecast: Forecast | None = None
@@ -90,7 +91,7 @@ class MoveFiles(ModalScreen[Wanted | None]):
             with VerticalScroll(id="move-takes") as takes:
                 takes.display = False
                 yield Static("", id="move-lines")
-            first = Checkbox("", id="move-tidy")
+            first = Checkbox("", id="move-tidy", disabled=True)
             first.display = False
             yield first
             with Horizontal(classes="buttons"):
@@ -145,12 +146,16 @@ class MoveFiles(ModalScreen[Wanted | None]):
             self._offer_tidy()
 
     def _offer_tidy(self) -> None:
-        box = self.query_one("#move-tidy", Checkbox)
-        if self._frees >= FREES_LEAST:
-            box.label = f"First free {shown_bytes(self._frees)} that nothing uses any more"
-            if not box.display:
+        box, frees = self.query_one("#move-tidy", Checkbox), self._frees
+        looking = frees is None and tidy.DELETES
+        box.display = self._forecast is not None and (looking or (frees or 0) >= FREES_LEAST)
+        was_looking, box.disabled = box.disabled, looking
+        if looking:
+            box.label = "Looking for what nothing uses any more…"
+        elif frees:
+            box.label = f"First free {shown_bytes(frees)} that nothing uses any more"
+            if was_looking:
                 box.value = True
-            box.display = self._forecast is not None
 
     # --- the folder ---------------------------------------------------------------------------
 
@@ -174,7 +179,9 @@ class MoveFiles(ModalScreen[Wanted | None]):
             self._ask()
             return
         first = self.query_one("#move-tidy", Checkbox)
-        self.dismiss(Wanted(str(self._asked), bool(first.display and first.value)))
+        self.dismiss(
+            Wanted(str(self._asked), bool(first.display and not first.disabled and first.value))
+        )
 
     def _ask(self) -> None:
         text = self.query_one("#move-to", Input).value

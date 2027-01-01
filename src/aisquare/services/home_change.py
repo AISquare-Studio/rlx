@@ -36,7 +36,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import shutil
 import signal
 import sqlite3
@@ -937,14 +936,11 @@ def _claude_homes() -> list[Path]:
     return [account.config_dir for account in claude_accounts.list_accounts()]
 
 
-def _claude_folder(path: Path) -> str:
-    """The folder of ``projects/`` Claude Code keeps the conversations of ``path`` in."""
-    return re.sub(r"[^a-zA-Z0-9]", "-", str(path))
-
-
 def _follow_conversations(old: Path, new: Path) -> None:
     """Claude Code finds a conversation by the real folder its session ran in. Those of the
     captain and of *Your week* run in the home: their folders get a second name."""
+    from aisquare.core.claude_sharing import memory_key
+
     here = home()
     inside = [
         folder.relative_to(here)
@@ -954,7 +950,7 @@ def _follow_conversations(old: Path, new: Path) -> None:
     for account in _claude_homes():
         projects = account / "projects"
         for part in inside:
-            was, now = _claude_folder(old / part), _claude_folder(new / part)
+            was, now = memory_key(old / part), memory_key(new / part)
             if was == now or not (projects / was).is_dir() or os.path.lexists(projects / now):
                 continue
             with contextlib.suppress(OSError):

@@ -814,7 +814,7 @@ def _check_home_layout() -> DoctorCheck | None:
     brought back what it paused is a warning (``lifecycle.home_move_left``). A home laid out
     before 0.10.2 is a plain fact: it works as it is, and nothing asks to move it (0.10.8).
     ``None`` for any other. Reads only."""
-    from aisquare.services import lifecycle
+    from aisquare.services import home_change, lifecycle
 
     try:
         left, _refusal = lifecycle.home_move_left()
@@ -827,6 +827,14 @@ def _check_home_layout() -> DoctorCheck | None:
             "the home's move stopped before it resumed what it paused",
             f"Bring it back: `{prog.word()} upgrade`",
             ui_fix=HOME_LAYOUT_UI_FIX,
+        )
+    part = home_change.left_by_a_crash()
+    if part is not None:
+        return _warn(
+            "home-layout",
+            f"a move of rlx's files to {part.folder} stopped, and they are where they were",
+            f"Take away what it had copied: `{prog.word()} move-home`",
+            ui_fix="The next move takes away what it had copied",
         )
     if layout == paths.OLD:
         home = paths.shown(paths.aisquare_home())
@@ -849,9 +857,11 @@ def _check_home_filesystem() -> DoctorCheck:
     unmeasured, and turning "unmeasured" into "broken" would be the mandate this
     project has been careful not to write into its own tools.
     """
-    home = paths.aisquare_home()
+    there = paths.aisquare_home()
     shape = _config_file_kind()
-    kind = filesystem_of(home)
+    kind = filesystem_of(there)
+    # A home in a folder of the person's choice is said with that folder.
+    home = f"{there}, kept in {os.path.realpath(there)}," if there.is_symlink() else str(there)
     if kind is None:
         return _ok("filesystem", f"{home} — filesystem not determined; config: {shape}")
     if kind in _TRANSLATED_FILESYSTEMS:

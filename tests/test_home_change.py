@@ -23,9 +23,18 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import home_away, home_mark, locking, paths, swap
+from aisquare.core import (
+    claude_accounts,
+    claude_sharing,
+    home_away,
+    home_mark,
+    locking,
+    paths,
+    swap,
+)
 from aisquare.core.store import store_session
 from aisquare.core.workspace import project_id_for
+from aisquare.models import ProjectInfo
 from aisquare.services import home_change, home_copy, home_migration, home_place, lifecycle, tidy
 from aisquare.services.home_change import ChangeFailed, ChangeStopped
 from aisquare.services.home_migration import PausedAgent, WhatPauses
@@ -214,6 +223,32 @@ def test_the_boards_keep_their_ids_on_every_disk(fleet: Fleet) -> None:
     assert boards() == before
     fleet.move(fleet.disk("two"))
     assert boards() == before
+
+
+def test_what_claude_code_files_by_the_real_folder_is_found_from_every_disk(fleet: Fleet) -> None:
+    """The captain's conversations and memory are kept by the real folder it works in."""
+    projects = claude_accounts.list_accounts()[0].config_dir / "projects"
+    assert fleet.root in projects.parents
+    captain = paths.captain_dir()
+    captain.mkdir(parents=True, exist_ok=True)
+    first = projects / claude_sharing.memory_key(captain.resolve())
+    (first / "memory").mkdir(parents=True)
+    (first / "memory" / "MEMORY.md").write_text("known", encoding="utf-8")
+    for place in (fleet.disk("one"), fleet.disk("two"), "~/.rlx"):
+        fleet.move(place)
+        now = projects / claude_sharing.memory_key(captain.resolve())
+        assert (now / "memory" / "MEMORY.md").read_text("utf-8") == "known", place
+    assert first.is_dir() and not first.is_symlink()
+
+
+def test_a_folder_in_the_home_is_kept_by_the_home_s_one_name(fleet: Fleet) -> None:
+    """One kept by a disk's own path would lead nowhere after the next move."""
+    fleet.move(fleet.disk("one"))
+    root = fleet.home.resolve() / "captain"
+    with store_session() as store:
+        store.ensure_project(ProjectInfo(id=project_id_for(root), root=root, name="captain"))
+        kept = store.get_project(project_id_for(root))
+    assert kept is not None and kept.root == fleet.person.resolve() / ".rlx" / "captain"
 
 
 def test_a_link_the_person_made_moves_on_with_the_ids_it_had(fleet: Fleet, tmp_path: Path) -> None:
