@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+import aisquare
 from aisquare import statusline
 from aisquare.cli.app import app
 from aisquare.core import home_away, home_mark, paths, swap
@@ -57,26 +58,134 @@ def work(home: Path) -> list[str]:
 # --- the rule -------------------------------------------------------------------------------------
 
 
-def test_only_the_one_module_deletes_a_folder_of_rlx_s_files() -> None:
-    """What deletes a whole tree in the modules of the move is named here, with what it is."""
-    known = {
-        "home_change.py": set(),
-        "home_forecast.py": set(),
-        "home_place.py": {"_refuse_by_trying"},  # the folder it made a moment before, to try in
-        "home_copy.py": {"_remove_copied"},  # one thing in the copy it is making
-        "home_delete.py": {"_remove_tree"},
-    }
-    services = Path(home_delete.__file__).parent
-    for name, expected in known.items():
-        tree = ast.parse((services / name).read_text(encoding="utf-8"))
-        found = {
-            function.name
-            for function in ast.walk(tree)
-            if isinstance(function, ast.FunctionDef)
-            for call in ast.walk(function)
-            if isinstance(call, ast.Attribute) and call.attr in ("rmtree", "removedirs")
-        }
-        assert found == expected, name
+SOURCE = Path(aisquare.__file__).parent
+
+DELETES_A_TREE = {
+    "core/agent_adapters/opencode_copy.py": {"_remove"},  # a copy of opencode's settings
+    "core/cachedir.py": {"_all_but_the_tag", "remove_dir"},  # a tagged cache
+    "core/claude_accounts.py": {"discard_account", "remove_account"},  # one account's folder
+    "core/store.py": {"_remove_old_packs"},  # old packs of the store
+    "services/agent_tmp.py": {"remove_dir"},  # an ended agent's own temp
+    "services/command_reports.py": {
+        "_adopt",
+        "_prune_orphaned_pending",
+        "prune_reports",
+        "run_command",
+    },  # reports of commands
+    "services/fresh.py": {"_clear_on_disk"},  # what the person asked to clear, in the home
+    "services/home_copy.py": {"_remove_copied"},  # one thing in the copy it is making
+    "services/home_delete.py": {"_remove_tree"},  # THE ONE RULE
+    "services/home_migration.py": {
+        "_copy_aside",
+        "_remove_the_cache",
+        "_undo_aside",
+        "_undo_folder",
+    },  # its own backup, and the cache of a home from before 0.10.2
+    "services/home_place.py": {"_refuse_by_trying"},  # the folder it made to try the disk in
+    "services/lifecycle.py": {"_purge"},  # uninstall, by rules of its own
+    "services/personas.py": {"_discard"},  # a persona's copy
+    "services/project.py": {"_remove_data_dir"},  # a project's own folder
+    "services/remote_server.py": {"_page_copy_removed"},  # a copy of its page
+    "services/store_broker.py": {"_remove", "prune", "serve", "start_for_launch"},  # its sockets
+    "services/tidy.py": {"_remove"},  # what ended agents and sessions left
+}
+"""Every function of rlx that deletes a whole folder, and what that is. None but ``home_delete``
+may ever be given a folder that rlx's home is, or was, in. A new one is added once that is sure."""
+
+
+def _uses(wanted: Callable[[ast.AST], bool]) -> dict[str, set[str]]:
+    """The innermost function around each place in rlx's source that is ``wanted``, by module."""
+    found: dict[str, set[str]] = {}
+
+    def look(node: ast.AST, name: str, module: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = child.name if isinstance(child, ast.FunctionDef) else name
+            if wanted(child):
+                found.setdefault(module, set()).add(inner)
+            look(child, inner, module)
+
+    for path in SOURCE.rglob("*.py"):
+        module = path.relative_to(SOURCE).as_posix()
+        look(ast.parse(path.read_text(encoding="utf-8")), "", module)
+    return found
+
+
+def test_what_deletes_a_whole_folder_is_known_by_name() -> None:
+    names = ("rmtree", "removedirs")
+
+    def deletes(node: ast.AST) -> bool:
+        if isinstance(node, ast.ImportFrom):
+            return any(one.name in names for one in node.names)
+        return isinstance(node, ast.Attribute) and node.attr in names
+
+    assert _uses(deletes) == DELETES_A_TREE
+
+
+def test_only_one_function_shuts_a_folder_that_was_left() -> None:
+    """The twin of the rule: nothing closes the home in use or marks it as left. The switch closes
+    the old store as well, in the transaction it holds."""
+
+    def closes(node: ast.AST) -> bool:
+        called = node.func if isinstance(node, ast.Call) else None
+        return isinstance(called, ast.Name) and called.id == "_close_for_good"
+
+    def marks(node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.keyword)
+            and node.arg == "left"
+            and not (isinstance(node.value, ast.Constant) and node.value.value is None)
+        )
+
+    module, one = "services/home_change.py", "_shut_what_was_left"
+    assert _uses(closes) == {module: {"_switch_homes", one}}
+    assert _uses(marks)[module] == {one}
+
+
+def test_the_home_in_use_is_never_shut_by_whatever_name(fleet: Fleet) -> None:
+    fleet.move(fleet.disk("one"))
+    steps = home_change.Steps("switched", "out", "", "", "", "", "1" * 32, 3, "")
+    another = fleet.person / "another name"
+    another.symlink_to(fleet.home)
+    for name in (fleet.home, fleet.home.resolve(), another):
+        home_change._shut_what_was_left(name, steps, wait=1.0)
+    mark = home_mark.read_mark(fleet.home)
+    assert mark is not None and mark.left is None
+    assert not home_delete.is_closed(fleet.home / "rlx.db")
+    whole(fleet.home)
+
+
+def test_a_folder_that_took_the_old_one_s_name_is_not_taken_for_it(fleet: Fleet) -> None:
+    """Another rlx's files, put where the old folder was before the move is finished."""
+    fleet.move(fleet.disk("start"))
+    fleet.runs, disk = True, fleet.disk("one")
+    assert _run_until(fleet, lambda: fleet.move(disk), 1, after=True, at="_exchange")
+    old = fleet.root / "start" / "rlx-home"
+    shutil.copytree(old, fleet.person / "foreign")
+    shutil.rmtree(old)
+    home_mark.write_mark(fleet.person / "foreign", home_mark.Mark("3" * 32, 1))
+    (fleet.person / "foreign").rename(old)
+    rlx("status")
+    rlx("move-home")
+    mark = home_mark.read_mark(old)
+    assert mark is not None and (mark.id, mark.left) == ("3" * 32, None)
+    assert not home_delete.is_closed(old / "rlx.db")
+    whole(fleet.home)
+
+
+def test_a_whole_copy_that_stays_reads_as_an_older_one(fleet: Fleet) -> None:
+    """The home gets a number above the copy's, so the two are never the same by id and number."""
+    fleet.move(fleet.disk("start"))
+    fleet.runs, disk = True, fleet.disk("one")
+    assert _run_until(fleet, lambda: fleet.move(disk), 1, after=False, at="_exchange")
+    rlx("move-home")
+    home, copy = home_mark.read_mark(fleet.home), home_mark.read_mark(disk / "rlx-home")
+    place = home_mark.read_place()
+    assert home is not None and copy is not None and place is not None
+    assert home.id == copy.id and place.count == home.count == copy.count + 1
+    fleet.home.unlink()
+    fleet.home.symlink_to(disk / "rlx-home")
+    away = home_away.why_no_home()
+    assert away is not None and "it holds an older copy of rlx's files" in away.said
 
 
 def _a_part(fleet: Fleet) -> Path:
@@ -227,6 +336,54 @@ def test_a_home_on_a_disk_outlives_a_crash_right_behind_the_switch(fleet: Fleet,
     away.rename(disk)
     rlx("move-home")
     assert notes(disk / "rlx-home") == ["before", "weeks of work"]
+
+
+def _the_others(fleet: Fleet) -> list[Path]:
+    """Every folder with rlx's files in it but the home in use."""
+    home = fleet.home.resolve()
+    found = [store.parent for store in fleet.root.rglob("rlx.db")]
+    return [one for one in found if one.resolve() != home and not one.is_symlink()]
+
+
+def _the_others_deleted(fleet: Fleet, newest: Path) -> None:
+    """A full disk is a usual reason for a move, and Finder is what a person deletes with."""
+    for one in _the_others(fleet):
+        shutil.rmtree(one)
+    rlx("status")
+    rlx("move-home")
+
+
+def _the_others_put_elsewhere(fleet: Fleet, newest: Path) -> None:
+    kept = fleet.person / "kept"
+    kept.mkdir(exist_ok=True)
+    for number, one in enumerate(_the_others(fleet)):
+        one.rename(kept / f"{number}-{one.name}")
+    rlx("status")
+    rlx("move-home")
+
+
+@pytest.mark.parametrize("by_hand", [_the_others_deleted, _the_others_put_elsewhere])
+@pytest.mark.parametrize("a_command_first", [False, True])
+@pytest.mark.parametrize("way", ["out", "between", "back"])
+def test_the_home_in_use_is_never_taken_for_the_folder_that_was_left(
+    fleet: Fleet, way: str, a_command_first: bool, by_hand: Callable[[Fleet, Path], None]
+) -> None:
+    """The old folder is gone before the move that broke off behind the switch is finished."""
+    if way != "out":
+        fleet.move(fleet.disk("start"))
+    target = "~/.rlx" if way == "back" else str(fleet.disk("one"))
+    fleet.runs = True
+    assert _run_until(fleet, lambda: fleet.move(target), 1, after=True, at="_exchange")
+    if a_command_first:
+        rlx("status")
+    by_hand(fleet, fleet.home.resolve())
+    assert home_away.why_no_home() is None and fleet.leftovers() == []
+    assert not home_delete.is_closed(fleet.home / "rlx.db")
+    mark = home_mark.read_mark(fleet.home)
+    assert mark is not None and mark.left is None
+    assert not [one for one in mark.older if os.path.realpath(one) == str(fleet.home.resolve())]
+    note(fleet.home, "goes on")
+    whole(fleet.home)
 
 
 # --- the disk and the small files behind the switch -----------------------------------------------
@@ -436,13 +593,40 @@ def _settings_delete(fleet: Fleet, newest: Path) -> None:
     _delete_all_older()
 
 
-NEXT: list[Callable[[Fleet, Path], None]] = [
+def _no_room_at_that_moment(fleet: Fleet, newest: Path) -> None:
+    """The next commands find the disk full, and the person makes room after."""
+
+    def no_room(*_: object, **__: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    def full(store: object) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with pytest.MonkeyPatch.context() as patched:
+        for where in (home_mark, home_change):
+            patched.setattr(where, "write_replacing", no_room)
+        patched.setattr(home_change, "_close_for_good", full)
+        rlx("status")
+        done = CliRunner().invoke(app, ["move-home"])
+        assert done.exception is None or isinstance(done.exception, SystemExit), done.output
+    rlx("status")
+    rlx("move-home")
+
+
+Act = Callable[[Fleet, Path], None]
+
+AT_ONCE: list[Act] = [_the_others_deleted, _the_others_put_elsewhere, _no_room_at_that_moment]
+"""What may come before any other command of rlx's, the first of which settles the homes."""
+
+NEXT: list[Act] = [
     _doctors_advice,
     _start_empty,
     _older_by_the_page,
     _older_by_hand,
     _a_further_move,
     _settings_delete,
+    _the_others_deleted,
+    _the_others_put_elsewhere,
 ]
 
 
@@ -491,11 +675,14 @@ def _everybody_goes_on(fleet: Fleet) -> None:
 
 
 def _where(fleet: Fleet, body: str) -> list[Path]:
-    """Every folder with a store that has ``body`` in it: by what is in them, not by their names."""
+    """Every home that has ``body`` in it: by what is in them, not by their names. One that takes
+    no more writes, or that says it was left, is none."""
+    found = [one.parent for one in fleet.root.rglob("rlx.db") if not one.parent.is_symlink()]
+    marks = {one: home_mark.read_mark(one) for one in found if body in work(one)}
     return [
-        store.parent
-        for store in fleet.root.rglob("rlx.db")
-        if not store.parent.is_symlink() and body in work(store.parent)
+        one
+        for one, mark in marks.items()
+        if not home_delete.is_closed(one / "rlx.db") and (mark is None or mark.left is None)
     ]
 
 
@@ -507,8 +694,9 @@ PARTS = 4
 def test_the_newest_work_outlives_a_crash_at_any_step_and_whatever_is_done_next(
     tmp_path: Path, fleet: Fleet, monkeypatch: pytest.MonkeyPatch, way: str, part: int
 ) -> None:
-    """A move ended after each of its steps, somebody works on, then each of :data:`NEXT`, and then
-    everything else that may be done. A crash that leaves what another left is one case with it."""
+    """A move ended after each of its steps, somebody works on, then each of :data:`NEXT` (or of
+    :data:`AT_ONCE`, with no command of rlx's before it), and then everything else that may be
+    done. A crash that leaves what another left is one case with it."""
     monkeypatch.setattr(home_place, "_refuse_by_trying", lambda folder, disk: None)
     monkeypatch.setattr(swap, "can_exchange", lambda folder: True)
     monkeypatch.setattr(home_copy, "flush", lambda folder: None)  # a program ends, no computer
@@ -526,10 +714,12 @@ def test_the_newest_work_outlives_a_crash_at_any_step_and_whatever_is_done_next(
             states.append(state)
             if len(states) % PARTS == part:
                 _copy_all(fleet.root, crashed)
-                for then in NEXT:
-                    at = f"{way}, after step {number}, then {then.__name__}: {state}"
+                ways = [(then, False) for then in AT_ONCE] + [(then, True) for then in NEXT]
+                for then, later in ways:
+                    when = "later" if later else "at once"
+                    at = f"{way}, after step {number}, {when} {then.__name__}: {state}"
                     try:
-                        _one_way_on(fleet, then, at)
+                        _one_way_on(fleet, then, at, later=later)
                     except Exception as exc:
                         raise AssertionError(at) from exc
                     _copy_all(crashed, fleet.root)
@@ -538,8 +728,9 @@ def test_the_newest_work_outlives_a_crash_at_any_step_and_whatever_is_done_next(
     assert len(states) > 8, states
 
 
-def _one_way_on(fleet: Fleet, then: Callable[[Fleet, Path], None], at: str) -> None:
-    rlx("status")
+def _one_way_on(fleet: Fleet, then: Act, at: str, *, later: bool) -> None:
+    if later:
+        rlx("status")
     newest = fleet.home.resolve()
     note(newest, "newest work")
     then(fleet, newest)

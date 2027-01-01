@@ -117,7 +117,7 @@ def _make_the_move(folder: str, forecast: home_forecast.Forecast, json_output: b
             {
                 "moved": True,
                 "folder": str(changed.folder),
-                "older": str(changed.before),
+                "older": None if changed.before_is_gone else str(changed.before),
                 "other_disk": changed.other_disk,
                 "left_out": changed.left_out.count,
                 "notes": changed.notes,
@@ -132,8 +132,9 @@ def _make_the_move(folder: str, forecast: home_forecast.Forecast, json_output: b
         _say_line(
             f"  {changed.left_out.count} files of the cache could not be read and stay behind."
         )
-    _say_line(f"  {paths.shown(changed.before)} has them as they were.")
-    _say_line("  Delete it in App settings once all is well.")
+    if not changed.before_is_gone:
+        _say_line(f"  {paths.shown(changed.before)} has them as they were.")
+        _say_line("  Delete it in App settings once all is well.")
     if changed.other_disk:
         _say_line("  Quit rlx and stop its agents before you take that disk out.")
 

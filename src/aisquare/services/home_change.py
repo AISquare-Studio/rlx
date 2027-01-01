@@ -128,6 +128,8 @@ class Changed:
     """What was written to the old folder after the last look, and came along after."""
     notes: list[str] = field(default_factory=list)
     resumed: list[str] = field(default_factory=list)
+    before_is_gone: bool = False
+    """The old folder is not there any more: somebody took it away behind the switch."""
 
 
 class ChangeStopped(Exception):
@@ -511,14 +513,17 @@ class _Move:
                 f"what the move notes last could not be written ({_why_it_failed(exc)}): rlx "
                 "tries it again with the next command"
             )
-        changed.before = _folder_it_left(steps)
+        left = _folder_it_left(steps)
+        changed.before, changed.before_is_gone = left or changed.before, left is None
         if home_away.not_there() is not None:
             return changed
-        copy.now_at(changed.before, changed.folder)
         try:
+            if left is None:
+                raise home_copy.CopyFailed("it is not there any more")
+            copy.now_at(left, changed.folder)
             own = frozenset({STORE, os.fsencode(paths.MARK)})
             changed.brought_over = copy.bring_over(copy.changed_since(but=own))
-            changed.notes += _both_were_written(copy, changed.before)
+            changed.notes += _both_were_written(copy, left)
             _drop_listing(steps)  # a later run has nothing to bring over
         except (home_copy.CopyFailed, OSError, sqlite3.Error) as exc:
             changed.notes.append(
@@ -654,14 +659,23 @@ def _close_for_good(store: sqlite3.Connection) -> None:
             )
 
 
-def close_if_open(store: Path, *, wait: float = 30.0) -> None:
-    """Close the store of a folder that was left, where the move ended before it could."""
-    if not store.is_file() or is_closed(store):
-        return
-    with _store_held(store, wait=wait) as held:
-        if held is not None:
-            _close_for_good(held)
-            held.execute("COMMIT")
+def _shut_what_was_left(folder: Path, steps: Steps, *, wait: float) -> None:
+    """Close the store of the folder a move left, and mark the folder, where the move ended before
+    it could.
+
+    THE TWIN of the rule for deleting (``services.home_delete``): nothing closes the store of the
+    home in use, or marks it as left, by whatever name it is reached. Only here is either done, and
+    each is asked for right before it. The switch itself closes the old store too, in the
+    transaction it holds, once ``~/.rlx`` leads away from it (:meth:`_Move._switch_homes`)."""
+    store = folder / os.fsdecode(STORE)
+    if store.is_file() and not home_delete.is_the_home_in_use(folder) and not is_closed(store):
+        with _store_held(store, wait=wait) as held:
+            if held is not None and not home_delete.is_the_home_in_use(folder):
+                _close_for_good(held)
+                held.execute("COMMIT")
+    mark = read_mark(folder) or Mark(steps.id, steps.count - 1)
+    if mark.left is None and not home_delete.is_the_home_in_use(folder):
+        write_mark(folder, replace(mark, left=datetime.now(UTC).date().isoformat()))
 
 
 def open_the_store_again(store: Path) -> None:
@@ -751,10 +765,17 @@ def _led_there(steps: Steps) -> bool:
     return place is not None and (place.id, place.count) == (steps.id, steps.count)
 
 
-def _folder_it_left(steps: Steps) -> Path:
-    """The old folder of a move that switched, by the name it has."""
-    before = Path(steps.before)
-    return before if before.is_dir() and not before.is_symlink() else Path(steps.source)
+def _folder_it_left(steps: Steps) -> Path | None:
+    """The old folder of a move that switched, by the name it has. ``None`` once it is gone: a
+    person may delete it or move it elsewhere before the move is finished, and the name it had may
+    lead to the home in use then, or be another folder's."""
+    for folder in (Path(steps.before), Path(steps.source)):
+        if folder.is_symlink() or not folder.is_dir() or home_delete.is_the_home_in_use(folder):
+            continue
+        mark = read_mark(folder)
+        if mark is None or (mark.id == steps.id and mark.count < steps.count):
+            return folder
+    return None
 
 
 def _settle_the_homes(steps: Steps, *, wait: float = 30.0) -> None:
@@ -771,19 +792,16 @@ def _settle_the_homes(steps: Steps, *, wait: float = 30.0) -> None:
     else:
         highest = max(highest, place.highest if place is not None else 0)
         write_place(Place(Path(steps.folder), steps.id, steps.count, steps.volume, highest))
-    before, source = Path(steps.before), Path(steps.source)
-    if steps.way != "out" and not os.path.lexists(before) and source.is_dir():
+    left, before = _folder_it_left(steps), Path(steps.before)
+    if left is not None and left != before and not os.path.lexists(before):
         with contextlib.suppress(OSError):
-            os.rename(source, before)
-    left = _folder_it_left(steps)
-    if left.is_dir():
-        close_if_open(left / os.fsdecode(STORE), wait=wait)
-        mark = read_mark(left) or Mark(steps.id, steps.count - 1)
-        if mark.left is None:  # only of one whose store takes no more writes
-            write_mark(left, replace(mark, left=datetime.now(UTC).date().isoformat()))
-    now = read_mark(plain_home())
-    if now is not None and _is_of(now, steps) and str(left) not in now.older:
-        write_mark(plain_home(), replace(now, older=(*now.older, str(left))))
+            os.rename(left, before)
+            left = before
+    if left is not None:
+        _shut_what_was_left(left, steps, wait=wait)
+        now = read_mark(plain_home())
+        if now is not None and _is_of(now, steps) and str(left) not in now.older:
+            write_mark(plain_home(), replace(now, older=(*now.older, str(left))))
     steps.settled = True
 
 
@@ -818,13 +836,14 @@ def _undo_the_move(steps: Steps) -> list[str]:
 
 
 def _count_on_from(steps: Steps) -> None:
-    """A whole copy stays where it is: the home's next move has another number than it has."""
+    """A whole copy stays where it is: the home gets a number above its own, so that the copy reads
+    as an older one everywhere."""
     mark, place = read_mark(plain_home()), read_place()
-    if mark is not None and mark.id == steps.id and mark.count < steps.count:
+    if mark is not None and mark.id == steps.id and mark.count <= steps.count:
         with contextlib.suppress(OSError):
-            write_mark(plain_home(), replace(mark, count=steps.count))
+            write_mark(plain_home(), replace(mark, count=steps.count + 1))
             if place is not None and place.id == steps.id:
-                write_place(replace(place, count=steps.count))
+                write_place(replace(place, count=steps.count + 1))
 
 
 def _new_link(steps: Steps) -> Path:
@@ -847,6 +866,9 @@ def switched_by_a_crash() -> bool:
     return steps is not None and _switched(steps)
 
 
+_NOT_FINISHED = "it could not be finished ({}): try again once that is put right"
+
+
 def _tidy_up_after_a_crash(say: Say) -> bool:
     """Finish or undo what a move that broke off left, its lock held by the caller: whether there
     was one."""
@@ -865,10 +887,10 @@ def _tidy_up_after_a_crash(say: Say) -> bool:
     try:
         _settle_the_homes(steps)
     except (OSError, sqlite3.Error) as exc:
-        say(f"it could not be finished ({_why_it_failed(exc)}): try again once that is put right")
+        say(_NOT_FINISHED.format(_why_it_failed(exc)))
         return True
     before = _folder_it_left(steps)
-    if steps.listing and Path(steps.listing).is_file() and before.is_dir():
+    if steps.listing and Path(steps.listing).is_file() and before is not None:
         with contextlib.suppress(home_copy.CopyFailed, OSError, sqlite3.Error):
             copy = home_copy.Copy(
                 before,
@@ -962,8 +984,11 @@ def finish_what_broke_off(say: Say = lambda line: None) -> bool:
     if left_by_a_crash() is not None:
         with home_migration._one_at_a_time(str(plain_home()), named=False):
             found = _tidy_up_after_a_crash(say)
-    if home_away.not_there() is None and home_away.needs_mending():
-        mend()  # no other command may have run on this home yet
+    if read_steps() is None and home_away.not_there() is None and home_away.needs_mending():
+        try:
+            mend()  # no other command may have run on this home yet
+        except (OSError, sqlite3.Error) as exc:
+            say(_NOT_FINISHED.format(_why_it_failed(exc)))
     return found
 
 

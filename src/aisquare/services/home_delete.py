@@ -70,7 +70,7 @@ def delete_part_of_a_copy(folder: Path, *, of: str | None = None) -> None:
         return
     if _may_be_whole(folder, said, mark):
         ours = folder.name.startswith(PART) or (mark is not None and mark.id == of)
-        if ours and not _is_in_use(folder):
+        if ours and not is_the_home_in_use(folder):
             raise MustStay(
                 f"{folder} holds a whole copy of rlx's files, which may have been used, so rlx "
                 "leaves it there. Delete it yourself if you do not need it"
@@ -178,7 +178,8 @@ def _in_use() -> set[str]:
     return {os.path.realpath(home) for home in (Path.home() / paths.HOME_NAME, paths.home_of()[0])}
 
 
-def _is_in_use(folder: Path) -> bool:
+def is_the_home_in_use(folder: Path) -> bool:
+    """By its real path, whatever name leads there."""
     return os.path.realpath(folder) in _in_use()
 
 

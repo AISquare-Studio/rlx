@@ -784,7 +784,9 @@ def test_a_home_closed_by_a_move_that_did_not_switch_is_opened_by_the_next_comma
     fleet: Fleet,
 ) -> None:
     """A power cut may keep the one and lose the other."""
-    home_change.close_if_open(fleet.home / "rlx.db")
+    store = sqlite3.connect(fleet.home / "rlx.db", isolation_level=None)
+    home_change._close_for_good(store)
+    store.close()
     _leave_steps(fleet)
     with pytest.raises(sqlite3.IntegrityError, match="another folder now"):
         note(fleet.home, "no")
