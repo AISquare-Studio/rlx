@@ -7,7 +7,6 @@ import contextlib
 import json
 import os
 import shutil
-import signal
 import sqlite3
 import subprocess
 import time
@@ -22,6 +21,7 @@ from aisquare.core.agent_adapters import opencode_copy, opencode_launch
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus
 from aisquare.services import fleet, needs, team
+from tests.live_tmux_servers import KILL
 from tests.opencode_model import Model
 from tests.test_opencode_native import Kit, opencode_kit
 
@@ -309,7 +309,7 @@ def test_an_agent_whose_server_is_gone_reads_as_crashed_and_a_restart_goes_on(
         if busy:
             fleet.tell(kit.project, row.label, "SLOW 60 a long one")
             kit.reaches("working", row)
-        os.kill(_server(kit, row), signal.SIGKILL)
+        os.kill(_server(kit, row), KILL)
 
         def gone() -> FleetAgentStatus | None:
             shown = fleet.list_agents(kit.project)
