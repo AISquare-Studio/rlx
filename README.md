@@ -135,10 +135,10 @@ rlx fleet spawn coder --agent kimi --task <n>
 ```
 
 `rlx accounts usage` shows its 5-hour and monthly windows, and its tokens count as included in the
-Kimi plan. Before a force push, a remote delete or a merge, rlx stops the agent: it asks you, or
-refuses where nobody is there to answer. A Kimi Business seat works too.
-[Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has the rest, and
-what to know if you run Claude Code on a Kimi key from an earlier rlx.
+Kimi plan. rlx refuses an agent's force push, remote delete or merge, or asks you first where you
+start the agent in a mode that asks. That is a check, not a sandbox: keep branch protection on.
+[Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has the rest: a
+Kimi Business seat's workspace, and Claude Code on a Kimi key from an earlier rlx.
 
 ### Run Claude Code on Amazon Ergo
 
@@ -215,10 +215,10 @@ turn ends or at its next prompt.
 
 - macOS, Linux, or Windows through WSL2.
 - Python 3.11+ if you install by hand (the one-liner brings its own 3.13).
-- [Claude Code](https://claude.com/claude-code) or
-  [Codex](https://developers.openai.com/codex/cli) (0.164.0 or newer, tested
-  on 0.164.0, 0.166.0 and 0.167.0) for the agents, either or both, and
-  tmux 3.2+ for the fleet.
+- [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex/cli)
+  (0.164.0 or newer, tested on 0.164.0, 0.166.0 and 0.167.0) or
+  [Kimi Code](https://www.kimi.com/code/) (2.9.0 or newer; 2.12.0 needs Node 24.15+) for the
+  agents, one or more of them, and tmux 3.2+ for the fleet.
 - Node 22.12+, optional, for browser tools like the Chrome DevTools MCP; the one-liner
   offers both, Node and the MCP registered with Claude Code (`--with chrome-devtools`
   installs them without asking). rlx itself never runs Node.
