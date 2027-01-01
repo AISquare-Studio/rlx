@@ -20,7 +20,7 @@ import pytest
 from aisquare.core import paths
 from aisquare.core.agent_adapters import opencode_copy, opencode_launch
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent
+from aisquare.models import FleetAgent, FleetAgentStatus
 from aisquare.services import fleet, needs, team
 from tests.live_tmux_servers import KILL
 from tests.opencode_model import Model
@@ -312,12 +312,12 @@ def test_an_agent_whose_server_is_gone_reads_as_crashed_and_a_restart_goes_on(
             kit.reaches("working", row)
         os.kill(_server(kit, row), KILL)
 
-        # Asked of tmux: a list read between the window's end and its status keeps none.
-        status = ("display-message", "-p", "-t", row.pane_id, "#{pane_dead_status}")
-        kit.until(lambda: kit.srv.run(*status).strip(), "the end of its window", row)
-        (ended,) = (s for s in fleet.list_agents(kit.project) if s.agent.id == row.id)
-        assert (ended.state, ended.agent.exit_status) == ("exited", 1)
-        assert needs.agent_need(ended) == needs.CRASHED
+        def gone() -> FleetAgentStatus | None:
+            shown = fleet.list_agents(kit.project)
+            return next((s for s in shown if s.agent.id == row.id and s.state == "exited"), None)
+
+        ended = kit.until(gone, "the end of its window", row)
+        assert (ended.agent.exit_status, needs.agent_need(ended)) == (1, needs.CRASHED)
         assert "opencode's own server is gone" in kit.screen(row)
 
         again = fleet.restart(kit.project, row.label)

@@ -296,6 +296,10 @@ clears without a client, so it cannot tell working from idle; ``#{window_activit
 _STATUS_WINDOW = 1.0
 """Seconds to keep polling a DEAD pane for its exit status (see ``stop``)."""
 
+_STATUS_LOOKS = 5
+_STATUS_LOOK_GAP = 0.05
+"""How often a read asks again for it, and the seconds between (:func:`_with_its_status`)."""
+
 _POLL_INTERVAL = 0.25
 _PROMPT_SETTLE = 2.0
 """After the agent process appears, its UI needs a moment before it reads input."""
@@ -5572,7 +5576,7 @@ def _observe(
         for placement in placements:
             row_id = placement.row.id
             if row_id in seen and not placement.pane.outlived(started):
-                views[row_id] = seen[row_id]
+                views[row_id] = _with_its_status(placement, seen[row_id])
             elif placement.row.ended_at is None and _on_another_server(
                 placement.agent, started, reads
             ):
@@ -5580,6 +5584,29 @@ def _observe(
         return views
     except TmuxError:
         return None
+
+
+def _with_its_status(placement: Placed, view: _PaneView) -> _PaneView:
+    """``view``, with the exit status of a live row's dead pane where tmux had not said it:
+    a row is ended with what this read says, and without a status a crash reads ``exited``
+    for good, and nobody is told.
+
+    It lands some milliseconds after the pane's end, or never: Linux's tmux (3.3a, 3.4)
+    misses the SIGCHLD of a process that ends within about a millisecond of its terminal,
+    and leaves it uncollected until another child of its own ends. So it is given one.
+    """
+    if placement.row.ended_at is not None or not view.dead or view.dead_status is not None:
+        return view
+    with suppress(TmuxError):
+        placement.pane.server().run("run-shell", "-b", "true")
+    for _ in range(_STATUS_LOOKS):
+        facts = placement.pane.facts()
+        if facts is None or not facts.dead:
+            break
+        if facts.dead_status is not None:
+            return replace(view, dead_status=facts.dead_status)
+        _sleep(_STATUS_LOOK_GAP)
+    return view
 
 
 def _observe_sockets(
