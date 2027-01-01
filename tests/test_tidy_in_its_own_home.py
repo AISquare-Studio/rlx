@@ -138,6 +138,7 @@ def test_an_ended_sessions_folder_goes_in_a_home_that_is_a_project(
     folder = make(ended=OLD)
     aged(folder, OLD)
     _goes(tmp_path, folder)
+    assert not folder.exists()
 
 
 @LAYOUTS
@@ -154,6 +155,7 @@ def test_it_goes_in_a_home_behind_a_link(
     folder = make(ended=OLD)
     aged(folder, OLD)
     _goes(tmp_path, folder)
+    assert not folder.exists()
 
 
 @pytest.mark.parametrize("kind", ["persona staging", "message folder", "agent tmpdir"])
@@ -293,6 +295,7 @@ def test_a_cache_on_a_disk_that_is_a_project_keeps_all_that_lies_in_it(tmp_path:
     folder = numbered(ended=OLD)
     aged(folder, OLD)
     _stays(tmp_path, folder)
+    assert folder.is_dir()
 
 
 def test_what_no_rule_names_in_the_home_is_as_safe_as_before(tmp_path: Path) -> None:
@@ -726,6 +729,7 @@ def test_lists_of_worktrees_that_cannot_be_read_keep_every_copy(
     finally:
         lists.chmod(0o700)
     _goes(tmp_path, folder)
+    assert not folder.exists()
 
 
 @LAYOUTS
