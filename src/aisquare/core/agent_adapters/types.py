@@ -849,7 +849,8 @@ class AgentScreen:
     paste_chip: re.Pattern[str] | None = None
     """What the agent draws in its input box for a long paste, in place of its text (Kimi Code's
     ``[paste #1 +60 lines]``), read as the paste itself by :attr:`composer_on_screen`'s reader
-    (``services.delivery.holds``); ``None`` with :attr:`composer_on_screen`: none is drawn."""
+    (``services.delivery.holds``) where its count is the paste's: the group ``lines`` its lines,
+    or ``chars`` its characters. ``None`` with :attr:`composer_on_screen`: none is drawn."""
 
     shown_on_screen: Callable[[Sequence[str]], PaneText] | None = None
     """The rows as captured (escapes kept) as one who cannot see their styles must read them

@@ -55,6 +55,7 @@ def _screen(what: str) -> dict[str, Any]:
 IDLE = _screen("its empty prompt, fresh")
 SHORT = _screen("a short kickoff pasted")
 LONG = _screen("a long kickoff pasted")
+PARAGRAPH = _screen("a one-paragraph kickoff pasted")
 
 
 class Clock:
@@ -71,8 +72,8 @@ class Clock:
 class KimiPane:
     """Kimi Code 2.9.0's pane as measured: until its prompt is drawn (``ready_at`` on the
     test's clock) its screen is blank and every key is lost; then a paste sits in its box
-    (:data:`SHORT`'s rows, or :data:`LONG`'s chip) and an Enter takes it, but the first
-    ``swallow`` Enters, which are lost (a key dropped under load)."""
+    (:data:`SHORT`'s rows, or the chip of :data:`LONG` or :data:`PARAGRAPH`) and an Enter takes
+    it, but the first ``swallow`` Enters, which are lost (a key dropped under load)."""
 
     def __init__(
         self, clock: Clock, *, ready_at: float, swallow: int = 0, ack_after: float = 0.0
@@ -94,7 +95,7 @@ class KimiPane:
             return [""] * 3
         if not self.box:
             return list(IDLE["rows"])
-        for shown in (SHORT, LONG):
+        for shown in (SHORT, LONG, PARAGRAPH):
             if self.box == shown["pasted"]:
                 return list(shown["rows"])
         raise AssertionError(f"no measured screen holds {self.box!r}")
@@ -177,13 +178,16 @@ def _type(
 # --- the kickoff waits for its prompt, then lands --------------------------------------------
 
 
-@pytest.mark.parametrize("kickoff", [SHORT, LONG], ids=["a few lines", "its chip"])
+@pytest.mark.parametrize(
+    "kickoff", [SHORT, LONG, PARAGRAPH], ids=["a few lines", "its chip", "one long paragraph"]
+)
 def test_a_kickoff_waits_for_kimis_prompt_then_lands(
     monkeypatch: pytest.MonkeyPatch, clock: Clock, kickoff: dict[str, Any]
 ) -> None:
     """Its prompt drawn 7 s after its process runs (a start under load, past the 2 s the spawn
     gave it): nothing is typed before; then the kickoff is pasted, read in its box (a row a
-    line, or its chip), and its one Enter starts the turn."""
+    line, or its chip, which counts lines or, for one long paragraph, characters: #1044), and
+    its one Enter starts the turn."""
     pane = KimiPane(clock, ready_at=7.0)
     typed, notes, done = _type(monkeypatch, pane, kickoff["pasted"])
     assert typed == ("yes", True), notes
@@ -319,6 +323,29 @@ def test_its_box_reads_what_was_measured_in_it(shot: dict[str, Any]) -> None:
     assert composer_text(shot["rows"]) == shot["box"]
     if "pasted" in shot:
         assert delivery.holds(composer_text(shot["rows"]), shot["pasted"], chip=SCREEN.paste_chip)
+
+
+#: What each text is drawn as, measured on 2.9.0 and 2.12.0 (1 January 2027), and two more forms.
+_CHIPS = {
+    "over 1,000 characters": ("x" * 1001, "[paste #1 1001 chars]"),
+    "ten lines": ("\n".join(["y" * 120] * 10), "[paste #2 1209 chars]"),
+    "eleven lines": ("\n".join(f"line {at}" for at in range(11)), "[paste #1 +11 lines]"),
+    "a last line break": ("line\n" * 10, "[paste #1 +11 lines]"),
+    "a tab is four, a moon two": ("\t" * 100 + "é🌕x" * 300, "[paste #1 1600 chars]"),
+    "each half of a CRLF": ("\r\n".join(["y" * 210] * 5), "[paste #1 1058 chars]"),
+}
+
+
+@pytest.mark.parametrize(("text", "chip"), _CHIPS.values(), ids=_CHIPS)
+def test_its_chip_is_the_paste_only_where_it_counts_what_rlx_pasted(text: str, chip: str) -> None:
+    """A chip in the box after rlx's paste is rlx's text where its count is the text's. A person's
+    own long paste counts something else, and with words beside it a chip is a draft: neither is
+    ever sent for rlx's."""
+    assert delivery.holds(chip, text, chip=SCREEN.paste_chip)
+    for other in (text + "\nz", text[:-9], "a tell"):
+        assert not delivery.holds(chip, other, chip=SCREEN.paste_chip), other[-20:]
+    assert not delivery.holds(f"{chip} and more", text, chip=SCREEN.paste_chip)
+    assert not delivery.holds("[paste #1]", text, chip=SCREEN.paste_chip), "it draws no such chip"
 
 
 def test_its_box_reads_kb3s_screens_and_no_dialog() -> None:

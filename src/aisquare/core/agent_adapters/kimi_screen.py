@@ -57,10 +57,12 @@ _KEY_HINT = re.compile(r"↑/?↓ \w+ · .*(?:Enter|↵) \w+")
 #: A line sent into a running turn waits in its own pane above the box, this its last row.
 _SENT_HINT = "ctrl-s to steer immediately"
 _COUNTDOWN = re.compile(r" \(\d+s\)$")
-PASTE_CHIP = re.compile(r"^\[paste #\d+(?: \+\d+ lines?)?\]")
-"""What its box shows for a long paste in place of the text (``[paste #1 +60 lines]``, a
-60-line kickoff; one of a few lines sits there a row each), whose Enter sends it whole: measured
-on 2.9.0 (#117, ``tests/fixtures/agent_screens/kimi_kickoff.json``)."""
+PASTE_CHIP = re.compile(r"^\[paste #\d+ (?:\+(?P<lines>\d+) lines|(?P<chars>\d+) chars)\]")
+"""What its box shows for a long paste in place of the text, whose Enter sends it whole: over 10
+lines its lines (``[paste #1 +60 lines]``), else over 1,000 characters its characters (``[paste #1
+1321 chars]``, one long paragraph; #1044). Shorter, it sits there a row each. Measured on 2.9.0
+(#117, ``tests/fixtures/agent_screens/kimi_kickoff.json``) and read in the ``handlePaste`` of 2.9.0
+and 2.12.0, which draw no third form. What it counts: ``services.delivery.holds``."""
 
 
 def _lines(rows: Sequence[str]) -> list[str]:

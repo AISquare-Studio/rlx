@@ -29,6 +29,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A long first prompt in one paragraph starts a Kimi Code agent.** Over 1,000 characters in at
+  most ten lines, it stayed unsent in the agent's input box, and every later message to that agent
+  became a board note. rlx now knows how Kimi Code shows such a text, sends it, and still never
+  sends a long text that you pasted there yourself. (#1044)
 - **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
   the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
   was so for Kimi and Ergo accounts only. `--force` removes it all the same.
