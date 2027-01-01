@@ -459,6 +459,182 @@ def test_a_held_wake_that_may_not_be_made_any_more_is_forgotten(
     assert THE_NOTE in _prompt(agent, project)
 
 
+# --- what passes, and must not lose the wake ------------------------------------------------------
+
+
+def _used(agent: FleetAgent) -> list[str]:
+    with store_session() as store:
+        return list(store.list_meta(f"continuations:{agent.session_id}").values())
+
+
+def test_a_paste_that_tmux_refuses_is_tried_again_and_costs_nothing(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, awake: dict[str, FleetAgent]
+) -> None:
+    """Nothing was typed. It was taken for a wake that was sent: counted, and never sent again."""
+    agent = guards._waiting(tmux, project, "coder")
+    awake[agent.pane_id] = agent
+    tmux.fail_input = True
+    _post(project, THE_NOTE, to=agent.label)
+    assert _used(agent) == [] and guards._deferred(agent) is not None
+
+    tmux.fail_input = False
+    assert fleet_service.retry_deferred_nudges() == 1
+
+    assert _session(agent).state == "working" and _used(agent) == ["1"]
+
+
+def test_a_line_left_in_the_box_is_sent_once_a_picker_over_it_is_gone(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    awake: dict[str, FleetAgent],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its Enter was dropped, and a picker was open at the next look: the wake was forgotten, and
+    the line stood there unsent."""
+    agent = guards._waiting(tmux, project, "coder")
+    _post(project, "the first", to=agent.label)
+    _post(project, THE_NOTE, to=agent.label)
+    assert _pasted(tmux, agent) == 1 and guards._deferred(agent) is not None
+    with store_session() as store:  # the wake is newer than both notes, as on a slower machine
+        store.set_meta(f"nudge:{agent.session_id}", datetime.now(tz=UTC).isoformat())
+    later = 2 * fleet_service.NUDGE_DEBOUNCE
+    for module in (fleet_service, team_service):
+        monkeypatch.setattr(module, "_now", lambda: datetime.now(tz=UTC) + later)
+    tmux.screens[agent.pane_id] = guards.NEW_PICKERS[sorted(guards.NEW_PICKERS)[0]]
+    assert fleet_service.retry_deferred_nudges() == 0
+    assert guards._deferred(agent) is not None
+
+    awake[agent.pane_id] = agent
+    tmux.screens[agent.pane_id] = guards._box(NUDGE_TEXT)
+    assert fleet_service.retry_deferred_nudges() == 1
+
+    assert _pasted(tmux, agent) == 1 and _session(agent).state == "working"
+    assert guards._deferred(agent) is None
+
+
+@pytest.mark.parametrize("held_before", [False, True])
+def test_a_pause_keeps_the_wake_for_when_it_is_over(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    awake: dict[str, FleetAgent],
+    held_before: bool,
+) -> None:
+    agent = guards._waiting(tmux, project, "coder")
+    awake[agent.pane_id] = agent
+    signal = harness.pause_signal(project.id, project.id)
+    if held_before:
+        tmux.screens[agent.pane_id] = guards._box(guards.DRAFT)
+        _post(project, THE_NOTE, to=agent.label)
+    team_service.set_signal(signal, "on", cwd=project.root)
+    tmux.screens[agent.pane_id] = guards._box()
+    if not held_before:
+        _post(project, THE_NOTE, to=agent.label)
+    assert fleet_service.retry_deferred_nudges() == 0 and tmux.typed == [], "paused"
+
+    team_service.set_signal(signal, "off", cwd=project.root)
+
+    assert fleet_service.retry_deferred_nudges() == 1 and _pasted(tmux, agent) == 1
+
+
+def test_a_question_that_comes_up_keeps_the_held_wake(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, awake: dict[str, FleetAgent]
+) -> None:
+    """Closed with Esc, a question ends no turn that would hand the note over."""
+    agent = guards._waiting(tmux, project, "coder")
+    awake[agent.pane_id] = agent
+    assert agent.session_id is not None
+    tmux.screens[agent.pane_id] = guards._box(guards.DRAFT)
+    _post(project, THE_NOTE, to=agent.label)
+    with store_session() as store:
+        store.touch_session(agent.session_id, state="attention")
+    tmux.screens[agent.pane_id] = guards._box()
+    assert fleet_service.retry_deferred_nudges() == 0 and tmux.typed == []
+
+    with store_session() as store:
+        store.touch_session(agent.session_id, state="waiting")
+
+    assert fleet_service.retry_deferred_nudges() == 1 and _pasted(tmux, agent) == 1
+
+
+@pytest.mark.parametrize("error", ["overloaded", "server_error"])
+def test_a_turn_that_ends_on_an_error_leaves_a_wake_for_the_note(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    awake: dict[str, FleetAgent],
+    error: str,
+) -> None:
+    """No Stop runs then, so nothing handed the note over. Held, not typed from the hook: rlx may
+    be about to start that agent again for its model."""
+    agent = guards._waiting(tmux, project, "coder")
+    awake[agent.pane_id] = agent
+    assert agent.session_id is not None
+    with store_session() as store:
+        store.touch_session(agent.session_id, state="working")
+    _post(project, THE_NOTE, to=agent.label)
+
+    team_service.hook_stop_failure(agent.session_id, error=error, message=None, details=None)
+    assert tmux.typed == [], "not from the hook"
+
+    assert fleet_service.retry_deferred_nudges() == 1 and _pasted(tmux, agent) == 1
+
+
+def test_an_error_with_nothing_for_it_or_of_the_network_leaves_none(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """The network's is picked up by rlx's own continue, whose prompt has the note."""
+    agent = guards._waiting(tmux, project, "coder")
+    assert agent.session_id is not None
+    team_service.hook_stop_failure(agent.session_id, error="overloaded", message=None, details=None)
+    assert guards._deferred(agent) is None
+    with store_session() as store:
+        store.touch_session(agent.session_id, state="working")
+    _post(project, THE_NOTE, to=agent.label)
+    lost = "API Error: Can't reach the API server (ENOTFOUND)"
+
+    team_service.hook_stop_failure(
+        agent.session_id, error="server_error", message=lost, details=None
+    )
+
+    assert guards._deferred(agent) is None and tmux.typed == []
+
+
+def test_nothing_is_typed_before_its_first_message_came(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, awake: dict[str, FleetAgent]
+) -> None:
+    """The wake's prompt would mark the first message as taken."""
+    agent = fleet_service.spawn(project, "coder", worktree=False, prompt="fix the parser").agent
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = guards._box()
+    awake[agent.pane_id] = agent
+    assert agent.first_prompt == "pending"
+    before = list(tmux.typed)
+
+    _post(project, THE_NOTE, to=agent.label)
+    assert fleet_service.retry_deferred_nudges() == 0 and tmux.typed == before
+
+    assert THE_NOTE in _prompt(agent, project), "its first message brings it"
+    assert fleet_service.retry_deferred_nudges() == 0 and guards._deferred(agent) is None
+
+
+def test_what_a_wake_leaves_goes_with_the_session(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, awake: dict[str, FleetAgent]
+) -> None:
+    agent = guards._waiting(tmux, project, "coder")
+    awake[agent.pane_id] = agent
+    _post(project, THE_NOTE, to=agent.label)
+    with store_session() as store:
+        store.set_meta(f"{fleet_service.NUDGE_DEFERRED}{agent.session_id}", "2020-01-01T00:00:00Z")
+        store.end_fleet_agent_if_live(agent.id, exit_status=0, ended_by="stopped")
+        kinds = ("wake_counted:", fleet_service.NUDGE_DEFERRED)
+        assert all(store.list_meta(kind) for kind in kinds)
+        store.reset_project(project.id, apply=True)
+        assert not any(store.list_meta(kind) for kind in kinds)
+
+
 # --- the hourly limit -----------------------------------------------------------------------------
 
 
