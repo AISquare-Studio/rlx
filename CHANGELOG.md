@@ -105,6 +105,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or a dialog is in the agent's window, and nobody heard of it. Now *Needs you* says that your
   manager can't be woken and what is in the way, and rings once. Of any other agent its manager is
   told, and you only where no manager can take it. It goes once the agent has read its messages.
+  The same goes for an agent that was woken as often as the hour allows (`[fleet]
+  max_continuations_per_hour`): `rlx note` tells the sender that it reads the note later, and it is
+  woken once more when the hour turns, which it was not.
   Agents that were already running when you updated are covered too. Your rlx has to be open, or its
   service running.
 - **`rlx watch` no longer tells a manager that it is itself gone or silent.** Such a line went to

@@ -309,6 +309,23 @@ def test_nor_of_a_wake_that_waits_for_a_schedule_or_a_paused_fleet(
     assert held.look(after=317) == 2
 
 
+def test_one_past_the_hours_limit_is_told_as_any_other(held: Held) -> None:
+    """Nothing is in its window, and a tell still reaches it."""
+    row = held.pair.now()["coder-2"]
+    with store_session() as store:
+        for hour in (0, 1):
+            when = datetime.now(tz=UTC) + timedelta(hours=hour)
+            key = team_service.continuation_key(row.session_id or "", when)
+            store.set_meta(key, str(team_service.continuation_cap()))
+    held.holds("coder-2", guards._box())
+    held.look()
+
+    assert held.look(after=16) == 1
+    (told,) = held.told()
+    assert told.text.startswith("coder-2 can't be woken: it has had all its wakes of this hour.")
+    assert "fleet tell" in told.text and "fleet peek" not in told.text
+
+
 def test_bossmans_is_the_persons_too(held: Held) -> None:
     """His wakes leave no mark: he is found by the post that he has not read."""
     held.pair.start(BOSSMAN)

@@ -162,6 +162,7 @@ HELD = {
     "held-survey": _held_by(claude_screen.RATING_SAID),
     "held-dialog": _held_by("a dialog waiting for Enter or Esc"),
     "held-unseen": _held_by(held_wakes.NO_ANSWER),
+    "held-hour": _held_by(held_wakes.THE_HOUR),
 }
 """Each dialog by its case id: the detail the fleet derives at it, and the row's first-message
 state there (``FleetAgent.first_prompt``)."""
@@ -178,6 +179,7 @@ SAID = {
     "held-survey": "{} can't be woken, a survey is up: open it",
     "held-dialog": "{} can't be woken, a dialog is up: open it",
     "held-unseen": "{} can't be woken, it takes no text: open it",
+    "held-hour": "{} can't be woken, no wakes left: open it",
 }
 """What the lane's row says of each, the label in its place."""
 SHORT = {
@@ -192,6 +194,7 @@ SHORT = {
     "held-survey": "{} can't be woken: open it",
     "held-dialog": "{} can't be woken: open it",
     "held-unseen": "{} can't be woken: open it",
+    "held-hour": "{} can't be woken: open it",
 }
 """Each case's short form (``needs.short_said``), which the lane says where a name of
 ``LABEL_MIN`` cells leaves no room for the whole sentence (asq at 70-80 columns, #766)."""

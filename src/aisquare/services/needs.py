@@ -301,6 +301,7 @@ _CANT_BE_WOKEN = f" {held_wakes.CANT_BE_WOKEN}"
 _HELD_BY = {
     held_wakes.A_DRAFT: ", a draft is there",
     held_wakes.NO_ANSWER: ", it takes no text",
+    held_wakes.THE_HOUR: ", no wakes left",
     claude_screen.RATING_SAID: ", a survey is up",
 }
 _HELD_BY_A_DIALOG = ", a dialog is up"

@@ -48,8 +48,10 @@ MARK: Final = "held-wake:"
 CANT_BE_WOKEN: Final = "can't be woken"
 """What the detail of a listed row begins with (:func:`with_the_person`), then why."""
 A_DRAFT: Final = "a draft is in its input box"
+THE_HOUR: Final = "it has had all its wakes of this hour"
+"""Why, at ``[fleet] max_continuations_per_hour``."""
 NO_ANSWER: Final = "its window takes no message"
-"""Why, where neither a draft nor a dialog is to be seen."""
+"""Why, where nothing else is to be seen."""
 
 
 class Mark(NamedTuple):
@@ -199,13 +201,17 @@ def _tell_of(one: _Held, mark: Mark, raw: str | None) -> bool:
     """Tell of the wake ``one``, held for long enough: whether it was told now. Not while a person
     types in that window, who sees what stands there, nor where its agent does not wait any more."""
     from aisquare.services import fleet
+    from aisquare.services import team as team_service
 
     placement = fleet.resolve_place(one.row)
     if not isinstance(placement, fleet.Placed) or placement.rewritten is not None:
         return False  # its window is gone: another need says so
     with store_session() as store:
         project = store.get_project(one.row.project_id)
-    why = _in_the_way(placement)
+        hour = not (one.row.is_manager or one.row.is_bossman) and team_service.wakes_used_up(
+            store, one.session.id, _utc()
+        )
+    why = THE_HOUR if hour else _in_the_way(placement)
     if project is None or why is None:
         return False
     statuses = fleet.list_agents(project)
@@ -255,11 +261,15 @@ def _tell(project: ProjectInfo, agent: FleetAgent, session: TeamSession, why: st
     """The board's one line to ``agent``'s manager, in the agent's name."""
     from aisquare.services import team as team_service
 
+    if why == THE_HOUR:
+        say = fleet_command("tell", project, agent.label, '"…"')
+        then = f"It is woken once more when the hour turns; `{say}` reaches it now"
+    else:
+        see = fleet_command("peek", project, agent.label)
+        then = f"See its window: `{see}`. If only your person can clear it, ask them"
     team_service.add_note(
         f"{agent.label} {CANT_BE_WOKEN}: {why}. A message to it has waited there for "
-        f"{AFTER.seconds // 60} minutes, and it reads it with its next prompt. See its window: "
-        f"`{fleet_command('peek', project, agent.label)}`. If only your person can clear it, ask "
-        "them",
+        f"{AFTER.seconds // 60} minutes, and it reads it with its next prompt. {then}",
         session_ref=session.id,
         to_role=managers.MANAGER,
     )

@@ -26804,6 +26804,8 @@ def _wake_at_its_prompt(
     # whose Enter was dropped, an older rlx's too, and the line typed there more than
     # once by posts at the same moment (WK1).
     ours = delivery.wakes_in_box(server, pane.pane_id, agent=row.agent) if reads_box else ()
+    if ours and _takes_no_enter(store, session.id, now):
+        return False
     if pane.door is None and (
         _dialog_on_its_screen(pane, row) is not None
         or delivery.draft_guard(
@@ -26912,6 +26914,8 @@ def send_left_wake(agent: FleetAgent) -> bool:
     if not ours:
         return False
     with store_session() as store:
+        if _takes_no_enter(store, agent.session_id, _now()):
+            return False
         done = pane.deliver_typed(
             NUDGE_TEXT,
             row.label,
@@ -26944,6 +26948,14 @@ def _hold(store: ContextStore, session: TeamSession, now: datetime) -> None:
     prompted = session.prompted_at
     if not since or (prompted is not None and datetime.fromisoformat(since) <= prompted):
         store.set_meta(key, now.isoformat())
+
+
+def _takes_no_enter(store: ContextStore, session_id: str, now: datetime) -> bool:
+    """Whether the wake line of ours that stands in ``session_id``'s box is left there: its wake is
+    held for so long that somebody is told of it (``held_wakes.AFTER``), and every look pressed
+    Enter on it, some four seconds in which no other agent was woken."""
+    since = store.get_meta(f"{NUDGE_DEFERRED}{session_id}")
+    return now - datetime.fromisoformat(since) >= held_wakes.AFTER if since else False
 
 
 def _claim(store: ContextStore, key: str, last: str | None, now: datetime) -> bool:
