@@ -22,6 +22,7 @@ from aisquare.core.agent_adapters.claude_screen import (
     modal_showing,
     picker_opened,
     prompt_showing,
+    question_asked,
     raised_dialog,
     shown_rows,
     suspended_showing,
@@ -294,6 +295,7 @@ class ClaudeCodeAdapter:
         modal_on_screen=modal_showing,
         unhooked_dialog=raised_dialog,
         picker_on_screen=picker_opened,
+        question_on_screen=question_asked,
         suspended_on_screen=suspended_showing,
         background_on_screen=background_tasks,
         shown_on_screen=shown_rows,
@@ -1043,8 +1045,8 @@ class ClaudeCodeAdapter:
         return AgentStart(argv)
 
     def unattended_env(self) -> Mapping[str, str]:
-        """No session-rating survey (``How is Claude doing this session?``), which drew in the
-        captain's pane mid-conversation, where nothing may type and no phone can answer."""
+        """No session-rating survey (``How is Claude doing this session?``): it stands above the
+        input box until a person answers it, and nothing may type there meanwhile."""
         return MappingProxyType({"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"})
 
     def account_move_env(self) -> Mapping[str, str]:

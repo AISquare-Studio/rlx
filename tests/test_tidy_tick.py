@@ -98,7 +98,7 @@ def plans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Plans:
     def plan(*, now: datetime | None = None, size_kept: bool = True) -> tidy.Plan:
         made.calls.append(now)
         made.sized.append(size_kept)
-        result = tidy.Plan()
+        result = tidy.Plan(roots=tidy.Roots(trees=frozenset({tmp_path.resolve()})))
         for n, (rule, size, board) in enumerate(made.items):
             path = tmp_path / "freed" / f"pass-{len(made.calls)}-{n}"
             path.parent.mkdir(exist_ok=True)

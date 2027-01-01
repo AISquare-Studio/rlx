@@ -842,7 +842,7 @@ def test_resume_exit_mcp_context_teams_and_telemetry(adapter: AgentAdapter, tmp_
 
 
 def test_the_unattended_environment_is_the_agents_own_variables(adapter: AgentAdapter) -> None:
-    """``unattended_env`` (a session nobody may be watching, the captain's): variables in the
+    """``unattended_env`` (every fleet window's, which nobody may be watching): variables in the
     agent's own name, never one that says which home, process or launch a session is, nor
     one that keeping its native teams off already sets."""
     import re
@@ -2699,6 +2699,7 @@ def test_the_screen_is_one_optional_reader_of_twenty_one_parts() -> None:
         "prompt_on_screen",
         "unhooked_dialog",
         "picker_on_screen",
+        "question_on_screen",
         "suspended_on_screen",  # CZ1
         "background_on_screen",  # AS1
         "input_on_screen",  # TL1

@@ -1165,6 +1165,10 @@ class FleetSettings(BaseModel):
     from its agents, and closes it unanswered where it comes up all the same (Claude Code's own
     switch in an agent's launch settings, ``ClaudeCodeAdapter.tool_policy``). Off, it stays up in
     an agent's window until you answer it."""
+    manager_answers_minutes: float = Field(default=10.0, ge=0, allow_inf_nan=False)
+    """How long a question in the window of an agent that a manager started is that manager's to
+    answer, with a no and how to go on, before you hear of it (``services.questions``). At once
+    where no manager can. ``0``: every question is yours at once."""
 
 
 class AgentModelDefault(BaseModel):

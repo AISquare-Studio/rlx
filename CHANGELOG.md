@@ -68,6 +68,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
   the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
   was so for Kimi and Ergo accounts only. `--force` removes it all the same.
+- **On Linux, an agent's crash is no longer missed.** tmux there now and then loses how a program
+  ended. rlx then showed a crashed agent as *exited*, and nothing told you. Now it asks tmux again:
+  the agent reads *crashed* and *Needs you* says so, and one that something else ended is started
+  again where rlx does that, as on a Mac.
 - **rlx left idle no longer writes files for nothing.** Every rlx process replaced a small file
   every five seconds only to say it still ran, and its service another to say how it was. On a Mac
   each of those wears on the file-event service (`fseventsd`), which after enough of them stops
@@ -96,6 +100,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stays. A number that fits no session, or two, stays. The first time, Tidy frees nothing: it writes
   a list of what would go and why, says so on the board, and starts a day later. `rlx tidy
   --dry-run` shows the same list at any time.
+- **Tidy frees the largest scratch folders too.** Where the captain or a Bossman had ever run, it
+  freed no ended session's folder at all, though its dry run said it would. Folders of more than
+  200,000 files, and those with copies of a project in them whose `.git` is an empty file, as a
+  session that reviews a pull request makes, stayed for good, and nothing said so. All of them now
+  go by the rules above: whole, once the session is over and nothing in them has changed for seven
+  days, or not at all. What stays for longer is named with why, and a clone made with Mercurial,
+  Jujutsu or Subversion stays like one of git. The list that Tidy writes before its first delete
+  names the older folders as well, and they wait for the same day. An agent that comes back while
+  Tidy looks through its folder keeps it. A large delete rests in between, so that other programs on
+  your Mac keep hearing of changed files, and one that is cut off goes on with the next pass.
 - **A merged task's agents leave the list by themselves.** Its coder, reviewer and tester used to
   stay as *done* until you asked your manager to clear them. Now the manager closes a merged task
   with `rlx task done <id> --merged`, and those that have finished go at once, one that still runs
@@ -121,6 +135,51 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   text in the box. `rlx fleet dismiss <agent>` closes the same question by hand, and managers and
   Bossman may use it for their agents. In an agent that rlx started, `/auto-mode-setup` is not there
   meanwhile. `rlx config set fleet.close_teach_auto_mode false` leaves all of it to you.
+- **An agent's question goes to its manager first, and rings you only when you are needed.** An agent
+  that asks in its window whether it may run something rang your bell, also where its manager could
+  have told it to leave that alone. rlx now tells the manager, who can say no and how to go on
+  instead; meanwhile the agent's row says "asks its manager" and nothing rings. A yes stays yours, in
+  the window. You are called at once where no manager can answer, or for an agent you asked for
+  yourself, whoever has started it again since, and after 10 minutes in any case; once you were
+  called, the question stays yours until it is gone. This holds for Claude Code and Codex agents, and
+  for the panel "Run anyway?" with which Claude Code asks about a command that auto mode blocked: it
+  stood there with nothing telling you. A manager's own question goes to Bossman where he runs. The
+  board says each no in one line. `rlx config set fleet.manager_answers_minutes` sets the minutes;
+  `0` brings every question to you at once, as before.
+- **Claude Code's "How is Claude doing this session?" holds up no agent any more.** rlx types into no
+  window in which a question stands, so that one, drawn above an agent's input box, kept every
+  message and wake from it until somebody answered: a manager slept through a night of results. Every
+  window that rlx starts now has it switched off, as the captain's had. In a session you start in a
+  terminal of your own, Claude Code asks it as before.
+- **An agent that cannot be woken is told of after 15 minutes.** rlx holds a wake back while a draft
+  or a dialog is in the agent's window, and nobody heard of it. Now *Needs you* says that your
+  manager can't be woken and what is in the way, and rings once. Of any other agent its manager is
+  told, and you where no manager can take it, or it is still so 15 minutes later. It goes once the
+  agent has read its messages.
+- **A manager is woken for news that found it busy.** In a project with one manager, rlx asked once,
+  as the news was written, whether it can be woken. Where its turn had just been ended with Esc, or
+  tmux did not answer, it slept until the next news. Now rlx asks again every few seconds, as it does
+  where several managers run. After an Esc of yours it waits three minutes first, so that you can
+  read what the manager did.
+- **A note from you always wakes an agent that was woken as often as the hour allows** (`[fleet]
+  max_continuations_per_hour`), and so do its manager's, up to twice that number of them in three
+  hours. Any other waits for the agent's next prompt or the next note of a later hour, so that two
+  that thank one another still come to rest. `rlx note` tells the sender so, and `rlx fleet tell`
+  where it files a message as a note.
+  What this list says of waking covers agents that were already running when you updated too; the
+  session-rating question goes with their next start. Your rlx has to be open, or its service
+  running.
+- **A manager whose turn failed is woken for what came meanwhile.** After an API error, such as an
+  overloaded one, a manager waited for the next news, and what its agents had reported during that
+  turn lay unread. Any other agent is woken for its notes then, and now a manager is for its news.
+- **An update reaches the watcher too.** `rlx watch --detach` went on with the code it was started
+  with, however many updates came after it, until somebody restarted it. Now the first start of the
+  app, or of rlx's service, puts one of the new release in its place. The new one starts first, so
+  where it fails the old one goes on, and rlx says so. A watcher you run in a terminal of your own is
+  left alone, and so is every one while you are at the Mac over SSH: rlx says once what to do.
+- **`rlx watch` no longer tells a manager that it is itself gone or silent.** Such a line went to
+  that manager alone, the one agent that could not read it. It goes to Bossman, where one runs, or
+  to you.
 
 ## [0.10.7] - 2026-12-30
 

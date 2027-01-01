@@ -1,0 +1,408 @@
+"""NW3: a watcher that an older release left running gives its place to one of this release.
+
+``rlx watch --detach`` outlives every update and goes on with the code it started with: one was
+found two releases back, and told a manager of itself that had fixed this since. The first start of
+the app or of the service puts a new one in its place now.
+
+The first part runs on a real tmux, behind ``tests/live_tmux.py``: the old watcher is a stand-in
+that holds the home's lock as a watcher does, the new one the real command with no look of its own.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from aisquare.cli.ui.app import FleetApp
+from aisquare.core import locking, login_session, selfcli
+from aisquare.core.store import store_session
+from aisquare.core.tmux import TmuxServer
+from aisquare.core.version import __version__
+from aisquare.services import fleet as fleet_service
+from aisquare.services import lifecycle, quit_choices, service_host, updates, watch
+from tests import live_tmux, toast_log
+from tests.ui_workers import settle_until
+
+ROOT = Path(__file__).resolve().parent.parent
+
+OLD = """
+import os, signal, sys, time
+from aisquare.core import locking
+from aisquare.services import watch
+release, lets_go = sys.argv[1:3]
+watch.watch_dir().mkdir(parents=True, exist_ok=True)
+fd = locking.open_lock_file(watch.lock_path())
+locking.acquire(fd, wait_s=0)
+if release != "-":
+    watch.release_path().write_text(f"{os.getpid()} {release}\\n", encoding="utf-8")
+watch.pid_path().write_text(str(os.getpid()), encoding="utf-8")
+asked = []
+signal.signal(signal.SIGTERM, lambda *_: asked.append(1))
+while not asked or not os.path.exists(lets_go):
+    time.sleep(0.05)
+for path in (watch.pid_path(), watch.release_path()):
+    path.unlink(missing_ok=True)
+"""
+"""A watcher of ``release``: asked to stop, it goes on with its look until ``lets_go`` is there."""
+
+NEW = f"""
+import os, sys
+os.environ["DO_NOT_TRACK"] = "1"
+sys.path.insert(0, {str(ROOT)!r})
+from tests import live_tmux
+os.environ[live_tmux.PARENT_ENV] = str(os.getppid())  # this pane's server
+live_tmux.fence_this_process()
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from aisquare.services import watch
+watch.Watcher = lambda: SimpleNamespace(
+    settings=SimpleNamespace(interval_seconds=1.0),
+    tick=lambda: watch.TickReport(datetime.now(tz=UTC), [], []),
+)
+from aisquare.cli.app import app
+app(sys.argv[1:])
+"""
+"""The command rlx opens the new watcher's window with, fenced, and with nothing to look at."""
+
+
+def _until(condition: Callable[[], object], what: str, seconds: float = 30.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, f"{what}: not within {seconds:.0f} s"
+        time.sleep(0.05)
+
+
+def _runs(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+class Old:
+    """The old watcher, in a window of rlx's own or in a terminal of the person's."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.lets_go = tmp_path / "the-look-is-over"
+        self.lets_go.touch()
+        self.opened: list[list[str]] = []
+        self.theirs: subprocess.Popen[bytes] | None = None
+
+        def argv_for(args: Sequence[str]) -> list[str]:
+            self.opened.append(list(args))
+            return [sys.executable, "-c", NEW, *args]
+
+        monkeypatch.setattr(selfcli, "argv_for", argv_for)
+
+    @property
+    def server(self) -> TmuxServer:
+        return fleet_service.server()
+
+    def starts(self, release: str = "0.10.5", *, theirs: bool = False) -> int:
+        command = [sys.executable, "-c", OLD, release, str(self.lets_go)]
+        if theirs:
+            self.theirs = subprocess.Popen(command)
+        else:
+            self.server.spawn_window(
+                watch.DETACHED_SESSION, name="watch", cwd=ROOT, command=command
+            )
+        _until(lambda: (watch.running_pid() or -1) > 0, "the old watcher's start")
+        pid = watch.running_pid()
+        assert pid is not None
+        return pid
+
+    def windows(self) -> int:
+        return len(self.server.windows_or_raise(watch.DETACHED_SESSION))
+
+
+@pytest.fixture
+def fence(no_real_fleet: Any) -> Iterator[live_tmux.Fence]:
+    yield from live_tmux.fence_for(no_real_fleet.private).up()
+
+
+@pytest.fixture
+def old(fence: live_tmux.Fence, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Old]:
+    monkeypatch.setattr(login_session, "remote_session", lambda: False)
+    made = Old(tmp_path, monkeypatch)
+    try:
+        yield made
+    finally:
+        if made.theirs is not None:
+            made.theirs.kill()
+            made.theirs.wait()
+
+
+live = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+
+
+@live
+@pytest.mark.parametrize("release", ["0.10.5", "-"], ids=["named", "before-it-was-recorded"])
+def test_an_old_one_gives_its_place_to_a_new_one_on_the_same_server(release: str, old: Old) -> None:
+    """Its window was the last one of rlx's tmux server, which ends with its last window: a new
+    server started over SSH cannot reach the Mac's Keychain, nor can its agents."""
+    pid = old.starts(release)
+    server = quit_choices.server_pid(old.server)
+    assert server is not None
+
+    assert watch.renew() is None
+
+    _until(lambda: watch.watch_status().release == __version__, "the new watcher")
+    _until(lambda: not _runs(pid) and old.windows() == 1, "the old one's end")
+    assert old.opened == [["watch", "--take-over", str(pid)]]
+    assert quit_choices.server_pid(old.server) == server, "the server it stood on"
+    new = watch.running_pid()
+    assert watch.renew() is None and watch.running_pid() == new, "and there it stays"
+    assert len(old.opened) == 1
+
+
+@live
+def test_one_that_is_at_a_look_ends_it_first_and_a_second_start_opens_no_other(
+    old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(watch, "TAKES_OVER_WITHIN", 1.0)
+    old.lets_go.unlink()
+    pid = old.starts()
+
+    assert watch.renew() is None and watch.running_pid() == pid
+    assert watch.renew() is None and len(old.opened) == 1, "the app's start and the service's"
+
+    old.lets_go.touch()
+    _until(lambda: watch.watch_status().release == __version__, "the new watcher")
+
+
+@live
+def test_another_homes_watcher_in_the_session_is_none_that_takes_over(old: Old) -> None:
+    """Two homes share rlx's tmux server: neither watcher was ever replaced, and nobody was told."""
+    old.server.spawn_window(watch.DETACHED_SESSION, name="watch", cwd=ROOT, command=["sleep", "60"])
+    old.server.spawn_window(watch.DETACHED_SESSION, name="watch", cwd=ROOT, command=["true"])
+    pid = old.starts()
+
+    assert watch.renew() is None
+
+    _until(lambda: watch.watch_status().release == __version__, "the new watcher")
+    _until(lambda: not _runs(pid) and old.windows() == 3, "the old one's end")
+    assert len(old.opened) == 1
+
+
+@live
+def test_one_that_another_start_replaced_meanwhile_is_no_persons(
+    old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app's start and the service's come together after an update: between its two questions
+    the other had done it, and the app said that the old one runs in a terminal."""
+    pid = old.starts(theirs=True)
+    asked = fleet_service.server().windows_or_raise
+
+    def replaced(server: TmuxServer, session: str) -> object:
+        watch.pid_path().write_text(str(os.getpid()), encoding="utf-8")
+        return asked(session)
+
+    monkeypatch.setattr(type(fleet_service.server()), "windows_or_raise", replaced)
+
+    assert watch.renew() is None and old.opened == [] and _runs(pid)
+
+
+@live
+def test_where_the_new_one_does_not_start_the_old_one_goes_on(
+    old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = old.starts()
+    monkeypatch.setattr(selfcli, "argv_for", lambda args: [sys.executable, "-c", "raise OSError"])
+
+    assert watch.renew() == (
+        "The fleet watcher still runs rlx 0.10.5, as a new one did not start: restart it from the "
+        "Doctor"
+    )
+    assert watch.running_pid() == pid and _runs(pid) and old.windows() == 1
+
+
+@live
+@pytest.mark.parametrize("beside", [False, True], ids=["no-server", "beside-a-detached-window"])
+def test_a_persons_own_in_a_terminal_is_not_touched(beside: bool, old: Old) -> None:
+    pid = old.starts(theirs=True)
+    if beside:
+        old.server.spawn_window(
+            watch.DETACHED_SESSION, name="watch", cwd=ROOT, command=["sleep", "60"]
+        )
+
+    assert watch.renew() == (
+        "The fleet watcher still runs rlx 0.10.5, in a terminal of your own: stop it there and "
+        "start it again"
+    )
+    time.sleep(0.3)
+    assert old.opened == [] and watch.running_pid() == pid and _runs(pid)
+
+
+@live
+def test_over_ssh_it_is_left_as_it_is(old: Old, monkeypatch: pytest.MonkeyPatch) -> None:
+    pid = old.starts()
+    monkeypatch.setattr(login_session, "remote_session", lambda: True)
+
+    assert watch.renew() == (
+        "The fleet watcher still runs rlx 0.10.5. Over SSH rlx leaves it as it is: open rlx at the "
+        "Mac, which restarts it"
+    )
+    time.sleep(0.3)
+    assert old.opened == [] and watch.running_pid() == pid and _runs(pid)
+
+
+# --- which one is old, and what is said -----------------------------------------------------------
+
+
+@pytest.fixture
+def runs() -> Iterator[Callable[[str | None], None]]:
+    """A watcher of a given release on this home, by what it leaves there: pid 4242."""
+    watch.watch_dir().mkdir(parents=True, exist_ok=True)
+    fd = locking.open_lock_file(watch.lock_path())
+    locking.acquire(fd, wait_s=0)
+
+    def of(release: str | None) -> None:
+        watch.release_path().unlink(missing_ok=True)
+        if release is not None:
+            watch.release_path().write_text(f"4242 {release}\n", encoding="utf-8")
+        watch.pid_path().write_text("4242", encoding="utf-8")
+
+    try:
+        yield of
+    finally:
+        os.close(fd)
+
+
+def test_only_an_older_one_is_replaced(
+    runs: Callable[[str | None], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a way back, the newer one is the person's to restart, as the update says."""
+    monkeypatch.setattr(watch, "__version__", "0.10.8")
+    asked: list[str] = []
+    monkeypatch.setattr(fleet_service, "server", lambda *_: _NoTmux(asked))
+    for same_or_newer in ("0.10.8", "0.10.9", "0.11.0.dev0"):
+        runs(same_or_newer)
+        assert watch.renew() is None and asked == [], same_or_newer
+    for release in ("0.10.7", "0.10.8.dev0", None):
+        runs(release)
+        assert watch.renew() is None and asked.pop() == "tmux", "no word where tmux does not answer"
+
+
+class _NoTmux:
+    def __init__(self, asked: list[str]) -> None:
+        asked.append("tmux")
+
+    def windows_or_raise(self, session: str) -> list[object]:
+        raise RuntimeError("tmux does not answer")
+
+
+def test_none_runs_or_one_that_has_not_said_who_it_is() -> None:
+    assert not watch.Status(None, None).older_than("0.10.8")
+    assert not watch.Status(-1, None).older_than("0.10.8")
+
+
+def test_one_that_finds_another_in_its_place_ends(
+    runs: Callable[[str | None], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two that were opened at one moment: the first takes over, and no signal goes to it."""
+    runs(__version__)
+    sent: list[int] = []
+    monkeypatch.setattr(os, "kill", lambda pid, _signal: sent.append(pid))
+
+    with pytest.raises(watch.AlreadyWatching):
+        watch.run(on_tick=lambda _: None, after=4141)
+    assert sent == []
+
+
+def test_one_that_waits_has_asked_the_old_one_once(
+    runs: Callable[[str | None], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs("0.10.5")
+    sent: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "kill", lambda pid, number: sent.append((pid, number)))
+    monkeypatch.setattr(watch, "OLD_ENDS_WITHIN", 0.5)
+
+    with pytest.raises(watch.AlreadyWatching):
+        watch.run(on_tick=lambda _: None, after=4242)
+    assert sent == [(4242, signal.SIGTERM)]
+
+
+def test_the_app_says_it_once_for_each_watcher_and_release(
+    runs: Callable[[str | None], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service has nobody to tell, and must not take the word from the app."""
+    runs("0.10.5")
+    monkeypatch.setattr(watch, "_renew", lambda: "it is yours to restart")
+    assert watch.renew() is not None
+
+    assert watch.renew_at_the_apps_start() == "it is yours to restart"
+    assert watch.renew_at_the_apps_start() is None
+    monkeypatch.setattr(watch, "__version__", "99.0.0")
+    assert watch.renew_at_the_apps_start() is not None, "the next update"
+    with store_session() as store:
+        assert store.get_meta(watch.LEFT_SAID) == "4242 99.0.0"
+
+
+@pytest.mark.parametrize("said", ["The fleet watcher is yours to restart", None])
+def test_the_apps_start_asks_it_off_the_ui_thread_and_shows_the_line(said: str | None) -> None:
+    on: list[threading.Thread] = []
+
+    def renew() -> str | None:
+        on.append(threading.current_thread())
+        return said
+
+    app = FleetApp(renew_the_watcher=renew)
+    toasts = toast_log.record(app)
+
+    async def run() -> None:
+        async with app.run_test() as pilot:
+            await settle_until(app, lambda: bool(on) and (said is None or said in toasts))
+            await pilot.pause()
+
+    asyncio.run(run())
+    assert len(on) == 1 and on[0] is not threading.main_thread()
+    assert [each for each in toasts if "watcher" in each] == ([said] if said else [])
+
+
+def test_the_service_asks_it_as_it_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, stop = threading.Event(), threading.Event()
+    monkeypatch.setattr(watch, "renew", lambda: asked.set())
+    monkeypatch.setattr(service_host, "default_parts", lambda: [])
+    stop.set()
+
+    service_host.run_service(stop=stop, signals=False)
+
+    assert asked.wait(10)
+
+
+def test_the_updates_words_leave_an_older_one_to_the_start(
+    runs: Callable[[str | None], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reopened app restarts it, so its toast sends nobody to the Doctor; a newer one, after
+    a way back, it still names."""
+    monkeypatch.setattr(updates, "__version__", "0.10.8")
+    for release, named in (("0.10.7", None), ("0.10.9", "rlx 0.10.9")):
+        runs(release)
+        assert updates._watcher_left(updates.Press(previous="0.10.6", agents=())) == named
+
+
+def test_the_upgrades_last_line_says_that_the_next_start_restarts_it(
+    runs: Callable[[str | None], None],
+) -> None:
+    runs("0.10.7")
+    assert lifecycle._watcher_left(watch, "0.10.8") == (
+        "the fleet watcher (pid 4242) still runs rlx 0.10.7; the next start of rlx or its service "
+        "restarts it, or do it now: `rlx watch --restart`"
+    )
+    runs("0.10.9")
+    assert lifecycle._watcher_left(watch, "0.10.8") == (
+        "the fleet watcher (pid 4242) still runs rlx 0.10.9; restart it on rlx 0.10.8: "
+        "`rlx watch --restart`"
+    )

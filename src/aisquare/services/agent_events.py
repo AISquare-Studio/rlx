@@ -20,6 +20,7 @@ from aisquare.core.claude_accounts import LimitNotice
 from aisquare.core.store import ContextStore, store_session
 from aisquare.models import TeamSession
 from aisquare.services import hooks, metrics
+from aisquare.services import team as team_service
 
 
 def session_key(adapter: AgentAdapter, config_dir: Path, native_id: str) -> str:
@@ -312,8 +313,7 @@ def _dispatch(
         )
     elif event.kind == "interrupt" and session_id:
         with store_session() as store:
-            if store.get_session(session_id):
-                store.touch_session(session_id, state="waiting")
+            team_service.ended_with_esc(store, session_id)
         metrics.close_turn(session_id)
     elif event.kind == "tool_done" and session_id:
         owed = None

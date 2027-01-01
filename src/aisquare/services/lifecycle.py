@@ -1925,11 +1925,18 @@ def _watcher_left(watch: ModuleType, version: str | None) -> str | None:
     if old is None:
         return None
     # The release now installed runs the command, and a move back may be to one without it.
-    return f"the fleet watcher (pid {found.pid}) still runs {old}" + prog.shell_advice(
-        f"; restart it on {release_name(version)}: `{prog.words('watch', '--stop')}`, then "
-        f"`{prog.words('watch', '--detach')}`"
-        if lacks_watch_restart(version)
-        else f"; restart it on {release_name(version)}: `{prog.words('watch', '--restart')}`"
+    by_itself = found.older_than(version) and not install_route.is_newer(FIRST_RENEWS, version)
+    return (
+        f"the fleet watcher (pid {found.pid}) still runs {old}"
+        + ("; the next start of rlx or its service restarts it" if by_itself else "")
+        + prog.shell_advice(
+            (", or do it now: " if by_itself else f"; restart it on {release_name(version)}: ")
+            + (
+                f"`{prog.words('watch', '--stop')}`, then `{prog.words('watch', '--detach')}`"
+                if lacks_watch_restart(version)
+                else f"`{prog.words('watch', '--restart')}`"
+            )
+        )
     )
 
 
@@ -2442,6 +2449,8 @@ FIRST_ACCOUNT_RANK = "0.10.0"
 FIRST_SERVICE = "0.10.2.dev0"
 #: The first release with ``rlx watch --restart`` (FU1).
 FIRST_WATCH_RESTART = "0.10.6.dev0"
+#: The first release whose start restarts a watcher that an older one left running.
+FIRST_RENEWS = "0.10.8.dev0"
 #: The first release with rlx's app entry (AE1): a move back to one before it takes it away.
 FIRST_APP_ENTRY = "0.10.3.dev0"
 

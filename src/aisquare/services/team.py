@@ -2050,20 +2050,25 @@ def _wake_the_named(event: TeamEvent) -> None:
     """Wake the agent that the note ``event``, just written, names by its label or its session's
     id (:func:`wake_for_notes`, which asks whether it is for that one alone). An observer of the
     write, as :func:`_nudge_manager`."""
-    to = (event.to_role or "").strip().lower()
-    if not to or event.kind not in NOTE_KINDS:
+    if event.kind not in NOTE_KINDS:
         return
     with suppress(Exception):
         with store_session() as store:
-            named = [
-                row
-                for row in store.live_fleet_agents()
-                if (row.board or row.project_id) == event.project_id
-                and to in _addresses_of(row)
-                and row.session_id != event.session_id
-            ]
+            named = _named_by(store, event)
         for row in named:
             wake_for_notes(row)
+
+
+def _named_by(store: ContextStore, event: TeamEvent) -> list[FleetAgent]:
+    """The running agents that ``event`` names by a name of their own, but its writer."""
+    to = (event.to_role or "").strip().lower()
+    return [
+        row
+        for row in (store.live_fleet_agents() if to else ())
+        if (row.board or row.project_id) == event.project_id
+        and to in _addresses_of(row)
+        and row.session_id != event.session_id
+    ]
 
 
 def _addresses_of(row: FleetAgent) -> set[str]:
@@ -2074,20 +2079,23 @@ def _addresses_of(row: FleetAgent) -> set[str]:
 
 
 def _note_waiting(store: ContextStore, row: FleetAgent) -> TeamEvent | None:
-    """The newest note to the agent ``row`` alone that it has not read, where it may be woken for
-    it (NW1); ``None`` where there is none.
+    """The newest of :func:`_notes_waiting`; ``None`` where there is none."""
+    return next(reversed(_notes_waiting(store, row)), None)
+
+
+def _notes_waiting(store: ContextStore, row: FleetAgent) -> list[TeamEvent]:
+    """The notes to the agent ``row`` alone that it has not read, where it may be woken for them
+    (NW1), oldest first.
 
     By its own names. A label that another agent there answers to as its role ("coder", beside
     "coder-2") addresses the role, and a note to a role wakes nobody. A manager and Bossman are
-    woken their own way. Not where the person turned the turn-end delivery off, nor while the
-    fleet is paused, nor past ``[fleet] max_continuations_per_hour``, which these wakes count
-    against, so that two agents that thank one another come to rest: its next prompt hands it
-    the note then."""
+    woken their own way. Not where the person turned the turn-end delivery off, or allows these
+    wakes no turn an hour (:func:`wakes_used_up`): its next prompt hands it the note then."""
     if row.is_manager or row.is_bossman or row.ended_at is not None or row.session_id is None:
-        return None
+        return []
     me = store.get_session(row.session_id)
     if me is None or me.ended_at is not None or me.state == HANDOVER_STATE:
-        return None
+        return []
     names, label = _addresses_of(row), row.label.strip().lower()
     if any(
         label in {other.role.lower(), base_role(other.role)}
@@ -2110,14 +2118,72 @@ def _note_waiting(store: ContextStore, row: FleetAgent) -> TeamEvent | None:
         not notes
         or not deliver_notes_at_turn_end()
         or not orchestrator.delta_enabled()
-        or _count(store.get_meta(continuation_key(me.id, _now()))) >= continuation_cap()
-        or fleet_paused(store, row)
+        or continuation_cap() < 1
     ):
-        return None
-    return notes[-1]
+        return []
+    return notes
+
+
+def wakes_used_up(store: ContextStore, session_id: str, when: datetime) -> bool:
+    """Whether ``session_id`` has had the turns of ``when``'s hour that begin without a prompt of a
+    person's (``[fleet] max_continuations_per_hour``). A wake for a note counts against them."""
+    return _count(store.get_meta(continuation_key(session_id, when))) >= continuation_cap()
+
+
+def past_the_limit(store: ContextStore, row: FleetAgent) -> bool:
+    """Whether notes wait for the agent ``row`` and none of them wakes it: each was written in an
+    hour that had no wake left for it (:func:`wakes_used_up`).
+
+    By the hour a note was written in, so that two agents that thank one another come to rest: the
+    last one is not tried when the hour turns, or they would go on, hour by hour. The next note of
+    a later hour wakes, and hands over what waited too. Whoever speaks for a person is heard
+    whatever other agents wrote, up to a number of notes of its own (:func:`_wrote_too_many`). A
+    person's note always wakes."""
+
+    def used_up(note: TeamEvent) -> bool:
+        if speaks_for_a_person(store, note):
+            return _wrote_too_many(store, row, note)
+        return wakes_used_up(store, row.session_id or "", note.created_at)
+
+    notes = _notes_waiting(store, row)
+    return bool(notes) and all(note.session_id is not None and used_up(note) for note in notes)
+
+
+PAIR_WINDOW = timedelta(hours=3)
+
+
+def pair_limit() -> int:
+    """How many notes of one manager's wake one agent in :data:`PAIR_WINDOW`."""
+    return 2 * continuation_cap()
+
+
+def _wrote_too_many(store: ContextStore, row: FleetAgent, note: TeamEvent) -> bool:
+    """Whether the writer of ``note`` has sent ``row``'s agent more than :func:`pair_limit` notes
+    in the :data:`PAIR_WINDOW` before it. A manager's own wakes have no limit, so it and its agent
+    would thank one another all night. What the two write is counted, not the agent's turns: a busy
+    agent goes on hearing its manager."""
+    written = store.team_events_since(
+        note.project_id,
+        note.created_at - PAIR_WINDOW,
+        kinds=(),
+        session_kinds=sorted(NOTE_KINDS),
+        sessions=[note.session_id or ""],
+    )
+    names = _addresses_of(row)
+    return sum((e.to_role or "").strip().lower() in names for e in written) > pair_limit()
+
+
+def speaks_for_a_person(store: ContextStore, note: TeamEvent) -> bool:
+    """Whether a manager, Bossman or the captain wrote ``note``."""
+    author = store.get_session(note.session_id) if note.session_id else None
+    return author is not None and author.role in (MANAGER_ROLE, BOSSMAN, CAPTAIN_ROLE)
 
 
 _NOTES_LOOKED_AT = 200
+
+
+FIRST_MESSAGE_OPEN = ("pending", "unsent")
+"""``FleetAgent.first_prompt`` while its agent has not taken its first message."""
 
 
 def wake_for_notes(row: FleetAgent) -> bool:
@@ -2126,8 +2192,13 @@ def wake_for_notes(row: FleetAgent) -> bool:
     Whether it was woken now. Never raises.
 
     Asked when a note is written, when a turn ended that held one back, and by what sends held
-    nudges (``fleet.send_deferred_nudges``) for one that a draft, a dialog or a wake just sent was
-    in the way of. One in a turn is left alone: that turn's end hands them over."""
+    nudges (``fleet.send_deferred_nudges``) for one that a draft, a dialog, a pause of the fleet,
+    the hour's limit or a wake just sent was in the way of. One in a turn is left alone: that
+    turn's end hands them over. One at a question keeps the wake that was held for it, and gets
+    none. A manager and Bossman are woken their own way, and the wake held for one is that way's
+    to send."""
+    if row.is_manager or row.is_bossman:
+        return False
     try:
         from aisquare.services import fleet  # lazy: it imports this module
 
@@ -2139,6 +2210,16 @@ def wake_for_notes(row: FleetAgent) -> bool:
                 if store.get_meta(mark):
                     store.set_meta(mark, "")
                 return False
+            if (
+                fleet_paused(store, row)
+                or row.first_prompt in FIRST_MESSAGE_OPEN
+                or past_the_limit(store, row)
+            ):
+                # A first message on its way, or still to be sent again, brings the note itself,
+                # and the prompt of a wake typed before it would be taken for it.
+                if me.state == "waiting":
+                    fleet._hold(store, me, _now())
+                return False
             before = store.get_meta(f"nudge:{me.id}")
             last = datetime.fromisoformat(before) if before else None
             # The prompt of a wake sent a moment ago is on its way, and reads this note too.
@@ -2148,23 +2229,56 @@ def wake_for_notes(row: FleetAgent) -> bool:
                 and (me.prompted_at is None or me.prompted_at < last)
             )
         woken = not under_way and fleet.wake_for_answer(row, note.created_at)
+        # Nothing is typed twice for one note: a line of ours left in the box is all that is
+        # still to be sent then.
+        tried = last is not None and last > note.created_at
+        due = under_way or not tried or (not woken and fleet.wake_may_stand(row))
         with store_session() as store:
             after = store.get_meta(f"nudge:{me.id}")
             typed = after is not None and after != before
             if after is not None and typed and _first_to_count(store, me.id, after):
                 key = continuation_key(me.id, _now())
                 store.set_meta(key, str(_count(store.get_meta(key)) + 1))
-            # Nothing is typed twice for one note: a line of ours left in the box is all that is
-            # still to be sent then, once.
-            tried = last is not None and last > note.created_at
-            if not woken and me.state == "waiting" and (typed or under_way or not tried):
+            if not woken and me.state == "waiting" and (typed or due):
                 fleet._hold(store, me, _now())
-            elif store.get_meta(mark):
+            elif me.state != "attention" and store.get_meta(mark):
                 store.set_meta(mark, "")
         return woken
     except Exception:
         _log.debug("an agent was not woken for a note", exc_info=True)
         return False
+
+
+ESC: Final = "esc:"
+"""``team_meta`` ``esc:<session id>``: when a person last ended its turn with Esc, where its agent
+reports that (Codex and Kimi Code do, Claude Code does not)."""
+
+
+def ended_with_esc(store: ContextStore, session_id: str) -> None:
+    """The person ended ``session_id``'s turn with Esc: it waits at its prompt."""
+    if store.get_session(session_id):
+        store.touch_session(session_id, state="waiting")
+        store.set_meta(f"{ESC}{session_id}", _now().isoformat())
+
+
+def _hold_for_notes(store: ContextStore, session_id: str) -> None:
+    """Hold a wake for the agent whose turn just ended on an error, with a note to it alone unread,
+    or a manager with news (:func:`pending_wake`): no Stop ran to hand it over. For what sends held
+    nudges, never typed from the hook, as rlx may be about to start this agent again
+    (``one_model.turn_failed``). After a failure of the network's, rlx's own continue brings it.
+    Bossman's look finds what he has not read by itself (``bossman.wake_bossmen``)."""
+    from aisquare.services import fleet  # lazy: it imports this module
+
+    row, me = store.fleet_agent_for_session(session_id), store.get_session(session_id)
+    if row is None or me is None:
+        return
+    if row.is_manager:
+        news = pending_wake(store, me)
+        waits = news.held or news.now is not None
+    else:
+        waits = _note_waiting(store, row) is not None
+    if waits:
+        fleet._hold(store, me, _now())
 
 
 def _first_to_count(store: ContextStore, session_id: str, wake: str) -> bool:
@@ -3291,11 +3405,27 @@ def add_note(
 
 def unheard(event: TeamEvent) -> str | None:
     """Why nobody reads the post ``event``, just written, and whom to write to instead
-    (``managers.unheard``); ``None`` where someone does, or where it cannot be told."""
+    (``managers.unheard``), or why the agent it names reads it only later (:func:`past_the_limit`);
+    ``None`` where someone does, or where it cannot be told."""
     if event.to_role is None:
         return None
     with suppress(Exception), store_session() as store:
-        return managers_service.unheard(store, event)
+        why = managers_service.unheard(store, event)
+        if why is not None:
+            return why
+        for row in _named_by(store, event):
+            if past_the_limit(store, row):
+                later = "it reads this with its next prompt"
+                if not speaks_for_a_person(store, event):
+                    return f"{row.label} has had all its wakes of this hour: {later}"
+                said = f"{row.label} has had {pair_limit()} notes from you in three hours: {later}"
+                project = store.get_project(row.project_id)
+                me = store.get_session(row.session_id or "")
+                if project is None or me is None:
+                    return said
+                say = project_service.fleet_command("tell", project, row.label, '"…"')
+                when = "now" if me.state == "waiting" else "once its turn is over"
+                return f"{said}. Only if it cannot wait: `{say}` reaches it {when}"
     return None
 
 
@@ -5258,10 +5388,13 @@ def hook_stop(
             try:
                 decision = _manager_wakeup(store, session, stop_hook_active=stop_hook_active)
                 if decision is None and (
-                    stop_hook_active or schedule_of(store, session) is not None
+                    stop_hook_active
+                    or schedule_of(store, session) is not None
+                    or wakes_used_up(store, session.id, _now())
                 ):
                     # A scheduled manager's turn ends with routine news held, too: the nudge
-                    # records it for the tickers, after the prompt that began the turn.
+                    # records it for the tickers, after the prompt that began the turn. And one
+                    # whose hour has no more turns to keep going on is woken as one at rest is.
                     deferred = _deferred_wake_reason(store, session)
                     if deferred is not None:
                         manager = _own_manager_row(store, session)
@@ -5942,6 +6075,8 @@ def hook_stop_failure(
                 fix = claude_kimi.retired_fix(text)
                 said = line + (f" — {fix}" if fix else "")
                 _emit(store, session.project_id, "turn_failed", said, session_id=session.id)
+                with suppress(Exception):
+                    _hold_for_notes(store, session.id)
             refreshed = store.get_session(session.id) or session
             return TurnFailure(refreshed, kind, None)
         if notice is None:
@@ -7411,11 +7546,12 @@ def _start_pack(
         *_rules_lists(home.root),
     ]
     least = _STATE_LEAST + sum(one.least() for one in lists)
-    if _lines_size([*pack, "</aisquare-team>"]) + least > room:
+    for words in harness.GIVES_WAY:
         # Full to the last line that gives way: first goes the one on what rlx does by itself.
         # Its own line only: a brief may quote the same question.
-        gone = [line for line in cycle if harness.TEACH_AUTO_MODE in line]
-        pack = [line for line in pack if line not in gone]
+        if _lines_size([*pack, "</aisquare-team>"]) + least > room:
+            gone = [line for line in cycle if words in line]
+            pack = [line for line in pack if line not in gone]
     room -= _lines_size([*pack, "</aisquare-team>"])
     persona = _persona_lines(
         me,

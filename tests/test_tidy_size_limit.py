@@ -19,7 +19,7 @@ import json
 import re
 import tomllib
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -320,8 +320,9 @@ def test_where_tidy_deletes_nothing_a_pass_still_counts_and_frees_nothing(
 
     def plan(*, now: datetime | None = None, size_kept: bool = True) -> tidy.Plan:
         result = tidy.Plan()
-        result.roots = counted.roots
+        result.roots = replace(counted.roots, trees=frozenset({tmp_path.resolve()}))
         result.add([tidy.Item("ended-worktree", ended, 2 * GB)], remove)
+        result.roots = counted.roots
         result.sweeps.append(swept.append)  # reap's: it would delete a merged fleet/ branch
         return result
 

@@ -138,15 +138,20 @@ def typed_command(agent: str | None, text: str | None) -> str | None:
     adapter = recorded_adapter(agent) if agent else None
     if adapter is None or not text or not adapter.capabilities.command_prefixes:
         return None
-    opener = next((c for c in text if not _dropped(c)), "")
-    if not opener or opener not in adapter.capabilities.command_prefixes:
+    opens = opener(text)
+    if not opens or opens not in adapter.capabilities.command_prefixes:
         return None
     return (
-        f"{adapter.label} takes a line that opens with {opener} as a command of its own, not a "
+        f"{adapter.label} takes a line that opens with {opens} as a command of its own, not a "
         "message, even with blanks or unseen characters before it, and rlx cannot see what such "
         "a command opens (one of them sets its permission mode), so it types none into it — say "
-        f"it without the {opener} first"
+        f"it without the {opens} first"
     )
+
+
+def opener(text: str) -> str:
+    """The first character of ``text`` that a prompt keeps; ``""`` for none."""
+    return next((c for c in text if not _dropped(c)), "")
 
 
 def _dropped(char: str) -> bool:

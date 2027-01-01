@@ -298,7 +298,7 @@ class SignInLanded(Message):
     ``ref`` names it (``codex:5`` where two agents' accounts hold the number). The shell
     goes back to where it was started from, or names the next step (#286). ``held`` is the
     account where no launch takes it by itself until it is enabled (``core.needs_opt_in``):
-    that comes first, and the page posts this again, without it, once it is done."""
+    that comes first, and the page posts this again, without it, once a frame has it enabled."""
 
     def __init__(
         self, slot: int, ref: str | None = None, *, held: ClaudeAccount | None = None
@@ -311,7 +311,8 @@ class SignInLanded(Message):
 
 class SignInAbandoned(Message):
     """A sign-in the page started ended with no login to use — cancelled, its window closed,
-    or it never opened: the shell drops where it would have gone back to."""
+    it never opened, or its account was removed before it was enabled: the shell drops where it
+    would have gone back to."""
 
 
 class WelcomeRequested(Message):
@@ -331,9 +332,11 @@ class NextStep:
 
 def enable_step(landed: SignInLanded) -> NextStep:
     """The step after the sign-in of an account that waits to be enabled: without it, *Start
-    manager* and *Spawn agent* pass it by. In two lines, which leave room for its button in an
-    80-column window."""
-    return NextStep("Next: enable it, or rlx starts\nno agent on it by itself", enable=landed)
+    manager* and *Spawn agent* pass it by. It names the account, as another one's notice may come
+    to stand over it. In two lines, which leave room for its button in an 80-column window."""
+    return NextStep(
+        f"Next: enable slot {landed.ref},\nor rlx never picks it by itself", enable=landed
+    )
 
 
 def next_step(projects: Sequence[ProjectInfo], managed: Collection[str]) -> NextStep:
@@ -1431,15 +1434,6 @@ def _host(url: str) -> str:
 # --- transient state -------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class _Arranged:
-    """What a write of :meth:`AccountsView.arrange_accounts` ends with: its notice, and what the
-    page then posts."""
-
-    done: str
-    then: Message | None = None
-
-
 @dataclass
 class _ClaudeLogin:
     """A sign-in window that is open right now (Claude Code's own, or ``codex login``)."""
@@ -2227,7 +2221,8 @@ class AccountsView(SavesAsYouGo, Vertical):
         which is what keeps the credits unread (:meth:`refresh_credits`)."""
         self.overview: AccountsOverview | None = None
         self._step: NextStep | None = None
-        """The step :meth:`show_next_step` shows, until a notice takes its place."""
+        """The step :meth:`show_next_step` shows, until a notice takes its place. One that offers
+        *Enable* stays until its account is enabled or gone (:meth:`_settle_enable`)."""
         self._missing: str | None = None
         """The agent the notice shown says is not installed, until a frame has it installed."""
         self.session: iam.Session | None = None
@@ -2446,16 +2441,15 @@ class AccountsView(SavesAsYouGo, Vertical):
             and install_words(self._missing, overview.installs.get(self._missing))[0]
         ):
             self._notice(f"{core.agent_label(self._missing)} is installed now: add the account")
+        self._settle_enable(overview)
         if self.session != previous:
             self.refresh_credits()
         signed_in = {account_key(each.account) for each in overview.accounts if each.signed_in}
         self._asked &= signed_in  # one that left or signed out is asked again on its return
         if signed_in - self._asked:
             self.refresh_usage()
-        if self._standing(overview) != listed:
-            self._keep_enable_in_view()  # the new account's row pushed it down
-            if self._auto_usage:
-                self.read_auto_usage()  # one added, disabled, removed or signed out: places anew
+        if self._auto_usage and self._standing(overview) != listed:
+            self.read_auto_usage()  # one added, disabled, removed or signed out: places anew
         block = self.query_one(OneModelBlock)
         if tuple(self._kinds_signed_in()) != block.kinds:
             block.read_rows_again(self._kinds_signed_in())
@@ -2765,8 +2759,9 @@ class AccountsView(SavesAsYouGo, Vertical):
 
     def _notice(self, text: str, tone: str = "dim") -> None:
         self.query_one("#accounts-notice", Static).update(Text(text, style=_TONES.get(tone, "dim")))
-        self.query_one("#accounts-next-row", Horizontal).display = False  # said since
-        self._step = self._missing = None
+        self._missing = None
+        if not self.offers_enable:
+            self._drop_step()  # said since
 
     def _aisquare_notice(self, text: str, tone: str = "dim") -> None:
         """What the AISquare *Sign in* or *Sign out* came to, beside its buttons.
@@ -2779,21 +2774,46 @@ class AccountsView(SavesAsYouGo, Vertical):
         )
 
     def show_next_step(self, step: NextStep) -> None:
-        """Under the notice of a sign-in that landed: the one step after it (#286)."""
+        """Under the notice of a sign-in that landed: the one step after it (#286), unless an
+        earlier one's account waits to be enabled still.
+
+        One that offers *Enable* is scrolled to, and stays in view whatever comes above it until
+        the person scrolls: it is at the page's foot, below the edge of a small window. It does
+        not take the keyboard: an Enter meant for the sign-in that just closed would enable the
+        account."""
+        if step.enable is None and self.offers_enable:
+            return
         self._step = step
         self.query_one("#accounts-next", Static).update(Text(step.text, style="bold"))
         self.query_one("#accounts-next-enable", Button).display = step.enable is not None
         self.query_one("#accounts-next-welcome", Button).display = step.welcome
         self.query_one("#accounts-next-row", Horizontal).display = True
-        self._keep_enable_in_view()
+        self.query_one("#accounts-body", VerticalScroll).anchor(step.enable is not None)
 
-    def _keep_enable_in_view(self) -> None:
-        """A step that offers *Enable* is scrolled to: it is at the page's foot, below the edge of
-        a small window. It does not take the keyboard: an Enter meant for the sign-in that just
-        closed would enable the account."""
-        if self._step is not None and self._step.enable is not None:
-            row = self.query_one("#accounts-next-row", Horizontal)
-            self.call_after_refresh(row.scroll_visible, animate=False)
+    @property
+    def offers_enable(self) -> bool:
+        """Whether the step shown is to enable the account of a sign-in that landed."""
+        return self._step is not None and self._step.enable is not None
+
+    def _drop_step(self) -> None:
+        self._step = None
+        self.query_one("#accounts-next-row", Horizontal).display = False
+        self.query_one("#accounts-body", VerticalScroll).anchor(False)
+
+    def _settle_enable(self, overview: AccountsOverview) -> None:
+        """A step that offers *Enable* is over once ``overview`` has its account enabled, by
+        whatever way, and the one after its sign-in follows; or once the account is gone."""
+        landed = self._step.enable if self._step is not None else None
+        if landed is None or landed.held is None:
+            return
+        key = account_key(landed.held)
+        now = next((s.account for s in overview.accounts if account_key(s.account) == key), None)
+        if now is None:
+            self._drop_step()
+            self.post_message(SignInAbandoned())
+        elif core.auto_selectable(now) and not now.disabled:
+            self._drop_step()
+            self.post_message(SignInLanded(landed.slot, landed.ref))
 
     def next_step_shown(self) -> str | None:
         """The next step's text while it is shown, else ``None`` (what a test reads)."""
@@ -3324,26 +3344,21 @@ class AccountsView(SavesAsYouGo, Vertical):
 
     def _take_out_of_picks(self, ref: str, account: ClaudeAccount, disabling: bool) -> None:
         """*Disable* the account ``ref`` names, or *Enable* it, by its row or by the step after
-        its sign-in, which goes on to the next one then."""
+        its sign-in."""
         outcome = "disabled — never picked automatically" if disabling else "enabled"
         if not disabling:
             from aisquare.core.agent_adapters import claude_provided
 
             if core.needs_opt_in(account):  # as `accounts enable` says
                 outcome += f" — {claude_provided.enabled_note(account)}"
-        shown = self._step.enable if self._step is not None else None
-        waited = None if disabling or shown is None or shown.ref != ref else shown
         self.arrange_accounts(
             lambda: accounts_service.set_disabled(ref, disabling),
             done=f"✓ slot {ref} {outcome}",
-            then=None if waited is None else SignInLanded(waited.slot, waited.ref),
         )
 
     # --- arranging (#145): order, disabled ----------------------------------------------
 
-    def arrange_accounts(
-        self, change: Callable[[], object], *, done: str, then: Message | None = None
-    ) -> None:
+    def arrange_accounts(self, change: Callable[[], object], *, done: str) -> None:
         """Run one registry write off the UI thread, then let the shell re-read the page.
 
         The write is a local SQLite statement, but the store's busy timeout is
@@ -3362,13 +3377,13 @@ class AccountsView(SavesAsYouGo, Vertical):
         quick ▲ clicks ran two read-then-write ``move`` calls at once and one
         step was lost, and the cancelled worker's notice never showed (review of
         the #205 fold, round 1). The lock takes the writes in turn instead, and
-        each worker reports its own ``done``, and posts its own ``then``.
+        each worker reports its own ``done``.
         """
 
-        def work() -> _Arranged:
+        def work() -> str:
             with self._arranging:
                 change()
-            return _Arranged(done, then)
+            return done
 
         self.run_worker(
             work,
@@ -3379,11 +3394,8 @@ class AccountsView(SavesAsYouGo, Vertical):
         )
 
     def _arrange_finished(self, worker: Worker[Any], state: WorkerState) -> None:
-        arranged = worker.result if state is WorkerState.SUCCESS else None
-        if isinstance(arranged, _Arranged):
-            self._notice(arranged.done, "ok")
-            if arranged.then is not None:
-                self.post_message(arranged.then)
+        if state is WorkerState.SUCCESS and isinstance(worker.result, str):
+            self._notice(worker.result, "ok")
         elif state is WorkerState.ERROR:
             self._notice(f"✗ {worker.error}", "error")
         self.post_message(AccountsChanged())

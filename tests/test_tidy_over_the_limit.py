@@ -381,7 +381,7 @@ def test_a_pass_its_stop_line_cut_short_leaves_reap_s_branch_sweep_for_later(
 ) -> None:
     """A branch the sweep planned to delete may be a left tree's: it waits for the pass that
     frees that tree. A pass that frees all it planned sweeps as before."""
-    made = tidy.Plan()
+    made = tidy.Plan(roots=tidy.Roots(trees=frozenset({tmp_path.resolve()})))
     swept: list[str] = []
 
     def remover(path: Path) -> Any:

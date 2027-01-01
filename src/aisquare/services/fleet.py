@@ -188,6 +188,7 @@ from aisquare.services import (
     delivery,
     explainability_ops,
     handoff,
+    held_wakes,
     install_route,
     manager_seat,
     managers,
@@ -195,6 +196,7 @@ from aisquare.services import (
     one_model,
     pane_idle,
     project_trust,
+    questions,
     quit_words,
     revive,
     suspended,
@@ -303,6 +305,10 @@ clears without a client, so it cannot tell working from idle; ``#{window_activit
 
 _STATUS_WINDOW = 1.0
 """Seconds to keep polling a DEAD pane for its exit status (see ``stop``)."""
+
+_STATUS_LOOKS = 5
+_STATUS_LOOK_GAP = 0.05
+"""How often a read asks again for it, and the seconds between (:func:`_with_late_statuses`)."""
 
 _POLL_INTERVAL = 0.25
 _PROMPT_SETTLE = 2.0
@@ -5633,9 +5639,46 @@ def _observe(
                 placement.agent, started, reads
             ):
                 views[row_id] = HELD
-        return views
+        return _with_late_statuses(srv, placements, views)
     except TmuxError:
         return None
+
+
+def _with_late_statuses(
+    srv: TmuxServer, placements: Sequence[Placed], views: _Observed
+) -> _Observed:
+    """``views``, with the exit status of each live row's dead pane that tmux had not said: a
+    row is ended with what this read says, and without a status a crash reads ``exited`` for
+    good, and nobody is told.
+
+    It lands some milliseconds after the pane's end, or never: Linux's tmux (3.3a, 3.4)
+    misses the SIGCHLD of a process that ends within about a millisecond of its terminal,
+    and leaves it uncollected until another child of its own ends. So it is given one, for
+    all of them. At the first question tmux does not answer, what was read stands.
+    """
+    silent: dict[str, tuple[PlacedPane, _PaneView]] = {}
+    for placement in placements:
+        view = views.get(placement.row.id)
+        if placement.row.ended_at is not None or not isinstance(view, _PaneView):
+            continue
+        if view.dead and view.dead_status is None:
+            silent[placement.row.id] = (placement.pane, view)
+    if not silent:
+        return views
+    with suppress(TmuxError):
+        srv.run("run-shell", "-b", "true")
+        for look in range(_STATUS_LOOKS):
+            if look:
+                _sleep(_STATUS_LOOK_GAP)
+            for row_id, (pane, view) in list(silent.items()):
+                facts = pane.facts_or_raise()
+                if facts is None or facts.dead_status is not None:
+                    del silent[row_id]
+                if facts is not None and facts.dead_status is not None:
+                    views[row_id] = replace(view, dead_status=facts.dead_status)
+            if not silent:
+                break
+    return views
 
 
 def _observe_sockets(
@@ -5755,6 +5798,7 @@ def _derive(
     idle_box: Callable[[], bool] | None = None,
     quiet: timedelta = timedelta(seconds=30),
     dialog_box: Callable[[bool], str | None] | None = None,
+    still_asks: Callable[[], bool] | None = None,
 ) -> tuple[FleetAgentState, str | None]:
     """State from the board first, tmux second (§5.1) — with two honest exceptions.
 
@@ -5859,13 +5903,17 @@ def _derive(
             # an unanswered prompt at `working` for the row's whole
             # `_STALE_AFTER`; a granted permission keeps the pane moving until
             # its turn's Stop.
+            #
+            # Nor is a question that draws itself anew an answered one: auto mode's counts
+            # two minutes down, a second at a time, and read `working` for all of them, so
+            # nobody was told of it. So the screen is asked whether it still stands there.
             answered = (
                 pane is not None
                 and pane.last_output is not None
                 and pane.last_output > session.last_seen_at
                 and now - pane.last_output <= ACTIVITY_WINDOW
             )
-            if answered:
+            if answered and not (still_asks is not None and still_asks()):
                 return "working", None
             return "attention", None
         elif fresh and board_state == "working":
@@ -6115,6 +6163,35 @@ def _working_on_screen(
         return False
     rows = screen()
     return rows is not None and working(rows)
+
+
+_NOT_ASKED: dict[str, tuple[datetime, datetime]] = {}
+"""The last notice of each agent, by row id, whose question :func:`_still_asks` saw gone, and
+when it looked."""
+
+
+def _still_asks(
+    placement: Placed,
+    session: TeamSession | None,
+    rows: Callable[[], list[str] | None],
+    now: datetime,
+) -> bool:
+    """Whether the question ``placement``'s agent told of, its pane printing since, still stands on
+    its screen (``AgentScreen.screen_prompt``). An agent at work after a yes prints on to the end
+    of its turn: seen without a question, it is looked at again only :data:`ACTIVITY_WINDOW`
+    later, or at its next notice."""
+    if session is None:
+        return False
+    gone = _NOT_ASKED.get(placement.row.id)
+    if gone is not None and gone[0] == session.last_seen_at and now - gone[1] < ACTIVITY_WINDOW:
+        return False
+    lines = rows()
+    if lines is not None and pane_screen.prompt_showing(placement.agent, lines) is not None:
+        return True
+    if len(_NOT_ASKED) >= _LOOKS_KEPT:
+        _NOT_ASKED.clear()
+    _NOT_ASKED[placement.row.id] = (session.last_seen_at, now)
+    return False
 
 
 def _screen_of(pane: PlacedPane) -> list[str] | None:
@@ -6672,6 +6749,7 @@ def _status(
         idle_box=lambda: _idle_at_its_box(placement, pane, rows),
         quiet=timedelta(seconds=placement.pane.config.busy_quiet_seconds),
         dialog_box=_dialog_box(placement, pane, rows),
+        still_asks=lambda: _still_asks(placement, session, rows, now),
     )
     if state == "exited":
         detail = _with_its_reason(placement, detail)
@@ -7193,6 +7271,7 @@ def spawn(
     part: managers.Part | None = None,
     rlxs_line: bool = False,
     follows: str | None = None,
+    asked_by: str | None = None,
 ) -> SpawnReceipt:
     """Start an agent for ``project`` in the fleet's tmux server and record it.
 
@@ -7206,6 +7285,8 @@ def spawn(
 
     ``follows`` is the session the agent ran as before, where it goes on in another and there are
     no claims to take: it had ended. For its launch record alone (``LaunchSpec.took_over``).
+    ``asked_by`` is who asked first for the agent that this start brings back, which goes there too
+    (``LaunchSpec.asked_by``).
 
     ``rlxs_line``: ``prompt`` is rlx's own line to an agent that it starts again, and nobody's word
     (``prompt_origin.starts_again``).
@@ -8328,6 +8409,12 @@ def spawn(
     # name it (AW1). Every window, not only a move's: a resume on the slot a session was
     # moved to is asked again, as that slot never records itself as the session's owner.
     env.update(selected.adapter.account_move_env())
+    # Nobody may be watching its pane, and rlx (rightly) never types into a question that
+    # stands there, so one of the agent's own that is no work's holds all that rlx would type
+    # (`unattended_env`). Claude Code's session-rating survey kept every wake from a manager for
+    # 36 hours, results and all, and every voice line from the captain (T1e). The screen's
+    # refusal (`typing_refused`) stays the backstop.
+    env.update(selected.adapter.unattended_env())
     # What its permission sets in its environment, where it has no flag for it
     # (`PermissionArgs.env`: a read-only Kimi Code agent's, which its hook reads).
     env.update(permission_env)
@@ -8344,12 +8431,6 @@ def spawn(
         # root (`_spawn_board_and_hub`), lands the launcher on the home board, which
         # the store keeps captured (T2).
         env["AISQUARE_HOME"] = env["RLX_HOME"] = str(paths.aisquare_home().resolve())
-        # Nobody may be watching its pane, which is answered from a phone: a prompt of the
-        # agent's own there holds it (`unattended_env`). Claude Code's session-rating survey
-        # drew in the captain's pane mid-conversation, and send (rightly) never types into a
-        # dialog: every voice line was refused, and from the phone the owner cannot answer
-        # it (T1e). The screen's refusal (`modal_on_screen`) stays the backstop.
-        env.update(selected.adapter.unattended_env())
         # The experimental switch as THIS process has it, when it has it. The window's
         # launcher looks the bundled `captain` persona up again, and with the switch set
         # only in the starting shell — the server started without it — the window said
@@ -8605,6 +8686,7 @@ def spawn(
             # one it had; a new agent's, a fork's included, is new (#57).
             tmp_key=agent_tmp.key_for(spec, fork=fork),
             took_over=takes_over or follows,
+            asked_by=asked_by,
         )
         if launch_spec.tmp_key is not None:
             env[TMP_KEY_ENV] = launch_spec.tmp_key
@@ -14177,6 +14259,10 @@ class _Listing:
     ``net_back.NetRead``), read only when a turn failed: a row whose failure was the network's
     says what the newest check of its own API's host found, or that rlx's continue sits in its
     box (``net_back.row_net``: ``FleetAgentStatus.net`` and its ``detail``)."""
+    asked: Mapping[str, str] = field(default_factory=dict)
+    """The question each agent stands at, by row id, as stored (``services.questions``, QM1)."""
+    held: Mapping[str, str] = field(default_factory=dict)
+    """The wake that is held back from each agent for long, by row id (``services.held_wakes``)."""
 
 
 NOT_RESTARTED_WINDOW = timedelta(hours=1)
@@ -14313,6 +14399,8 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         *_revive_reads(store, current, agents),
         *_wrapping_up(store, agents, {**by_id, **sessions}),
         net=_net_now(store) if failed_turns else None,
+        asked=questions.marks(store),
+        held=held_wakes.marks(store),
     )
 
 
@@ -14538,9 +14626,12 @@ def _statuses(
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
     statuses = _with_revives(statuses, listing, now)
     statuses = _with_suspended(statuses, placements, views)
-    return _with_first_prompts(
+    statuses = _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+    # First, as an agent's question is for no manager that cannot be woken for it.
+    statuses = held_wakes.with_the_person(statuses, listing.held)
+    return questions.with_their_managers(statuses, listing.asked, now)
 
 
 def _with_revives(
@@ -15534,6 +15625,8 @@ def _at_a_dialog(
     )
     if adapter is not None and not _answered_in_its_pane(shown):
         key = _KEY_SAID.get(adapter.dismiss_key, adapter.dismiss_key)
+        if shown == claude_screen.RATING_SAID:
+            key = claude_screen.RATING_DISMISS_KEY
         close = "Close" if pasted else "close"
         return f"{came}{close} it with {key} in its pane{attach} and {again}"
     answer = "Answer" if pasted else "answer"
@@ -15849,7 +15942,9 @@ def _file_note(
         raise FleetError(f"cannot file the message as a board note: {exc}") from exc
     except KeyError as exc:
         raise FleetError(f"unknown sender session {sender!r}") from exc
-    return f"filed as board note #{event.seq} to {label}"
+    unheard = team.unheard(event) if agent is not None else None
+    filed = f"filed as board note #{event.seq} to {label}"
+    return f"{filed} ({unheard})" if unheard else filed
 
 
 def attach_persona(
@@ -21063,6 +21158,7 @@ def _respawn(
         manager=_its_manager(agent),
         # Whatever asked for it, it is this agent back, never a new one beside it (#1014).
         brings_back=agent.id,
+        asked_by=questions.asked_for_by(agent),
         # What it runs now, over the recorded launch: a `/model` made since is kept.
         running=_running(agent, session),
         model=model,
@@ -23921,26 +24017,25 @@ def pause_agent(
         _wait_until_it_is_up(agent)
     with store_session() as store:
         session = store.get_session(agent.session_id) if agent.session_id else None
-        if finished is not None:
-            # Marked before the stop: the row reads paused the moment it ends, and a listing
-            # between the two must not read a pause the owner asked for.
-            park = {"at": _now().isoformat(), "reason": finished, "tasks": list(tasks), "on": on}
-            store.set_meta(auto_parked_key(agent.id), json.dumps(park))
-        else:
-            # Any other pause is no park: a mark an auto-stop that died between its mark and
-            # its stop left on the live row made this pause read done, woken by a tell
-            # (tester-b's E2 on #916).
-            _forget_park(store, agent.id)
     if session is not None:
-        # Refused when a hand-over holds it already (the mark is a compare-and-set).
-        try:
-            _mark_handing_over(project, agent, session, "pause", label)
-        except BaseException:
-            if finished is not None:
-                with store_session() as store:
-                    _forget_park(store, agent.id)
-            raise
+        # Refused when a hand-over holds it already (the mark is a compare-and-set), and before
+        # the park is touched: of two that stop it at once, that is the other one's.
+        _mark_handing_over(project, agent, session, "pause", label)
     try:
+        with store_session() as store:
+            now_row = store.get_fleet_agent(agent.id)
+            if now_row is None or now_row.ended_at is not None:
+                pass  # ended since it was read: whoever did has said how, and the stop refuses
+            elif finished is not None:
+                # Marked before the stop: the row reads paused the moment it ends, and a listing
+                # between the two must not read a pause the owner asked for.
+                park = {"at": _now().isoformat(), "reason": finished, "tasks": list(tasks)}
+                store.set_meta(auto_parked_key(agent.id), json.dumps({**park, "on": on}))
+            else:
+                # Any other pause is no park: a mark an auto-stop that died between its mark and
+                # its stop left on the live row made this pause read done, woken by a tell
+                # (tester-b's E2 on #916).
+                _forget_park(store, agent.id)
         receipt = stop(
             project,
             label,
@@ -26648,36 +26743,48 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
     return any(sent)
 
 
+AFTER_ESC = timedelta(minutes=3)
+"""How long no wake is typed to a manager whose turn a person ended with Esc: they read there what
+it did."""
 TEND_EVERY = 15.0
 """How often a process asks :func:`tend_managers`, in seconds: its tickers run far more often."""
 _tended_at: float | None = None
 
 
 def tend_due(store: ContextStore) -> bool:
-    """Whether this process is to ask :func:`tend_managers` now: some project has several
-    managers, or an end of one to finish, and it last asked :data:`TEND_EVERY` seconds ago. One
-    read, in the caller's own session."""
+    """Whether this process is to ask :func:`tend_managers` now: some project has a manager, or an
+    end of one to finish, and it last asked :data:`TEND_EVERY` seconds ago. In the caller's own
+    session."""
     global _tended_at
-    if not store.projects_to_tend():
-        return False
     now = time.monotonic()
     if _tended_at is not None and now - _tended_at < TEND_EVERY:
+        return False
+    if not (_managed_projects(store) or store.projects_to_tend()):
         return False
     _tended_at = now
     return True
 
 
+def _managed_projects(store: ContextStore) -> list[str]:
+    """The projects in which a manager runs, by id."""
+    rows = store.live_fleet_agents()
+    return sorted({r.project_id for r in rows if r.is_manager or r.label == MANAGER_LABEL})
+
+
 def tend_managers() -> int:
-    """The net under the wakes of projects with several managers (MM1), asked by whatever sends
-    held-back nudges (``rlx watch``, the rlx service, asq; :func:`tend_due`): each manager with
-    news on its board that wakes it, and none sent since that news was written, is sent its
-    nudge; how many were. An older release writes lines that wake nobody but ``manager``, and a
-    write can end between its line and its nudge. Closes the boards that are done with too
+    """The net under the managers' wakes (MM1), asked by whatever sends held-back nudges
+    (``rlx watch``, the rlx service, asq; :func:`tend_due`): each manager with news on its board
+    that wakes it, and none sent since that news was written, is sent its nudge; how many were. A
+    wake is asked for once, as its news is written, and may be refused just then: a turn that Esc
+    ended looks like work, a tmux does not answer. In a project with one manager nobody asked
+    again, and it slept through a night of results (NW2). An older release writes lines that wake
+    nobody but ``manager``, and a write can end between its line and its nudge.
+
+    Where there are several, closes the boards that are done with too
     (``managers.settle``), and has a manager that has wrapped up ended (``services.wrap_up``),
     also the last of several, what a cut-off end left to do done, and an agent of one that waits
     for an answer woken for the note that gave it. Bossman is woken for a post to it, and stopped
-    where one manager is left (``services.bossman``). No other project with one manager is read,
-    and none is sent anything. Never raises."""
+    where one manager is left (``services.bossman``). Never raises."""
     from aisquare.services import bossman, hooks
     from aisquare.services import wrap_up as wrap_up_service  # lazy: they import this module
 
@@ -26687,15 +26794,13 @@ def tend_managers() -> int:
     answered: list[tuple[FleetAgent, datetime]] = []
     try:
         with store_session() as store:
-            several = store.projects_with_several_managers()
             tended = store.projects_to_tend()
             for project_id in tended:
                 managers.settle(store, project_id, _now())
                 rests.append(bossman.settle_bossman(store, project_id, _now()))
                 finished += wrap_up_service.due(store, project_id)
                 answered += wrap_up_service.unread_answers(store, project_id)
-                if project_id not in several:
-                    continue  # its one manager is woken as it always was
+            for project_id in _managed_projects(store):
                 for row, record in _seated_managers(store, project_id):
                     sent += _nudge_one(store, row, record, owe=False, board=None, missed=True)
         for session_id in finished:
@@ -26755,6 +26860,10 @@ def _nudge_one(
             if pending.held:
                 _hold(store, session, now)
             return False
+        esc, prompted = store.get_meta(f"{_team().ESC}{session.id}"), session.prompted_at
+        ended = datetime.fromisoformat(esc) if esc else None
+        if ended and now - ended < AFTER_ESC and (prompted is None or prompted < ended):
+            return False  # the net asks again
         key = f"nudge:{session.id}"
         last = store.get_meta(key)
         woken = datetime.fromisoformat(last) if last is not None else None
@@ -26765,7 +26874,6 @@ def _nudge_one(
             # held, for the tickers to send if none does (they drop it once one has). After
             # it, the turn's Stop reads it, and once that turn is over nothing will: this
             # wake is due like any other (WK1).
-            prompted = session.prompted_at
             if prompted is None or prompted < woken:
                 _hold(store, session, now)
                 return False
@@ -26777,7 +26885,9 @@ def _nudge_one(
             if owe:
                 store.set_meta(NUDGE_OWED + project_id, now.isoformat())
             return False
-        return _wake_at_its_prompt(store, manager, pane, facts, session, last, now, holds=True)
+        return _wake_at_its_prompt(
+            store, manager, pane, facts, session, last, now, holds=True, missed=missed
+        )
     except Exception:
         return False
 
@@ -26792,14 +26902,33 @@ def _wake_at_its_prompt(
     now: datetime,
     *,
     holds: bool,
+    missed: bool = False,
 ) -> bool:
     """Type the fleet's wake line at the prompt of ``row``, placed at ``pane`` with its ``facts``,
     unless something is in the way there; ``last`` is when its last one was taken. Whether it was
-    sent. ``holds``: one that is held back is marked, for :func:`retry_deferred_nudges`."""
+    sent. ``holds``: one that is held back is marked, for :func:`retry_deferred_nudges`.
+    ``missed``: the net asks (:func:`tend_managers`), and an idle box is at rest whatever the board
+    says, as a listing reads it (#123): a turn that Esc ended fires no Stop in Claude Code. Once its
+    window was quiet for :data:`AFTER_ESC`; and, where its hooks are no word any more, whatever the
+    window draws, a clock in its status line say."""
     if facts is None or not _its_agent(row, facts):
         return False  # not the agent, or the id is another agent's on another server
     view = _PaneView(facts.dead, facts.dead_status, facts.current_command, facts.last_output)
-    state, _ = _derive(row, session, view, observed=True, now=now)
+
+    def idle_box() -> bool:
+        return missed and pane_idle.box_idle_now(pane.server(), pane.pane_id, row)
+
+    state, _ = _derive(
+        row,
+        session,
+        view,
+        observed=True,
+        now=now,
+        idle_box=idle_box,
+        quiet=max(AFTER_ESC, timedelta(seconds=settings().busy_quiet_seconds)),
+    )
+    if state == "working" and not _hooks_fresh(session, now) and idle_box():
+        state = "waiting"
     if not _at_its_prompt(pane, row, session, state, now):
         return False
     adapter = recorded_adapter(row.agent)
@@ -26810,6 +26939,8 @@ def _wake_at_its_prompt(
     # whose Enter was dropped, an older rlx's too, and the line typed there more than
     # once by posts at the same moment (WK1).
     ours = delivery.wakes_in_box(server, pane.pane_id, agent=row.agent) if reads_box else ()
+    if ours and _takes_no_enter(store, session.id, last, now):
+        return False
     if pane.door is None and (
         _dialog_on_its_screen(pane, row) is not None
         or delivery.draft_guard(
@@ -26853,7 +26984,7 @@ def _wake_at_its_prompt(
         dialog=_dialog_reader(row),
         claude_box=claude_box_of(adapter),
     )
-    if done.refused is not None:
+    if done.refused is not None or done.told.typed == "no":  # "no": tmux refused the paste
         store.delete_meta(key, expected=now.isoformat())  # not sent: free to take again
         return False
     sent = done.told.typed == "yes"
@@ -26887,6 +27018,20 @@ def wake_for_answer(agent: FleetAgent, since: datetime) -> bool:
         return False
 
 
+def wake_may_stand(agent: FleetAgent) -> bool:
+    """Whether the fleet's own wake line may stand unsent in ``agent``'s input box: it is seen
+    there, or a dialog is up, which hides the box."""
+    placement = resolve_place(agent)
+    if not isinstance(placement, Placed) or placement.rewritten is not None:
+        return False
+    row, pane = placement.agent, placement.pane
+    if _input_box_of(recorded_adapter(row.agent)) is None:
+        return False
+    return _dialog_on_its_screen(pane, row) is not None or bool(
+        delivery.wakes_in_box(pane.server(), pane.pane_id, agent=row.agent)
+    )
+
+
 def send_left_wake(agent: FleetAgent) -> bool:
     """Press Enter on the fleet's own wake line where ``agent``'s input box, at its prompt, holds
     that and nothing else (``delivery.wakes_in_box``): one whose Enter was dropped, which is no
@@ -26904,6 +27049,9 @@ def send_left_wake(agent: FleetAgent) -> bool:
     if not ours:
         return False
     with store_session() as store:
+        last = store.get_meta(f"nudge:{agent.session_id}")
+        if _takes_no_enter(store, agent.session_id, last, _now()):
+            return False
         done = pane.deliver_typed(
             NUDGE_TEXT,
             row.label,
@@ -26936,6 +27084,22 @@ def _hold(store: ContextStore, session: TeamSession, now: datetime) -> None:
     prompted = session.prompted_at
     if not since or (prompted is not None and datetime.fromisoformat(since) <= prompted):
         store.set_meta(key, now.isoformat())
+
+
+ENTER_AGAIN = timedelta(minutes=1)
+"""How often Enter is pressed on a wake line of ours that took none for ``held_wakes.AFTER``."""
+
+
+def _takes_no_enter(store: ContextStore, session_id: str, last: str | None, now: datetime) -> bool:
+    """Whether the wake line of ours that stands in ``session_id``'s box is left there for now: its
+    wake is held for so long that somebody is told of it (``held_wakes.AFTER``), and Enter was
+    pressed on it :data:`ENTER_AGAIN` ago or less, at ``last``. Every look pressed it, some four
+    seconds in which no other agent was woken. Never for good: what stood in the way, a dialog
+    over the box say, may be gone since."""
+    since = store.get_meta(f"{NUDGE_DEFERRED}{session_id}")
+    if not since or last is None or now - datetime.fromisoformat(since) < held_wakes.AFTER:
+        return False
+    return now - datetime.fromisoformat(last) < ENTER_AGAIN
 
 
 def _claim(store: ContextStore, key: str, last: str | None, now: datetime) -> bool:
@@ -26971,7 +27135,11 @@ def retry_deferred_nudges(*, scheduled_only: bool = False) -> int:
         one_model.switch_waiting()  # agents that wait already, for the one model (UM1)
     if not scheduled_only:  # the service's pass; asq's frame looks by itself (TA1)
         teach_auto_mode.close_waiting()
-    return send_deferred_nudges(targets) + (tend_managers() if tend else 0)
+        questions.look()
+    sent = send_deferred_nudges(targets) + (tend_managers() if tend else 0)
+    if not scheduled_only:
+        held_wakes.look()  # after the sending: what went out just now is held no more (NW2)
+    return sent
 
 
 def deferred_nudge_targets(

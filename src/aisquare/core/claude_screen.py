@@ -23,6 +23,8 @@ from aisquare.core.agent_adapters.claude_screen import PANE_ESCAPES as PANE_ESCA
 from aisquare.core.agent_adapters.claude_screen import PROMPT_MARK as PROMPT_MARK
 from aisquare.core.agent_adapters.claude_screen import QUESTION_REFUSED as QUESTION_REFUSED
 from aisquare.core.agent_adapters.claude_screen import RATING as RATING
+from aisquare.core.agent_adapters.claude_screen import RATING_DISMISS_KEY as RATING_DISMISS_KEY
+from aisquare.core.agent_adapters.claude_screen import RATING_SAID as RATING_SAID
 from aisquare.core.agent_adapters.claude_screen import RULE as RULE
 from aisquare.core.agent_adapters.claude_screen import SHELL_MARK as SHELL_MARK
 from aisquare.core.agent_adapters.claude_screen import SPINNER_LINES as SPINNER_LINES
@@ -46,6 +48,7 @@ from aisquare.core.agent_adapters.claude_screen import input_box_at as input_box
 from aisquare.core.agent_adapters.claude_screen import input_text as input_text
 from aisquare.core.agent_adapters.claude_screen import modal_showing as modal_showing
 from aisquare.core.agent_adapters.claude_screen import prompt_showing as prompt_showing
+from aisquare.core.agent_adapters.claude_screen import run_anyway as run_anyway
 from aisquare.core.agent_adapters.claude_screen import strip_escapes as strip_escapes
 from aisquare.core.agent_adapters.claude_screen import tail as tail
 from aisquare.core.agent_adapters.claude_screen import (
@@ -68,6 +71,8 @@ __all__ = [
     "PROMPT_MARK",
     "QUESTION_REFUSED",
     "RATING",
+    "RATING_DISMISS_KEY",
+    "RATING_SAID",
     "RULE",
     "SHELL_MARK",
     "SPINNER_LINES",
@@ -90,6 +95,7 @@ __all__ = [
     "input_text",
     "modal_showing",
     "prompt_showing",
+    "run_anyway",
     "strip_escapes",
     "tail",
     "teach_auto_mode_stands",

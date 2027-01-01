@@ -22,10 +22,17 @@ from typer.testing import CliRunner
 
 from aisquare.cli import accounts as accounts_cli
 from aisquare.cli.app import app
+from aisquare.cli.ui.account_menus import AddAccountMenu
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
 from aisquare.cli.ui.sidebar import AgentHeadroom, status_line_tooltip
-from aisquare.cli.ui.views.accounts import AccountsView, OwnHome, account_cells
+from aisquare.cli.ui.views.accounts import (
+    AccountsView,
+    OwnHome,
+    SignInLanded,
+    account_cells,
+    enable_step,
+)
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
 from aisquare.core import experimental
@@ -161,6 +168,10 @@ async def _signed_in(pilot: Pilot[None], view: AccountsView) -> ClaudeAccount:
     return slot
 
 
+def _step(ref: int | str) -> str:
+    return f"Next: enable slot {ref},\nor rlx never picks it by itself"
+
+
 @RUNS_HERE
 @pytest.mark.parametrize("by", ["the step", "the row"])
 @pytest.mark.parametrize("back", [None, "welcome"])
@@ -191,7 +202,7 @@ def test_a_new_account_is_to_be_enabled_before_anything_else(
         return first, on, notice(view), view.next_step_shown(), fleet.content.current
 
     first, on, said, then, there = drive(go, overview=accounts_service.overview())
-    assert (first, on) == ("Next: enable it, or rlx starts\nno agent on it by itself", "accounts")
+    assert (first, on) == (_step(_slots()[0].slot), "accounts")
     assert said.endswith("enabled — it runs on opencode, and is now in automatic selection")
     if back is None:
         assert (then, there) == ("Next: add a project (+ at the top-left)", "accounts")
@@ -200,12 +211,82 @@ def test_a_new_account_is_to_be_enabled_before_anything_else(
 
 
 @RUNS_HERE
+@pytest.mark.parametrize("way", ["the step", "another terminal", "removed"])
+def test_the_step_and_the_way_back_stand_until_the_account_is_enabled_or_gone(
+    machine: list[dict[str, Any]], way: str
+) -> None:
+    """What the page says of another account meanwhile took the step away and kept the way back:
+    Enable led nowhere, and the next account added there led to Welcome."""
+
+    async def go(pilot: Pilot[None]) -> tuple[Any, ...]:
+        fleet = fleet_app(pilot)
+        fleet._accounts = accounts_service.overview
+        view = await open_accounts(pilot)
+        fleet.after_sign_in = ReturnTo("welcome")
+        slot = await _signed_in(pilot, view)
+        view.arrange_accounts(lambda: None, done="✓ slot 9 moved")
+        await settle(fleet)
+        said, step = notice(view), view.next_step_shown()
+        assert fleet.after_sign_in == ReturnTo("welcome")
+        if way == "the step":
+            await press(pilot, "#accounts-next-enable")
+        elif way == "another terminal":
+            accounts_service.set_disabled(str(slot.slot), False)
+            fleet.refresh_accounts()
+        else:
+            view.remove_claude_account(slot.slot)
+        await settle(fleet)
+        there = fleet.content.current
+        return said, step, slot.slot, view.next_step_shown(), there, fleet.after_sign_in
+
+    said, step, slot, then, there, back = drive(go, overview=accounts_service.overview())
+    assert (said, step) == ("✓ slot 9 moved", _step(slot))
+    assert (then, back) == (None, None)
+    assert there == ("accounts" if way == "removed" else "welcome")
+
+
+@RUNS_HERE
+@pytest.mark.parametrize("another", ["landed", "cancelled"])
+def test_another_accounts_sign_in_takes_neither_the_step_nor_its_way_back(
+    machine: list[dict[str, Any]], another: str
+) -> None:
+    async def go(pilot: Pilot[None]) -> tuple[Any, ...]:
+        fleet = fleet_app(pilot)
+        fleet._accounts = accounts_service.overview
+        view = await open_accounts(pilot)
+        fleet.after_sign_in = ReturnTo("welcome") if another == "cancelled" else None
+        slot = await _signed_in(pilot, view)
+        if another == "landed":  # one that needs no enabling
+            view.post_message(SignInLanded(9))
+        else:
+            await add_account_of(pilot, AGENT)
+            await pilot.press("enter")
+            await settle(fleet)
+            assert view.login is not None
+            view._cancel_login()
+        await settle(fleet)
+        step = view.next_step_shown()
+        await press(pilot, "#accounts-next-enable")
+        await settle(fleet)
+        assert core.auto_selectable(slot)
+        return step, slot.slot, view.next_step_shown(), fleet.content.current
+
+    step, slot, then, there = drive(go, overview=accounts_service.overview())
+    assert step == _step(slot)
+    if another == "landed":
+        assert (then, there) == ("Next: add a project (+ at the top-left)", "accounts")
+    else:
+        assert (then, there) == (None, "welcome")
+
+
+@RUNS_HERE
 @pytest.mark.parametrize("size", [(80, 24), (120, 40)], ids=lambda s: f"{s[0]}x{s[1]}")
 def test_the_button_that_enables_it_is_on_the_screen_and_has_not_the_keyboard(
     machine: list[dict[str, Any]], size: tuple[int, int]
 ) -> None:
-    """Whole, in a small window too, with the new account's row there. An Enter more than the
-    sign-in took presses nothing."""
+    """Whole, in a small window too, with the new account's row there, and whatever line comes
+    above it later, unless the person scrolled. An Enter more than the sign-in took presses
+    nothing."""
 
     async def run() -> None:
         fleet = FleetApp(
@@ -222,9 +303,27 @@ def test_the_button_that_enables_it_is_on_the_screen_and_has_not_the_keyboard(
                 view.query_one("#accounts-next-enable"),
                 view.query_one("#accounts-next"),
             )
-            page = view.query_one("#accounts-body").content_region
-            for shown_whole in (enable, words):
-                assert page.contains_region(shown_whole.region), (page, shown_whole.region)
+            body = view.query_one("#accounts-body")
+            page = body.content_region
+
+            def in_view() -> bool:
+                return all(page.contains_region(each.region) for each in (enable, words))
+
+            assert in_view(), (page, enable.region, words.region)
+            for ref in (f"{AGENT}:12", str(slot.slot)):  # a number that another agent's has too
+                view.show_next_step(enable_step(SignInLanded(slot.slot, ref, held=slot)))
+                await settle(fleet)
+                assert view.next_step_shown() == _step(ref) and in_view(), (page, enable.region)
+            tall = body.virtual_size.height
+            view.arrange_accounts(lambda: None, done="✓ slot 9 moved\n" * 20)
+            await settle(fleet)
+            assert body.virtual_size.height > max(tall, page.height) and in_view()
+            body.scroll_home(animate=False)
+            view.arrange_accounts(lambda: None, done="✓ slot 9 moved\n" * 21)
+            await settle(fleet)
+            assert body.scroll_y == 0, "where the person went"
+            body.scroll_end(animate=False)
+            await settle(fleet)
             await pilot.press("enter")
             await settle(fleet)
             assert not core.auto_selectable(slot)
@@ -277,6 +376,10 @@ def test_one_installed_while_the_page_is_open_is_said_to_be(
         fleet.refresh_accounts()
         await settle(fleet)
         await press(pilot, "#accounts-add-kinds")
+        # Open, not only there: its opening puts the cursor on the default entry.
+        await settle_until(
+            fleet, lambda: isinstance(fleet.screen, AddAccountMenu) and fleet.screen.is_mounted
+        )
         menu = fleet.screen.query_one("#accounts-add-options", OptionList)
         kinds = [option.id for option in menu.options]
         menu.highlighted = kinds.index(AGENT)

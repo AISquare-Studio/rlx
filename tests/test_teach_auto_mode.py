@@ -782,13 +782,17 @@ def test_a_manager_and_bossman_are_told_of_it_while_it_is_on(
     def said() -> str:
         return _told(role)
 
-    assert "`rlx fleet dismiss <label> --as abcd1234`" in said()
-    assert "permissions, plans, folder trust and any other are your person's" in said()
     from aisquare.core import config
 
+    only = "permissions, plans, folder trust and any other are your person's"
+    assert "`rlx fleet dismiss <label> --as abcd1234`" in said()
+    assert "Teach auto mode about your environment?" in said()
+    assert only not in said(), "they may say no to those (QM1)"
     off = config.load_config()
-    off.fleet.close_teach_auto_mode = False
+    off.fleet.manager_answers_minutes = 0
     monkeypatch.setattr(config, "load_config", lambda *a, **k: off)
+    assert "does (Esc: nothing is read)" in said() and only in said()
+    off.fleet.close_teach_auto_mode = False
     assert "dismiss" not in said()
 
 

@@ -1066,6 +1066,19 @@ def _stopped_by_signals(stop: Stopping) -> Iterator[None]:
             signal.signal(signal.Signals[name], handler)
 
 
+def _renew_the_watcher() -> None:
+    """A watcher that an older release left running gives its place to one of this release
+    (``watch.renew``), off the service's own thread."""
+    from aisquare.services import watch
+
+    def renew() -> None:
+        left = watch.renew()
+        if left is not None:
+            _log.info("%s", left)  # the app says it, and the Doctor
+
+    threading.Thread(target=renew, name="watcher-renewal", daemon=True).start()
+
+
 def run_service(
     *,
     stop: threading.Event | None = None,
@@ -1104,6 +1117,8 @@ def run_service(
                 },
             )
             _log.info("the %s runs: %s", SERVICE, me.label)
+            if parts is None:
+                _renew_the_watcher()
             with _stopped_by_signals(stop_now) if signals else contextlib.nullcontext():
                 host.run_until(stopping)
         finally:
