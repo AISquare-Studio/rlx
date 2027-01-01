@@ -635,7 +635,15 @@ def test_the_upgrades_last_line_names_the_watcher_it_left_behind_and_how_to_rest
 
 @pytest.mark.parametrize(
     ("to", "way"),
-    [("0.10.6", "`rlx watch --restart`"), ("0.11.0", "`rlx watch --restart`"), ("0.10.5", RESTART)],
+    [
+        ("0.10.6", "; restart it on rlx 0.10.6: `rlx watch --restart`"),
+        (
+            "0.11.0",
+            "; the next start of rlx or its service restarts it, or do it now: "
+            "`rlx watch --restart`",
+        ),
+        ("0.10.5", f"; restart it on rlx 0.10.5: {RESTART}"),
+    ],
 )
 def test_the_upgrades_last_line_names_the_one_command_where_the_release_has_it(
     runner: CliRunner,
@@ -646,14 +654,14 @@ def test_the_upgrades_last_line_names_the_one_command_where_the_release_has_it(
     way: str,
 ) -> None:
     """The release now installed runs it: ``watch --restart`` came with 0.10.6, and one before
-    it, which a move back goes to, says "No such option"."""
+    it, which a move back goes to, says "No such option". From 0.10.8 a start of rlx does it."""
     watcher("0.9.0")
     machine.new_version = to
 
     result = runner.invoke(app, ["upgrade", to, "--yes"])
 
     assert result.exit_code == 0, result.output
-    assert _flat(result.stdout).endswith(f"; restart it on rlx {to}: {way}"), result.stdout
+    assert _flat(result.stdout).endswith(way), result.stdout
 
 
 def test_the_upgrade_says_nothing_of_a_watcher_that_runs_the_new_release_or_of_none(
@@ -756,8 +764,9 @@ def test_the_reopened_app_names_the_watcher_the_update_left_behind(
     watcher: Callable[[str | None], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A one-click update that worked opens the app at once, so nobody reads its last line. In
-    the app, with no command to type."""
-    watcher("0.9.0")
+    the app, with no command to type. After a way back only: an older one the reopened app
+    restarts itself (``watch.renew``), and it sent the person to the Doctor for it."""
+    watcher("0.9.2")
     monkeypatch.setattr(updates, "__version__", "0.9.0")
     updates.record_press([])
     failed = updates.reattach_after_update()
@@ -767,7 +776,12 @@ def test_the_reopened_app_names_the_watcher_the_update_left_behind(
     moved = updates.reattach_after_update()
 
     assert moved is not None and moved.toast() == (
-        "✓ rlx 0.9.1 — 0 agents reattached. The fleet watcher still runs rlx 0.9.0: restart it "
+        "✓ rlx 0.9.1 — 0 agents reattached. The fleet watcher still runs rlx 0.9.2: restart it "
         "from the Doctor"
     )
+    watcher("0.9.0")
+    updates.record_press([])
+    monkeypatch.setattr(updates, "__version__", "0.9.2")
+    older = updates.reattach_after_update()
+    assert older is not None and older.toast() == "✓ rlx 0.9.2 — 0 agents reattached"
     assert failed is not None and "watcher" not in failed.toast(), "it did not move"

@@ -497,6 +497,8 @@ does (``service_host.start_when_meant``, SV2): once per start, quietly."""
 ServiceStart = Callable[[], service_host.AtStart]
 """What asq's start asks to start rlx's service when it is meant to run: ``service_host.
 start_when_meant`` in production, never in an app a test builds unless the test passes one."""
+WATCHER_WORKER = "shell-watcher-renewal"
+"""The thread worker asq's start replaces a watcher of an older release on (``watch.renew``)."""
 STOPPING_TOAST_CAP = 600.0
 """Seconds a stop made with no dialog keeps its ``stopping …`` toast at most: it is taken
 down when the stop answers (``FleetApp._stopped_at_once``); this only bounds a toast whose
@@ -2085,6 +2087,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         star: bool = False,
         whats_new: bool = False,
         bring_back: Callable[..., object] | None = None,
+        renew_the_watcher: Callable[[], str | None] | None = None,
     ) -> None:
         super().__init__()
         register_themes(self)  # rlx, offered and restored like every built-in theme
@@ -2160,6 +2163,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """Asked once, at the start, off the UI thread: bring back the agents a *Quit rlx and
         stop agents* stopped (``quit_choices.bring_back_waiting``, QR1). ``None`` in an app
         a test builds without one."""
+        self._renew_the_watcher = renew_the_watcher
+        """Asked once, at the start: put a watcher of this release in the place of one that an
+        older rlx left running (:meth:`_start_the_service`). ``None`` in an app a test builds."""
         self._release_asked_at = 0.0
         """When the release check was last asked (``time.monotonic``): the housekeeping tick
         asks again once ``updates.ASK_EVERY_SECONDS`` have passed (:meth:`_housekeeping`)."""
@@ -3946,6 +3952,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         if event.worker.name == SERVICE_START_WORKER:
             self._service_started(event)
+            return
+        if event.worker.name == WATCHER_WORKER:
+            self._watcher_renewed(event)
             return
         if event.worker.name != _DOCTOR_WORKER:
             return
@@ -6147,11 +6156,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
 
     def _start_the_service(self) -> None:
-        """asq's start (SV2): rlx's service started, off the UI thread, when it is meant to run
-        and none does, as the next login would start it, so the menu bar icon shows now; through
-        the OS where its login item is set up, which loads one launchd has not loaded yet. Once
-        per start, quietly: no toast, no bell, no need (rlx healing itself is no need). One that
-        will not start is the Doctor's service row's to say, with its start button."""
+        """asq's start: a watcher of an older release replaced (``watch.renew``), and the one line
+        where it is left as it is (:meth:`_watcher_renewed`). And (SV2) rlx's service started, off
+        the UI thread, when it is meant to run and none does, as the next login would start it, so
+        the menu bar icon shows now; through the OS where its login item is set up, which loads one
+        launchd has not loaded yet. Once per start, quietly: no toast, no bell, no need (rlx healing
+        itself is no need). One that will not start is the Doctor's service row's to say, with its
+        start button."""
+        if self._renew_the_watcher is not None:
+            self.run_worker(
+                self._renew_the_watcher,
+                name=WATCHER_WORKER,
+                group=WATCHER_WORKER,
+                thread=True,
+                exit_on_error=False,
+            )
         if self._service_start is None:
             return
         self.run_worker(
@@ -6161,6 +6180,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             thread=True,
             exit_on_error=False,
         )
+
+    def _watcher_renewed(self, event: Worker.StateChanged) -> None:
+        """What a person has to do about a watcher that the start left as it was: one toast."""
+        if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, str):
+            self.notify(event.worker.result, severity="warning", timeout=12, markup=False)
 
     def _service_started(self, event: Worker.StateChanged) -> None:
         """The start's outcome, said nowhere but the Doctor: read there again after a start that
@@ -7168,6 +7192,7 @@ def _writing_workers() -> dict[str, str]:
         your_week.KEEP_WORKER: "your card's choices",
         your_week.PLACE_WORKER: "the place you chose",
         SERVICE_START_WORKER: "the start of rlx's service",
+        WATCHER_WORKER: "the watcher's restart",
         settings_tray.SERVICE_START_WORKER: "the start of rlx's service",
         doctor.FIX_WORKER: "a fix",
         doctor.ASK_WORKER: "a question to the manager",
@@ -7449,6 +7474,13 @@ def run_ui(**options: Any) -> None:
         selfcli.exec_self(hand_off)
 
 
+def renew_the_watcher() -> str | None:
+    """``watch.renew_at_the_apps_start``, its module loaded off the UI thread."""
+    from aisquare.services import watch
+
+    return watch.renew_at_the_apps_start()
+
+
 def _run_registered(
     registration: instances.Registration | None, options: dict[str, Any]
 ) -> tuple[str, ...] | None:
@@ -7479,6 +7511,7 @@ def _run_registered(
             "service_start": service_host.start_when_meant,
             # The agents a "Quit rlx and stop agents" stopped come back (QR1).
             "bring_back": quit_choices.bring_back_waiting,
+            "renew_the_watcher": renew_the_watcher,
             **options,
         }
     )

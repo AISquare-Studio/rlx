@@ -113,6 +113,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A manager whose turn failed is woken for what came meanwhile.** After an API error, such as an
   overloaded one, a manager waited for the next news, and what its agents had reported during that
   turn lay unread. Any other agent is woken for its notes then, and now a manager is for its news.
+- **An update reaches the watcher too.** `rlx watch --detach` went on with the code it was started
+  with, however many updates came after it, until somebody restarted it. Now the first start of the
+  app, or of rlx's service, puts one of the new release in its place. The new one starts first, so
+  where it fails the old one goes on, and rlx says so. A watcher you run in a terminal of your own is
+  left alone, and so is every one while you are at the Mac over SSH: rlx says once what to do.
 - **`rlx watch` no longer tells a manager that it is itself gone or silent.** Such a line went to
   that manager alone, the one agent that could not read it. It goes to Bossman, where one runs, or
   to you.

@@ -81,6 +81,10 @@ def watch(
     status: Annotated[
         bool, typer.Option("--status", help="Whether a watcher runs, and its last look.")
     ] = False,
+    take_over: Annotated[
+        int | None,
+        typer.Option("--take-over", metavar="PID", hidden=True),
+    ] = None,
 ) -> None:
     """Look every interval; for each project with something new, write the details to a
     file (mode 600), put one ``watch`` line on its board for the manager with the counts
@@ -123,6 +127,7 @@ def watch(
     try:
         watch_service.run(
             interval=interval,
+            after=take_over,
             on_tick=_print_tick,
             on_error=lambda said: stderr_console().print(
                 f"{prog.word()} watch: {said}", markup=False
