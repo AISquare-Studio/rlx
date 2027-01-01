@@ -32,7 +32,8 @@ takes the mark away, and an agent given something since leaves it: it is parked 
 told, like any other. One that rlx starts again meanwhile (a restart, a pause and its resume, a
 switch, a revive) is the same agent: the mark waits for it (:func:`_may_be_back`) and goes with it
 into a new session where its own does not go along (:func:`_agent_marked`), and what the row before
-it was spawned for and judged still counts (:func:`merged_under`).
+it was spawned for and judged still counts (:func:`merged_under`). One that died, and that rlx
+does not bring back, has finished too (:func:`_stays_dead`).
 
 Retired is what ``fleet stop`` of a parked agent does: its row ends, its transcript stays, its
 worktree waits for ``fleet reap``, which keeps one that holds work found nowhere else. The
@@ -278,12 +279,15 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
                 project = store.get_project(row.project_id)
                 if project is None:
                     continue
-                if row.ended_at is not None and not parked:
+                ended = row.ended_at is not None and not parked
+                dead = ended and _stays_dead(store, row)
+                need = _need_of(store, row, task) if parked or dead else _Need()
+                asked = not need and (dead or not ended)
+                since = (moved_on or _given_since(store, row, mark, ran)) if asked else None
+                if ended and (not dead or need or since is not None):
                     if _may_be_back(store, row):
                         waiting.append(session_id)  # what it was told in it is not read yet
                     continue  # else stopped or reaped since: nothing of it is in the list
-                need = _need_of(store, row, task) if parked else _Need()
-                since = None if need else moved_on or _given_since(store, row, mark, ran)
             if need or since is not None:
                 why = str(need) if need else str(since)
                 kept.append((row.label, why))
@@ -293,7 +297,7 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
                     waiting.append(runs_as)
                     said[runs_as] = why
                 continue
-            if not parked:
+            if not parked and not dead:
                 running.append(row.label)
                 waiting.append(runs_as)
                 continue
@@ -379,6 +383,23 @@ def _may_be_back(store: ContextStore, row: FleetAgent) -> bool:
         ):
             return False
     return _now() - row.ended_at <= within
+
+
+def _stays_dead(store: ContextStore, row: FleetAgent) -> bool:
+    """Whether the ended ``row`` died and is listed so until somebody takes it off: no look of
+    rlx's brings it back (``services.revive``), no other agent has its label, and its window runs
+    nothing. What it was at is merged, so there is nothing for it to come back to."""
+    from aisquare.services import fleet, revive
+
+    if row.ended_by != "died" or row.paused_at is not None:
+        return False
+    if revive.may_come_back(store, row, _now()):
+        return False
+    head = store.fleet_agent_by_label(row.project_id, row.label, live_only=False)
+    if head is None or head.id != row.id:
+        return False
+    placed = fleet.resolve_place(row)
+    return isinstance(placed, fleet.Placed) and not fleet._pane_alive(placed.pane)
 
 
 def _retiring_is_on() -> bool:

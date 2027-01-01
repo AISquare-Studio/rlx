@@ -195,6 +195,17 @@ def revive_marks(store: ContextStore) -> dict[str, Mark]:
     return found
 
 
+def may_come_back(store: ContextStore, row: FleetAgent, now: datetime) -> bool:
+    """Whether a look may still bring the dead ``row`` back by itself: a signal from outside ended
+    it, and no look has settled it yet, in the time that looks have for it."""
+    if row.ended_at is None or not killed_by_signal(row.exit_status) or _revives_are_off():
+        return False
+    mark = revive_marks(store).get(row.id)
+    if mark is not None and mark.state in _FINAL:
+        return False
+    return now - row.ended_at <= (WINDOW if mark is None else HELD_FOR)
+
+
 def _revived(store: ContextStore) -> dict[str, datetime]:
     """When each label was last brought back, by ``<project id>:<label>``."""
     found: dict[str, datetime] = {}

@@ -18,7 +18,7 @@ import pytest
 
 from aisquare.core import prompt_origin
 from aisquare.core.agent_adapters import get_adapter
-from aisquare.core.store import FLEET_RETIRED_META, store_session
+from aisquare.core.store import FLEET_RETIRED_META, SqliteStore, store_session
 from aisquare.models import FleetAgent, ProjectInfo, TeamTask
 from aisquare.services import delivery, retire, revive
 from aisquare.services import fleet as fleet_service
@@ -642,3 +642,110 @@ def test_the_list_names_a_closed_task_that_the_park_does_not(
     _done(first, "--merged")
     _done(second, "--note", "verified: PASS")
     assert _listed(project) == {tester.label: f"done · #{second.number} closed"}
+
+
+# --- one that died before it had finished --------------------------------------------------------
+
+
+def _said_of_the_merge(project: ProjectInfo) -> list[str]:
+    """Without the watcher's own line on a crash."""
+    return [line.text for line in _lines(project) if not line.text.startswith("watch: ")]
+
+
+def _died_at_work(
+    project: ProjectInfo, tmux: FakeTmux, agent: FleetAgent, task: TeamTask, status: int
+) -> None:
+    """``agent`` is in the middle of a turn when its task is closed as merged, and dies."""
+    _read_up(agent, state="working")
+    said = " ".join(_done(task, "--merged").split())
+    assert f"still running, retired once finished: {agent.label}" in said
+    tmux.die(agent.pane_id, status)
+    fleet_service.list_agents(project)
+    assert (_row(agent).ended_by, _row(agent).exit_status) == ("died", status)
+
+
+@pytest.mark.parametrize("looks", [True, False], ids=["rlx looked", "nobody looks"])
+@pytest.mark.parametrize("role", ["coder", "tester"])
+def test_one_that_was_killed_leaves_once_rlx_does_not_bring_it_back(
+    role: str,
+    looks: bool,
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``--merged`` had said so, and it stayed as ``exited(137)`` until somebody stopped it."""
+    agent, task = _on_a_task(project, tmux, role, tmp_path)
+    _died_at_work(project, tmux, agent, task, 137)
+    _tick()
+    assert set(_listed(project)) == {agent.label}, "a look may yet bring it back"
+    if looks:
+        moment = datetime.now(UTC) + revive.AFTER + timedelta(seconds=1)
+        assert revive.look_for_killed(now=moment).revived == []
+    else:
+        late = datetime.now(UTC) + revive.WINDOW + timedelta(seconds=1)
+        monkeypatch.setattr(retire, "_now", lambda: late)
+    _tick()
+    assert _listed(project) == {} and _marks() == {}
+    assert _said_of_the_merge(project) == [
+        f"#{task.number} is merged: retired its 1 agent, {agent.label}"
+    ]
+    assert _row(agent).ended_by == "stopped"
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_one_that_crashed_leaves_at_the_next_look(
+    role: str, tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """rlx brings none of those back."""
+    agent, task = _on_a_task(project, tmux, role, tmp_path)
+    _died_at_work(project, tmux, agent, task, 1)
+    _tick()
+    assert _listed(project) == {} and _marks() == {}
+
+
+@pytest.mark.parametrize("why", ["another task", "a note", "its window runs", "its label is taken"])
+def test_one_that_died_stays_where_anything_is_left_for_it(
+    why: str,
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, task = _on_a_task(project, tmux, "coder", tmp_path)
+    if why == "another task":
+        other, _ = team_service.add_task("the second pull request", role="coder", cwd=project.root)
+        team_service.claim_task(other.id, session_ref=agent.session_id)
+    _died_at_work(project, tmux, agent, task, 1)
+    if why == "a note":
+        team_service.add_note("one thing more", to_role=agent.label, cwd=project.root)
+    if why == "its window runs":
+        monkeypatch.setattr(fleet_service, "_pane_alive", lambda _pane: True)
+    if why == "its label is taken":
+        newer = _row(agent).model_copy(update={"id": "agt_newer", "ended_at": None})
+        monkeypatch.setattr(
+            SqliteStore, "fleet_agent_by_label", lambda *_a, live_only=True, **_k: newer
+        )
+    before = _marks()
+    _tick()
+    assert _row(agent).ended_by == "died", "nothing was done to it"
+    assert _marks() == before and _said_of_the_merge(project) == []
+
+
+def test_what_one_that_died_left_in_its_worktree_is_named(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = fleet_service.spawn
+    with monkeypatch.context() as own_tree:
+        own_tree.setattr(
+            fleet_service, "spawn", lambda *a, **how: made(*a, **{**how, "worktree": True})
+        )
+        agent, task = _on_a_task(project, tmux, "coder", tmp_path)
+    (agent.cwd / "half.txt").write_text("half done\n", encoding="utf-8")
+    _died_at_work(project, tmux, agent, task, 1)
+    _tick()
+    assert _listed(project) == {}
+    said = f"{agent.label} left work in its worktree, which stays: uncommitted changes"
+    assert said in _said_of_the_merge(project)[-1]
+    fleet_service.reap(project)
+    assert (agent.cwd / "half.txt").is_file()
