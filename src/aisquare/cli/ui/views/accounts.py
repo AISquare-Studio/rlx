@@ -336,7 +336,7 @@ def enable_step(landed: SignInLanded) -> NextStep:
     manager* and *Spawn agent* pass it by. It names the account, as another one's notice may come
     to stand over it. In two lines, which leave room for its button in an 80-column window."""
     return NextStep(
-        f"Next: enable slot {landed.ref}, or rlx\nstarts no agent on it by itself", enable=landed
+        f"Next: enable slot {landed.ref},\nor rlx never picks it by itself", enable=landed
     )
 
 

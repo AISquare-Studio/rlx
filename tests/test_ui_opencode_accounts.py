@@ -25,7 +25,13 @@ from aisquare.cli.app import app
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
 from aisquare.cli.ui.sidebar import AgentHeadroom, status_line_text
-from aisquare.cli.ui.views.accounts import AccountsView, OwnHome, account_cells
+from aisquare.cli.ui.views.accounts import (
+    AccountsView,
+    OwnHome,
+    SignInLanded,
+    account_cells,
+    enable_step,
+)
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
 from aisquare.core import experimental
@@ -161,8 +167,8 @@ async def _signed_in(pilot: Pilot[None], view: AccountsView) -> ClaudeAccount:
     return slot
 
 
-def _step(slot: int) -> str:
-    return f"Next: enable slot {slot}, or rlx\nstarts no agent on it by itself"
+def _step(ref: int | str) -> str:
+    return f"Next: enable slot {ref},\nor rlx never picks it by itself"
 
 
 @RUNS_HERE
@@ -269,6 +275,10 @@ def test_the_button_that_enables_it_is_on_the_screen_and_has_not_the_keyboard(
                 return all(page.contains_region(each.region) for each in (enable, words))
 
             assert in_view(), (page, enable.region, words.region)
+            for ref in (f"{AGENT}:12", str(slot.slot)):  # a number that another agent's has too
+                view.show_next_step(enable_step(SignInLanded(slot.slot, ref, held=slot)))
+                await settle(fleet)
+                assert view.next_step_shown() == _step(ref) and in_view(), (page, enable.region)
             tall = body.virtual_size.height
             view.arrange_accounts(lambda: None, done="✓ slot 9 moved\n" * 20)
             await settle(fleet)
