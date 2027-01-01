@@ -430,6 +430,10 @@ own files keep their line endings, and a file rlx made (`config.toml` when conne
   account's `config.toml`. To have the suggestions, change that line to `true` rather than add a
   `[prompt_prediction]` section, which the file may not hold twice. rlx keeps your word for it, and
   doesn't take a suggestion for something you typed.
+- **Kimi's own instructions.** From 2.12.0 on, where you signed in with a Kimi account, Kimi's server
+  may send instructions for the model that take the place of the ones built into Kimi Code. rlx
+  leaves that as it is. To turn it off, put `cloud_instructions = false` at the top of the account's
+  `config.toml`, above its first `[section]`: Kimi Code then doesn't ask for them.
 - **Its credentials.** Kimi Code passes its whole environment on to every Bash command, MCP
   server and hook it starts. So every session rlx starts on Kimi Code leaves out the Kimi keys
   it reads from the environment: `rlx launch` and the fleet, `rlx accounts run`, and a slot's
