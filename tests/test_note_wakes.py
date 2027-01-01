@@ -683,6 +683,36 @@ def test_a_note_that_speaks_for_a_person_wakes_it_past_the_hours_limit(
     assert _pasted(tmux, agent) == 1
 
 
+def test_a_managers_work_gets_through_up_to_twice_the_hours_limit(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    awake: dict[str, FleetAgent],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past that it waits as another agent's does, and the manager reads so. A person's never."""
+    monkeypatch.setattr(team_service, "continuation_cap", lambda: 5)
+    agent = guards._waiting(tmux, project, "coder")
+    awake[agent.pane_id] = agent
+    manager = guards._waiting(tmux, project, news=False).session_id
+    other = guards._waiting(tmux, project, "tester").session_id
+    _has_had_its_wakes(agent)
+
+    assert team_service.unheard(_post(project, "thanks", to=agent.label, by=other)) is not None
+    for n in range(1, 6):
+        given = _post(project, f"task {n} is yours", to=agent.label, by=manager)
+        assert team_service.unheard(given) is None and _pasted(tmux, agent) == n
+        _stop(agent, project)
+        _later(tmux, agent)
+
+    past = team_service.unheard(_post(project, "task 6 is yours", to=agent.label, by=manager))
+    assert past is not None and "has had all its wakes of this hour" in past
+    assert "fleet tell" in past and past.endswith("` reaches it now")
+    assert fleet_service.retry_deferred_nudges() == 0 and _pasted(tmux, agent) == 5
+    assert team_service.unheard(_post(project, "stop, please", to=agent.label)) is None
+    assert _pasted(tmux, agent) == 6
+
+
 def test_a_note_within_the_limit_or_to_a_role_is_just_shared(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, awake: dict[str, FleetAgent]
 ) -> None:

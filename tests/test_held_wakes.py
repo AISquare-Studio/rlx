@@ -345,11 +345,14 @@ def test_one_past_the_hours_limit_is_told_to_its_manager_alone(held: Held) -> No
     assert held.look(after=16) == 1
     (told,) = held.told()
     assert told.text.startswith("coder-2 can't be woken: it has had all its wakes of this hour.")
-    assert "A note from you wakes it, and so does `" in told.text and "fleet tell" in told.text
+    assert "fleet tell" in told.text and told.text.endswith("` reaches it now")
     assert "fleet peek" not in told.text
-    for later in (32, 90, 480):
+    for later in (32, 90, 130, 150, 480, 500):
         managers_suite._read_up(held.pair.now()["docs"])
         assert held.look(after=later) == 0 and held.need("coder-2") is None, later
+
+    fleet_service.stop(held.project, "docs", force=True)
+    assert held.look(after=501) == 1 and held.need("coder-2") == needs.WAITING
 
 
 def test_the_hours_limit_is_told_once_while_it_lasts(held: Held) -> None:
@@ -377,7 +380,7 @@ def test_what_stands_in_a_window_past_the_limit_is_said_too(held: Held) -> None:
 
     assert held.look(after=16) == 1
     (told,) = held.told()
-    assert "A note from you would wake it, but a draft is in its input box" in told.text
+    assert "with its next prompt. And a draft is in its input box. See its window: `" in told.text
     assert "fleet peek" in told.text and "fleet tell" not in told.text
 
 

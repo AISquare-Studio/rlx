@@ -2124,31 +2124,35 @@ def _notes_waiting(store: ContextStore, row: FleetAgent) -> list[TeamEvent]:
     return notes
 
 
-def wakes_used_up(store: ContextStore, session_id: str, when: datetime) -> bool:
+def wakes_used_up(store: ContextStore, session_id: str, when: datetime, *, times: int = 1) -> bool:
     """Whether ``session_id`` has had the turns of ``when``'s hour that begin without a prompt of a
-    person's (``[fleet] max_continuations_per_hour``). A wake for a note counts against them."""
-    return _count(store.get_meta(continuation_key(session_id, when))) >= continuation_cap()
+    person's (``[fleet] max_continuations_per_hour``, so many ``times``). A wake for a note counts
+    against them."""
+    return _count(store.get_meta(continuation_key(session_id, when))) >= continuation_cap() * times
 
 
 def past_the_limit(store: ContextStore, row: FleetAgent) -> bool:
-    """Whether notes wait for the agent ``row`` and none of them wakes it: each is from another
-    agent, written in an hour that had no wake left for it (:func:`wakes_used_up`).
+    """Whether notes wait for the agent ``row`` and none of them wakes it: each was written in an
+    hour that had no wake left for it (:func:`wakes_used_up`).
 
     By the hour a note was written in, so that two agents that thank one another come to rest: the
     last one is not tried when the hour turns, or they would go on, hour by hour. The next note of
-    a later hour wakes, and hands over what waited too. One that speaks for a person
-    (:func:`_from_an_agent`) always does."""
+    a later hour wakes, and hands over what waited too. A manager, Bossman and the captain speak
+    for a person, and have twice the limit: no more, as a manager's own wakes have none, and it and
+    its agent would thank one another all night. A person's note always wakes."""
+
+    def used_up(note: TeamEvent) -> bool:
+        times = 2 if speaks_for_a_person(store, note) else 1
+        return wakes_used_up(store, row.session_id or "", note.created_at, times=times)
+
     notes = _notes_waiting(store, row)
-    return bool(notes) and all(
-        _from_an_agent(store, note) and wakes_used_up(store, row.session_id or "", note.created_at)
-        for note in notes
-    )
+    return bool(notes) and all(note.session_id is not None and used_up(note) for note in notes)
 
 
-def _from_an_agent(store: ContextStore, note: TeamEvent) -> bool:
-    """Whether an agent wrote ``note`` that speaks for no person: no manager, Bossman or captain."""
+def speaks_for_a_person(store: ContextStore, note: TeamEvent) -> bool:
+    """Whether a manager, Bossman or the captain wrote ``note``."""
     author = store.get_session(note.session_id) if note.session_id else None
-    return author is not None and author.role not in (MANAGER_ROLE, BOSSMAN, CAPTAIN_ROLE)
+    return author is not None and author.role in (MANAGER_ROLE, BOSSMAN, CAPTAIN_ROLE)
 
 
 _NOTES_LOOKED_AT = 200
@@ -3375,10 +3379,13 @@ def unheard(event: TeamEvent) -> str | None:
             return why
         for row in _named_by(store, event):
             if past_the_limit(store, row):
-                return (
-                    f"{row.label} has had all its wakes of this hour: it reads this with its next "
-                    "prompt"
-                )
+                used = "has had all its wakes of this hour: it reads this with its next prompt"
+                why = f"{row.label} {used}"
+                project = store.get_project(row.project_id)
+                if project is None or not speaks_for_a_person(store, event):
+                    return why
+                say = project_service.fleet_command("tell", project, row.label, '"…"')
+                return f"{why}. `{say}` reaches it now"
     return None
 
 

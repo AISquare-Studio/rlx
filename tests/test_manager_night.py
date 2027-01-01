@@ -275,3 +275,54 @@ def test_what_stands_in_its_window_all_night_is_the_persons(night: Night) -> Non
     night.shows(night.idle)
     night.passes(481)
     assert night.wakes() == 1 and not night.unread() and night.need() is None
+
+
+# --- and what does not go on all night ------------------------------------------------------------
+
+
+def _thank_one_another(
+    night: Night, awake: dict[str, FleetAgent], *, every: int
+) -> dict[str, list[int]]:
+    """A manager and its agent that answer each note with one, a turn each so many minutes: how
+    many turns each had in every hour of eight, from the full hour on."""
+    pair = {"manager": night.manager, "coder-1": night.coder}
+    awake[night.coder.pane_id] = night.coder
+    turns = {label: [0] * 8 for label in pair}
+    first = 60 - datetime.now(tz=UTC).minute
+    night.later = timedelta(minutes=first)
+    team_service.add_note("thank you", to_role="coder-1", cwd=night.project.root)
+    for minute in range(0, 8 * 60, every):
+        night.passes(first + minute)
+        for label, other in (("coder-1", "manager"), ("manager", "coder-1")):
+            me = pair[label].session_id or ""
+            with store_session() as store:
+                session = store.get_session(me)
+            if session is None or session.state != "working":
+                continue
+            turns[label][minute // 60] += 1
+            team_service.add_note(
+                f"thank you, {minute}", to_role=other, session_ref=me, cwd=night.project.root
+            )
+            team_service.hook_stop(me, night.project.root)
+    return turns
+
+
+@pytest.mark.parametrize("night", ["claude"], indirect=True)
+@pytest.mark.parametrize(
+    ("every", "hours"),
+    [(3, [10, 0, 0, 0, 0, 0, 0, 0]), (6, [10, 0, 0, 0, 0, 0, 0, 0])],
+    ids=["in-half-an-hour", "as-the-hour-ends"],
+)
+def test_a_manager_and_its_agent_that_thank_one_another_come_to_rest(
+    every: int, hours: list[int], night: Night, awake: dict[str, FleetAgent]
+) -> None:
+    """Each wake is a turn, and each turn a note to the other. A manager's wakes have no limit, and
+    its note wakes its agent past the first one: they went on all night. Up to twice the limit now.
+    The manager reads that its note waits as it writes it. A line of its own 15 minutes later was
+    a turn, in the next hour by then, and began the round anew."""
+    night.monkeypatch.setattr(team_service, "continuation_cap", lambda: 5)
+
+    turns = _thank_one_another(night, awake, every=every)
+
+    assert turns["coder-1"] == hours, turns
+    assert turns["manager"] == hours, turns

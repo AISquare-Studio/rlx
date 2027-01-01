@@ -146,6 +146,9 @@ class _Held(NamedTuple):
     since: str
     limited: bool = False
     """By the hour's limit on its wakes (``team.past_the_limit``)."""
+    said: bool = False
+    """And all that waits is its manager's own, which read so as it wrote (``team.unheard``). A
+    second word would be a turn of its own, and the answer to it begin their round anew."""
 
 
 def _look_at_all() -> int:
@@ -169,15 +172,15 @@ def _look_at(one: _Held, raw: str | None, now: datetime) -> bool:
     from aisquare.services import fleet
 
     mark = read_mark(raw)
-    if mark is not None and one.limited and _lasts(mark, now):
-        if mark.since != one.since:  # at its limit again: it goes on lasting, and was told
-            with store_session() as store:
-                _set(store, one.row.id, raw, mark._replace(seen=now))
-            return False
-    elif mark is None or mark.since != one.since or mark.why == THE_HOUR:
+    same = mark is not None and mark.since == one.since
+    if mark is not None and one.limited and not same and _lasts(mark, now):
+        with store_session() as store:  # at its limit again: it goes on lasting, and was told
+            _set(store, one.row.id, raw, mark._replace(seen=now))
+        return False
+    if mark is None or not same or (mark.why == THE_HOUR and not one.limited):
         if _waits(fleet.status_of(one.row)):
             with store_session() as store:
-                _set(store, one.row.id, raw, Mark(one.since, now))
+                _set(store, one.row.id, raw, Mark(one.since, now, THE_HOUR if one.said else None))
         return False
     if mark.persons or (mark.why is None and now - mark.seen < AFTER):
         return False
@@ -240,7 +243,12 @@ def _held_for(store: ContextStore, row: FleetAgent) -> _Held | bool:
         return False
     if row.first_prompt in team_service.FIRST_MESSAGE_OPEN or team_service.fleet_paused(store, row):
         return True
-    return _Held(row, session, mark, limited=team_service.past_the_limit(store, row))
+    limited = team_service.past_the_limit(store, row)
+    said = limited and all(
+        team_service.speaks_for_a_person(store, note)
+        for note in team_service._notes_waiting(store, row)
+    )
+    return _Held(row, session, mark, limited, said)
 
 
 def _tell_of(one: _Held, mark: Mark, raw: str | None) -> bool:
@@ -316,9 +324,9 @@ def _tell(project: ProjectInfo, one: _Held, there: str) -> None:
         then = f"{see}. If only your person can clear it, ask them"
     elif there == NO_ANSWER:
         say = fleet_command("tell", project, agent.label, '"…"')
-        then = f"A note from you wakes it, and so does `{say}`"
+        then = f"`{say}` reaches it now"
     else:
-        then = f"A note from you would wake it, but {there}. {see}"
+        then = f"And {there}. {see}"
     team_service.add_note(
         f"{agent.label} {CANT_BE_WOKEN}: {THE_HOUR if one.limited else there}. A message to it has "
         f"waited there for {AFTER.seconds // 60} minutes, and it reads it with its next prompt. "
