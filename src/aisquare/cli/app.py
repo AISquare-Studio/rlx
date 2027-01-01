@@ -121,7 +121,7 @@ def main_callback(
     if not _asks_for_help(list(ctx.meta.get(DISPATCHED_WORDS, []))):
         _refuse_a_home_naming_no_user(ctx.invoked_subcommand)
     if ctx.invoked_subcommand not in _WITHOUT_ITS_HOME and not _only_asks(ctx):
-        _refuse_a_home_that_is_away(ctx.invoked_subcommand)
+        _refuse_a_home_that_is_away(ctx)
     if ctx.invoked_subcommand not in _THROUGH_A_MOVE and not _only_asks(ctx):
         _refuse_a_half_moved_home(ctx.invoked_subcommand)
     if ctx.invoked_subcommand is None:
@@ -157,23 +157,34 @@ _THROUGH_A_MOVE = frozenset({"move-home", "upgrade"})
 
 
 #: The commands that run while the home cannot be used: the one that brings it back or starts
-#: anew, the one that takes rlx away, and the service, which waits for the home by itself.
-_WITHOUT_ITS_HOME = frozenset({"move-home", "uninstall", "service"})
+#: anew, and the one that takes rlx away.
+_WITHOUT_ITS_HOME = frozenset({"move-home", "uninstall"})
 
 
-def _refuse_a_home_that_is_away(command: str | None) -> None:
+def _refuse_a_home_that_is_away(ctx: typer.Context) -> None:
     """Start no command while the home's disk is not connected, or something else stands where
     it was (``core.home_away``): one would make a new empty home, or write into the wrong one.
-    A hook does nothing and says nothing, so no agent is held up by it. Bare ``rlx`` at a
-    terminal waits on a page of its own; everything else says where the home is."""
+    A hook does nothing and says nothing, so no agent is held up by it. The service waits for
+    the home by itself (``service_host.wait_for_the_home``), and the app on a page of its own
+    (``cli.ui.home_gone``); everything else says where the home is."""
     from aisquare.core import home_away
 
     away = home_away.why_no_home()
     if away is None:
         return
-    if command == "hook":
+    words = list(ctx.meta.get(DISPATCHED_WORDS, []))
+    if words[:1] == ["hook"]:
         raise typer.Exit(0)
-    fail(away.said, error=f"home_{away.kind}", hint=away.said)
+    if words[:2] == ["service", "run"]:
+        return
+    opens_the_app = ctx.invoked_subcommand in (None, "ui") or words[:2] == ["fleet", "ui"]
+    if opens_the_app and not get_state().json_output and fleet.interactive_terminal():
+        from aisquare.cli.ui.home_gone import wait_on_a_page  # lazy: only the app needs textual
+
+        if wait_on_a_page():
+            return
+        raise typer.Exit(1)
+    fail(away.said, error=f"home_{away.kind}", detail=away.said)
 
 
 def _only_asks(ctx: typer.Context) -> bool:

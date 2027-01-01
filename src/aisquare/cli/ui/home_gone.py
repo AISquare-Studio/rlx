@@ -1,0 +1,242 @@
+"""The app while rlx's files are not there (0.10.8): the disk they are on is not connected, or
+something has changed around them (``core.home_away``).
+
+One page for both moments. At the start it is all there is (:func:`wait_on_a_page`): nothing of
+the app reads the home, so none of it runs. In an app that runs it covers everything
+(``FleetApp._home_has_left``), and the app opens again once the files are back, as what it has
+read may be of before. The page looks for them by itself. It never makes a home: starting without
+the disk is a button only the start has, and asks the person to type it in words.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, ClassVar, Literal
+
+from rich.text import Text
+from textual import on
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.screen import ModalScreen
+from textual.widgets import Button, Input, Static
+
+from aisquare.cli.ui.theme import DEFAULT_THEME, RLX_CSS, register_themes, theme_variable_defaults
+from aisquare.core import home_away
+from aisquare.services import home_place
+
+LOOK_SECONDS = 2.0
+"""How often the page looks for the files."""
+
+Look = Callable[[], "home_away.Away | None"]
+Answer = Literal["back", "quit"]
+
+_BOX = """
+    {name} {{ align: center middle; }}
+    {name} > Vertical {{ width: 76; max-width: 96%; height: auto; max-height: 96%;
+                         border: heavy $accent; background: $surface; padding: 1 2;
+                         border-title-color: $text; }}
+    {name} Static {{ height: auto; margin-bottom: 1; }}
+    {name} .said {{ color: $text-warning; }}
+    {name} Input {{ margin-bottom: 1; }}
+    {name} Horizontal {{ height: auto; align-horizontal: right; }}
+    {name} Button {{ margin-left: 2; min-width: 10; }}
+"""
+
+
+class HomeGone(ModalScreen[Answer]):
+    """Says why rlx's files cannot be used and looks for them until they can. ``starting``: the
+    app has not opened yet, so the person may also go on without them."""
+
+    DEFAULT_CSS = _BOX.format(name="HomeGone")
+    BINDINGS: ClassVar = [Binding("q", "quit_rlx", "quit"), Binding("r", "look", "try again")]
+    AUTO_FOCUS = "#home-look"
+
+    def __init__(
+        self, fact: str, *, starting: bool = False, look: Look = home_away.why_no_home
+    ) -> None:
+        super().__init__()
+        self._fact, self._starting, self._look_for = fact, starting, look
+        self._looking = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical() as box:
+            box.border_title = "rlx cannot open its files"
+            yield Static(Text(self._fact), id="home-fact")
+            yield Static(Text(self._goes_on()), id="home-goes-on")
+            said = Static("", id="home-said", classes="said")
+            said.display = False
+            yield said
+            with Horizontal():
+                yield Button("Use these files", id="home-use", variant="primary")
+                yield Button("Try again", id="home-look")
+                if self._starting:
+                    yield Button("Start without them…", id="home-empty")
+                yield Button("Quit", id="home-quit")
+
+    def _goes_on(self) -> str:
+        opens = "rlx opens" if self._starting else "rlx opens again"
+        return (
+            f"{opens} by itself as soon as it can. Agents that run keep running. What they write "
+            "on their board until then is not kept."
+        )
+
+    def on_mount(self) -> None:
+        self._offer(None)
+        self.set_interval(LOOK_SECONDS, self.look)
+        self.look()
+
+    def look(self, *, asked: bool = False) -> None:
+        """Look once more, in a thread: a disk that is slow to answer never holds the page."""
+        if self._looking:
+            return
+        self._looking = True
+
+        def ask() -> None:
+            away = self._look_for()
+            self.app.call_from_thread(self._looked, away, asked)
+
+        self.run_worker(ask, thread=True, name="home-look", exit_on_error=False)
+
+    def _looked(self, away: home_away.Away | None, asked: bool) -> None:
+        self._looking = False
+        if not self.is_attached:
+            return
+        if away is None:
+            self.dismiss("back")
+            return
+        if away.fact != self._fact:
+            self._fact = away.fact
+            self.query_one("#home-fact", Static).update(Text(away.fact))
+            self.say(None)
+        elif asked:
+            self.say("Not yet.")
+        self._offer(away)
+
+    def _offer(self, away: home_away.Away | None) -> None:
+        """*Use these files*: they are there, and only the person can say that they are right."""
+        use = self.query_one("#home-use", Button)
+        use.display = away is not None and (away.usable or away.kind == "unlinked")
+
+    def say(self, what: str | None) -> None:
+        said = self.query_one("#home-said", Static)
+        said.update(Text(what or ""))
+        said.display = what is not None
+
+    def action_look(self) -> None:
+        self.look(asked=True)
+
+    def action_quit_rlx(self) -> None:
+        self.dismiss("quit")
+
+    @on(Button.Pressed, "#home-look")
+    def _again(self) -> None:
+        self.look(asked=True)
+
+    @on(Button.Pressed, "#home-quit")
+    def _quit(self) -> None:
+        self.dismiss("quit")
+
+    @on(Button.Pressed, "#home-use")
+    def _use(self) -> None:
+        try:
+            home_place.use_what_is_there(sure=True)
+        except (home_place.PlaceRefused, OSError) as exc:
+            self.say(str(exc))
+            return
+        self.look()
+
+    @on(Button.Pressed, "#home-empty")
+    def _empty(self) -> None:
+        self.app.push_screen(StartEmpty(), self._emptied)
+
+    def _emptied(self, done: bool | None) -> None:
+        if done:
+            self.look()
+
+
+class StartEmpty(ModalScreen[bool]):
+    """Asks for the words that start an empty rlx without the disk, then does it."""
+
+    DEFAULT_CSS = _BOX.format(name="StartEmpty")
+    BINDINGS: ClassVar = [Binding("escape", "back", "back")]
+    AUTO_FOCUS = "Input"
+
+    def compose(self) -> ComposeResult:
+        with Vertical() as box:
+            box.border_title = "Start without your files?"
+            yield Static(
+                "rlx starts empty: no projects, no boards, no memory, and you sign in to your "
+                "accounts again. Agents that run now are not in it."
+            )
+            yield Static(
+                "What is on the disk stays as it is. rlx does not go back to it by itself when "
+                "you connect it."
+            )
+            yield Static(Text(f"To do this, type: {home_place.START_EMPTY}"))
+            yield Input(id="empty-words")
+            said = Static("", id="empty-said", classes="said")
+            said.display = False
+            yield said
+            with Horizontal():
+                yield Button("Back", id="empty-back")
+                yield Button("Start empty", id="empty-go", variant="error", disabled=True)
+
+    def _meant(self) -> bool:
+        typed = self.query_one("#empty-words", Input).value
+        return " ".join(typed.split()).casefold() == home_place.START_EMPTY
+
+    @on(Input.Changed, "#empty-words")
+    def _typed(self) -> None:
+        self.query_one("#empty-go", Button).disabled = not self._meant()
+
+    @on(Input.Submitted, "#empty-words")
+    @on(Button.Pressed, "#empty-go")
+    def _go(self) -> None:
+        if not self._meant():
+            return
+        try:
+            home_place.start_empty()
+        except (home_place.PlaceRefused, OSError) as exc:
+            said = self.query_one("#empty-said", Static)
+            said.update(Text(f"Not done: {exc}"))
+            said.display = True
+            return
+        self.dismiss(True)
+
+    def action_back(self) -> None:
+        self.dismiss(False)
+
+    @on(Button.Pressed, "#empty-back")
+    def _back(self) -> None:
+        self.dismiss(False)
+
+
+class HomeGoneApp(App[Answer]):
+    """The page on its own, before the app: it reads nothing of the home, its theme included."""
+
+    CSS = RLX_CSS
+    ENABLE_COMMAND_PALETTE = False
+
+    def __init__(self, away: home_away.Away, *, look: Look = home_away.why_no_home) -> None:
+        super().__init__()
+        self._away, self._look = away, look
+
+    def get_theme_variable_defaults(self) -> dict[str, str]:
+        return {**super().get_theme_variable_defaults(), **theme_variable_defaults(self)}
+
+    def on_mount(self) -> None:
+        register_themes(self)
+        self.theme = DEFAULT_THEME
+        self.push_screen(HomeGone(self._away.fact, starting=True, look=self._look), self._done)
+
+    def _done(self, answer: Any) -> None:
+        self.exit(answer)
+
+
+def wait_on_a_page() -> bool:
+    """Show the page until the home can be used; ``False`` when the person quit."""
+    away = home_away.why_no_home()
+    if away is None:
+        return True
+    return HomeGoneApp(away).run() == "back"

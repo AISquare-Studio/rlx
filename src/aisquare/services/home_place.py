@@ -25,9 +25,9 @@ import stat
 import subprocess
 import sys
 import tempfile
-import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
+from uuid import uuid4
 
 from aisquare.core import disks, home_away, paths
 from aisquare.core.home_mark import Mark, Place, read_mark, read_place, write_mark, write_place
@@ -435,16 +435,18 @@ def start_home_in(text: str, *, sure: bool = False) -> Started:
     for name in (home, Path.home() / paths.OLD_HOME_NAME):
         if os.path.lexists(name):
             raise PlaceRefused(f"rlx's files are in {paths.shown(name)} already")
+    _bring_out_the_record(text)
+    away = home_away.why_no_home()
+    if away is not None:
+        return _take_back(text, away, sure=sure)
     target = look_at(text)
     folder = target.folder
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder.chmod(0o700)
     begun = read_mark(folder)
-    mark = Mark(
-        id=begun.id if begun is not None else uuid.uuid4().hex,
-        known_as=str(Path(os.path.realpath(home.parent)) / home.name),
-        computer=disks.computer_id(),
-    )
+    mark = _new_mark(home)
+    if begun is not None:
+        mark = replace(mark, id=begun.id)
     write_mark(folder, mark)
     volume = disks.volume_id(target.disk) if target.disk is not None else None
     write_place(Place(folder, mark.id, mark.count, volume))
@@ -455,6 +457,28 @@ def start_home_in(text: str, *, sure: bool = False) -> Started:
             f"{paths.shown(home)} could not be made ({os.strerror(exc.errno or 0)})"
         ) from exc
     return Started(home, folder, target.other_disk)
+
+
+def _new_mark(home: Path) -> Mark:
+    """The mark of a home that begins now, known by ``home`` as ids spell it."""
+    return Mark(
+        id=uuid4().hex,
+        known_as=str(Path(os.path.realpath(home.parent)) / home.name),
+        computer=disks.computer_id(),
+    )
+
+
+def _bring_out_the_record(text: str) -> None:
+    """The small file of a home the person once started without (:func:`start_empty`), in its
+    place again, when the folder they name is that one's and there is no other home now."""
+    folder, record = _wants(text), paths.place_record_path()
+    for kept in sorted(record.parent.glob(f"{paths.HOME_NAME}-place-*.json")):
+        place, mark = read_place(kept), None if folder is None else read_mark(folder)
+        if place is None or mark is None or place.folder != folder:
+            continue
+        if (mark.id, mark.count, mark.left) == (place.id, place.count, None):
+            os.rename(kept, record)
+            return
 
 
 def _take_back(text: str, away: home_away.Away, *, sure: bool) -> Started:
@@ -478,6 +502,49 @@ def _take_back(text: str, away: home_away.Away, *, sure: bool) -> Started:
     if not os.path.lexists(home):
         home.symlink_to(place.folder, target_is_directory=True)
     return Started(home, place.folder, _on_another_disk(place.folder))
+
+
+def use_what_is_there(*, sure: bool = False) -> Started:
+    """The home that was, where it was: what the app's page does when it says that something has
+    changed around it, or that the link is gone (:func:`_take_back`)."""
+    away, place = home_away.why_no_home(), read_place()
+    if away is None or place is None:
+        raise PlaceRefused("nothing is wrong with rlx's files")
+    return _take_back(str(place.folder.parent), away, sure=sure)
+
+
+START_EMPTY = "start empty"
+"""What a person types to start without the disk their home is on."""
+
+
+def start_empty() -> Path:
+    """A new, empty home in ``~/.rlx`` in place of the one whose disk is away, which the person
+    has asked for in words (:data:`START_EMPTY`). What is on the disk is left alone: only the link
+    goes, and the small file is kept under another name. New accounts are numbered above the old
+    ones, whose logins the system still keeps under their numbers. The way back to the old one is
+    the person's: with no home in ``~/.rlx``, ``move-home --to`` its disk takes it up.
+
+    The new home is made whole beside the link first, so that a crash leaves the one or the
+    other."""
+    home, place, away = Path.home() / paths.HOME_NAME, read_place(), home_away.why_no_home()
+    if away is None or away.kind == "moving":
+        raise PlaceRefused("rlx's files are there again" if away is None else away.said)
+    made = home.with_name(f"{home.name}-new-{uuid4().hex[:8]}")
+    made.mkdir(mode=0o700)
+    try:
+        above = 0 if place is None else place.highest + 1
+        write_mark(made, replace(_new_mark(home), numbers_from=above))
+        if os.path.islink(home):
+            os.unlink(home)  # the link, never what it leads to
+        os.rename(made, home)  # refused where a folder with anything in it stands
+    except OSError as exc:
+        shutil.rmtree(made, ignore_errors=True)
+        raise PlaceRefused(f"{home} could not be made ({exc.strerror or exc})") from exc
+    record = paths.place_record_path()
+    if place is not None:
+        with contextlib.suppress(OSError):
+            os.rename(record, record.with_name(f"{paths.HOME_NAME}-place-{place.id}.json"))
+    return home
 
 
 def _wants(text: str) -> Path | None:

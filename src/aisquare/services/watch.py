@@ -50,7 +50,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from aisquare.core import atomic, locking, selfcli
+from aisquare.core import atomic, home_away, locking, selfcli
 from aisquare.core import program as prog
 from aisquare.core.config import WatchSettings, load_config
 from aisquare.core.spawn import untraced_env
@@ -954,9 +954,14 @@ def run(
         pid_path().write_text(str(os.getpid()), encoding="utf-8")
         with contextlib.suppress(ValueError):  # not the main thread (tests)
             signal.signal(signal.SIGTERM, stopping)
+        home = home_away.Watch()
         watcher = Watcher()
         every = interval or watcher.settings.interval_seconds
         while not stop:
+            left = home.left()
+            if left is not None:
+                on_error(f"the watcher stops: {left}")
+                break
             kept.keep()  # every other process's look at the store then costs no file events
             try:
                 on_tick(watcher.tick())

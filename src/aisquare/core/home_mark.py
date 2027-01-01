@@ -78,9 +78,10 @@ def write_mark(home: Path, mark: Mark) -> None:
     _write_small(home / paths.MARK, {"version": _VERSION, **asdict(mark)})
 
 
-def read_place() -> Place | None:
-    """Where ``~/.rlx`` leads, by the file beside it; ``None`` for a home that is not elsewhere."""
-    found = paths.read_small_object(paths.place_record_path()) or {}
+def read_place(record: Path | None = None) -> Place | None:
+    """Where ``~/.rlx`` leads, by the file beside it; ``None`` for a home that is not elsewhere.
+    ``record``: another file of that kind, kept of a home the person started without."""
+    found = paths.read_small_object(record or paths.place_record_path()) or {}
     folder, which = found.get("folder"), found.get("id")
     count, volume = found.get("count"), found.get("volume")
     if not isinstance(folder, str) or not isinstance(which, str):

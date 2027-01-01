@@ -41,11 +41,17 @@ class Away:
     kind: Kind
     folder: Path
     """Where the home is."""
-    said: str
+    fact: str
     """What a person is told, in one or two sentences."""
+    advice: str = ""
+    """The command that helps, where one does, for a person at a shell: the app has a button."""
     usable: bool = False
     """``other`` only: it is the home that was, on another disk or computer than before, and the
     person may say that it is to be used (``rlx move-home --to``)."""
+
+    @property
+    def said(self) -> str:
+        return f"{self.fact} {self.advice}".strip()
 
 
 def why_no_home() -> Away | None:
@@ -99,8 +105,8 @@ def _through_the_link(home: Path) -> Away | None:
     return Away(
         "other",
         folder,
-        f"rlx's files are in {folder}, but {changed}. If that is right, run "
-        f"`{prog.word()} move-home --to {_quoted(folder.parent)}`.",
+        f"rlx's files are in {folder}, but {changed}.",
+        f"If that is right, run `{prog.word()} move-home --to {_quoted(folder.parent)}`.",
         usable=True,
     )
 
@@ -145,7 +151,7 @@ def _unlinked() -> Away | None:
     return Away(
         "unlinked",
         place.folder,
-        f"rlx's files are in {place.folder}, and ~/{paths.HOME_NAME}, which led there, is gone. "
+        f"rlx's files are in {place.folder}, and ~/{paths.HOME_NAME}, which led there, is gone.",
         f"`{prog.word()} move-home --to {_quoted(place.folder.parent)}` leads there again.",
     )
 
@@ -162,6 +168,46 @@ def _quoted(path: Path) -> str:
     import shlex
 
     return shlex.quote(str(path))
+
+
+# --- a program that runs on ----------------------------------------------------------------------
+
+Folder = tuple[int, int, bool]
+"""Which folder ``~/.rlx`` is at one moment: its device, its number there, and whether a link led
+to it."""
+
+
+class Watch:
+    """Whether the home a long-running rlx opened is still the one it would open now: the app, the
+    service and the watcher ask at every pass, and let go of a home that is not. Two looks at the
+    disk, and only a home that is, or was, a link is ever said to be gone."""
+
+    def __init__(self) -> None:
+        self._home = paths.aisquare_home()
+        self._was = _which_folder(self._home)
+
+    def left(self) -> str | None:
+        """Why this program must let the home go, in a sentence; ``None`` while it is the same."""
+        now = _which_folder(self._home)
+        if self._was is None:
+            self._was = now  # a home made since
+        if now == self._was:
+            return None
+        if now is None:
+            away = why_no_home()
+            return None if away is None else away.fact
+        if self._was is not None and not (self._was[2] or now[2]):
+            return None
+        away = why_no_home()
+        return "rlx's files are in another folder now." if away is None else away.fact
+
+
+def _which_folder(home: Path) -> Folder | None:
+    try:
+        there = os.stat(home)
+        return there.st_dev, there.st_ino, stat.S_ISLNK(os.lstat(home).st_mode)
+    except OSError:
+        return None
 
 
 # --- a move of the home that runs ----------------------------------------------------------------

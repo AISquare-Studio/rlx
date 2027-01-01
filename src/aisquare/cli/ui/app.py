@@ -273,7 +273,15 @@ from aisquare.cli.ui.views.fleet_bulk import (
 from aisquare.cli.ui.views.project import ManagerTab, ProjectView
 from aisquare.cli.ui.views.settings_captain import CaptainSwitched, RemoteSwitched
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import clipboard, experimental, feature_use, instances, netcheck, paths
+from aisquare.core import (
+    clipboard,
+    experimental,
+    feature_use,
+    home_away,
+    instances,
+    netcheck,
+    paths,
+)
 from aisquare.core import program as prog
 from aisquare.core import sharing as usage_share_core
 from aisquare.core.agent_adapters import adapters, get_adapter
@@ -743,6 +751,9 @@ class _FleetRead:
     rows whose pane died (``fleet_service.live_after``): the header's "Fleet · N live", every
     project's, listed or not."""
     error: str | None = None
+    home_left: str | None = None
+    """Why the home this asq opened cannot be used any more (``home_away.Watch``): nothing of it
+    was read then."""
     taken_at: datetime = field(default_factory=datetime.now)
     home: ProjectInfo | None = None
     """The captain's home board (T2), read only while the captain is on: in the fleet's own
@@ -2093,6 +2104,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """The projects ``aisquare ui --project/--group`` listed; ``None`` lists every one."""
         self._workers = self._worker_threads = _WorkerThreads(self)
         """Textual's own manager, which ``self.workers`` reads, and the threads it ran."""
+        self._home_watch = home_away.Watch()
         self._hand_off_since = 0.0
         """When the pending hand-over was asked for (``_hand_off_clock``)."""
         self._hand_off_overdue = False
@@ -3168,6 +3180,26 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         self._start_fleet_read(asked, then)
 
+    def _home_has_left(self, fact: str) -> None:
+        """The home's disk was pulled out, or the home is in another folder now: the page that
+        waits for it covers everything, and the app opens again once it is there, as what it
+        shows and holds open is of the home that was."""
+        from aisquare.cli.ui.home_gone import HomeGone
+
+        if self.hand_off is not None or any(isinstance(s, HomeGone) for s in self.screen_stack):
+            return
+        self.push_screen(HomeGone(fact), self._home_answered)
+
+    def _home_answered(self, answer: str | None) -> None:
+        if answer == "quit":
+            self.call_later(self.action_quit)
+            return
+        flags = [word for project in sorted(self.scope or ()) for word in ("--project", project)]
+        self.hand_off = ("ui", *flags)
+        self._hand_off_since = _hand_off_clock()
+        self._hand_off_overdue = False
+        self._exit_when_read()
+
     def _start_fleet_read(self, asked: int, then: Callable[[], object] | None = None) -> None:
         """Start the fleet read that answers the calls up to number ``asked``, the newest."""
         after = [*self._fleet_owed_after, *([] if then is None else [then])]
@@ -3185,21 +3217,25 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             project: [seat.id for seat in seats if seat.gone or seat.stopped]
             for project, seats in self.sidebar.managers.items()
         }
+
+        def read() -> _FleetRead:
+            left = self._home_watch.left()  # first: a store on a disk that is gone ends asq
+            if left is not None:
+                return _FleetRead(self.capturing, error=left, home_left=left)
+            frame = _read_frame(
+                self.show_captured,
+                self.captain_on,
+                self._fleet_viewed,
+                self.scope,
+                sweep_folded=sweep,
+                done_after=done_after,
+                seated=seated,
+                ended=ended,
+            )
+            return replace(frame, ui_saves=saves, power_saver_saves=power_saves)
+
         self._fleet_worker = self.run_worker(
-            lambda: replace(
-                _read_frame(
-                    self.show_captured,
-                    self.captain_on,
-                    self._fleet_viewed,
-                    self.scope,
-                    sweep_folded=sweep,
-                    done_after=done_after,
-                    seated=seated,
-                    ended=ended,
-                ),
-                ui_saves=saves,
-                power_saver_saves=power_saves,
-            ),
+            read,
             name=FLEET_WORKER,
             group=FLEET_WORKER,
             thread=True,
@@ -3275,6 +3311,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         (d13455de). The order is the calls' count, not a clock: on Windows' 15.6 ms steps
         a tick and the read just before it read the same time, and the tie lost the read
         after a wait (738d5594). ``None`` (the first frame, which no call asked for) asks."""
+        if read.home_left is not None:
+            self._home_has_left(read.home_left)
+            return
         sidebar = self.sidebar
         self.capturing = read.capturing
         self._follow_bell(read.silence, read.ui_saves)  # before the frame's rows can ring (OA2)
@@ -7362,8 +7401,9 @@ def _cut_off_workers() -> frozenset[str]:
 REMOTE_QUIT_QUIET_SECONDS = 0.5
 """How long ``run_ui`` waits for a Remote still stopping before it says that it is."""
 
-_HANDED_OVER = {"upgrade": "Update", "uninstall": "Uninstall"}
-"""The Doctor's button for each command it hands over (``doctor.HAND_OFFS``)."""
+_HANDED_OVER = {"upgrade": "Update", "uninstall": "Uninstall", "ui": "Opening rlx again"}
+"""The Doctor's button for each command it hands over (``doctor.HAND_OFFS``), and what the page
+of a home that went away does once it is back (``FleetApp._home_answered``)."""
 
 _ASQS_OWN_FLAGS = frozenset({"--reopen", "--one-click"})
 """The hidden flags asq hands over with, to open it again afterwards: never in a command
