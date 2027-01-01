@@ -56,13 +56,21 @@ def report_json(report: tidy_service.Report) -> dict[str, Any]:
     return {
         "dry_run": False,
         "freed_bytes": report.bytes,
-        "freed": [_item(item) for item in report.freed],
+        "freed": [
+            {**_item(item), **({"made_anew": True} if item.path in report.anew else {})}
+            for item in report.freed
+        ],
         "not_freed": [{**_item(item), "why": why} for item, why in report.not_freed],
         "kept": [_kept(kept) for kept in report.kept],
         "branches_deleted": [
             {"repo": str(repo), "branch": branch} for repo, branch in report.branches_deleted
         ],
     }
+
+
+def _freed_said(report: tidy_service.Report, path: Path) -> str:
+    shown = paths.shown(path)
+    return f"{shown}  ({tidy_service.MADE_ANEW})" if path in report.anew else shown
 
 
 def _paths_table(rows: list[tuple[str, str, str]], header: tuple[str, str, str]) -> Table:
@@ -157,7 +165,7 @@ def tidy(
         markup=False,
     )
     if report.freed:
-        rows = [(i.rule, size(i.bytes), paths.shown(i.path)) for i in report.freed]
+        rows = [(i.rule, size(i.bytes), _freed_said(report, i.path)) for i in report.freed]
         console.print(_paths_table(rows, ("RULE", "SIZE", "PATH")), markup=False)
     _print_reasons(
         "not freed:", [(i.rule, paths.shown(i.path), why) for i, why in report.not_freed]
