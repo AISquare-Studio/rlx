@@ -1102,8 +1102,9 @@ _PROMPT_FLAGS = ("--no-project", "--no-agent", "--no-system-deps", "--force")
 def test_the_releases_prompt_reads_the_terminal_and_not_the_script(
     current_machine: Machine,
 ) -> None:
-    """Answering `n` to the handed-off installer's prompt declines, as on main's own."""
-    output, left = _piped_with_a_terminal(current_machine, _PROMPT_FLAGS, "n\n")
+    """Answering `n` to the handed-off installer's prompt declines, as on main's own. The Enter
+    before it keeps rlx's files where they go by default."""
+    output, left = _piped_with_a_terminal(current_machine, _PROMPT_FLAGS, "\nn\n")
 
     assert "using the v7.7.7 installer" in output, output
     assert "Open rlx now?" in output, f"the prompt never appeared:\n{output}"
@@ -1115,7 +1116,7 @@ def test_the_releases_prompt_reads_the_terminal_and_not_the_script(
 
 def test_the_handed_off_ui_gets_the_terminal(current_machine: Machine) -> None:
     """`y` hands over to asq with the terminal on its stdin, through two shells."""
-    output, left = _piped_with_a_terminal(current_machine, _PROMPT_FLAGS, "y\n")
+    output, left = _piped_with_a_terminal(current_machine, _PROMPT_FLAGS, "\ny\n")
 
     assert "using the v7.7.7 installer" in output, output
     assert "UI-STARTED stdin=terminal" in output, output

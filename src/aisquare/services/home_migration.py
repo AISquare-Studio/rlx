@@ -2183,7 +2183,8 @@ def _paused_for(
             f"its record of what it pauses could not be written ({_why_stopped(exc)})"
         ) from exc
     if found.journal is None:
-        say(f"pausing what runs on the home: {found.shown}")
+        said = "pausing what runs on the home"
+        say(said if found.old_root == found.new_root else f"{said}: {found.shown}")
     # From the first stop on, whatever raises has what was paused resumed, never a fleet left
     # stopped: a record that cannot be written (a full disk), a watcher whose stop raised,
     # a service whose stop raised what it does not say (review of #758, MINOR 3).

@@ -41,6 +41,7 @@ import shutil
 import signal
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime
@@ -51,7 +52,7 @@ from uuid import uuid4
 from aisquare.core import disks, home_away, paths, swap
 from aisquare.core.atomic import write_replacing
 from aisquare.core.home_mark import Mark, Place, read_mark, read_place, write_mark, write_place
-from aisquare.core.locking import is_locked
+from aisquare.core.locking import acquire, is_locked, open_lock_file, unlock
 from aisquare.services import home_copy, home_migration, home_place
 from aisquare.services.home_place import PlaceRefused
 
@@ -64,6 +65,9 @@ PART_MARK = "part-copy.json"
 """The first file in a copy, and the last to go: what has it may be deleted."""
 
 STORE = b"rlx.db"
+TIDY_ASKED_EVERY = 1.0
+"""How often a pass of Tidy is asked whether it is done, in seconds."""
+
 _VERSION = 1
 
 Say = Callable[[str], None]
@@ -82,6 +86,8 @@ class Change:
     """The free room there, in bytes."""
     other_disk: bool
     volume: str | None
+    before: Path
+    """What the folder they are in now is called after it."""
     old_home_first: bool = False
     """The home is from before 0.10.2, in ``~/.aisquare``: today's move brings it to ``~/.rlx``
     first."""
@@ -170,6 +176,7 @@ def look(text: str, *, needs: int = 0) -> Change:
         target.free,
         target.other_disk,
         disks.volume_id(target.disk) if target.disk is not None else None,
+        _name_after(source),
         old_home_first=old_first,
     )
 
@@ -184,7 +191,7 @@ def _look_back(source: Path, needs: int) -> Change:
             f"there is not enough room: {home_place.shown_bytes(free)} free, and rlx needs "
             f"{home_place.shown_bytes(wanted)}"
         )
-    return Change("back", source, home(), free, other_disk=False, volume=None)
+    return Change("back", source, home(), free, False, None, _name_after(source))
 
 
 # --- the move -----------------------------------------------------------------------------------
@@ -214,9 +221,58 @@ def change_home(
             _tidy_up_after_a_crash(say)
             found = look(text, needs=needs)
             _delete_parts(found.folder)
-            return _Move(found, say=say, progress=progress, stop=stop).run()
+            with _NoTidy() as tidy:
+                return _Move(found, say=say, progress=progress, stop=stop, tidy=tidy).run()
     except home_migration.MigrationRefused as exc:
         raise ChangeFailed(exc.reason, list(exc.resumed)) from exc
+
+
+class _NoTidy:
+    """Tidy's own lock, held while the home moves: a pass asks only at its start whether one does,
+    and may last an hour. Taken at once where it is free; else waited for before anything is
+    paused (:meth:`wait`)."""
+
+    def __init__(self) -> None:
+        self._fd: int | None = None
+
+    def __enter__(self) -> _NoTidy:
+        self._take()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        if self._fd is not None:
+            with contextlib.suppress(OSError):
+                unlock(self._fd)
+            os.close(self._fd)
+            self._fd = None
+
+    def _take(self) -> bool:
+        from aisquare.services import tidy
+
+        lock = tidy.pass_lock()
+        if lock is None or self._fd is not None:
+            return True
+        try:
+            fd = open_lock_file(lock, mode=0o600)
+        except OSError:
+            return True  # a pass could not take it either
+        try:
+            acquire(fd, wait_s=0)
+        except (TimeoutError, OSError):
+            os.close(fd)
+            return False
+        self._fd = fd
+        return True
+
+    def wait(self, say: Say, stop: Callable[[], bool]) -> None:
+        said = False
+        while not self._take():
+            if stop():
+                raise ChangeStopped
+            if not said:
+                say("waiting until Tidy is done; nothing is paused yet")
+                said = True
+            time.sleep(TIDY_ASKED_EVERY)
 
 
 class _Move:
@@ -229,8 +285,10 @@ class _Move:
         say: Say,
         progress: Callable[[home_copy.Progress], None],
         stop: Callable[[], bool],
+        tidy: _NoTidy,
     ) -> None:
-        self._found, self._say = found, say
+        self._tidy = tidy
+        self._found, self._say = found, _never_in_the_way(say)
         mark = read_mark(home())
         here = home()
         new_id = uuid4().hex
@@ -247,13 +305,7 @@ class _Move:
             source=str(found.source),
             folder=str(found.folder),
             part=str(beside / f"{PART}{new_id[:8]}"),
-            before=str(
-                _free_name(
-                    (here.parent / f"{paths.HOME_NAME}-before")
-                    if found.way == "out"
-                    else found.source.with_name(f"{home_place.FOLDER}-before")
-                )
-            ),
+            before=str(found.before),
             id=self._mark.id,
             count=self._mark.count,
             lock=str(home_migration.move_lock_path(str(here), named=False)),
@@ -287,6 +339,7 @@ class _Move:
             )
             self._say("copying; everything goes on running")
             copy.first_round()
+            self._tidy.wait(self._say, self._stop)
             return self._switch_over(copy)
         except BaseException as exc:
             if copy is not None:
@@ -296,7 +349,7 @@ class _Move:
             left = _take_back(steps)
             if began and not self._part.parent.is_dir():
                 left = self._part  # its disk was pulled out
-            if isinstance(exc, (home_copy.CopyStopped, KeyboardInterrupt)):
+            if isinstance(exc, (home_copy.CopyStopped, ChangeStopped, KeyboardInterrupt)):
                 raise ChangeStopped from exc
             if not isinstance(exc, (ChangeFailed, home_copy.CopyFailed, OSError, sqlite3.Error)):
                 raise
@@ -408,6 +461,16 @@ class _Move:
         return changed
 
 
+def _never_in_the_way(say: Say) -> Say:
+    """``say``, where a terminal that was closed never stops a move between two of its steps."""
+
+    def said(line: str) -> None:
+        with contextlib.suppress(Exception):
+            say(line)
+
+    return said
+
+
 def _known_as() -> str:
     """The home as project ids have spelled it until now: ``~/.rlx``, or the folder that a link
     the person made themselves led to."""
@@ -415,6 +478,13 @@ def _known_as() -> str:
     if os.path.islink(here):
         return os.path.realpath(here)
     return str(Path(os.path.realpath(here.parent)) / here.name)
+
+
+def _name_after(source: Path) -> Path:
+    """The name the folder the files are in now gets: beside where it is."""
+    if os.path.islink(home()):
+        return _free_name(source.with_name(f"{home_place.FOLDER}-before"))
+    return _free_name(home().with_name(f"{paths.HOME_NAME}-before"))
 
 
 def _free_name(path: Path) -> Path:
@@ -587,7 +657,7 @@ def _delete_part(folder: Path) -> None:
         if entry.name == PART_MARK:
             continue
         if entry.is_dir(follow_symlinks=False):
-            _remove_tree(Path(entry.path))
+            remove_tree(Path(entry.path))
         else:
             os.unlink(entry.path)
     (folder / PART_MARK).unlink(missing_ok=True)
@@ -713,7 +783,7 @@ def _new_link(steps: Steps) -> Path:
     return here.with_name(f"{here.name}-new-{steps.id[:8]}")
 
 
-def _remove_tree(folder: Path) -> None:
+def remove_tree(folder: Path) -> None:
     """Delete a copy, folders nobody may write in included."""
 
     def open_and_again(act: Callable[..., Any], path: str, exc: object) -> None:

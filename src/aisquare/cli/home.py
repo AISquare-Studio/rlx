@@ -81,10 +81,17 @@ def migrate_home(
         typer.Option(
             "--to",
             metavar="FOLDER",
-            help="On a machine with no home yet: keep rlx's files in FOLDER, with ~/.rlx "
-            "leading there.",
+            help="Keep rlx's files in FOLDER, on another disk for one, with ~/.rlx leading "
+            "there; ~/.rlx brings them back.",
         ),
     ] = None,
+    tidy_first: Annotated[
+        bool,
+        typer.Option("--tidy", help="With --to: free what rlx tidy would, before the copy."),
+    ] = False,
+    reopen: Annotated[
+        bool, typer.Option("--reopen", hidden=True, help="Open the app again after it.")
+    ] = False,
     progress: Annotated[
         bool,
         typer.Option("--progress", hidden=True, help="Say each step on stderr under --json."),
@@ -100,6 +107,18 @@ def migrate_home(
     """
     json_output = get_state().json_output
     if to is not None:
+        from aisquare.cli import home_to
+
+        if home_to.has_a_home() and not home_to.target_is_home(to):
+            home_to.move_to(
+                to,
+                yes=yes,
+                dry_run=dry_run,
+                tidy_first=tidy_first,
+                reopen=reopen,
+                asks=_stdin_is_a_terminal(),
+            )
+            return
         _start_in(to, sure=yes)
         return
     if rollback:

@@ -23,10 +23,10 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import home_away, home_mark, paths, swap
+from aisquare.core import home_away, home_mark, locking, paths, swap
 from aisquare.core.store import store_session
 from aisquare.core.workspace import project_id_for
-from aisquare.services import home_change, home_copy, home_migration, home_place, lifecycle
+from aisquare.services import home_change, home_copy, home_migration, home_place, lifecycle, tidy
 from aisquare.services.home_change import ChangeFailed, ChangeStopped
 from aisquare.services.home_migration import PausedAgent, WhatPauses
 from aisquare.services.home_place import PlaceRefused
@@ -314,6 +314,44 @@ def test_a_switch_that_fails_resumes_everything_on_the_home_as_it_was(
     note(fleet.home, "goes on")
     assert notes(fleet.home) == ["before", "goes on"], "the store takes writes again"
     whole(fleet.home)
+
+
+def test_a_pass_of_tidy_is_waited_for_before_anything_is_paused(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lock = tmp_path / "tidy.lock"
+    monkeypatch.setattr(tidy, "pass_lock", lambda: lock)
+    monkeypatch.setattr(home_change, "TIDY_ASKED_EVERY", 0.01)
+    fd = locking.open_lock_file(lock)
+    locking.acquire(fd, wait_s=0)
+    seen: list[bool] = []
+
+    def until(line: str) -> None:
+        if "until Tidy is done" in line:
+            seen.append(fleet.runs)
+            locking.unlock(fd)
+            os.close(fd)
+
+    home_change.change_home(str(fleet.disk("one")), say=until)
+    assert seen == [True]
+    assert locking.is_locked(lock) is not True, "and let go"
+    whole(fleet.home)
+
+
+def test_tidy_cannot_begin_while_the_home_moves(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lock = tmp_path / "tidy.lock"
+    monkeypatch.setattr(tidy, "pass_lock", lambda: lock)
+    real, held = home_copy.Copy.first_round, []
+
+    def round_one(copy: home_copy.Copy) -> None:
+        held.append(locking.is_locked(lock))
+        real(copy)
+
+    monkeypatch.setattr(home_copy.Copy, "first_round", round_one)
+    fleet.move(fleet.disk("one"))
+    assert held == [True]
 
 
 # --- what is written at the last moment -----------------------------------------------------------

@@ -10,6 +10,7 @@ the disk is a button only the start has, and asks the person to type it in words
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
 from typing import Any, ClassVar, Literal
 
@@ -22,8 +23,8 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
 from aisquare.cli.ui.theme import DEFAULT_THEME, RLX_CSS, register_themes, theme_variable_defaults
-from aisquare.core import home_away
-from aisquare.services import home_place
+from aisquare.core import home_away, paths
+from aisquare.services import home_change, home_forecast, home_place
 
 LOOK_SECONDS = 2.0
 """How often the page looks for the files."""
@@ -58,6 +59,11 @@ class HomeGone(ModalScreen[Answer]):
         super().__init__()
         self._fact, self._starting, self._look_for = fact, starting, look
         self._looking = False
+        found = home_forecast.older() if starting else []
+        beside = [one for one in found if one.folder.parent == paths.aisquare_home().parent]
+        self._older = max(beside, key=lambda one: (one.left, one.folder), default=None)
+        """The newest copy a move left on this computer's own disk: offered before an empty
+        start."""
 
     def compose(self) -> ComposeResult:
         with Vertical() as box:
@@ -71,7 +77,9 @@ class HomeGone(ModalScreen[Answer]):
                 yield Button("Use these files", id="home-use", variant="primary")
                 yield Button("Try again", id="home-look")
                 if self._starting:
-                    yield Button("Start without them…", id="home-empty")
+                    if self._older is not None:
+                        yield Button(f"Use those of {self._older.left}…", id="home-older")
+                    yield Button("Start empty…", id="home-empty")
                 yield Button("Quit", id="home-quit")
 
     def _goes_on(self) -> str:
@@ -150,9 +158,64 @@ class HomeGone(ModalScreen[Answer]):
     def _empty(self) -> None:
         self.app.push_screen(StartEmpty(), self._emptied)
 
+    @on(Button.Pressed, "#home-older")
+    def _use_older(self) -> None:
+        if self._older is not None:
+            self.app.push_screen(UseOlder(self._older), self._emptied)
+
     def _emptied(self, done: bool | None) -> None:
         if done:
             self.look()
+
+
+class UseOlder(ModalScreen[bool]):
+    """Asks whether rlx goes on from the files it left on a known day, then does it."""
+
+    DEFAULT_CSS = _BOX.format(name="UseOlder")
+    BINDINGS: ClassVar = [Binding("escape", "back", "back")]
+    AUTO_FOCUS = "#older-back"
+
+    def __init__(self, older: home_forecast.Older) -> None:
+        super().__init__()
+        self._older = older
+
+    def compose(self) -> ComposeResult:
+        with Vertical() as box:
+            box.border_title = f"Go on from your files of {self._older.left}?"
+            yield Static(
+                Text(
+                    f"They are in {paths.shown(self._older.folder)}. What came after that day is "
+                    "only on the other disk: boards, memory, conversations."
+                )
+            )
+            yield Static(
+                "What is on the disk stays as it is. rlx does not go back to it by itself when "
+                "you connect it."
+            )
+            said = Static("", id="older-said", classes="said")
+            said.display = False
+            yield said
+            with Horizontal():
+                yield Button("Back", id="older-back")
+                yield Button("Go on from them", id="older-go", variant="primary")
+
+    @on(Button.Pressed, "#older-go")
+    def _go_on(self) -> None:
+        try:
+            home_change.use_older(self._older.folder)
+        except (home_place.PlaceRefused, OSError, sqlite3.Error) as exc:
+            said = self.query_one("#older-said", Static)
+            said.update(Text(f"Not done: {exc}"))
+            said.display = True
+            return
+        self.dismiss(True)
+
+    def action_back(self) -> None:
+        self.dismiss(False)
+
+    @on(Button.Pressed, "#older-back")
+    def _older_back(self) -> None:
+        self.dismiss(False)
 
 
 class StartEmpty(ModalScreen[bool]):

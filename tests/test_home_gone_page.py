@@ -67,7 +67,7 @@ async def test_the_start_waits_for_the_disk_and_goes_on_by_itself(
         await settle_until(app, lambda: isinstance(app.screen, HomeGone))
         assert str(kept.folder) in _text(app, "#home-fact")
         assert "is not connected" in _text(app, "#home-fact")
-        assert _shown(app) == ["Try again", "Start without them…", "Quit"]
+        assert _shown(app) == ["Try again", "Start empty…", "Quit"]
         assert all(b.region.bottom <= size[1] for b in app.screen.query(Button))
         await pilot.press("r")
         await settle_until(app, lambda: _text(app, "#home-said") == "Not yet.")

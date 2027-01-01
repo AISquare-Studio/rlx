@@ -7011,6 +7011,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             # What a move of the home left paused, brought back: nothing is installed under
             # another rlx window (0.10.2.1).
             or (event.args == UPDATE_HAND_OFF and self._resuming_only)
+            # A move of rlx's files closes the other windows itself, and said so in its dialog.
+            or event.args[0] == "move-home"
             # Not the rlx service: the command stops it, and the upgrade starts it again, itself
             # (``lifecycle.running_asqs`` leaves it out the same way; #32, #1743).
             else tuple(i.label for i in registration.others if i.kind != "service")
@@ -7185,6 +7187,7 @@ def _writing_workers() -> dict[str, str]:
         personas_tab,
         project,
         settings,
+        settings_files,
         settings_tray,
         start_at_login,
         tmux_page,
@@ -7194,6 +7197,7 @@ def _writing_workers() -> dict[str, str]:
     )
 
     return {
+        settings_files.DELETE_WORKER: "deleting the older copy of rlx's files",
         start_at_login.WRITE_WORKER: "the login item's change",
         ANSWER_WORKER: "Your week's answer",
         your_week.REMEMBER_WORKER: "Your week's count",
@@ -7265,6 +7269,7 @@ def _waited_reads() -> dict[str, str]:
         attach,
         board,
         fresh,
+        move_files,
         one_model_block,
         persona_dialogs,
         quit_menu,
@@ -7283,6 +7288,7 @@ def _waited_reads() -> dict[str, str]:
         doctor,
         fleet_bulk,
         resources,
+        settings_files,
         settings_power_saver,
         settings_tray,
         start_at_login,
@@ -7292,6 +7298,11 @@ def _waited_reads() -> dict[str, str]:
     )
 
     return {
+        settings_files.READ_WORKER: "where rlx's files are",
+        move_files.COUNT_WORKER: "how much rlx's files take",
+        move_files.TIDY_WORKER: "what rlx could free first",
+        move_files.CHECK_WORKER: "the look at the folder you named",
+        move_files.OLDER_SIZE_WORKER: "how much the older copy takes",
         start_at_login.READ_WORKER: "whether rlx starts at login",
         settings_tray.DETECT_WORKER: "which terminal app is yours",
         settings_tray.SERVICE_READ_WORKER: "whether rlx's service runs",
@@ -7401,7 +7412,12 @@ def _cut_off_workers() -> frozenset[str]:
 REMOTE_QUIT_QUIET_SECONDS = 0.5
 """How long ``run_ui`` waits for a Remote still stopping before it says that it is."""
 
-_HANDED_OVER = {"upgrade": "Update", "uninstall": "Uninstall", "ui": "Opening rlx again"}
+_HANDED_OVER = {
+    "upgrade": "Update",
+    "uninstall": "Uninstall",
+    "ui": "Opening rlx again",
+    "move-home": "The move of rlx's files",
+}
 """The Doctor's button for each command it hands over (``doctor.HAND_OFFS``), and what the page
 of a home that went away does once it is back (``FleetApp._home_answered``)."""
 
