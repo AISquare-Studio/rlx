@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli import accounts as accounts_cli
 from aisquare.cli.app import app
+from aisquare.cli.ui.account_menus import AddAccountMenu
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
 from aisquare.cli.ui.sidebar import AgentHeadroom, status_line_text
@@ -341,6 +342,10 @@ def test_one_installed_while_the_page_is_open_is_said_to_be(
         fleet.refresh_accounts()
         await settle(fleet)
         await press(pilot, "#accounts-add-kinds")
+        # Open, not only there: its opening puts the cursor on the default entry.
+        await settle_until(
+            fleet, lambda: isinstance(fleet.screen, AddAccountMenu) and fleet.screen.is_mounted
+        )
         menu = fleet.screen.query_one("#accounts-add-options", OptionList)
         kinds = [option.id for option in menu.options]
         menu.highlighted = kinds.index(AGENT)
