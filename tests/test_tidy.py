@@ -236,7 +236,7 @@ def layout(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> s
     if how == "by number":
         monkeypatch.setattr(sys.modules[__name__], "session_dir", numbered)
         monkeypatch.setattr(tidy, "RESUMABLE", tidy.ENDED_IDLE)
-        monkeypatch.setattr(tidy, "_listing_stage", lambda stamp, at: "free")
+        monkeypatch.setattr(tidy, "_listing_stage", lambda *_: "free")
     return how
 
 
@@ -2907,7 +2907,10 @@ system, cache = Path(given["system"]), Path(given["cache"])
 tidy._system_temp_dirs = lambda: [system]  # never this machine's temp dir
 tidy._command_lines = lambda: []
 tidy.a_home_move_runs = lambda: False
-roots = tidy.Roots(temp=frozenset(Path(root) for root in given["temp"]))
+roots = tidy.Roots(
+    temp=frozenset(Path(root) for root in given["temp"]),
+    trees=frozenset(Path(root) for root in given["trees"]),
+)
 
 
 def delete():
@@ -2969,6 +2972,7 @@ def _killed_mid_delete(
         "system": str(tmp_path / "system-temp"),
         "cache": str(cache),
         "temp": [str(root) for root in made.roots.temp],
+        "trees": [str(root) for root in made.roots.trees],
         "at": at.isoformat(),
         "rule": rule,
         "tree": None if tree is None else str(tree),

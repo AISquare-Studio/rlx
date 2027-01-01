@@ -49,8 +49,9 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    the number follows from (:func:`_numbers`), and by three that keep more: nothing of it goes
    before that session and its agent have been over for :data:`RESUMABLE`; a process that names
    the folder keeps it; and the first periodic pass that would free any frees none, and lists them
-   (:func:`_announce_numbered`). A number that follows from no session, or from two, is never
-   judged.
+   (:func:`_announce`). A number that follows from no session, or from two, is never
+   judged. In a home that is a project itself none of either kind could go before 0.10.8, so
+   there the folders named by an id are listed first too, in the same list (:attr:`Roots.home`).
 3. **Idle live coders' build output**: a live coder whose board session has waited
    ``[tidy] idle_build_hours`` with no task in doing loses the tagged directories in its
    worktree, never one that is a PEP 405 environment (``core.cachedir.is_environment``: the one
@@ -98,10 +99,11 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
 **Never touched:** anything outside rlx-owned roots (each project's ``.aisquare-worktrees``,
 the accounts' temp root, the agents' temp root, the session ids' names in the message folders'
 root, and those lock names in the system temp directories, and the ``pytest-<N>`` names in this
-user's ``pytest-of-<user>`` there); a project's own checkout; ``~/.claude``; a paused agent's
-anything; nothing else in the system temp directories (another user's runs, anything not named
-as a run, agents' scratch folders there). Every delete goes through :func:`_remove`, which
-refuses a path outside the roots
+user's ``pytest-of-<user>`` there); a project's own checkout, and what lies in one (rlx's home
+is one where the captain or a Bossman has run: it keeps all but those roots); ``~/.claude``; a
+paused agent's anything; nothing else in the system temp directories (another user's runs,
+anything not named as a run, agents' scratch folders there). Every delete goes through
+:func:`_remove`, which refuses a path outside the roots
 :func:`plan` computed, the roots themselves, and any symlink, whose target is never followed;
 but a worktree, which git alone removes (rule 1 through reap, rule 2 through
 :func:`_free_linked`), once those roots allow its path and it is no link.
@@ -259,6 +261,8 @@ in hub #4443): a clone's ``.git`` folder (or a ``.git`` link), a bare repository
 a session folder that is a checkout itself. An agent's own temp (rule 5) keeps every
 repository so. A session's linked worktrees are reap's rule's to judge
 (:func:`_linked_worktree`)."""
+A_PROJECTS = "it holds, or lies in, a project's own folder, and tidy deletes nothing of one: kept"
+"""Why a path that a rule would free stays (:meth:`Plan.add`)."""
 MAIN_GONE = (
     "a worktree whose main repository is gone: git cannot remove it, so it is kept "
     "(remove it by hand if you don't need it)"
@@ -324,6 +328,12 @@ class Roots:
     checkouts: frozenset[Path] = frozenset()
     """Every project's own root, forgotten ones included: never deleted, nor anything that
     holds one, nor anything inside one but its ``.aisquare-worktrees``."""
+    home: Path | None = None
+    """rlx's home, where it is one of :attr:`checkouts`: the board the captain and a Bossman
+    work on is a project at the home itself, and the accounts' and the agents' temp roots lie in
+    it, so that nothing of any ended session ever went there. It keeps nothing of rlx's own
+    folders in it (:meth:`_kept_by`), and all else a project keeps: itself, what holds it, and
+    what lies in it that no rule names. ``None`` where the home is no project."""
     runs: frozenset[Path] = frozenset()
     """Each system temp directory's ``pytest-of-<this user>`` (rule 6, A7): a ``pytest-<N>``
     folder directly in one, that name alone, as :attr:`locks` admits a lock's. Counted in the
@@ -344,20 +354,42 @@ class Roots:
         staged = parent in self.personas and STAGING_NAME.fullmatch(path.name)
         if staged or (parent in self.doors and launch_seal.native_id(path.name)):
             # Rules 7's and 8's names alone, and never one in a project's own checkout.
-            return not any(
-                here.is_relative_to(checkout) or checkout.is_relative_to(here)
-                for checkout in self.checkouts
-            )
+            return not any(self._kept_by(checkout, here) for checkout in self.checkouts)
         if parent in self.locks and LOCK_NAME.fullmatch(path.name):
             return True
         run = parent in self.runs and PYTEST_RUN_NAME.fullmatch(path.name) is not None
         in_trees = any(here.is_relative_to(root) for root in self.trees)
+        in_temp = any(here.is_relative_to(root) for root in self.temp)
         for checkout in self.checkouts:
             if checkout.is_relative_to(here):
                 return False  # is, or holds, a project's own checkout
-            if here.is_relative_to(checkout) and not in_trees:
+            if in_trees or (in_temp and not self._kept_by(checkout, here)):
+                continue
+            if here.is_relative_to(checkout):
                 return False
-        return in_trees or run or any(here.is_relative_to(root) for root in self.temp)
+        return in_trees or run or in_temp
+
+    def _kept_by(self, checkout: Path, here: Path) -> bool:
+        """Whether the project at ``checkout`` keeps ``here``, a path one of rlx's own folders
+        holds: one that is it or holds it, and one in it, but where the project is rlx's home
+        (:attr:`home`) and no person's repository. Asked at the plan and at the delete alike."""
+        if checkout.is_relative_to(here):
+            return True
+        return here.is_relative_to(checkout) and (
+            checkout != self.home or _is_a_repository(checkout)
+        )
+
+
+OTHER_REPOSITORIES = (".hg", ".jj", ".svn")
+"""What marks a repository of another system than git, beside or without a ``.git``."""
+
+
+def _is_a_repository(folder: Path) -> bool:
+    """Whether ``folder`` is a repository of any kind at its root: a ``.git`` of any kind, a link
+    or an empty file too, a bare one's shape, or another system's mark."""
+    return any(
+        _there(folder / name) for name in (".git", *OTHER_REPOSITORIES)
+    ) or cachedir._is_bare_repository(folder)
 
 
 def _remove(path: Path, roots: Roots) -> None:
@@ -457,11 +489,11 @@ class Plan:
     """Each numbered scratch folder judged, by whose it is and since when its session is over
     (DK1): its name says nothing to a person."""
     listed: list[Item] = field(default_factory=list)
-    """What the first periodic pass that knows numbered folders would free of them, and only
-    lists (:func:`_announce_numbered`)."""
+    """What the first periodic pass that may free a kind of scratch folder would free of it, and
+    only lists (:func:`_announce`)."""
 
     def of(self, path: Path) -> str | None:
-        """Whose numbered scratch folder ``path`` is in, or is (:attr:`whose`)."""
+        """Whose scratch folder ``path`` is in, or is (:attr:`whose`)."""
         return next((self.whose[at] for at in (path, *path.parents) if at in self.whose), None)
 
     @property
@@ -475,7 +507,13 @@ class Plan:
         return {rule: n for rule, n in found.items() if n}
 
     def add(self, items: list[Item], run: Callable[[], str | None]) -> None:
-        if items:
+        """Plan ``items``, which go together, unless the delete would refuse one of them
+        (:meth:`Roots.allows`, the one question it asks too): then that is kept, with why, so
+        neither a dry run nor the first list promises what stays."""
+        refused = [item for item in items if not self.roots.allows(item.path)]
+        for item in refused:
+            self.kept.append(Kept(item.rule, item.path, A_PROJECTS, item.bytes))
+        if items and not refused:
             self.items.extend(items)
             self.actions.append(_Action(items, run))
 
@@ -595,13 +633,16 @@ def _roots(projects: Iterable[ProjectInfo], every: Iterable[ProjectInfo]) -> Roo
     def real(paths_: Iterable[Path]) -> frozenset[Path]:
         return frozenset(found for found in (_real(path) for path in paths_) if found is not None)
 
+    checkouts = real(project.root for project in every)
+    home = _real(paths.aisquare_home())
     return Roots(
         trees=real(project.root / WORKTREES_DIR for project in projects),
         temp=real((claude_accounts.tmp_root(), paths.agent_tmp_root())),
         locks=real(_system_temp_dirs()),
         personas=real(_staging_folders()),
         doors=real(each.message_door.root() for each in registered() if each.message_door),
-        checkouts=real(project.root for project in every),
+        checkouts=checkouts,
+        home=home if home in checkouts else None,
         # Review of #872, MINOR 2: where tidy deletes nothing (native Windows), pytest's runs
         # are not counted either, so no limit is read against a size rlx cannot free there.
         runs=real(_pytest_roots()) if DELETES else frozenset(),
@@ -984,6 +1025,9 @@ def _session_trees(
     at: datetime,
     result: Plan,
 ) -> None:
+    how = _NUMBERED.get() if result.roots.home is not None else None
+    if how is not None and how.by_id == "wait":
+        return
     root = claude_accounts.tmp_root()
     sessions = _session_dirs(root)
     if sessions and commands is None:
@@ -998,7 +1042,25 @@ def _session_trees(
         moved = _last_moved(directory, alive.wrote)
         if moved is None or at - moved < ENDED_IDLE:
             continue
-        _one_session(directory, session_id, alive.ended_at, at, result, board=alive.board)
+        if how is None or how.by_id == "free":
+            _one_session(directory, session_id, alive.ended_at, at, result, board=alive.board)
+            continue
+        found = Plan(roots=result.roots, size_kept=result.size_kept)
+        found.whose[directory] = _whose(store, session_id, every, alive.ended_at)
+        _one_session(directory, session_id, alive.ended_at, at, found, board=alive.board)
+        _take(found, result, listed=True)
+
+
+def _take(found: Plan, result: Plan, *, listed: bool) -> None:
+    """One session's plan into the whole: to be freed, or only ``listed``."""
+    result.kept.extend(found.kept)
+    result.ignored.extend(found.ignored)
+    result.whose.update(found.whose)
+    if listed:
+        result.listed.extend(found.items)
+    else:
+        result.items.extend(found.items)
+        result.actions.extend(found.actions)
 
 
 # --- the same, in folders named by a number (DK1) ---------------------------------------------
@@ -1044,14 +1106,20 @@ class _Looked:
     kept: tuple[Kept, ...]
 
 
+_Stage = Literal["list", "wait", "free"]
+"""``list``: no pass has listed any yet, so what this one would free it lists alone
+(:attr:`Plan.listed`). ``wait``: until a day after that, none is looked at. ``free``."""
+
+
 @dataclass
 class _Numbered:
     """How a periodic pass takes numbered folders; a person's ``rlx tidy`` has none of it, and
     looks at each one now."""
 
-    stage: Literal["list", "wait", "free"]
-    """``list``: no pass has listed any yet, so what this one would free it lists alone
-    (:attr:`Plan.listed`). ``wait``: until a day after that, none is looked at. ``free``."""
+    stage: _Stage
+    by_id: _Stage = "free"
+    """The same of folders named by the session's id, in a home that is a project itself
+    (:attr:`Roots.home`): there none could go before either, so a pass says first what goes."""
     looked: dict[Path, _Looked] = field(default_factory=dict)
 
 
@@ -1092,13 +1160,7 @@ def _numbered_trees(commands: list[str] | None, at: datetime, result: Plan) -> N
             result.whose[directory] = _whose(store, session_id, every, alive.ended_at)
             found = Plan(roots=result.roots, size_kept=result.size_kept)
             _one_session(directory, session_id, alive.ended_at, at, found, board=alive.board)
-            result.kept.extend(found.kept)
-            result.ignored.extend(found.ignored)
-            if how is not None and how.stage == "list":
-                result.listed.extend(found.items)
-            else:
-                result.items.extend(found.items)
-                result.actions.extend(found.actions)
+            _take(found, result, listed=how is not None and how.stage == "list")
             if how is not None and not found.items:
                 how.looked[directory] = _Looked(at, tuple(found.kept))
 
@@ -1114,15 +1176,20 @@ def first_list_path() -> Path:
     return paths.watch_dir() / "tidy-first-list.txt"
 
 
-def _listing_stage(stamp: dict[str, Any], at: datetime) -> Literal["list", "wait", "free"]:
-    begins = _last_pass_at(stamp, "numbered_from")
+LISTED_FROM = ("numbered_from", "by_id_from")
+"""The stamp's word on when passes begin to free each kind of scratch folder that they list
+first: those named by a number, and those named by the session's id (:attr:`_Numbered.by_id`)."""
+
+
+def _listing_stage(stamp: dict[str, Any], at: datetime, kind: str = LISTED_FROM[0]) -> _Stage:
+    begins = _last_pass_at(stamp, kind)
     if begins is None or begins - at > ANNOUNCED:  # none listed yet, or by a clock set back since
         return "list"
     return "wait" if at < begins else "free"
 
 
-def _announce_numbered(at: datetime, made: Plan) -> str | None:
-    """Write what the first pass would free of numbered folders (:attr:`Plan.listed`) to
+def _announce(at: datetime, made: Plan) -> str | None:
+    """Write what the first pass would free of sessions' scratch folders (:attr:`Plan.listed`) to
     :func:`first_list_path`, largest first, each with its size, whose it is and the rule, and
     say it once: one plain note on the board most of it counts to, which wakes no one. Returns
     when freeing begins, for the stamp; ``None`` where there was nothing to list, or where the
@@ -1137,8 +1204,8 @@ def _announce_numbered(at: datetime, made: Plan) -> str | None:
     total = size_text(sum(item.bytes for item in made.listed))
     lines = [
         f"From {when} on, tidy frees these by itself: {total} in {len(made.listed)} places. They "
-        "are scratch folders of Claude Code sessions that are over, which tidy could not tell "
-        "from live ones before. To keep something, move it out of its folder before then.",
+        "are scratch folders of Claude Code sessions that are over, which tidy has left lying "
+        "until now. To keep something, move it out of its folder before then.",
         "",
     ]
     for item in sorted(made.listed, key=lambda item: (-item.bytes, str(item.path))):
@@ -2280,7 +2347,7 @@ def periodic_pass(
     stamp = read_stamp()
     # A failed pass keeps the last full count (OA6), so the next one may still skip its walk,
     # and the last ask, so the day between two asks is still kept.
-    keys = ("count", "ask", "numbered_from")
+    keys = ("count", "ask", *LISTED_FROM)
     kept: dict[str, Any] = {key: stamp[key] for key in keys if key in stamp}
     if last_count(stamp) is None:
         kept.pop("count", None)
@@ -2304,6 +2371,7 @@ def periodic_pass(
                 return None  # never during a move of the home: it stays due (manager #3815)
             _read_before.begin()
             _numbered.stage = _listing_stage(stamp, at) if DELETES else "free"
+            _numbered.by_id = _listing_stage(stamp, at, LISTED_FROM[1]) if DELETES else "free"
             token = _NUMBERED.set(_numbered)
             try:
                 with cachedir.remembering(_read_before):  # the plan alone: a delete reads afresh
@@ -2312,11 +2380,16 @@ def periodic_pass(
                 _NUMBERED.reset(token)
             unlisted = None
             try:
-                begins = _announce_numbered(at, made)
+                begins = _announce(at, made)
             except OSError as exc:  # a full disk: none of them goes, and the rest does (#1080)
                 begins, unlisted = None, f"{type(exc).__name__}: {exc}"
+            stages = dict(zip(LISTED_FROM, (_numbered.stage, _numbered.by_id), strict=True))
+            if made.roots.home is None:  # those named by an id go here, and always have
+                stages.pop(LISTED_FROM[1])
+                stamp.setdefault(LISTED_FROM[1], at.isoformat(timespec="seconds"))
             if begins is not None:
-                failed["numbered_from"] = stamp["numbered_from"] = begins
+                stamp.update({kind: begins for kind, stage in stages.items() if stage == "list"})
+            failed.update({kind: stamp[kind] for kind in LISTED_FROM if kind in stamp})
             began = _begin(at, made.roots, stamp)  # OA6: under the lock, one walk at a time
             if began.over:
                 _pytest_runs(at, made, dict(began.sizes))  # A7: only while over the limit
@@ -2341,7 +2414,7 @@ def periodic_pass(
                     ),
                     **_totals(report),
                     **said,
-                    **{key: stamp[key] for key in ("numbered_from",) if key in stamp},
+                    **{key: stamp[key] for key in LISTED_FROM if key in stamp},
                     **({"unlisted": unlisted} if unlisted is not None else {}),
                     "not_freed_paths": failing,
                     **({"early": True} if early else {}),
@@ -2656,8 +2729,8 @@ def fresh_pass(at: datetime) -> _Fresh | None:
         return None
     if at - last >= timedelta(minutes=2 * every):
         return None
-    begins = _last_pass_at(stamp, "numbered_from")
-    if stamp.get("unlisted") or (begins is not None and last < begins):
+    begins = [_last_pass_at(stamp, kind) for kind in LISTED_FROM]
+    if stamp.get("unlisted") or any(each is not None and last < each for each in begins):
         return None
     freed, left = stamp.get("freed_bytes"), stamp.get("not_freed")
     if type(freed) is not int or type(left) is not int or left:
