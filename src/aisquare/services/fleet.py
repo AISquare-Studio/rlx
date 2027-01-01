@@ -15842,7 +15842,9 @@ def _file_note(
         raise FleetError(f"cannot file the message as a board note: {exc}") from exc
     except KeyError as exc:
         raise FleetError(f"unknown sender session {sender!r}") from exc
-    return f"filed as board note #{event.seq} to {label}"
+    unheard = team.unheard(event) if agent is not None else None
+    filed = f"filed as board note #{event.seq} to {label}"
+    return f"{filed} ({unheard})" if unheard else filed
 
 
 def attach_persona(
@@ -26642,6 +26644,9 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
     return any(sent)
 
 
+AFTER_ESC = timedelta(minutes=3)
+"""How long no wake is typed to a manager whose turn a person ended with Esc: they read there what
+it did."""
 TEND_EVERY = 15.0
 """How often a process asks :func:`tend_managers`, in seconds: its tickers run far more often."""
 _tended_at: float | None = None
@@ -26756,6 +26761,10 @@ def _nudge_one(
             if pending.held:
                 _hold(store, session, now)
             return False
+        esc, prompted = store.get_meta(f"{_team().ESC}{session.id}"), session.prompted_at
+        ended = datetime.fromisoformat(esc) if esc else None
+        if ended and now - ended < AFTER_ESC and (prompted is None or prompted < ended):
+            return False  # the net asks again
         key = f"nudge:{session.id}"
         last = store.get_meta(key)
         woken = datetime.fromisoformat(last) if last is not None else None
@@ -26766,7 +26775,6 @@ def _nudge_one(
             # held, for the tickers to send if none does (they drop it once one has). After
             # it, the turn's Stop reads it, and once that turn is over nothing will: this
             # wake is due like any other (WK1).
-            prompted = session.prompted_at
             if prompted is None or prompted < woken:
                 _hold(store, session, now)
                 return False
@@ -26801,21 +26809,27 @@ def _wake_at_its_prompt(
     unless something is in the way there; ``last`` is when its last one was taken. Whether it was
     sent. ``holds``: one that is held back is marked, for :func:`retry_deferred_nudges`.
     ``missed``: the net asks (:func:`tend_managers`), and an idle box is at rest whatever the board
-    says, as a listing reads it (#123): a turn that Esc ended fires no Stop."""
+    says, as a listing reads it (#123): a turn that Esc ended fires no Stop in Claude Code. Once its
+    window was quiet for :data:`AFTER_ESC`; and, where its hooks are no word any more, whatever the
+    window draws, a clock in its status line say."""
     if facts is None or not _its_agent(row, facts):
         return False  # not the agent, or the id is another agent's on another server
     view = _PaneView(facts.dead, facts.dead_status, facts.current_command, facts.last_output)
+
+    def idle_box() -> bool:
+        return missed and pane_idle.box_idle_now(pane.server(), pane.pane_id, row)
+
     state, _ = _derive(
         row,
         session,
         view,
         observed=True,
         now=now,
-        idle_box=(lambda: pane_idle.box_idle_now(pane.server(), pane.pane_id, row))
-        if missed
-        else None,
-        quiet=timedelta(seconds=settings().busy_quiet_seconds),
+        idle_box=idle_box,
+        quiet=max(AFTER_ESC, timedelta(seconds=settings().busy_quiet_seconds)),
     )
+    if state == "working" and not _hooks_fresh(session, now) and idle_box():
+        state = "waiting"
     if not _at_its_prompt(pane, row, session, state, now):
         return False
     adapter = recorded_adapter(row.agent)
