@@ -7693,10 +7693,11 @@ class SqliteStore:
         return [str(row["project_id"]) for row in rows]
 
     def projects_to_tend(self) -> list[str]:
-        """The projects the net under several managers visits (``fleet.tend_managers``), by id:
-        those with more than one open manager board, one whose last manager wraps up, one where
-        a manager's end was cut off (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may have left
-        it the only one, and one whose Bossman runs (``services.bossman``)."""
+        """The projects in which the net (``fleet.tend_managers``) has more to do than to wake a
+        manager, as it does wherever one runs, by id: those with more than one open manager
+        board, one whose last manager wraps up, one where a manager's end was cut off
+        (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may have left it the only one, and one
+        whose Bossman runs (``services.bossman``)."""
         ends = (
             "SELECT fleet_agent.project_id FROM team_meta JOIN fleet_agent "
             "ON fleet_agent.session_id = substr(team_meta.key, ?) "

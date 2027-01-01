@@ -307,6 +307,7 @@ def test_the_three_minutes_hold_however_old_its_last_hook_is(
     after half an hour was typed to at the next pass, as they read."""
     night.is_at(state)
     _rests_for(night, hooks)
+    night.quiet_since(seconds=0)
     if not later:
         night.news()
     night.esc()
@@ -320,6 +321,24 @@ def test_the_three_minutes_hold_however_old_its_last_hook_is(
             break
 
     assert woken is not None and 3 <= woken <= 6, woken
+
+
+@pytest.mark.parametrize(("hooks", "wakes_at"), [(0, 31), (40, 4)])
+def test_a_post_alone_wakes_it_after_an_esc_where_nothing_else_asks(
+    hooks: int, wakes_at: int, night: Night
+) -> None:
+    """No app, no service, no ``rlx watch``: only a post looks. Not as the person reads."""
+    night.is_at("working")
+    _rests_for(night, hooks)
+    night.esc()
+    for minute in (0, 1, 2):
+        night.later = timedelta(minutes=minute)
+        night.news(f"result {minute}")
+        assert night.wakes() == 0, minute
+
+    night.later = timedelta(minutes=wakes_at)
+    night.news("the last result")
+    assert night.wakes() == 1
 
 
 def test_an_esc_after_a_new_turn_has_its_own_three_minutes(night: Night) -> None:
