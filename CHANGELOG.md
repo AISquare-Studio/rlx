@@ -16,7 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a Kimi Code account by itself only once you enable it, as before. What came with the setting is
   there for everyone. The sidebar says every agent's accounts in one line, such as
   `● Accounts: ✻3 58% >_1 70%`, and in words when you hover over it. Spawn lists every agent's
-  accounts, each with its agent's mark, and the one you pick brings its agent.
+  accounts, each with its agent's mark, and the one you pick brings its agent. The
+  [guide](docs/kimi-code.md) has the rest.
 - **opencode agents (experimental, off until you turn it on).** rlx runs
   [opencode](https://opencode.ai) agents beside Claude Code and Codex. Install opencode, 2.7.0 or
   newer, turn it on in Settings ▸ App settings ▸ Experimental or with `rlx config set
