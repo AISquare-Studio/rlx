@@ -26648,30 +26648,39 @@ _tended_at: float | None = None
 
 
 def tend_due(store: ContextStore) -> bool:
-    """Whether this process is to ask :func:`tend_managers` now: some project has several
-    managers, or an end of one to finish, and it last asked :data:`TEND_EVERY` seconds ago. One
-    read, in the caller's own session."""
+    """Whether this process is to ask :func:`tend_managers` now: some project has a manager, or an
+    end of one to finish, and it last asked :data:`TEND_EVERY` seconds ago. In the caller's own
+    session."""
     global _tended_at
-    if not store.projects_to_tend():
-        return False
     now = time.monotonic()
     if _tended_at is not None and now - _tended_at < TEND_EVERY:
+        return False
+    if not (_managed_projects(store) or store.projects_to_tend()):
         return False
     _tended_at = now
     return True
 
 
+def _managed_projects(store: ContextStore) -> list[str]:
+    """The projects in which a manager runs, by id."""
+    rows = store.live_fleet_agents()
+    return sorted({r.project_id for r in rows if r.is_manager or r.label == MANAGER_LABEL})
+
+
 def tend_managers() -> int:
-    """The net under the wakes of projects with several managers (MM1), asked by whatever sends
-    held-back nudges (``rlx watch``, the rlx service, asq; :func:`tend_due`): each manager with
-    news on its board that wakes it, and none sent since that news was written, is sent its
-    nudge; how many were. An older release writes lines that wake nobody but ``manager``, and a
-    write can end between its line and its nudge. Closes the boards that are done with too
+    """The net under the managers' wakes (MM1), asked by whatever sends held-back nudges
+    (``rlx watch``, the rlx service, asq; :func:`tend_due`): each manager with news on its board
+    that wakes it, and none sent since that news was written, is sent its nudge; how many were. A
+    wake is asked for once, as its news is written, and may be refused just then: a turn that Esc
+    ended looks like work, a tmux does not answer. In a project with one manager nobody asked
+    again, and it slept through a night of results (NW2). An older release writes lines that wake
+    nobody but ``manager``, and a write can end between its line and its nudge.
+
+    Where there are several, closes the boards that are done with too
     (``managers.settle``), and has a manager that has wrapped up ended (``services.wrap_up``),
     also the last of several, what a cut-off end left to do done, and an agent of one that waits
     for an answer woken for the note that gave it. Bossman is woken for a post to it, and stopped
-    where one manager is left (``services.bossman``). No other project with one manager is read,
-    and none is sent anything. Never raises."""
+    where one manager is left (``services.bossman``). Never raises."""
     from aisquare.services import bossman, hooks
     from aisquare.services import wrap_up as wrap_up_service  # lazy: they import this module
 
@@ -26681,15 +26690,13 @@ def tend_managers() -> int:
     answered: list[tuple[FleetAgent, datetime]] = []
     try:
         with store_session() as store:
-            several = store.projects_with_several_managers()
             tended = store.projects_to_tend()
             for project_id in tended:
                 managers.settle(store, project_id, _now())
                 rests.append(bossman.settle_bossman(store, project_id, _now()))
                 finished += wrap_up_service.due(store, project_id)
                 answered += wrap_up_service.unread_answers(store, project_id)
-                if project_id not in several:
-                    continue  # its one manager is woken as it always was
+            for project_id in _managed_projects(store):
                 for row, record in _seated_managers(store, project_id):
                     sent += _nudge_one(store, row, record, owe=False, board=None, missed=True)
         for session_id in finished:
@@ -26771,7 +26778,9 @@ def _nudge_one(
             if owe:
                 store.set_meta(NUDGE_OWED + project_id, now.isoformat())
             return False
-        return _wake_at_its_prompt(store, manager, pane, facts, session, last, now, holds=True)
+        return _wake_at_its_prompt(
+            store, manager, pane, facts, session, last, now, holds=True, missed=missed
+        )
     except Exception:
         return False
 
@@ -26786,14 +26795,27 @@ def _wake_at_its_prompt(
     now: datetime,
     *,
     holds: bool,
+    missed: bool = False,
 ) -> bool:
     """Type the fleet's wake line at the prompt of ``row``, placed at ``pane`` with its ``facts``,
     unless something is in the way there; ``last`` is when its last one was taken. Whether it was
-    sent. ``holds``: one that is held back is marked, for :func:`retry_deferred_nudges`."""
+    sent. ``holds``: one that is held back is marked, for :func:`retry_deferred_nudges`.
+    ``missed``: the net asks (:func:`tend_managers`), and an idle box is at rest whatever the board
+    says, as a listing reads it (#123): a turn that Esc ended fires no Stop."""
     if facts is None or not _its_agent(row, facts):
         return False  # not the agent, or the id is another agent's on another server
     view = _PaneView(facts.dead, facts.dead_status, facts.current_command, facts.last_output)
-    state, _ = _derive(row, session, view, observed=True, now=now)
+    state, _ = _derive(
+        row,
+        session,
+        view,
+        observed=True,
+        now=now,
+        idle_box=(lambda: pane_idle.box_idle_now(pane.server(), pane.pane_id, row))
+        if missed
+        else None,
+        quiet=timedelta(seconds=settings().busy_quiet_seconds),
+    )
     if not _at_its_prompt(pane, row, session, state, now):
         return False
     adapter = recorded_adapter(row.agent)
@@ -26804,7 +26826,7 @@ def _wake_at_its_prompt(
     # whose Enter was dropped, an older rlx's too, and the line typed there more than
     # once by posts at the same moment (WK1).
     ours = delivery.wakes_in_box(server, pane.pane_id, agent=row.agent) if reads_box else ()
-    if ours and _takes_no_enter(store, session.id, now):
+    if ours and _takes_no_enter(store, session.id, last, now):
         return False
     if pane.door is None and (
         _dialog_on_its_screen(pane, row) is not None
@@ -26914,7 +26936,8 @@ def send_left_wake(agent: FleetAgent) -> bool:
     if not ours:
         return False
     with store_session() as store:
-        if _takes_no_enter(store, agent.session_id, _now()):
+        last = store.get_meta(f"nudge:{agent.session_id}")
+        if _takes_no_enter(store, agent.session_id, last, _now()):
             return False
         done = pane.deliver_typed(
             NUDGE_TEXT,
@@ -26950,12 +26973,20 @@ def _hold(store: ContextStore, session: TeamSession, now: datetime) -> None:
         store.set_meta(key, now.isoformat())
 
 
-def _takes_no_enter(store: ContextStore, session_id: str, now: datetime) -> bool:
-    """Whether the wake line of ours that stands in ``session_id``'s box is left there: its wake is
-    held for so long that somebody is told of it (``held_wakes.AFTER``), and every look pressed
-    Enter on it, some four seconds in which no other agent was woken."""
+ENTER_AGAIN = timedelta(minutes=1)
+"""How often Enter is pressed on a wake line of ours that took none for ``held_wakes.AFTER``."""
+
+
+def _takes_no_enter(store: ContextStore, session_id: str, last: str | None, now: datetime) -> bool:
+    """Whether the wake line of ours that stands in ``session_id``'s box is left there for now: its
+    wake is held for so long that somebody is told of it (``held_wakes.AFTER``), and Enter was
+    pressed on it :data:`ENTER_AGAIN` ago or less, at ``last``. Every look pressed it, some four
+    seconds in which no other agent was woken. Never for good: what stood in the way, a dialog
+    over the box say, may be gone since."""
     since = store.get_meta(f"{NUDGE_DEFERRED}{session_id}")
-    return now - datetime.fromisoformat(since) >= held_wakes.AFTER if since else False
+    if not since or last is None or now - datetime.fromisoformat(since) < held_wakes.AFTER:
+        return False
+    return now - datetime.fromisoformat(last) < ENTER_AGAIN
 
 
 def _claim(store: ContextStore, key: str, last: str | None, now: datetime) -> bool:
@@ -26992,8 +27023,10 @@ def retry_deferred_nudges(*, scheduled_only: bool = False) -> int:
     if not scheduled_only:  # the service's pass; asq's frame looks by itself (TA1)
         teach_auto_mode.close_waiting()
         questions.look()
-        held_wakes.look()
-    return send_deferred_nudges(targets) + (tend_managers() if tend else 0)
+    sent = send_deferred_nudges(targets) + (tend_managers() if tend else 0)
+    if not scheduled_only:
+        held_wakes.look()  # after the sending: what went out just now is held no more (NW2)
+    return sent
 
 
 def deferred_nudge_targets(
