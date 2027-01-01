@@ -250,7 +250,7 @@ class HeldOut(NoSuchAccount):
                 f". Name {which}: --account {first}, or opt it in: {prog.word()} accounts "
                 f"enable {first}",
                 app=f". Choose {which} as the Account, or press Enable on its row on the "
-                "Accounts page",
+                "Accounts page, and rlx picks it by itself too",
             )
         )
 
@@ -1771,7 +1771,11 @@ def set_default(
     # seq 31309; decision 31237 lists an explicit default), so it is opted in, as `accounts
     # enable` would, once the order says it is rank 1: a write the store refused leaves it as
     # it was (hard reviewer's N3 on #744). `accounts move <it> top` opts nothing in.
-    opt_in = account is not None and project is None and not core.auto_selectable(account)
+    opt_in = (
+        account is not None
+        and project is None
+        and (not core.auto_selectable(account) or core.enabled_before(account))
+    )
     try:
         with store_session() as store:
             # The row must exist before it can be the default.
@@ -7051,6 +7055,12 @@ def usable_accounts(
         and on_path(account.agent)
         and core.signed_in(account)
     ]
+
+
+def enabled_before() -> list[ClaudeAccount]:
+    """The accounts enabled by a release whose agent for them still had a switch, and by no one
+    since (``core.enabled_before``): rlx picks one by itself only where that switch is on."""
+    return [account for account in _read_arranged()[0] if core.enabled_before(account)]
 
 
 def not_enabled_yet() -> list[ClaudeAccount]:

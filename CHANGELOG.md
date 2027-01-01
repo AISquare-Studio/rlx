@@ -11,9 +11,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Kimi Code is there without a switch.** [Kimi Code](https://www.kimi.com/code/), Kimi's own
   coding agent, runs beside Claude Code and Codex like them: in Spawn, in *+ Add account*, on the
   Accounts page, in the sidebar and in `rlx doctor`. Where the `kimi` program is missing, rlx says
-  where to get it. It was an experiment that you had to turn on. That setting does nothing any
-  more, whatever it says: a home where it was off gains the offer and nothing else, and rlx picks
-  a Kimi Code account by itself only once you enable it, as before. What came with the setting is
+  where to get it. It was an experiment that you had to turn on, and now needs no setting. A home
+  where it was off gains the offer and nothing else, and rlx picks a Kimi Code account by itself
+  only once you enable it, as before. If you enabled one in an earlier rlx and then turned Kimi Code
+  off, the account shows as *not enabled*: press *Enable* on its row, or run `rlx accounts enable
+  <slot>`, to have rlx pick it by itself again. The same holds if you turned Kimi Code on with
+  `AISQUARE_EXPERIMENTAL_KIMI` alone. What came with the setting is
   there for everyone. The sidebar says every agent's accounts in one line, such as
   `● Accounts: ✻3 58% >_1 70%`, and in words when you hover over it. Spawn lists every agent's
   accounts, each with its agent's mark, and the one you pick brings its agent. The
@@ -55,6 +58,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   longer than 20 seconds to draw its prompt. rlx gave up then: the agent stood at an empty prompt,
   its first message was never sent, and its task never began. rlx now waits up to two minutes, as it
   does for Claude Code.
+- **An old Kimi Code of your own is no fault of rlx's setup.** Where nothing in rlx uses Kimi Code,
+  `rlx doctor` says that the installed release is too old for rlx, and no longer warns of it.
 - **A Kimi Code agent whose turn is over no longer shows as working or needing you.** An answer
   that reached rlx after the turn had failed, for example on a used-up quota, or after you stopped
   it with Esc, put the agent back to *working* for good, and an approval request could leave *needs

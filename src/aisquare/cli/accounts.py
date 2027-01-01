@@ -437,6 +437,12 @@ def _overview_json(overview: AccountsOverview) -> str:
     return json.dumps(data)
 
 
+def _enabled_before(status: ClaudeAccountStatus) -> bool:
+    """Whether no automatic pick takes the row's account although an earlier rlx enabled it: its
+    agent's switch was off at the update (``core.enabled_before``)."""
+    return core.enabled_before(status.account) and not core.auto_selectable(status.account)
+
+
 def _held_out_refs(overview: AccountsOverview) -> list[str | None]:
     """Per row, how a command names a Kimi-backed slot no automatic pick takes (its number, or
     ``claude-code:8`` where another agent holds 8, as the table does); ``None`` for every other."""
@@ -523,7 +529,7 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         label = Text(status.label)
         if status.account.disabled:
             label.append(" (disabled)", style="dim")
-        elif provider is not None and not provider.automatic:
+        elif (provider is not None and not provider.automatic) or _enabled_before(status):
             label.append(" (auto off)", style="dim")
         cells: list[Text | str] = [
             # `codex:5` where two agents' accounts hold 5, as every command names it (#100's
@@ -577,6 +583,17 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
                 "until you opt it in: "
                 f"{prog.words('accounts', 'enable', ref)}; --account {ref}, a role binding or "
                 "a default use it now",
+                markup=False,
+                style="dim",
+            )
+    for status in overview.accounts:
+        if _enabled_before(status):
+            ref = accounts_service.ref_for(status.account)
+            agent = core.agent_label(status.account.agent)
+            console.print(
+                f"{status.label} on {agent} is not enabled: it was in an earlier rlx, whose switch "
+                f"for {agent} is not on in your config. To let rlx pick it by itself: "
+                f"{prog.words('accounts', 'enable', ref)}; --account {ref} uses it now",
                 markup=False,
                 style="dim",
             )

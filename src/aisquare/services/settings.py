@@ -31,7 +31,7 @@ from aisquare.core.config import (
     written_whole_for_old_builds,
 )
 from aisquare.core.role_names import RoleNames
-from aisquare.models import RedactionLevel
+from aisquare.models import ClaudeAccount, RedactionLevel
 
 
 def list_values() -> AppConfig:
@@ -710,8 +710,22 @@ def unset_value(key: str) -> str:
     return get_value(key)
 
 
+def picked_by(key: str) -> list[ClaudeAccount]:
+    """The accounts that rlx picks by itself only because the switch ``key``
+    (``core.experimental.OUTGROWN``) is on in the user's file: an earlier rlx enabled them
+    (``claude_accounts.enabled_before``)."""
+    from aisquare.core.claude_accounts import auto_selectable
+    from aisquare.services import claude_accounts
+
+    return [
+        account
+        for account in claude_accounts.enabled_before()
+        if key == f"experimental.{account.agent}" and auto_selectable(account)
+    ]
+
+
 def drop_outgrown(key: str) -> None:
-    """``config unset`` of a switch no release from this one on reads
+    """``config unset`` of a switch no release from this one on has
     (``core.experimental.OUTGROWN``): out of the user's file, where it holds one."""
     save_config(load_config(), unset=[key])
 

@@ -273,9 +273,10 @@ def agent_environment(switch: AgentSwitch) -> dict[str, str]:
 
 OUTGROWN = {"experimental.kimi": "Kimi Code is always there now, and this setting does nothing"}
 """The switches of agents that are experimental no more, each with what ``rlx config`` says of it.
-No reader asks one, and ``config.ExperimentalSettings`` has no such field, so whatever a config
-holds under it loads and a save keeps it as it is (``config._keep_unknown``): a way back to a
-release that reads it finds the person's own choice."""
+``experimental.kimi`` is read for one thing alone, an account that an earlier rlx enabled
+(``claude_kimi.enabled_before``); ``config.ExperimentalSettings`` has no such field, so whatever a
+config holds under it loads and a save keeps it as it is (``config._keep_unknown``): a way back to
+a release that reads it finds the person's own choice."""
 
 OPENCODE = AgentSwitch(
     "AISQUARE_EXPERIMENTAL_OPENCODE",

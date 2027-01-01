@@ -4071,7 +4071,7 @@ def _provider_endpoint(source: explainability_ops.RoutingSource) -> str | None:
 
 def _kimi_endpoint(source: explainability_ops.RoutingSource) -> str | None:
     """How the routing row names a URL that is Kimi Code's endpoint, never an operator's
-    gateway (docs walk, #31392): ``Kimi Code · global (kimi.ai) for account 8:
+    gateway (docs walk, #31392): ``Kimi · global (kimi.ai) for account 8:
     https://api.kimi.ai/coding/ in <its settings.json> (the slot's own endpoint)`` for a
     Kimi-backed slot's own settings; anywhere else (a Kimi session's environment handed to a
     shell) without an account, as ``Kimi's endpoint``. ``None`` for any other URL
@@ -5594,13 +5594,35 @@ def _found_here(adapter: AgentAdapter, detected: bool) -> bool:
         return True
 
 
-def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
+def _used_here(adapter: AgentAdapter, selected: str | None) -> bool:
+    """Whether this home uses ``adapter``'s agent: its person switched it on, added an account of
+    it, connected a folder of it, or named it, as the agent launches run (``selected``) or a
+    role's. Without one of these an install of it is the person's own, and nothing of rlx's."""
+    if (
+        adapter.capabilities.experimental is not None
+        or adapter.id == selected
+        or claude_accounts_core.managed_accounts(adapter.id)
+        or any(site.recorded or site.hooks_installed for site in agent_core.hook_sites(adapter.id))
+    ):
+        return True
+    try:
+        profiles = load_config().team.profiles
+    except Exception:  # its own row says what is wrong with it
+        return False
+    return any(profile.agent == adapter.id for profile in profiles.values())
+
+
+def _least_version_check(
+    adapter: AgentAdapter, *, selected: str | None = None
+) -> DoctorCheck | None:
     """``<agent>-version``: an installed agent that names the oldest release AISquare drives
     (``capabilities.least_version``, Kimi Code's 2.9.0) against the one on PATH, read from its
     install's layout (``layout_version``; no process is started, but for an agent whose binary
     can be asked and leave no folder behind: ``version_folders``). An older one warns, with its
     install route to upgrade, as tmux's floor does: AISquare reads its screens, hooks and
-    modes as that release draws and runs them. ``None`` for an agent with no floor, none on
+    modes as that release draws and runs them. Where this home does not use the agent
+    (:func:`_used_here`) the row says so and is ok: a person's own old install is nothing to mend
+    here, and the warn ended install.sh with exit 2. ``None`` for an agent with no floor, none on
     PATH (its not-detected row says so), or one that does not run here at all
     (``core.agents.only_in_wsl``: its own row does)."""
     least = adapter.capabilities.least_version
@@ -5622,6 +5644,9 @@ def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
             f"{least} minimum",
         )
     if older_than_least(adapter.capabilities, version):
+        if not _used_here(adapter, selected):
+            old = too_old_words(adapter.label, version, least)
+            return _ok(name, f"{old}; nothing here runs on it")
         so = (
             "rlx starts no agent on it"
             if adapter.capabilities.refuses_older
@@ -5683,7 +5708,9 @@ def _check_other_agents(cwd: Path | None = None) -> list[DoctorCheck]:
     for adapter in adapters():
         if adapter.capabilities.own_doctor_check:
             continue  # its own check includes detailed timeout/version checks
-        floor = _least_version_check(adapter)
+        floor = _least_version_check(
+            adapter, selected=selected.adapter.id if selected is not None else None
+        )
         if floor is not None:
             checks.append(floor)
         if not adapter.capabilities.hooks:

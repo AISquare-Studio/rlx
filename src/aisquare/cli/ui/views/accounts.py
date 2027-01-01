@@ -954,6 +954,10 @@ def kept_tooltip(
 
 DISABLED_WORD = "disabled"
 """What a disabled account's name cell says on its second line (:func:`name_text`)."""
+NOT_ENABLED_WORDS = "not enabled"
+"""What it says there of an account that an earlier rlx enabled and this one does not pick by
+itself (``core.enabled_before``): its agent's switch was off at the update. Its person knew it as
+enabled, so the row says so; the hover says what *Enable* does."""
 
 BETA_MEANS = "it works, it is new, and it may change"
 """What a beta kind of account is, for a person: the name's hover on its row says it."""
@@ -999,7 +1003,11 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     email = status.identity.email if status.identity is not None else None
     if account.alias and email:
         text.append(f" {email}", style="dim")
-    under = [DISABLED_WORD] if account.disabled else []
+    under = []
+    if account.disabled:
+        under = [DISABLED_WORD]
+    elif core.enabled_before(account) and not core.auto_selectable(account):
+        under = [NOT_ENABLED_WORDS]
     under += [word] if (word := stage_word(status)) else []
     if under:
         text.append("\n" + " · ".join(under), style="dim")

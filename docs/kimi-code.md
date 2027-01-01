@@ -5,7 +5,8 @@ and Codex: on the board, in the fleet, in Spawn and on the Accounts page. Each a
 `kimi` session with its own tools and its own permission modes.
 
 It runs on your Kimi membership's quota, which your other Kimi devices share. Kimi Code starts
-at the Plus plan, and a Kimi Business seat works too.
+at the Plus plan. On a Kimi Business seat, [pick its workspace](#on-a-kimi-business-seat) after
+you sign in.
 
 Do you run Claude Code on a Kimi key from an earlier rlx? It works as before: see [Claude Code on
 a Kimi key](#claude-code-on-a-kimi-key-if-you-already-have-one).
@@ -38,7 +39,8 @@ a URL and a code: open the URL on any device where you're signed in to the Kimi 
 approve. The sign-in is on kimi.ai unless you add `--region china` (kimi.com).
 
 A new account stays out of automatic selection until you enable it; `--account <slot>` runs it
-before that.
+before that. So does an account that you enabled in 0.10.6 or 0.10.7 and then turned Kimi Code off:
+the Accounts page and `rlx accounts` list it as *not enabled*.
 
 **Or use the login you have.** Kimi Code keeps its login and settings in one folder:
 `KIMI_CODE_HOME` when your shell sets it, `~/.kimi-code` otherwise. With no Kimi Code account of
@@ -806,7 +808,9 @@ It can't be added again: rlx offers Kimi Code instead. If you only want agents o
 
 - **0.10.6 and 0.10.7** offer Kimi Code only while it is turned on there (`rlx config set
   experimental.kimi true`). With that off, your Kimi Code accounts are out of sight, not gone. rlx
-  0.10.8 leaves that setting in your config as it was, and does nothing with it.
+  0.10.8 leaves that setting in your config as it was. It reads it for one thing: an account that
+  you enabled in 0.10.6 or 0.10.7 is still picked by itself only where the setting is `true`. Once
+  you enable the account in 0.10.8, the setting no longer matters.
 - **0.10.5 and older** don't know Kimi Code. Run `rlx agents disconnect kimi` before you go back:
   rlx's check stays in Kimi Code's own config otherwise, and with no rlx that knows it, Kimi Code
   refuses every Bash, Write and Edit call, in the sessions you start yourself too. If you already

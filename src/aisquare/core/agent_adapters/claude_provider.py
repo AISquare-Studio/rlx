@@ -853,7 +853,7 @@ def kimi_region(url: str) -> str | None:
 
 
 def region_label(region: str) -> str:
-    """``Kimi Code · global (kimi.ai)``: the region as a person reads it."""
+    """``Kimi · global (kimi.ai)``: the region as a person reads it."""
     return REGION_LABELS.get(region, f"{SERVICE} · {region}")
 
 

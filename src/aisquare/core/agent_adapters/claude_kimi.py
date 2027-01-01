@@ -63,10 +63,13 @@ import json
 import re
 import stat
 import sys
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
+
+from pydantic import TypeAdapter
 
 from aisquare.core import paths
 from aisquare.core.agent_adapters import claude_provider as provider_core
@@ -800,31 +803,70 @@ and a pick that does not know it would spend it. Beside the ``provider`` record,
 replacing the slot's key (``accounts add --kimi --slot``) writes that record afresh and keeps
 the rest of the marker, so the owner's choice outlives a new key."""
 
+AGAIN_FIELD: Final = "provider_auto_without_switch"
+"""Beside :data:`AUTO_FIELD` on a Kimi Code CLI slot's marker: opted in by 0.10.8 or later, where
+Kimi Code is there without a switch. An earlier rlx wrote :data:`AUTO_FIELD` alone, and its
+``experimental.kimi`` could be off since: :func:`enabled_before`."""
+
 
 def auto_selectable(account: ClaudeAccount) -> bool:
     """Whether an automatic pick (headroom, rank order, a hand-over) may take ``account``:
     every slot that needs no opt-in (an Anthropic-backed one, a Codex one), and one the owner
     opted in (``core.claude_accounts.needs_opt_in``): another provider's Claude Code slot (a
     Kimi-backed one, an Amazon Ergo one: its plan or its bill is no Anthropic plan's) or a Kimi
-    Code CLI one."""
+    Code CLI one. Of those, one an earlier rlx opted in (:func:`enabled_before`) only where that
+    rlx had Kimi Code switched on: with the switch off it was in no pick, and the update that
+    took the switch away is no word of its owner's."""
     from aisquare.core.claude_accounts import needs_opt_in
 
     if not needs_opt_in(account):
         return True
+    opted, _ = _opt_in(account)
+    return opted and (not enabled_before(account) or old_switch_on())
+
+
+def enabled_before(account: ClaudeAccount) -> bool:
+    """Whether ``account`` is a Kimi Code CLI slot that a release before 0.10.8 opted in, and no
+    one has since."""
+    from aisquare.core.kimi_accounts import AGENT
+
+    return account.agent == AGENT and _opt_in(account) == (True, False)
+
+
+def old_switch_on() -> bool:
+    """Whether the user's config holds ``experimental.kimi`` as on, the switch Kimi Code had until
+    0.10.8. Read for a slot of :func:`enabled_before` alone; its variable, which a shell may have
+    set or not, is not asked."""
+    from aisquare.core.parsed_files import parsed_or
+
+    return parsed_or(paths.config_path(), _switched_on, False)
+
+
+def _switched_on(path: Any, text: str) -> bool:
+    """:func:`old_switch_on` of a config's ``text``: what the releases that had the switch read as
+    on (``ValueError`` for what they refused)."""
+    table = tomllib.loads(text.removeprefix("\ufeff")).get("experimental")
+    said = table.get("kimi", False) if isinstance(table, dict) else False
+    return TypeAdapter(bool).validate_python(said)
+
+
+def _opt_in(account: ClaudeAccount) -> tuple[bool, bool]:
+    """Whether ``account``'s marker holds :data:`AUTO_FIELD`, and :data:`AGAIN_FIELD`."""
     from aisquare.core.agent_adapters.claude_provider import _marker
     from aisquare.core.parsed_files import parsed_or
 
-    return bool(parsed_or(_marker(account), _opted, False))
+    return parsed_or(_marker(account), _opted, (False, False))
 
 
-def _opted(path: Any, text: str) -> bool:
-    """Whether a marker's ``text`` records the opt-in. Defined once: ``core.parsed_files`` keeps
+def _opted(path: Any, text: str) -> tuple[bool, bool]:
+    """:func:`_opt_in` of a marker's ``text``. Defined once: ``core.parsed_files`` keeps
     an answer by its path AND its parse function, so one made per call was never found again
     and left a dead entry in the shared LRU at every call, pushing the slots' ``.claude.json``
     parses out (H1, board seq 31302)."""
     from aisquare.core.parsed_files import json_object
 
-    return json_object(path, text).get(AUTO_FIELD) is True
+    marker = json_object(path, text)
+    return marker.get(AUTO_FIELD) is True, marker.get(AGAIN_FIELD) is True
 
 
 def set_auto(account: ClaudeAccount, on: bool) -> bool:
@@ -832,18 +874,23 @@ def set_auto(account: ClaudeAccount, on: bool) -> bool:
     provider-backed slot, a Kimi Code CLI slot: ``core.claude_accounts.needs_opt_in``), through
     the one locked, atomic marker update (``claude_provider.update_marker``), every other field
     kept, a re-key's among them; ``False`` (nothing written) for any other slot, or a marker
-    that is no JSON object when read under the lock."""
+    that is no JSON object when read under the lock. On a Kimi Code CLI slot it is said with
+    :data:`AGAIN_FIELD` too; a release before 0.10.8 reads :data:`AUTO_FIELD`, as it did."""
     from aisquare.core.claude_accounts import needs_opt_in
 
     if not needs_opt_in(account):
         return False
     from aisquare.core.agent_adapters.claude_provider import update_marker
+    from aisquare.core.kimi_accounts import AGENT
+
+    fields = (AUTO_FIELD, AGAIN_FIELD) if account.agent == AGENT else (AUTO_FIELD,)
 
     def change(data: dict[str, Any]) -> bool:
-        if on:
-            data[AUTO_FIELD] = True
-        else:
-            data.pop(AUTO_FIELD, None)
+        for field in fields:
+            if on:
+                data[field] = True
+            else:
+                data.pop(field, None)
         return True
 
     try:

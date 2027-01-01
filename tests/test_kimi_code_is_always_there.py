@@ -16,11 +16,12 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.cli.ui.views import settings_captain
-from aisquare.cli.ui.views.accounts import account_kinds
+from aisquare.cli.ui.views.accounts import account_kinds, name_text
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts, config, experimental, kimi_accounts
 from aisquare.core.agent_adapters import (
     adapters,
+    claude_kimi,
     get_adapter,
     kimi_routing,
     offered,
@@ -35,6 +36,7 @@ from aisquare.services import agent_launch, diagnostics
 from aisquare.services import claude_accounts as accounts_service
 from tests import fakebin, rendered
 from tests.test_kimi_cli_accounts import _sign_in
+from tests.test_kimi_upgrade_path import FAKE_KEY, GENERATIONS, old_slot
 
 KIMI = "kimi"
 OLD_ENV = "AISQUARE_EXPERIMENTAL_KIMI"
@@ -183,6 +185,139 @@ def test_an_account_of_it_waits_for_the_person_before_any_automatic_pick(fake_ho
     """Decision 100, switch or no switch: a Kimi plan is spent only where its owner said."""
     account = claude_accounts.create_account(KIMI)
     assert claude_accounts.needs_opt_in(account) and not claude_accounts.auto_selectable(account)
+
+
+# --- an account enabled in an earlier rlx --------------------------------------------------------
+
+
+def _enabled_in_0_10_7(config_dir_of: int = 1) -> list[ClaudeAccount]:
+    """Accounts as 0.10.7's ``accounts enable`` left them: its one mark, and no other."""
+    found = []
+    for at in range(config_dir_of):
+        account = claude_accounts.create_account(KIMI)
+        _sign_in(account.config_dir, f"earlier-{at}")
+        _mark(account, {claude_kimi.AUTO_FIELD: True})
+        found.append(account)
+    return found
+
+
+def _mark(account: ClaudeAccount, more: dict[str, object]) -> None:
+    marker = account.config_dir / claude_accounts.MARKER
+    held = json.loads(marker.read_text(encoding="utf-8"))
+    marker.write_text(json.dumps({**held, **more}), encoding="utf-8")
+
+
+def _marks(account: ClaudeAccount) -> set[str]:
+    held = json.loads((account.config_dir / claude_accounts.MARKER).read_text(encoding="utf-8"))
+    return {claude_kimi.AUTO_FIELD, claude_kimi.AGAIN_FIELD} & set(held)
+
+
+def _row_says(account: ClaudeAccount) -> str:
+    (status,) = [
+        status
+        for status in accounts_service.overview().accounts
+        if (status.account.agent, status.account.slot) == (account.agent, account.slot)
+    ]
+    return name_text(status).plain
+
+
+@pytest.mark.parametrize("variable", [None, "0", "1"])
+@pytest.mark.parametrize(
+    ("said", "picked"),
+    [(None, False), ("false", False), ('"banana"', False), ("true", True), ('"yes"', True)],
+)
+def test_an_account_enabled_in_0_10_7_is_picked_only_where_its_switch_was_left_on(
+    isolated_home: Path,
+    fake_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runner: CliRunner,
+    said: str | None,
+    picked: bool,
+    variable: str | None,
+) -> None:
+    """Off at the update, it was in no pick, and the update is no word of its owner's: it shows, not
+    enabled, until they enable it. By the variable alone it was on in one shell, and counts as off.
+    """
+    _written(isolated_home, f"[experimental]\nkimi = {said}\n" if said is not None else "")
+    monkeypatch.delenv(OLD_ENV, raising=False)
+    if variable is not None:
+        monkeypatch.setenv(OLD_ENV, variable)
+    (account,) = _enabled_in_0_10_7()
+
+    assert claude_accounts.auto_selectable(account) is picked
+    assert accounts_service.auto_pickable([account]) == ([account] if picked else [])
+    listed = rendered.plain(runner.invoke(app, ["accounts"], terminal_width=300).output)
+    line = f"account {account.slot} on Kimi Code is not enabled: it was in an earlier rlx"
+    assert (line in listed, "(auto off)" in listed) == (not picked, not picked), listed
+    assert ("not enabled" in _row_says(account)) is not picked
+    assert _marks(account) == {claude_kimi.AUTO_FIELD}, "looking writes nothing"
+
+    enabled = runner.invoke(app, ["accounts", "enable", str(account.slot)])
+    assert enabled.exit_code == 0, enabled.output
+    _written(isolated_home, "[experimental]\nkimi = false\n")
+    assert claude_accounts.auto_selectable(account), "the person's word, whatever the switch says"
+    assert "not enabled" not in _row_says(account)
+    # What 0.10.7 reads is there too, for a way back; Disable takes both.
+    assert _marks(account) == {claude_kimi.AUTO_FIELD, claude_kimi.AGAIN_FIELD}
+    assert runner.invoke(app, ["accounts", "disable", str(account.slot)]).exit_code == 0
+    assert _marks(account) == set() and not claude_accounts.auto_selectable(account)
+
+
+def test_a_launch_that_finds_only_such_an_account_says_what_enable_does(
+    isolated_home: Path, fake_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (account,) = _enabled_in_0_10_7()
+    refused = str(accounts_service.HeldOut([account]))
+    assert f"Kimi Code slot {account.slot} is out of automatic selection until opted in" in refused
+    assert f"opt it in: rlx accounts enable {account.slot}" in refused
+    fakebin.executable_fake(tmp_path, KIMI, posix="exit 0", windows="exit /b 0")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert [waiting.slot for waiting in accounts_service.not_enabled_yet()] == [account.slot]
+
+
+def test_making_it_the_default_is_the_persons_word_too(
+    isolated_home: Path, fake_home: Path
+) -> None:
+    for said in ("false", "true"):
+        _written(isolated_home, f"[experimental]\nkimi = {said}\n")
+        (account,) = _enabled_in_0_10_7()
+        accounts_service.set_default(accounts_service.ref_for(account))
+        assert claude_kimi.AGAIN_FIELD in _marks(account), said
+
+
+def test_the_old_switch_counts_for_no_other_account(isolated_home: Path, fake_home: Path) -> None:
+    """Claude Code on a Kimi key never stood behind it, and opencode has its own."""
+    _written(isolated_home, "[experimental]\nkimi = false\nopencode = true\n")
+    on_a_key = old_slot(GENERATIONS[0], FAKE_KEY)
+    opencode = claude_accounts.create_account("opencode")
+    for account in (on_a_key, opencode):
+        _mark(account, {claude_kimi.AUTO_FIELD: True})
+        assert claude_accounts.auto_selectable(account), account.agent
+        assert not claude_accounts.enabled_before(account)
+        claude_kimi.set_auto(account, True)
+        assert _marks(account) == {claude_kimi.AUTO_FIELD}, "its marker is as it always was"
+
+
+def test_taking_the_old_setting_out_says_which_accounts_leave_the_automatic_choice(
+    isolated_home: Path, fake_home: Path, runner: CliRunner
+) -> None:
+    path = _written(isolated_home, "[experimental]\nkimi = true\n")
+    first, second = (str(account.slot) for account in _enabled_in_0_10_7(2))
+    both = f"rlx accounts enable {first} && rlx accounts enable {second}"
+    asked = runner.invoke(app, ["config", "get", "experimental.kimi"]).output.strip()
+    assert asked == (
+        f"experimental.kimi: {experimental.OUTGROWN['experimental.kimi']}, but for accounts "
+        f"{first} and {second}, enabled in an earlier rlx: rlx picks them by itself as long as "
+        f"this is on. To keep that without it: {both}"
+    )
+    gone = runner.invoke(app, ["config", "unset", "experimental.kimi"])
+    assert gone.exit_code == 0 and "kimi" not in path.read_text(encoding="utf-8")
+    assert gone.output.strip() == (
+        f"experimental.kimi: taken out of your config. rlx no longer picks accounts {first} and "
+        f"{second} by itself: they were enabled in an earlier rlx, under this setting. To have "
+        f"them picked again: {both}"
+    )
+    assert accounts_service.auto_pickable(accounts_service.enabled_before()) == []
 
 
 # --- where the program is missing ----------------------------------------------------------------

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Sequence
 from typing import Annotated
 
 import typer
@@ -17,9 +18,11 @@ from aisquare.cli.common import (
     fail,
 )
 from aisquare.core import experimental
+from aisquare.core import program as prog
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
-from aisquare.models import RedactionLevel
+from aisquare.models import ClaudeAccount, RedactionLevel
+from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import settings as settings_service
 
 app = typer.Typer(help="Read and write rlx configuration.", no_args_is_help=True)
@@ -28,14 +31,41 @@ app = typer.Typer(help="Read and write rlx configuration.", no_args_is_help=True
 def _outgrown(key: str) -> bool:
     """Whether ``key`` is the switch of an agent that needs none any more
     (``experimental.OUTGROWN``: Kimi Code's), and then the line that says so: a step an older
-    guide names reads, writes and fails nothing."""
+    guide names reads, writes and fails nothing. An account that an earlier rlx enabled may still
+    go by it, and is named then, with the step that ends that."""
     said = experimental.OUTGROWN.get(key)
     if said is None:
         return False
+    if picked := settings_service.picked_by(key):
+        said += (
+            f", but for {_accounts(picked)}, enabled in an earlier rlx: rlx picks {_it(picked)} by "
+            f"itself as long as this is on. To keep that without it: {_enable(picked)}"
+        )
+    _say(key, said)
+    return True
+
+
+def _say(key: str, said: str) -> None:
     if get_state().json_output:
         typer.echo(json.dumps({key: None}))
     typer.echo(f"{key}: {said}", err=get_state().json_output)
-    return True
+
+
+def _it(accounts: Sequence[ClaudeAccount]) -> str:
+    return "it" if len(accounts) == 1 else "them"
+
+
+def _accounts(accounts: Sequence[ClaudeAccount]) -> str:
+    """``account 4``, ``accounts 4 and 5``."""
+    slots = [str(account.slot) for account in accounts]
+    return f"account{'s' if len(slots) > 1 else ''} {' and '.join(slots)}"
+
+
+def _enable(accounts: Sequence[ClaudeAccount]) -> str:
+    """The command that enables each, as a shell runs them one after another."""
+    return " && ".join(
+        prog.words("accounts", "enable", accounts_service.ref_for(account)) for account in accounts
+    )
 
 
 @app.command("list")
@@ -103,9 +133,17 @@ def config_unset(
     key: Annotated[str, typer.Argument(help="Dotted key, e.g. 'ui.icons'.")],
 ) -> None:
     """Take a setting out of your config file, so it follows the system default again."""
-    if _outgrown(key):
+    if (said := experimental.OUTGROWN.get(key)) is not None:
+        picked = settings_service.picked_by(key)
         with expected_config_write_errors():
             settings_service.drop_outgrown(key)
+        if picked:
+            said = (
+                f"taken out of your config. rlx no longer picks {_accounts(picked)} by itself: "
+                f"{'it was' if len(picked) == 1 else 'they were'} enabled in an earlier rlx, under "
+                f"this setting. To have {_it(picked)} picked again: {_enable(picked)}"
+            )
+        _say(key, said)
         return
     try:
         with expected_config_write_errors():

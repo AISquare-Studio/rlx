@@ -1094,6 +1094,15 @@ def auto_selectable(account: ClaudeAccount) -> bool:
     return claude_kimi.auto_selectable(account)
 
 
+def enabled_before(account: ClaudeAccount) -> bool:
+    """Whether ``account`` was enabled by a release whose agent for it still had a switch, and by
+    no one since (``agent_adapters.claude_kimi.enabled_before``): :func:`auto_selectable` takes
+    it only where that switch was left on."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    return claude_kimi.enabled_before(account)
+
+
 def needs_opt_in(account: ClaudeAccount) -> bool:
     """Whether an automatic pick takes ``account`` only once the owner opted it in: a Claude
     Code slot on another provider's key (a Kimi-backed one, decision 9; an Amazon Ergo one) and

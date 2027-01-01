@@ -12969,6 +12969,8 @@ def _type_prompt(
             _sleep(_PROMPT_SETTLE)
         if _at_a_start_dialog(pane, adapter):
             # Up, and as quiet as at its prompt: the dialog's answer is the human's.
+            if patient:  # it may have been long in coming up
+                deadline = _monotonic() + PROMPT_TIMEOUT
             while _at_a_start_dialog(pane, adapter):
                 if _monotonic() >= deadline:
                     if _past_trust_prompt(pane, notes, folder=folder, to=to, wait=False):

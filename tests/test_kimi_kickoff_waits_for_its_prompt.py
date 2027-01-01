@@ -38,6 +38,7 @@ from aisquare.core.tmux import Capture, PaneFacts
 from aisquare.models import FleetAgent
 from aisquare.services import delivery
 from aisquare.services import fleet as fleet_service
+from tests.test_kimi_screen import UPGRADE
 
 FIXTURES = Path(__file__).parent / "fixtures" / "agent_screens"
 KICKOFF_SCREENS = json.loads((FIXTURES / "kimi_kickoff.json").read_text(encoding="utf-8"))
@@ -241,6 +242,35 @@ def test_a_kickoff_waits_for_a_start_of_a_minute(
     assert typed == ("yes", True), notes
     assert pane.sent == [PARAGRAPH["pasted"]] and min(pane.pasted_at) >= 60.0
     assert (pane.enters, notes, done) == (1, [], [])
+
+
+def test_a_slow_start_at_its_upgrade_question_gets_the_wait_of_a_quick_one(
+    monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    """The wait for the person's answer begins as Kimi Code is up: counted from the spawn, one that
+    came up after 20 s had a single look, and its note said it had stood there for 20 s."""
+
+    class Asks(KimiPane):
+        answered_at = 60.0
+
+        def rows(self) -> list[str]:
+            asking = self.clock.now >= self.runs_at and self.clock.now < self.answered_at
+            return list(UPGRADE["rows"]) if asking else super().rows()
+
+    pane = Asks(clock, ready_at=60.0, runs_at=45.0)
+    typed, notes, _ = _type(monkeypatch, pane, PARAGRAPH["pasted"])
+    assert typed == ("yes", True), notes
+    assert pane.sent == [PARAGRAPH["pasted"]] and min(pane.pasted_at) >= 60.0
+
+    monkeypatch.setattr("aisquare.services.project.fleet_command", lambda *_: "attach")
+    clock.now = 0.0
+    left = Asks(clock, ready_at=math.inf, runs_at=45.0)
+    left.answered_at = math.inf
+    typed, notes, _ = _type(monkeypatch, left, PARAGRAPH["pasted"])
+    assert typed == ("no", None) and left.pasted_at == [] and left.enters == 0
+    waited = clock.now - 45.0
+    assert fleet_service.PROMPT_TIMEOUT <= waited <= fleet_service.PROMPT_TIMEOUT + 5, waited
+    assert "was still at a dialog of its own after 20 s" in " ".join(notes)
 
 
 def test_a_kimi_code_whose_box_rlx_cannot_read_costs_the_short_wait_alone(
