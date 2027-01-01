@@ -20,7 +20,7 @@ from aisquare.core import prompt_origin
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.store import FLEET_RETIRED_META, SqliteStore, store_session
 from aisquare.models import FleetAgent, ProjectInfo, TeamTask
-from aisquare.services import delivery, retire, revive
+from aisquare.services import delivery, one_model, retire, revive
 from aisquare.services import fleet as fleet_service
 from aisquare.services import hooks as hooks_service
 from aisquare.services import team as team_service
@@ -656,6 +656,7 @@ def _died_at_work(
     project: ProjectInfo, tmux: FakeTmux, agent: FleetAgent, task: TeamTask, status: int
 ) -> None:
     """``agent`` is in the middle of a turn when its task is closed as merged, and dies."""
+    hooks_service.prompt_submitted("go on", agent.cwd, session_id=agent.session_id)
     _read_up(agent, state="working")
     said = " ".join(_done(task, "--merged").split())
     assert f"still running, retired once finished: {agent.label}" in said
@@ -688,7 +689,7 @@ def test_one_that_was_killed_leaves_once_rlx_does_not_bring_it_back(
     _tick()
     assert _listed(project) == {} and _marks() == {}
     assert _said_of_the_merge(project) == [
-        f"#{task.number} is merged: retired its 1 agent, {agent.label}"
+        f"#{task.number} is merged: retired its 1 agent, {agent.label} (it had died, exit 137)"
     ]
     assert _row(agent).ended_by == "stopped"
 
@@ -730,6 +731,49 @@ def test_one_that_died_stays_where_anything_is_left_for_it(
     _tick()
     assert _row(agent).ended_by == "died", "nothing was done to it"
     assert _marks() == before and _said_of_the_merge(project) == []
+
+
+@pytest.mark.parametrize("how", ["an error before its first turn", "a reason, and no error"])
+def test_one_that_died_as_it_was_started_keeps_its_row_and_its_reason(
+    how: str,
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row is where the reason stands, for the person who puts it right, and what the one-model
+    switch reads before it moves another agent the same way."""
+    agent, task = _on_a_task(project, tmux, "coder", tmp_path)
+    _done(task, "--merged")
+    _restarted(project, tmux, agent)
+    row = _head(project, agent.label)
+    tmux.die(row.pane_id, 1 if how.startswith("an error") else 0)
+    if how.startswith("a reason"):
+        delivery.note_failed_start(row.id, "its server did not answer")
+    fleet_service.list_agents(project)
+    late = datetime.now(UTC) + fleet_service.DEAD_RESTART_WITHIN + timedelta(seconds=1)
+    for _ in range(2):
+        _tick()
+        assert _row(row).ended_by == "died" and set(_listed(project)) == {agent.label}
+        with store_session() as store:
+            assert one_model._never_came_up(store, _row(row)) is how.startswith("an error")
+        monkeypatch.setattr(retire, "_now", lambda: late)
+    assert _said_of_the_merge(project) == []
+
+
+def test_one_that_died_as_it_was_started_leaves_once_a_restart_brings_it_up(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    agent, task = _on_a_task(project, tmux, "coder", tmp_path)
+    _done(task, "--merged")
+    _restarted(project, tmux, agent)
+    tmux.die(_head(project, agent.label).pane_id, 1)
+    fleet_service.list_agents(project)
+    _tick()
+    fleet_service.restart(project, agent.label)
+    _up_again(project, tmux, agent.label)
+    _tick()
+    assert _listed(project) == {} and _marks() == {}
 
 
 def test_what_one_that_died_left_in_its_worktree_is_named(

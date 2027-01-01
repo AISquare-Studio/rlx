@@ -322,7 +322,7 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
             store.delete_meta(f"{MERGED}{task.id}")
     left = tuple(found for row in retired if (found := _work_left_by(row)) is not None)
     if retired or news:
-        _say_retired(task, [row.label for row in retired], news, left)
+        _say_retired(task, [_gone_said(row) for row in retired], news, left)
     return Retirement(task, tuple(row.label for row in retired), left, tuple(kept), tuple(running))
 
 
@@ -388,12 +388,16 @@ def _may_be_back(store: ContextStore, row: FleetAgent) -> bool:
 def _stays_dead(store: ContextStore, row: FleetAgent) -> bool:
     """Whether the ended ``row`` died and is listed so until somebody takes it off: no look of
     rlx's brings it back (``services.revive``), no other agent has its label, and its window runs
-    nothing. What it was at is merged, so there is nothing for it to come back to."""
-    from aisquare.services import fleet, revive
+    nothing. What it was at is merged, so there is nothing for it to come back to. Not one that
+    died as it was started: its row keeps the reason, which is a person's to put right, and the
+    one-model switch moves no other agent to where that one could not start."""
+    from aisquare.services import delivery, fleet, one_model, revive
 
     if row.ended_by != "died" or row.paused_at is not None:
         return False
     if revive.may_come_back(store, row, _now()):
+        return False
+    if one_model._never_came_up(store, row) or delivery.failed_start(row.id) is not None:
         return False
     head = store.fleet_agent_by_label(row.project_id, row.label, live_only=False)
     if head is None or head.id != row.id:
@@ -688,8 +692,16 @@ def _work_left_said(left: Left) -> str:
     return f"{left.label} left work in its worktree, which stays: {left.why} ({left.tree})"
 
 
+def _gone_said(row: FleetAgent) -> str:
+    """``row`` in the board's line: whoever waits for its answer reads where it never finished."""
+    if row.ended_by != "died":
+        return row.label
+    status = f", exit {row.exit_status}" if row.exit_status is not None else ""
+    return f"{row.label} (it had died{status})"
+
+
 def _say_retired(
-    task: TeamTask, labels: Sequence[str], stay: Sequence[tuple[str, str]], left: Sequence[Left]
+    task: TeamTask, gone: Sequence[str], stay: Sequence[tuple[str, str]], left: Sequence[Left]
 ) -> None:
     """One line on the task's board. The watcher's kind, addressed to nobody: news that wakes no
     one, where a note to nobody is what everyone is told, and one to the manager with no session
@@ -697,9 +709,9 @@ def _say_retired(
     from aisquare.services import team
 
     text = f"{_merged_task_name(task)} is merged"
-    if labels:
-        count = f"{len(labels)} agent{'s' if len(labels) != 1 else ''}"
-        text += f": retired its {count}, {', '.join(labels)}"
+    if gone:
+        count = f"{len(gone)} agent{'s' if len(gone) != 1 else ''}"
+        text += f": retired its {count}, {', '.join(gone)}"
     text += "".join(f". {label} stays: {why}" for label, why in stay)
     text += "".join(f". {_work_left_said(each)}" for each in left)
     with contextlib.suppress(Exception), store_session() as store:
