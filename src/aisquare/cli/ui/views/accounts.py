@@ -2794,7 +2794,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     def _notice(self, text: str, tone: str = "dim") -> None:
         self.query_one("#accounts-notice", Static).update(Text(text, style=_TONES.get(tone, "dim")))
         self._missing = None
-        if self._step is None or self._step.enable is None:
+        if not self.offers_enable:
             self._drop_step()  # said since
 
     def _aisquare_notice(self, text: str, tone: str = "dim") -> None:
@@ -2808,18 +2808,26 @@ class AccountsView(SavesAsYouGo, Vertical):
         )
 
     def show_next_step(self, step: NextStep) -> None:
-        """Under the notice of a sign-in that landed: the one step after it (#286).
+        """Under the notice of a sign-in that landed: the one step after it (#286), unless an
+        earlier one's account waits to be enabled still.
 
         One that offers *Enable* is scrolled to, and stays in view whatever comes above it until
         the person scrolls: it is at the page's foot, below the edge of a small window. It does
         not take the keyboard: an Enter meant for the sign-in that just closed would enable the
         account."""
+        if step.enable is None and self.offers_enable:
+            return
         self._step = step
         self.query_one("#accounts-next", Static).update(Text(step.text, style="bold"))
         self.query_one("#accounts-next-enable", Button).display = step.enable is not None
         self.query_one("#accounts-next-welcome", Button).display = step.welcome
         self.query_one("#accounts-next-row", Horizontal).display = True
         self.query_one("#accounts-body", VerticalScroll).anchor(step.enable is not None)
+
+    @property
+    def offers_enable(self) -> bool:
+        """Whether the step shown is to enable the account of a sign-in that landed."""
+        return self._step is not None and self._step.enable is not None
 
     def _drop_step(self) -> None:
         self._step = None

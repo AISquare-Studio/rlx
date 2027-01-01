@@ -5748,8 +5748,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._reopen_spawn(back, event.ref)
 
     def on_sign_in_abandoned(self, event: SignInAbandoned) -> None:
-        """No login landed: nothing is reopened, and the one toast says so."""
-        back, self.after_sign_in = self.after_sign_in, None
+        """No login landed: nothing is reopened, and the one toast says so. Welcome still is,
+        where the account of an earlier sign-in waits to be enabled: that leads there."""
+        back = self.after_sign_in
+        waits = self.query_one("#accounts", AccountsView).offers_enable
+        if waits and back is not None and back.kind == "welcome":
+            return
+        self.after_sign_in = None
         if back is not None:
             where = {"welcome": "Welcome", "picker": "the picker", "spawn": "the Spawn dialog"}
             self.notify(f"no sign-in landed — {where[back.kind]} was not reopened", timeout=6)

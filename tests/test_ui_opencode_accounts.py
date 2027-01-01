@@ -246,6 +246,40 @@ def test_the_step_and_the_way_back_stand_until_the_account_is_enabled_or_gone(
 
 
 @RUNS_HERE
+@pytest.mark.parametrize("another", ["landed", "cancelled"])
+def test_another_accounts_sign_in_takes_neither_the_step_nor_its_way_back(
+    machine: list[dict[str, Any]], another: str
+) -> None:
+    async def go(pilot: Pilot[None]) -> tuple[Any, ...]:
+        fleet = fleet_app(pilot)
+        fleet._accounts = accounts_service.overview
+        view = await open_accounts(pilot)
+        fleet.after_sign_in = ReturnTo("welcome") if another == "cancelled" else None
+        slot = await _signed_in(pilot, view)
+        if another == "landed":  # one that needs no enabling
+            view.post_message(SignInLanded(9))
+        else:
+            await add_account_of(pilot, AGENT)
+            await pilot.press("enter")
+            await settle(fleet)
+            assert view.login is not None
+            view._cancel_login()
+        await settle(fleet)
+        step = view.next_step_shown()
+        await press(pilot, "#accounts-next-enable")
+        await settle(fleet)
+        assert core.auto_selectable(slot)
+        return step, slot.slot, view.next_step_shown(), fleet.content.current
+
+    step, slot, then, there = drive(go, overview=accounts_service.overview())
+    assert step == _step(slot)
+    if another == "landed":
+        assert (then, there) == ("Next: add a project (+ at the top-left)", "accounts")
+    else:
+        assert (then, there) == (None, "welcome")
+
+
+@RUNS_HERE
 @pytest.mark.parametrize("size", [(80, 24), (120, 40)], ids=lambda s: f"{s[0]}x{s[1]}")
 def test_the_button_that_enables_it_is_on_the_screen_and_has_not_the_keyboard(
     machine: list[dict[str, Any]], size: tuple[int, int]
