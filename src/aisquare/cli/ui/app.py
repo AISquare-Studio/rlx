@@ -311,6 +311,7 @@ from aisquare.services import (
     net_back,
     one_model,
     project_groups,
+    questions,
     revive,
     service_host,
     teach_auto_mode,
@@ -1016,6 +1017,7 @@ def _read_fleet(
             if one_model.tick_due():  # agents that wait already, for the one model (UM1)
                 one_model.switch_waiting()
             teach_auto_mode.close_waiting()  # Claude Code's one question rlx answers (TA1)
+            questions.look()  # and those their managers are told of (QM1)
     return _FleetRead(
         capturing,
         projects,

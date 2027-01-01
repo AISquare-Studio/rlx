@@ -150,6 +150,22 @@ class ScreenPrompt:
     may press it: a question asked of the person all the same."""
 
 
+@dataclass(frozen=True)
+class AskedQuestion:
+    """A question on the agent's screen that somebody else than the person may answer with a no
+    (:attr:`AgentScreen.question_on_screen`, QM1)."""
+
+    rows: tuple[str, ...]
+    """All of it as drawn, a long command from its first row on, without the lines around it."""
+    wants: str
+    """What the agent wants to do, in one line, its command first."""
+    known_by: str
+    """All it shows but what only the drawing changes (where the highlight is, how wide the pane
+    is, the seconds it counts down): the same question reads the same, another one does not."""
+    no_key: str | None
+    """The tmux key that answers no; ``None`` where the next message is the no."""
+
+
 #: The ``aisquare hook`` subcommand any adapter can install: ``event --agent <id> --event
 #: <native event>`` (:func:`hook_args`), decoded by that adapter.
 GENERIC_HOOK = "event"
@@ -829,6 +845,12 @@ class AgentScreen:
     holding a numbered list can have that shape too, so it is no dialog where the input holds
     exactly the text just pasted, or fills the pane with a part of it. ``None``: no screen is
     read as one, a menu's shape alone is."""
+    question_on_screen: Callable[[Sequence[str]], AskedQuestion | None] | None = None
+    """The question that stands on the agent's screen (all its visible rows, as plain text) and that
+    its manager may answer with a no (``services.questions``, QM1): Claude Code's permission
+    chooser and its panel "Run anyway?" (``claude_screen.question_asked``), Codex's approval view
+    (``codex.question_asked``). Never what only the person answers: a folder's trust, a picker they
+    opened. ``None``: its questions are the person's, as before."""
     suspended_on_screen: Callable[[Sequence[str]], bool] | None = None
     """Whether the agent's screen (its visible rows) says it suspended itself and waits to be
     continued (Claude Code's ``claude_screen.suspended_showing``, CZ1). A pane's first process

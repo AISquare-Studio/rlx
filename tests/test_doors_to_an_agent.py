@@ -52,6 +52,7 @@ RLX_TYPES: dict[str, Door] = {
     # what a person writes
     "cli/fleet.py::spawn": Door(AT_A_SHELL, "`fleet spawn --prompt`, or a prompt after `--`"),
     "cli/fleet.py::tell": Door(AT_A_SHELL, "`fleet tell`"),
+    "cli/fleet.py::_say_no": Door(AT_A_SHELL, "`fleet dismiss --question`: the words with the no"),
     "cli/captain.py::say": Door(AT_A_SHELL, '`rlx captain "…"`'),
     "cli/captain.py::chat": Door(AT_A_SHELL, "a line of `captain chat`"),
     "cli/team.py::note": Door(AT_A_SHELL, "`note`"),
@@ -104,6 +105,7 @@ RLX_TYPES: dict[str, Door] = {
     "cli/ui/app.py::FleetApp.on_doctor_view_ask_manager.ask": Door(
         RLXS, "a finding of the doctor's, which they pressed Ask manager for"
     ),
+    "services/questions.py::_tell": Door(RLXS, "that an agent asks in its window"),
     "services/captain/actions.py::_wololo": Door(RLXS, "the task the captain moved to it"),
     "services/captain/actions.py::_press": Door(RLXS, "the captain's one key at a dialog"),
     "services/fleet.py::PlacedPane.press": Door(RLXS, "a dialog's own key: no text"),
@@ -124,6 +126,7 @@ RLX_TYPES: dict[str, Door] = {
     "services/fleet.py::spawn": Door(PASSES, "an agent's first message"),
     "services/fleet.py::hand_off": Door(PASSES, "the one line a resumed fork starts with"),
     "services/fleet.py::tell": Door(PASSES, "a tell"),
+    "services/questions.py::_go_on": Door(PASSES, "the words with a no, told once it was said"),
     "services/fleet.py::_file_note": Door(PASSES, "a tell that is filed: its agent is busy"),
     "services/fleet.py::tell.noted": Door(PASSES, "the same"),
     "services/fleet.py::_tell_a_parked_agent.filed": Door(PASSES, "the same: it was not woken"),
@@ -210,7 +213,8 @@ def test_every_place_that_types_to_an_agent_says_whose_words_they_are() -> None:
 def test_each_way_for_an_agents_text_asks_whether_it_reads_as_a_persons() -> None:
     """Where another agent's text is typed at a manager's prompt or Bossman's (``tell_waits``) it is
     asked first whether it reads as what Bossman passes on. ``fleet.tell`` asks for whoever calls
-    it, but for the command, which has asked (``bossman.passed_on``)."""
+    it, but for the two commands, which have asked (``bossman.passed_on``): ``fleet tell``, and
+    ``fleet dismiss --question``, the only one to call what tells its words."""
     asks = _callers(frozenset({"refuse_as_signed", "refuse_what_reads_as_signed"}))
     assert {"cli/fleet.py::spawn", "services/fleet.py::attach_persona"} <= asks, "before they start"
     step = "services/fleet.py::_queue_message"
@@ -224,8 +228,11 @@ def test_each_way_for_an_agents_text_asks_whether_it_reads_as_a_persons() -> Non
         and ast.unparse(call.func) in {*TELLS, "tell"}
         and any(word.arg in ("passed_on", None) for word in call.keywords)
     ]
-    assert has_asked == ["cli/fleet.py"]
+    assert has_asked == ["cli/fleet.py", "services/questions.py"]
     assert "bossman.passed_on" in _calls()["cli/fleet.py::tell"]
+    assert _callers(frozenset({"_go_on"})) == {"services/questions.py::answer_no"}
+    assert _callers(frozenset({"answer_no"})) == {"cli/fleet.py::_say_no"}
+    assert "bossman.passed_on" in _calls()["cli/fleet.py::_say_no"]
 
 
 def test_only_what_a_person_writes_says_so() -> None:

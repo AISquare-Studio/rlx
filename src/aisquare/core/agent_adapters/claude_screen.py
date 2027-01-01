@@ -70,7 +70,7 @@ from collections.abc import Sequence
 from itertools import pairwise
 from typing import NamedTuple
 
-from aisquare.core.agent_adapters.types import PaneText, ScreenPrompt
+from aisquare.core.agent_adapters.types import AskedQuestion, PaneText, ScreenPrompt
 
 PANE_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 """Every escape a captured pane row can carry — CSI with any parameters (colon ones
@@ -320,6 +320,13 @@ TEACH_AUTO_MODE_FORM = re.compile(
 """Its form, read the same way. A short pane cuts its keys off."""
 TITLE_ROWS = 4
 """How many rows :data:`TEACH_AUTO_MODE`'s title may wrap onto, in a pane 20 columns wide."""
+COUNTDOWN = re.compile(r"(?<=automatically block this request) in \d+:\d\d\b")
+"""What Claude Code counts down on a question of auto mode's (2.1.358: ``Claude Code will
+automatically block this request in 1:59, to avoid holding up an unattended session``), which it
+draws anew every second: no part of what the question asks (:func:`prompt_showing`)."""
+RUN_ANYWAY = re.compile(r"^╭ (Run anyway\?.*)$")
+RUN_ANYWAY_KEYS = re.compile(r"^╰ ctrl\+x y\b.*\bctrl\+x o\b")
+"""The first and the last row of the panel :func:`run_anyway` reads."""
 MARKED_CHOICE = re.compile(r"^\s+" + PROMPT_MARK + r"\s*(?=\S)")
 """The marked option of a list Claude Code asks with, numbered or not, up to where its words
 start: the mark indented, as every row of a dialog of its own is (:func:`question_above`)."""
@@ -1515,7 +1522,7 @@ def prompt_showing(lines: Sequence[str]) -> ScreenPrompt | None:
     region = dialog_region(rows)
     if not region:
         return None
-    whole = " ".join(" ".join(region).replace(PROMPT_MARK, " ").split())
+    whole = COUNTDOWN.sub("", " ".join(" ".join(region).replace(PROMPT_MARK, " ").split()))
     cut = _folder_line_at(region)
     footer = any(MODAL_FOOTER.search(row) for row in region[-2:])
     if cut is not None or (footer and any(TRUST.search(row) for row in region)):
@@ -1547,6 +1554,69 @@ def prompt_showing(lines: Sequence[str]) -> ScreenPrompt | None:
     if YES_NO.search(region[-1]):
         return ScreenPrompt("yn", region[-1].strip(), "y", "n", whole)
     return None
+
+
+def run_anyway(lines: Sequence[str]) -> ScreenPrompt | None:
+    """Claude Code's panel "Run anyway? Auto mode blocked it: …" right above its input box, or
+    ``None`` (2.1.358). It stands there once a turn has ended on a call that auto mode blocked,
+    until someone answers it, however long that takes, and no hook tells of it.
+
+    It is no dialog (:func:`modal_showing`): the box under it takes text as ever, and a message
+    sent there is its least answer, as the agent goes on with that and the blocked call does not
+    run. So it has no key for a no, and none for a yes, which is the person's. The panel's rows
+    start in the screen's first column, where a reply, and what it quotes, never does; its first
+    may have left a short screen, its last stands right above the box's own rule. The box's lower
+    end is not asked for: a long message pushes it off the screen."""
+    rows = [row.rstrip() for row in strip_escapes(lines)]
+    keys = next(
+        (at for at in range(len(rows) - 1, -1, -1) if RUN_ANYWAY_KEYS.match(rows[at])), None
+    )
+    if keys is None:
+        return None
+    under = [row for row in rows[keys + 1 :] if row.strip()][:2]
+    if len(under) < 2 or not RULE.match(under[0]) or not under[1].startswith(PROMPT_MARK):
+        return None
+    top = keys
+    while top > 0 and rows[top - 1].startswith("│"):
+        top -= 1
+    if top == keys:
+        return None
+    titled = RUN_ANYWAY.match(rows[top - 1]) if top > 0 else None
+    shown = [*([titled.group(1)] if titled is not None else []), *rows[top:keys]]
+    whole = " ".join(" ".join(row.replace("│", " ") for row in shown).split())
+    return ScreenPrompt("dialog", titled.group(1) if titled else "Run anyway?", None, None, whole)
+
+
+_INNER_RULE = re.compile(r"\s*╌{8,}\s*")
+"""The line above and below a permission question's command."""
+_DRAWN = re.compile(r"[\s╌─━▔│]*")
+"""A row that holds nothing but the drawing."""
+
+
+def question_asked(lines: Sequence[str]) -> AskedQuestion | None:
+    """The question on a pane's screen that a no answers (:class:`AskedQuestion`, QM1): a permission
+    chooser, or the panel "Run anyway?" (:func:`run_anyway`), whose no is the next message.
+
+    The chooser is found as ever, by its last rows (:func:`prompt_showing`), and then read from the
+    last rule down: those rows alone lose the beginning of a long command."""
+    panel = run_anyway(lines)
+    if panel is not None:
+        rows = (panel.question, panel.whole.removeprefix(panel.question).strip())
+        return AskedQuestion(rows, panel.whole, panel.whole, None)
+    prompt = prompt_showing(lines)
+    if prompt is None or prompt.shape != "chooser" or prompt.no_key is None:
+        return None
+    if picker_opened(lines):
+        return None
+    region = [row.rstrip() for row in dialog_region(lines)]
+    shown = tuple(row for row in region if not _DRAWN.fullmatch(row))
+    said = " ".join(" ".join(shown).replace(PROMPT_MARK, " ").split())
+    around = [at for at, row in enumerate(region) if _INNER_RULE.fullmatch(row)]
+    wants = prompt.question
+    if len(around) >= 2:
+        title = next((row for row in region[: around[0]] if row.strip()), "")
+        wants = " ".join([f"{title}:", *region[around[0] + 1 : around[1]]])
+    return AskedQuestion(shown, " ".join(wants.split()), COUNTDOWN.sub("", said), prompt.no_key)
 
 
 def modal_showing(lines: Sequence[str]) -> str | None:

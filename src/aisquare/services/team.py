@@ -7424,11 +7424,12 @@ def _start_pack(
         *_rules_lists(home.root),
     ]
     least = _STATE_LEAST + sum(one.least() for one in lists)
-    if _lines_size([*pack, "</aisquare-team>"]) + least > room:
+    for words in harness.GIVES_WAY:
         # Full to the last line that gives way: first goes the one on what rlx does by itself.
         # Its own line only: a brief may quote the same question.
-        gone = [line for line in cycle if harness.TEACH_AUTO_MODE in line]
-        pack = [line for line in pack if line not in gone]
+        if _lines_size([*pack, "</aisquare-team>"]) + least > room:
+            gone = [line for line in cycle if words in line]
+            pack = [line for line in pack if line not in gone]
     room -= _lines_size([*pack, "</aisquare-team>"])
     persona = _persona_lines(
         me,

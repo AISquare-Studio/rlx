@@ -11,6 +11,8 @@ window, at the Mac or over SSH, and:
 - a **manager nudge** that a draft or a dialog held back goes out once the input box is clear;
 - Claude Code's question **"Teach auto mode about your environment?"** in an agent's window is
   closed within a minute, with nothing read or saved ([what rlx answers itself](relax-principle.md#never-a-need));
+- an agent's **question in its window** is told to its manager first, who may say no
+  ([when it is yours](relax-principle.md#never-a-need));
 - the **usage sweep** for *Usage & stats*, and the anonymous usage shipment (when sharing is
   on), keep running.
 

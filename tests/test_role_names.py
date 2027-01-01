@@ -539,8 +539,10 @@ def test_with_its_home_far_down_a_full_start_still_fits(
     monkeypatch: pytest.MonkeyPatch, work: Path
 ) -> None:
     """A manager's start names its state file's path three times. What rlx does by itself is the
-    first thing such a start goes without; any other start says it."""
-    assert harness.TEACH_AUTO_MODE in _start(monkeypatch, work, "manager")
+    first thing such a start goes without, and then what the line on a question says again; any
+    other start says both."""
+    roomy = _start(monkeypatch, work, "manager")
+    assert all(words in roomy for words in harness.GIVES_WAY)
     down = 130 - len(str(work.parent))
     monkeypatch.setenv("AISQUARE_HOME", str(work.parent / ("h" * max(down, 1)) / "home"))
     _board(work, text=HUGE, sessions=30, tasks=40, entry=HUGE * 3, entries=8)
@@ -548,7 +550,7 @@ def test_with_its_home_far_down_a_full_start_still_fits(
     settings_service.set_names(OWN, longest)
     full = _start(monkeypatch, work, "manager")
     assert len(full.encode("utf-8")) < LIMIT
-    assert harness.TEACH_AUTO_MODE not in full and "fleet reap" in full
+    assert not any(words in full for words in harness.GIVES_WAY) and "fleet reap" in full
 
 
 def test_a_full_start_keeps_a_brief_that_quotes_the_question(
@@ -586,7 +588,7 @@ def test_a_full_start_keeps_a_brief_that_quotes_the_question(
         store.open_manager_boards(*both)
     full = _start(monkeypatch, work, "manager")
     assert "one of 2 managers" in full and "First " + harness.TEACH_AUTO_MODE in full
-    assert "rlx closes it within a minute" not in full
+    assert full.count(harness.TEACH_AUTO_MODE) == 1 and harness.ASKS_IN_ITS_WINDOW not in full
 
 
 def _prompt(work: Path) -> str:

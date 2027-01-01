@@ -67,6 +67,7 @@ from aisquare.models import (
     TeamEvent,
     TeamSession,
 )
+from aisquare.services import questions
 from aisquare.services.transcript import (
     _TAIL_NOTHING,
     PendingTool,
@@ -1227,6 +1228,8 @@ def needs_from_agent(
                 hands_over=hands_over,
             )
         ]
+    if questions.with_its_manager(status):
+        return []  # its manager's to answer for now (QM1)
     trust = _needs_trust_item(status, project=project, name=name)
     if trust is not None:
         return [trust]
