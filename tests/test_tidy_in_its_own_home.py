@@ -30,6 +30,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
+from aisquare.cli.tidy import report_json
 from aisquare.core import cachedir, claude_accounts, paths
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamEvent
@@ -878,6 +879,59 @@ def test_a_delete_that_is_cut_off_is_finished_by_the_next_plan(
     assert left.resolve() in {path for path, _ in tidy._measure(again.roots.temp, 1e12).sizes}
     assert [item.path for item in tidy.apply(again).freed] == [left]
     assert list(folder.parent.iterdir()) == []
+
+
+@LAYOUTS
+@pytest.mark.parametrize("by", ["hand", "a pass"])
+def test_a_folder_that_a_resumed_session_makes_anew_during_the_delete_is_freed_all_the_same(
+    tmp_path: Path, make: Any, by: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old one is gone, and what stands there is the session's new one: no failure, which a
+    pass would tell the board of, and ``rlx tidy`` says what it is."""
+    folder = make(ended=OLD)
+    aged(folder, OLD)
+    new = folder / "scratchpad" / "new.md"
+
+    def resumed() -> None:
+        new.parent.mkdir(parents=True)
+        new.write_text("written since\n", encoding="utf-8")
+
+    with _meanwhile(monkeypatch, cachedir, "remove_dir", resumed):
+        if by == "hand":
+            shown = CliRunner().invoke(app, ["tidy"], env={"COLUMNS": "400"})
+            assert shown.exit_code == 0 and "not freed" not in shown.output, shown.output
+            [line] = [line for line in shown.output.splitlines() if folder.parts[-1] in line]
+            assert tidy.MADE_ANEW in line
+        else:
+            tidy._write_stamp({tidy.LISTED_FROM: (datetime.now(UTC) - DAY).isoformat()})
+            done = PERIODIC_PASS(datetime.now(UTC))
+            assert done is not None and done.freed == {tidy.SESSION_DIR: 1}
+            assert done.not_freed == done.failed_anew == 0
+            assert tidy.read_stamp()["not_freed_paths"] == []
+    assert [path for path in folder.rglob("*") if path.is_file()] == [new]
+
+
+@LAYOUTS
+def test_json_says_of_a_folder_that_it_was_made_anew(
+    tmp_path: Path, make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone, again = make(ended=OLD), make(ended=OLD)
+    aged(gone, OLD)
+    aged(again, OLD)
+    made = planned(tmp_path)
+    real = tidy._remove
+
+    def removes(path: Path, *args: Any, **how: Any) -> None:
+        real(path, *args, **how)
+        if path == again:
+            again.mkdir()
+
+    monkeypatch.setattr(tidy, "_remove", removes)
+    freed = report_json(tidy.apply(made))["freed"]
+    assert {(item["path"], item.get("made_anew")) for item in freed} == {
+        (str(gone), None),
+        (str(again), True),
+    }
 
 
 @LAYOUTS

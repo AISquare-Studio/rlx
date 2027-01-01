@@ -272,6 +272,8 @@ repository so. A session's linked worktrees are reap's rule's to judge
 (:func:`_linked_worktree`)."""
 A_PROJECTS = "it holds, or lies in, a project's own folder, and tidy deletes nothing of one: kept"
 """Why a path that a rule would free stays (:meth:`Plan.add`)."""
+MADE_ANEW = "its session was resumed meanwhile, and has made it anew"
+"""Said of a folder that went, where there is one of its name again."""
 A_REPOSITORY_NOW = "skipped: a repository is there now"
 AGENT_BACK = "skipped: the agent is no longer ended"
 """Why a delete's last look kept what the plan would have freed."""
@@ -512,6 +514,9 @@ class _Action:
     items: list[Item]
     run: Callable[[], str | None]
     """Carries the items out; ``None`` when it did, else why it did not (re-checked first)."""
+    aside: bool = False
+    """It renames its one folder before it deletes it (:func:`_remove`), and raises where a part
+    is left: one that has the name once it is done is another, made meanwhile."""
 
 
 @dataclass
@@ -563,7 +568,7 @@ class Plan:
             found[item.rule] += 1
         return {rule: n for rule, n in found.items() if n}
 
-    def add(self, items: list[Item], run: Callable[[], str | None]) -> None:
+    def add(self, items: list[Item], run: Callable[[], str | None], *, aside: bool = False) -> None:
         """Plan ``items``, which go together, unless the delete would refuse one of them
         (:meth:`Roots.allows`, the one question it asks too): then that is kept, with why, so
         neither a dry run nor the first list promises what stays."""
@@ -572,7 +577,7 @@ class Plan:
             self.kept.append(Kept(item.rule, item.path, A_PROJECTS, item.bytes))
         if items and not refused:
             self.items.extend(items)
-            self.actions.append(_Action(items, run))
+            self.actions.append(_Action(items, run, aside))
 
 
 @dataclass
@@ -581,6 +586,8 @@ class Report:
     deleted beside the trees."""
 
     freed: list[Item] = field(default_factory=list)
+    anew: set[Path] = field(default_factory=set)
+    """Of :attr:`freed`, where a folder of that name is again by now (:data:`MADE_ANEW`)."""
     not_freed: list[tuple[Item, str]] = field(default_factory=list)
     kept: list[Kept] = field(default_factory=list)
     branches_deleted: list[tuple[Path, str]] = field(default_factory=list)
@@ -668,13 +675,17 @@ def apply(made: Plan, *, down_to: tuple[int, int] | None = None) -> Report:
             why = action.run()
         except (OSError, Refused, Unfinished, ValueError, fleet_service.FleetError) as exc:
             why, raised, left = str(exc), True, isinstance(exc, Unfinished)
+        gone = action.aside and why is None
         for item in action.items:
-            if left or _there(item.path):
+            there = _there(item.path)
+            if left or (there and not gone):
                 report.not_freed.append((item, why or "still there"))
                 if raised or why is None:
                     report.failed.append((item, why or "still there"))
             else:
                 report.freed.append(item)
+                if there:
+                    report.anew.add(item.path)
     if report.left:
         return report
     reaped = fleet_service.ReapReport()
@@ -1815,6 +1826,7 @@ def _one_session(
             result.add(
                 [whole],
                 _guarded(session_id, directory, directory, roots, drop, at_least=EVIDENCE_TTL),
+                aside=True,
             )
             return
         if stays is not None:
