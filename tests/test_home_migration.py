@@ -22,7 +22,7 @@ import sys
 import tempfile
 import uuid
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -305,6 +305,18 @@ def old_home(user_home: Path, keychain: FakeSecurity, tmp_path: Path) -> Path:
 def _slot(slot: int, agent: str = "claude-code") -> Path:
     """Where the home keeps ``agent``'s account ``slot``, in its layout now (``core.paths``)."""
     return accounts_core._managed(slot, agent).config_dir
+
+
+@pytest.fixture
+def begun(old_home: Path) -> Path:
+    """:func:`old_home` with its move begun and stopped before its first step: what an upgrade
+    finishes. One nobody asked to move it leaves where it is (0.10.8)."""
+    with pytest.MonkeyPatch.context() as crash:
+        _crash_in(crash, "backup", "before")
+        with pytest.raises(Crash):
+            home_migration.move_home()
+    assert paths.home_of() == (old_home, paths.OLD)
+    return old_home
 
 
 def _tree(root: Path) -> dict[str, bytes]:
@@ -1060,16 +1072,44 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Insta
     yield world
 
 
-def test_upgrade_on_the_latest_release_moves_an_old_home(
+def test_no_upgrade_moves_an_old_home_nobody_asked_to_move(
     old_home: Path, user_home: Path, installed: Installed
 ) -> None:
-    """0.10.1's upgrade installs 0.10.2 and knows no move: 0.10.2's own upgrade, with nothing
-    newer to install, makes it."""
+    """The owner's word for 0.10.8: a home from before 0.10.2 stays where and as it is.
+    0.10.7's upgrade moved it. ``rlx move-home`` still does."""
+    runner = CliRunner()
+    planned = json.loads(runner.invoke(app, ["--json", "upgrade", "--check"]).stdout)
+    assert planned["home_move"] is None and planned["home_refusal"] is None, planned
+    checked = runner.invoke(app, ["upgrade", "--check"])
+    assert checked.exit_code == 0 and "home" not in checked.output, checked.output
+
+    for how in (["upgrade", "--dry-run"], ["upgrade", "--yes"]):
+        result = runner.invoke(app, how)
+        assert result.exit_code == 0, result.output
+        assert "move" not in result.output, result.output
+    installed.latest = "0.10.3"
+    newer = runner.invoke(app, ["upgrade", "--yes"])
+    assert newer.exit_code == 0 and "the home" not in newer.output, newer.output
+
+    assert paths.home_of() == (old_home, paths.OLD)
+    assert not os.path.lexists(user_home / ".rlx")
+    assert not any("move-home" in argv for argv in installed.captured), installed.captured
+
+    moved = runner.invoke(app, ["move-home"])
+    assert moved.exit_code == 0, moved.output
+    assert paths.home_of() == (user_home / ".rlx", paths.NEW)
+
+
+def test_upgrade_on_the_latest_release_finishes_a_move_that_stopped(
+    begun: Path, user_home: Path, installed: Installed
+) -> None:
+    """With nothing newer to install, `rlx upgrade` finishes a move a run of it began."""
     runner = CliRunner()
     checked = runner.invoke(app, ["--json", "upgrade", "--check"])
     assert json.loads(checked.stdout)["home_move"] == "~/.aisquare → ~/.rlx"
     dry = runner.invoke(app, ["upgrade", "--dry-run"])
-    assert dry.exit_code == 0 and "its home would move: ~/.aisquare → ~/.rlx" in dry.output
+    assert dry.exit_code == 0, dry.output
+    assert "it would finish its home's move: ~/.aisquare → ~/.rlx" in dry.output
     assert not os.path.lexists(user_home / ".rlx")
 
     result = runner.invoke(app, ["upgrade", "--yes"])
@@ -1080,7 +1120,7 @@ def test_upgrade_on_the_latest_release_moves_an_old_home(
 
 
 def test_a_jump_from_0_10_1_adds_the_tray_and_moves_the_home_in_one_upgrade(
-    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+    begun: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """PL15: 0.10.1's upgrade left the release that runs with the home where it was and the
     receipt 0.10.1's installer wrote (no extra). With nothing newer, this release's own upgrade
@@ -1144,7 +1184,7 @@ def _a_mac_jumper_to_0_10_3(installed: Installed, monkeypatch: pytest.MonkeyPatc
 
 
 def test_a_mac_jump_to_0_10_3_without_the_tray_adds_it_then_moves_the_home_by_the_pausing_mover(
-    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+    begun: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Review of #748, MAJOR 3, with HF1 (#786) in: the Move press of a home from before 0.10.2
     on a Mac without the tray runs ``rlx upgrade`` (the add, then the move), not the move alone,
@@ -1171,7 +1211,7 @@ def test_a_mac_jump_to_0_10_3_without_the_tray_adds_it_then_moves_the_home_by_th
 
 
 def test_a_one_click_add_then_move_reopens_as_the_move_alone_does(
-    old_home: Path,
+    begun: Path,
     user_home: Path,
     installed: Installed,
     terminal: Terminal,  # noqa: F811
@@ -1231,7 +1271,7 @@ def _a_0_10_1_jumper(
     ids=["uv-fails", "receipt-lacks-tray"],
 )
 def test_a_failed_add_still_moves_the_home_with_the_release_kept(
-    old_home: Path,
+    begun: Path,
     user_home: Path,
     installed: Installed,
     terminal: Terminal,  # noqa: F811
@@ -1282,7 +1322,7 @@ def test_a_failed_add_still_moves_the_home_with_the_release_kept(
 
 
 def test_a_failed_add_whose_home_did_not_move_moves_it_next_time_without_reinstalling(
-    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+    begun: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """MAJOR 2's last clause: the add failed and the new install's move stopped too, the home
     rolled back. The next run moves the home alone, with no reinstall first; then the add is
@@ -1308,7 +1348,7 @@ def test_a_failed_add_whose_home_did_not_move_moves_it_next_time_without_reinsta
 
 
 def test_an_upgrade_moves_the_home_in_the_new_install_then_rewrites_its_hooks_there(
-    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+    begun: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tests.test_lifecycle_upgrade import _hooked
 
@@ -1319,7 +1359,7 @@ def test_an_upgrade_moves_the_home_in_the_new_install_then_rewrites_its_hooks_th
     installed.latest = "0.10.3"
     planned = json.loads(CliRunner().invoke(app, ["--json", "upgrade", "--dry-run"]).stdout)
     assert planned["home_move"] == "~/.aisquare → ~/.rlx"
-    assert any(str(old_home) in site for site in planned["refresh_hooks"]), planned
+    assert any(str(begun) in site for site in planned["refresh_hooks"]), planned
 
     result = CliRunner().invoke(app, ["upgrade", "--yes"])
 
@@ -1330,14 +1370,14 @@ def test_an_upgrade_moves_the_home_in_the_new_install_then_rewrites_its_hooks_th
     refreshes = [argv for argv in verbs[moved_at + 1 :] if "refresh-hooks" in argv]
     assert refreshes, verbs
     for argv in refreshes:
-        assert str(old_home) not in " ".join(argv), argv
+        assert str(begun) not in " ".join(argv), argv
     assert "✓ the home moved" in result.output
 
 
 def test_an_upgrade_that_cannot_move_the_home_says_so_and_exits_1(
-    old_home: Path, user_home: Path, installed: Installed
+    begun: Path, user_home: Path, installed: Installed
 ) -> None:
-    named = _an_instance(old_home)
+    named = _an_instance(begun)
 
     result = CliRunner().invoke(app, ["upgrade", "--yes"])
 
@@ -1358,13 +1398,27 @@ def running(monkeypatch: pytest.MonkeyPatch, tool: Tool, user_home: Path) -> Too
     return tool
 
 
-def test_the_daily_check_offers_the_move_of_an_old_home_with_no_newer_release(
+def test_the_daily_check_offers_no_move_of_an_old_home(
     running: Tool,
     machine: Machine,  # noqa: F811
     user_home: Path,
 ) -> None:
+    """0.10.7 offered "Move rlx's home" for it, at every start. The owner's word for 0.10.8."""
     machine.latest = LatestRelease("0.9.0")
     make_old_home(user_home)
+
+    assert updates.check_for_release() is None
+    machine.latest = LatestRelease("0.9.1")
+    newer = updates.check_for_release(datetime_later())
+    assert newer is not None and newer.version == "0.9.1" and newer.home_move is None
+
+
+def test_the_daily_check_offers_what_a_stopped_move_left(
+    running: Tool,
+    machine: Machine,  # noqa: F811
+    begun: Path,
+) -> None:
+    machine.latest = LatestRelease("0.9.0")
 
     offer = updates.check_for_release()
 
@@ -1393,7 +1447,7 @@ def test_one_click_on_the_latest_release_moves_the_home_and_reopens(
     tool: Tool,  # noqa: F811
     machine: Machine,  # noqa: F811
     terminal: Terminal,  # noqa: F811
-    old_home: Path,
+    begun: Path,
     user_home: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1419,13 +1473,13 @@ def test_one_click_on_a_busy_home_says_what_runs_and_reopens_after_enter(
     tool: Tool,  # noqa: F811
     machine: Machine,  # noqa: F811
     terminal: Terminal,  # noqa: F811
-    old_home: Path,
+    begun: Path,
     user_home: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(lifecycle, "__version__", "0.9.0")
     machine.latest = LatestRelease("0.9.0")
-    named = _an_instance(old_home)
+    named = _an_instance(begun)
 
     result = runner.invoke(app, ["upgrade", "--one-click"])
 
@@ -1435,22 +1489,36 @@ def test_one_click_on_a_busy_home_says_what_runs_and_reopens_after_enter(
     assert len(terminal.prompts) == 1 and terminal.reopened == [["ui", "--after-update"]]
 
 
-def test_the_doctor_names_a_home_laid_out_before_0_10_2_and_asq_names_no_command(
+def test_the_doctor_says_an_old_home_as_a_plain_fact(
     user_home: Path,
     runner: CliRunner,
 ) -> None:
+    """Nothing to mend: 0.10.7 warned of it, and told the person to move it."""
     assert diagnostics._check_home_layout() is None, "a new home: no row"
     make_old_home(user_home)
 
     row = diagnostics._check_home_layout()
 
-    assert row is not None and row.status.value == "warn" and row.name == "home-layout"
-    assert row.detail.startswith(f"laid out before 0.10.2 ({MOVE})")
-    assert f"`{prog.word()} upgrade` moves it" in row.detail
-    assert row.ui_fix == diagnostics.HOME_LAYOUT_UI_FIX and "upgrade" not in row.ui_fix
+    assert row is not None and row.status.value == "ok" and row.name == "home-layout"
+    assert row.detail == "~/.aisquare is laid out as before 0.10.2, which works as it is"
+    assert row.fix is None and row.ui_fix is None
     done = runner.invoke(app, ["--json", "doctor"])
     rows = {check["name"]: check for check in json.loads(done.stdout)}
-    assert rows["home-layout"]["status"] == "warn"
+    assert rows["home-layout"]["status"] == "ok"
+
+
+def test_the_doctor_names_the_agents_a_stopped_move_left_and_the_app_names_no_command(
+    user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = f"{lifecycle.RESUME_LEFT}: ~/.rlx"
+    monkeypatch.setattr(lifecycle, "home_move_left", lambda: (left, None))
+
+    row = diagnostics._check_home_layout()
+
+    assert row is not None and row.status.value == "warn" and row.name == "home-layout"
+    assert row.detail == "the home's move stopped before it resumed what it paused"
+    assert row.fix == f"Bring it back: `{prog.word()} upgrade`"
+    assert row.ui_fix == diagnostics.HOME_LAYOUT_UI_FIX and "upgrade" not in row.ui_fix
 
 
 def test_an_install_rlx_does_not_upgrade_still_has_its_home_moved_by_upgrade(
@@ -1647,7 +1715,7 @@ def test_a_drop_of_the_cache_holds_the_home_s_move_lock_and_removes_it_renamed_a
 
 
 def test_an_upgrade_starts_the_service_again_only_once_the_home_has_moved(
-    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+    begun: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The upgrade stops the service before its installer (#32); it starts it again after the
     new install moved the home, so it runs on ~/.rlx. Mutant: started again right after the
@@ -1839,15 +1907,15 @@ def test_a_crash_after_the_root_rename_with_the_variable_set_is_finished(
     assert (user_home / ".aisquare").is_symlink() and home_migration.planned_move() is None
 
 
-def test_upgrade_check_says_in_words_that_the_home_would_move(
-    old_home: Path, user_home: Path, installed: Installed
+def test_upgrade_check_says_in_words_that_it_finishes_the_move(
+    begun: Path, user_home: Path, installed: Installed
 ) -> None:
     """Blocker 4: only --json said it."""
     result = CliRunner().invoke(app, ["upgrade", "--check"])
 
     assert result.exit_code == 0, result.output
     said = result.output.replace("\n", " ")
-    assert f"home: laid out before 0.10.2 — `{prog.word()} upgrade` moves it ({MOVE})" in said
+    assert f"home: its move stopped — `{prog.word()} upgrade` finishes it ({MOVE})" in said
     assert "nothing newer to install" in said and "nothing to upgrade" not in said
 
 
@@ -2061,7 +2129,7 @@ def test_a_roll_back_takes_the_lock_and_refuses_a_busy_home(
 
 
 def test_a_move_still_running_past_the_wait_is_said_unfinished_from_the_home_s_state(
-    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+    begun: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """m2: a run that did not answer in time was said rolled back. Since 0.10.2.1 the mover is
     detached and never killed: past the wait it goes on by itself, and the home's state says
@@ -2097,7 +2165,7 @@ def test_a_move_still_running_past_the_wait_is_said_unfinished_from_the_home_s_s
 
 
 def test_after_a_move_at_a_terminal_the_cache_is_offered_and_can_be_dropped(
-    old_home: Path,
+    begun: Path,
     user_home: Path,
     installed: Installed,
     monkeypatch: pytest.MonkeyPatch,
@@ -2117,13 +2185,13 @@ def test_after_a_move_at_a_terminal_the_cache_is_offered_and_can_be_dropped(
     result = CliRunner().invoke(app, ["upgrade"])
 
     assert result.exit_code == 0, result.output
-    assert asked[0].endswith(f"Move its home, {MOVE}?") and asked[1].startswith("Drop its cache")
+    assert asked[0].endswith("Finish it?") and asked[1].startswith("Drop its cache")
     assert "✓ the cache was dropped" in result.output
     assert not (user_home / ".rlx" / "cache").exists()
 
 
 def test_off_a_terminal_the_cache_is_said_and_move_home_drops_it_after(
-    old_home: Path, user_home: Path, installed: Installed
+    begun: Path, user_home: Path, installed: Installed
 ) -> None:
     (paths.cache_dir() / "big.bin").write_bytes(b"x" * 4096)
 
@@ -2161,9 +2229,9 @@ def test_the_move_renames_and_never_copies(old_home: Path, user_home: Path) -> N
         assert (os.stat(path).st_dev, os.stat(path).st_ino) == before[name], name
 
 
-def test_the_dialog_says_what_the_move_pauses_and_names_no_command() -> None:
-    """m7, then 0.10.2.1: the dialog says what the move pauses and resumes, from the plan, each
-    once and in rlx's words; what it cannot pause takes its button away."""
+def test_the_dialog_says_what_a_stopped_move_left_to_resume_and_names_no_command() -> None:
+    """m7, then 0.10.2.1: the dialog says what the press resumes, from the plan, each once and
+    in rlx's words."""
     from aisquare.cli.ui.update import UpdateScreen
 
     plan = UpgradePlan(
@@ -2174,26 +2242,26 @@ def test_the_dialog_says_what_the_move_pauses_and_names_no_command() -> None:
         argv=("uv",),
         env={},
         reason=None,
-        home_move=MOVE,
+        home_move=f"{lifecycle.RESUME_LEFT}: ~/.rlx",
         home_busy=("· 2 agents on rlxs: manager, coder-1", "· the watcher"),
     )
     screen = UpdateScreen(plan, 0, "0.9.0", checking=False)
     said = screen.body().plain
 
-    assert "pauses everything that runs on it and resumes it all after" in said
-    assert "· 2 agents on rlxs: manager, coder-1\n· the watcher" in said
-    assert "stop them first" not in said and screen.offers_update
-
-    blocked = replace(plan, home_blocked="an older rlx (pid 9) runs: quit it")
-    screen = UpdateScreen(blocked, 0, "0.9.0", checking=False)
-    assert "an older rlx (pid 9) runs: quit it" in screen.body().plain
-    assert not screen.offers_update
+    assert said == (
+        "rlx closes, resumes your agents and reopens here.\n"
+        "rlx's home moved, but the move stopped before it resumed what it had paused. "
+        "rlx resumes:\n"
+        "· 2 agents on rlxs: manager, coder-1\n"
+        "· the watcher"
+    )
+    assert screen.offers_update and screen.confirm_label == "Restart & resume"
 
 
 def test_the_plan_reads_what_the_move_pauses_but_the_service(
-    old_home: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
+    begun: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    named = _an_instance(old_home)
+    named = _an_instance(begun)
     _busy, blocked = lifecycle._running_on_home()
     assert blocked is not None and named in blocked
     asked: list[dict[str, Any]] = []
@@ -2378,9 +2446,8 @@ def test_upgrade_check_on_a_home_part_way_through_its_move_says_so(
     result = CliRunner().invoke(app, ["upgrade", "--check"])
 
     assert result.exit_code == 0, result.output
-    assert "part-way: a run of the move stopped and the next finishes it" in result.output.replace(
-        "\n", " "
-    )
+    said = result.output.replace("\n", " ")
+    assert f"home: its move stopped — `{prog.word()} upgrade` finishes it ({MOVE})" in said
 
 
 # --- round 4, the reviewer's #2295 -----------------------------------------------------------

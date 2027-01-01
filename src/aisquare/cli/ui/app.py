@@ -2187,9 +2187,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         answer hands over (:meth:`_update_pressed`)."""
         self._update_screen: UpdateScreen | None = None
         """The ⬆ dialog last opened, read as it closes."""
-        self._moving_home_only = False
-        """Whether the last ⬆ press was *Restart & move*: the home's move alone (0.10.2.1),
-        which pauses every other rlx window itself, so none refuses its hand-over."""
+        self._resuming_only = False
+        """Whether the last ⬆ press was *Restart & resume*: what a move of the home left paused,
+        alone (0.10.2.1). It installs nothing, so no other rlx window refuses its hand-over."""
         self._accounts = accounts
         self.accounts_overview: AccountsOverview | None = None
         """The last Accounts frame that was read; ``None`` before the first or when disabled."""
@@ -5961,9 +5961,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         An answer that nothing is newer than the version that runs takes the row away and
         says so, and closes the dialog, or keeps it from opening (:meth:`_update_planned`
         opens none without an offer): before the plan was read, the click opened nothing and
-        the row went in silence (review of #301, m2). But not with a home from before 0.10.2
-        to move (#31), or the tray extra this install lacks (PL15): the dialog and the row
-        stay, as the move or the tray alone."""
+        the row went in silence (review of #301, m2). But not with agents a move of the home
+        left paused (#31), or the tray extra this install lacks (PL15): the dialog and the row
+        stay, as the resume or the tray alone."""
         if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR):
             return
         if event.worker is not self._refresh_worker:
@@ -6087,7 +6087,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             worker.name == PRESS_WORKER and not worker.is_finished for worker in self.workers
         ):
             return
-        self._moving_home_only = screen is not None and screen.moves_home_only
+        self._resuming_only = screen is not None and screen.resumes_only
         snapshot = self.snapshot
         project_ids: set[str] = set()
         if snapshot is not None:
@@ -6240,8 +6240,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._star_reattach(trouble=True)
             return
         # A press for the tray alone is said calmly whichever way it went: the one line names
-        # it, and the ⬆ row still offers it (PL15). One that left its home still to move is a
-        # warning, as a press for the move always was (review of #748, MINOR 4).
+        # it, and the ⬆ row still offers it (PL15). One that left the home's move unfinished is
+        # a warning, as a press for the move always was (review of #748, MINOR 4).
         trouble = (
             bool(outcome.failed)
             or outcome.home_left
@@ -6969,9 +6969,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         others = (
             ()
             if registration is None
-            # The home's move alone asks every other rlx window to quit itself, and says so in
-            # its dialog (0.10.2.1): refused here, it was refused for what it pauses.
-            or (event.args == UPDATE_HAND_OFF and self._moving_home_only)
+            # What a move of the home left paused, brought back: nothing is installed under
+            # another rlx window (0.10.2.1).
+            or (event.args == UPDATE_HAND_OFF and self._resuming_only)
             # Not the rlx service: the command stops it, and the upgrade starts it again, itself
             # (``lifecycle.running_asqs`` leaves it out the same way; #32, #1743).
             else tuple(i.label for i in registration.others if i.kind != "service")

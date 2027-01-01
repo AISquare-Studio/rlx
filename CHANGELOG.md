@@ -27,6 +27,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   yes once, with *Take back* beside it, and Settings lists them all. The
   [guide](docs/opencode.md) has the rest.
 
+### Changed
+
+- **rlx no longer asks you to move its home.** A home from before 0.10.2 (`~/.aisquare`) works
+  where it is, and stays there. The row **Move rlx's home** in the left sidebar and its dialog are
+  gone, and no update moves the home any more. Doctor says how it is laid out as a plain fact, not
+  as something to mend. `rlx move-home` still moves it when you want that. If a move stopped before
+  it resumed your agents, the row says **Resume your agents**. An update to this release is still
+  run by the one you have: up to 0.10.7 it says that it moves an old home, and moves it.
+
 ### Fixed
 
 - **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on

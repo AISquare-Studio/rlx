@@ -505,10 +505,10 @@ class UpgradePlan:
     tools their safety list denies here, each with those tools:
     ``reviewer (Edit, NotebookEdit, Write)``."""
     home_move: str | None = None
-    """The move this home needs to the layout 0.10.2 keeps (``services.home_migration``), in
-    words: ``~/.aisquare → ~/.rlx``; ``None`` for a home laid out so already (#31)."""
+    """What is left of a move of this home that has begun (:func:`home_move_left`), in words;
+    ``None`` for any other home, one from before 0.10.2 too: no update moves it (0.10.8)."""
     home_refusal: str | None = None
-    """Why this home cannot be moved as it stands, when it cannot (both homes there)."""
+    """Why this rlx cannot finish the move that has begun, when it cannot (its journal)."""
     home_busy: tuple[str, ...] = ()
     """What the move pauses on this home and resumes after it, said in rlx's words, grouped
     and de-duplicated, with no command (``home_migration.WhatPauses.said``, 0.10.2.1): read
@@ -919,7 +919,7 @@ def upgrade_plan(
         live, _unlistened, fleet_error = running_fleet()
         remote = running_remote()
         asqs = running_asqs()
-    home_move, home_refusal = planned_home_move()
+    home_move, home_refusal = home_move_left()
     home_busy, home_blocked = _running_on_home() if home_move is not None else ((), None)
     return UpgradePlan(
         route=route,
@@ -955,10 +955,10 @@ def upgrade_plan(
 
 
 TRAY_NOT_ADDED_KEY = "updates.tray_not_added"
-"""``ui_state``: the release whose add of the ``tray`` extra failed in a run that left its old
-home where it was (review of #748, MAJOR 2). While that home is still to move, the plan moves
-it alone (:func:`_tray_not_added_here`): a retry or a *Move rlx's home* press never reinstalls
-first. Once the home has moved, the add is offered again, as a press of its own."""
+"""``ui_state``: the release whose add of the ``tray`` extra failed in a run that left the home's
+move unfinished (review of #748, MAJOR 2). While something of that move is left, the plan
+finishes it alone (:func:`_tray_not_added_here`): a retry never reinstalls first. Once it is
+finished, the add is offered again, as a press of its own."""
 
 
 def record_tray_not_added(version: str) -> None:
@@ -995,13 +995,16 @@ def _tray_not_added_here(version: str) -> bool:
     return row is not None and install_route.same_version(str(row[0]), version)
 
 
-def planned_home_move() -> tuple[str | None, str | None]:
-    """``(move, refusal)``: the move this home needs, in words, and why it cannot be made as
-    it stands; both ``None`` for a home in the new layout. Reads only."""
+def home_move_left() -> tuple[str | None, str | None]:
+    """``(left, refusal)``: what is left of a move of this home that has begun, in words, and why
+    this rlx cannot finish it; both ``None`` where none has. Reads only.
+
+    A home from before 0.10.2 that nobody asked to move has none: since 0.10.8 no update moves
+    it, and nothing offers to (``rlx move-home`` still does)."""
     from aisquare.services import home_migration
 
     try:
-        found = home_migration.planned_move()
+        found = home_migration.begun_move()
     except home_migration.MigrationRefused as exc:
         return None, exc.reason
     if found is None:
@@ -1010,14 +1013,12 @@ def planned_home_move() -> tuple[str | None, str | None]:
             # paused (0.10.2.1): the next run of it resumes them.
             return f"{RESUME_LEFT}: {paths.shown(paths.aisquare_home())}", None
         return None, None
-    if found.journal is not None:
-        # A run of the move stopped part-way (the tester's N4): the next one finishes it.
-        return f"{found.shown}, part-way: a run of the move stopped and the next finishes it", None
+    # A run of the move stopped part-way (the tester's N4): the next one finishes it.
     return found.shown, None
 
 
 RESUME_LEFT = "nothing left to move; resumes what a stopped move paused"
-""":func:`planned_home_move`'s words for a home whose move was made by a run that stopped
+""":func:`home_move_left`'s words for a home whose move was made by a run that stopped
 before it resumed what it paused (0.10.2.1): the next run of the move resumes them."""
 
 
@@ -1030,7 +1031,7 @@ def _running_on_home() -> tuple[tuple[str, ...], str | None]:
     try:
         # The move made, its run stopped before it resumed (RESUME_LEFT): the next run pauses
         # nothing and resumes what that one paused, which is what is said (#758's tester).
-        left = home_migration.pause_left() if home_migration.planned_move() is None else None
+        left = home_migration.pause_left() if home_migration.begun_move() is None else None
         if left is not None:
             return tuple(home_migration.resumes_said(left)), None
         found = home_migration.what_pauses(but_the_service=True)
@@ -1040,20 +1041,20 @@ def _running_on_home() -> tuple[tuple[str, ...], str | None]:
 
 
 def move_home_here(*, progress: Callable[[str], None] | None = None) -> HomeMove:
-    """Move an old home by THIS install (``rlx move-home``): what ``rlx upgrade`` does when the
-    release is already the latest, so the first upgrade to one that moves homes is followed by
-    the move (#31). Since 0.10.2.1 in a process of its own, detached (:func:`_run_the_mover`):
-    it pauses what runs on the home, the app's own window among what it may stop."""
+    """Finish the home's move that has begun by THIS install (``rlx move-home``): what ``rlx
+    upgrade`` does when the release is already the latest. Since 0.10.2.1 in a process of its
+    own, detached (:func:`_run_the_mover`): it pauses what runs on the home, the app's own
+    window among what it may stop."""
     return _run_the_mover(selfcli.argv_for([]), pauses=True, progress=progress)
 
 
 def move_home_in(
     script: Path, *, version: str | None = None, progress: Callable[[str], None] | None = None
 ) -> HomeMove:
-    """Move an old home by the NEW install, in a process of its own: ``<script> --json
-    move-home``, as the hook refresh runs it (:func:`_refresh`). Its answer is one JSON object;
-    anything else is said as the problem, and the home is then whatever that run left, which
-    its journal says (a re-run finishes or rolls it back). An install of
+    """Finish the home's move that has begun by the NEW install, in a process of its own:
+    ``<script> --json move-home``, as the hook refresh runs it (:func:`_refresh`). Its answer is
+    one JSON object; anything else is said as the problem, and the home is then whatever that
+    run left, which its journal says (a re-run finishes or rolls it back). An install of
     :data:`FIRST_PAUSING_MOVE` or later (``version``) pauses what runs and resumes it after,
     as the run that asked for the upgrade agreed to."""
     pauses = version is not None and install_route.is_newer(FIRST_PAUSING_MOVE, version) is False
@@ -2127,12 +2128,11 @@ def upgrade(
 
 
 def _moves_the_home_anyway(plan: UpgradePlan, version: str | None) -> bool:
-    """Whether a run whose add of the tray failed still moves the old home (review of #748,
-    MAJOR 2): a tray-only run (:attr:`UpgradePlan.tray_only`) with a home to move, whose
-    install in place answers the release that runs (``version``). The add was all it would have
-    installed, so that release is kept, and the move it needed anyway goes ahead by it. Before,
-    the home stayed where it was, nothing said so, and every retry and every *Move rlx's home*
-    press reinstalled first."""
+    """Whether a run whose add of the tray failed still finishes the home's move (review of
+    #748, MAJOR 2): a tray-only run (:attr:`UpgradePlan.tray_only`) with a move that has begun,
+    whose install in place answers the release that runs (``version``). The add was all it would
+    have installed, so that release is kept, and the move goes ahead by it. Before, the home
+    stayed where it was, nothing said so, and every retry reinstalled first."""
     return (
         plan.tray_only
         and plan.home_move is not None

@@ -1321,13 +1321,31 @@ def test_off_a_terminal_without_yes_nothing_is_paused_and_the_refusal_says_why(
     assert live == ["coder-1", "manager", "manager"]
 
 
-def test_upgrade_moves_a_busy_home_by_a_detached_mover_saying_each_step(
+class Crash(BaseException):
+    """The mover killed where it stands: nothing after it runs."""
+
+
+def _stopped_before_its_first_step() -> None:
+    """A move that paused what runs, began, and was killed before it did anything."""
+
+    def killed(journal: home_migration.Journal) -> None:
+        raise Crash
+
+    with pytest.MonkeyPatch.context() as crash:
+        crash.setitem(home_migration._MOVE_STEPS, "backup", killed)
+        with pytest.raises(Crash):
+            home_migration.move_home(pause=True)
+
+
+def test_upgrade_finishes_a_stopped_move_by_a_detached_mover_saying_each_step(
     home: Home,
     installed: Installed,  # noqa: F811
 ) -> None:
-    """``rlx upgrade`` on the latest release: the move is made by this install's ``move-home
-    --yes``, in a process of its own (here run in this one), each step it says shown as it
-    comes; the person agreed at ``upgrade``'s own question (``--yes`` here)."""
+    """``rlx upgrade`` on the latest release finishes a move that stopped: this install's
+    ``move-home --yes``, in a process of its own (here run in this one), each step it says
+    shown as it comes, and what the move paused is back."""
+    _stopped_before_its_first_step()
+
     result = CliRunner().invoke(app, ["upgrade", "--yes"])
 
     assert result.exit_code == 0, result.output
@@ -1335,7 +1353,7 @@ def test_upgrade_moves_a_busy_home_by_a_detached_mover_saying_each_step(
         ["--json", "move-home", "--yes", "--progress"]
     ]
     said = result.output
-    assert "… pausing manager on alpha" in said and "… resuming coder-1 on beta" in said
+    assert "… resuming manager on alpha" in said and "… resuming coder-1 on beta" in said
     assert "✓ the home moved: ~/.aisquare → ~/.rlx" in said
     assert "resumed 3 agents" in said
     _assert_all_back(home, root=home.new)
@@ -1421,10 +1439,6 @@ def test_what_will_not_pause_resumes_what_paused_and_refuses_for_it_alone(
 # --- acceptance 3: a mover that dies between the pause and the resume -------------------------
 
 
-class Crash(BaseException):
-    """The mover killed where it stands: nothing after it runs."""
-
-
 def test_a_mover_killed_mid_move_is_finished_by_the_next_run_which_resumes_the_agents(
     home: Home, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1471,7 +1485,7 @@ def test_a_mover_killed_after_the_move_before_the_resume_has_the_next_run_resume
     assert paths.home_of() == (home.new, paths.NEW), "the move was made"
     assert home_migration.pause_left() is not None
     # The app's ⬆ row offers the rest of it.
-    move, refusal = lifecycle.planned_home_move()
+    move, refusal = lifecycle.home_move_left()
     assert refusal is None and move is not None and move.startswith(lifecycle.RESUME_LEFT)
 
     result = CliRunner().invoke(app, ["move-home"])
@@ -1479,7 +1493,7 @@ def test_a_mover_killed_after_the_move_before_the_resume_has_the_next_run_resume
     assert result.exit_code == 0, result.output
     assert "what its move paused is back" in result.output
     _assert_all_back(home, root=home.new)
-    assert lifecycle.planned_home_move() == (None, None)
+    assert lifecycle.home_move_left() == (None, None)
 
 
 def test_after_a_mover_killed_before_the_resume_the_dialog_says_what_the_press_resumes(
@@ -1510,11 +1524,10 @@ def test_after_a_mover_killed_before_the_resume_the_dialog_says_what_the_press_r
     screen = UpdateScreen(plan, 3, plan.current, checking=False)
     said = screen.body().plain
 
-    assert screen.moves_home_only and screen.offers_update
+    assert screen.resumes_only and screen.offers_update
     assert said.splitlines() == [
-        "rlx closes, finishes the move of its home (~/.rlx) and reopens here.",
-        "The home moved, but the run that moved it stopped before it resumed what it paused. "
-        "rlx resumes:",
+        "rlx closes, resumes your agents and reopens here.",
+        "rlx's home moved, but the move stopped before it resumed what it had paused. rlx resumes:",
         "· 1 agent on alpha: manager",
         "· 1 agent on beta: manager",
         "· the watcher, if it is not running",
@@ -1700,25 +1713,12 @@ def test_one_server_spelled_two_ways_is_counted_once(monkeypatch: pytest.MonkeyP
     ]
 
 
-def test_the_app_s_dialog_says_the_list_and_names_no_command(home: Home) -> None:
-    from aisquare.cli.ui.update import UpdateScreen
-
+def test_an_upgrade_s_plan_holds_nothing_of_an_old_home_that_is_busy(home: Home) -> None:
+    """No update moves it unasked (0.10.8), so none pauses its agents, and none counts them."""
     plan = lifecycle.upgrade_plan()
-    screen = UpdateScreen(plan, 3, plan.current, checking=False)
-    said = screen.body().plain
 
-    assert plan.home_move == "~/.aisquare → ~/.rlx" and plan.home_blocked is None
-    assert screen.moves_home_only and screen.offers_update
-    assert screen.confirm_label == "Restart & move"
-    assert "pauses everything that runs on it and resumes it all after" in said
-    assert "· 1 agent on alpha: manager\n· 2 agents on beta: manager, coder-1" in said
-    assert "Paused already, and left paused: coder-1 on alpha." in said
-    assert "one at a question or with a draft in its box pauses at once" in said
-    assert "Its conversation resumes after the move" in said
-    assert "· rlx's service" not in said.splitlines(), "every move stops it and starts it again"
-    lines = said.splitlines()
-    assert len(lines) == len(set(lines)), "no line twice"
-    assert GUARD.search(said) is None, "no command to type (R13)"
+    assert (plan.home_move, plan.home_refusal, plan.home_blocked) == (None, None, None)
+    assert plan.home_busy == ()
 
 
 # --- the hub's (c): a Codex agent comes back on its thread, under the new home ----------------

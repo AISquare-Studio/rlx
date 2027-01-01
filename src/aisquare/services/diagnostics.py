@@ -804,38 +804,34 @@ def _config_file_kind() -> str:
         return "unreadable"
 
 
-HOME_LAYOUT_UI_FIX = "Move it with ⬆ Move rlx's home in the sidebar, once nothing runs on it"
+HOME_LAYOUT_UI_FIX = "Bring them back with ⬆ Resume your agents in the sidebar"
 """The home-layout row's fix in asq, which names no command (R13): the update row's own action
 (``cli.ui.sidebar.HOME_MOVE_ROW``), which hands off to the one-click upgrade."""
 
 
 def _check_home_layout() -> DoctorCheck | None:
-    """A home laid out before 0.10.2 that the move has not moved yet (#31): ``rlx upgrade`` moves
-    it, on the release that runs too (an upgrade from 0.10.1 is 0.10.1's code, which cannot). A
-    warning, never a failure: the old home works as it is. ``None`` for a home in the new
-    layout. Reads only (``lifecycle.planned_home_move``)."""
+    """What there is to say of how the home is laid out (#31). A move that stopped before it
+    brought back what it paused is a warning (``lifecycle.home_move_left``). A home laid out
+    before 0.10.2 is a plain fact: it works as it is, and nothing asks to move it (0.10.8).
+    ``None`` for any other. Reads only."""
     from aisquare.services import lifecycle
 
     try:
-        move, refusal = lifecycle.planned_home_move()
+        left, _refusal = lifecycle.home_move_left()
+        layout = paths.home_layout()
     except Exception:
         return None
-    if refusal is not None:
+    if left is not None:
         return _warn(
             "home-layout",
-            f"laid out before 0.10.2, and it cannot be moved as it stands: {refusal}",
-            f"Move what is in the way aside, then run `{prog.word()} upgrade`",
-            ui_fix="Move what is in the way aside, then use ⬆ Move rlx's home in the sidebar",
+            "the home's move stopped before it resumed what it paused",
+            f"Bring it back: `{prog.word()} upgrade`",
+            ui_fix=HOME_LAYOUT_UI_FIX,
         )
-    if move is None:
-        return None
-    return _warn(
-        "home-layout",
-        f"laid out before 0.10.2 ({move})"
-        + prog.detail_advice(f": `{prog.word()} upgrade` moves it, once nothing runs on it"),
-        f"Move it: `{prog.word()} upgrade` (run it again if it installed a release)",
-        ui_fix=HOME_LAYOUT_UI_FIX,
-    )
+    if layout == paths.OLD:
+        home = paths.shown(paths.aisquare_home())
+        return _ok("home-layout", f"{home} is laid out as before 0.10.2, which works as it is")
+    return None
 
 
 def _check_home_filesystem() -> DoctorCheck:

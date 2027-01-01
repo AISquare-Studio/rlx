@@ -2,9 +2,10 @@
 ``~/.rlx``, or a home ``RLX_HOME``/``AISQUARE_HOME`` names in place, as docs/home-layout.md lays
 it out.
 
-WHEN: only when asked, by ``rlx upgrade`` (and the app's Update, which runs it) and its hidden
-``rlx move-home``; never on an ordinary command's start (the manager's condition 1 on #31).
-An old home keeps working as it is until then (H1).
+WHEN: only when asked, by ``rlx move-home``; never by an update, and never on an ordinary
+command's start (the manager's condition 1 on #31). An old home keeps working as it is (H1).
+Until 0.10.8 ``rlx upgrade`` and the app's Update moved it too; they only finish a move that has
+begun (:func:`begun_move`).
 
 ONLY WHEN THE HOME IS QUIET (:func:`running_on_home`): no rlx on it, no fleet agent of any of
 its projects that may still run, no live pane on rlx's tmux server or one a launch record names,
@@ -469,27 +470,39 @@ class Plan:
         return f"{paths.shown(self.old_root)} → {paths.shown(self.new_root)}"
 
 
+def begun_move() -> Plan | None:
+    """The move of this process's home that a run began and did not finish, or ``None``: what an
+    upgrade finishes, and all it does to a home (since 0.10.8 no update begins one). Reads only.
+    Raises :class:`MigrationRefused` for a journal this rlx cannot take up."""
+    root, _layout = paths.home_of(_without_home_variables() if _names_the_default_home() else None)
+    unfinished = _unfinished_move(root)
+    if unfinished is None:
+        return None
+    if not unfinished.named:
+        # Found where it lies: under ~/.rlx, the root's rename was made, whatever a crash
+        # between that rename and its line in the journal left the journal saying.
+        unfinished.flipped = root == Path(unfinished.new_root)
+    return Plan(
+        Path(unfinished.old_root),
+        Path(unfinished.new_root),
+        unfinished.named,
+        (),
+        unfinished,
+    )
+
+
 def planned_move() -> Plan | None:
-    """The move this process's home needs (:func:`paths.home_of`), or ``None``: a home in the new
-    layout with no unfinished move, or no home at all. Reads only. Raises
-    :class:`MigrationRefused` for a home that cannot be moved as it stands: both ``~/.aisquare``
-    and ``~/.rlx`` there, or a place in the new layout taken already."""
+    """The move ``rlx move-home`` would make of this process's home (:func:`paths.home_of`), one
+    that has begun first (:func:`begun_move`); or ``None``: a home in the new layout with no
+    unfinished move, or no home at all. Reads only. Raises :class:`MigrationRefused` for a home
+    that cannot be moved as it stands: both ``~/.aisquare`` and ``~/.rlx`` there, or a place in
+    the new layout taken already."""
+    begun = begun_move()
+    if begun is not None:
+        return begun
     default = _names_the_default_home()
     root, layout = paths.home_of(_without_home_variables() if default else None)
     named = paths.named_home() is not None and not default
-    unfinished = _unfinished_move(root)
-    if unfinished is not None:
-        if not unfinished.named:
-            # Found where it lies: under ~/.rlx, the root's rename was made, whatever a crash
-            # between that rename and its line in the journal left the journal saying.
-            unfinished.flipped = root == Path(unfinished.new_root)
-        return Plan(
-            Path(unfinished.old_root),
-            Path(unfinished.new_root),
-            unfinished.named,
-            (),
-            unfinished,
-        )
     if layout == paths.NEW:
         old = Path.home() / paths.OLD_HOME_NAME
         # ~/.aisquare the move's link to ~/.rlx is no second home: a junction on Windows

@@ -18,9 +18,10 @@ by itself would take the keys the owner is typing into a pane. *Restart & update
 Doctor's Update takes (``FleetApp.on_doctor_view_hand_off``). Cancel or Escape answers
 ``False`` and nothing changes.
 
-With nothing newer, the press makes what the same upgrade makes on the release that runs: the
-move of a home from before 0.10.2 (#31, *Restart & move*), and the ``tray`` extra an install
-lacks when 0.10.1's upgrade moved it here (PL15, *Restart & add*), its icon named as the OS
+With nothing newer, the press makes what the same upgrade makes on the release that runs: it
+brings back the agents a move of rlx's home paused and never resumed (#31, *Restart & resume*;
+never the move itself, which is the person's own since 0.10.8), and adds the ``tray`` extra an
+install lacks when 0.10.1's upgrade moved it here (PL15, *Restart & add*), its icon named as the OS
 names it (``install_route.tray_icon``).
 
 An install asq does not update itself (Homebrew, pip, pipx) gets the command that does,
@@ -50,7 +51,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
 from aisquare.services.install_route import tray_icon
-from aisquare.services.lifecycle import RESUME_LEFT, UpgradePlan, newer_release, taken_refusal
+from aisquare.services.lifecycle import UpgradePlan, newer_release, taken_refusal
 
 PLAN_WORKER = "update-plan"
 """The read the row starts before the dialog opens: how this install upgrades, and whether
@@ -102,36 +103,12 @@ def taken_line(plan: UpgradePlan) -> str | None:
     return taken_refusal("upgrade", plan.commands_taken, again=TAKEN_AGAIN)
 
 
-def home_pause_text(plan: UpgradePlan, live: int) -> Text:
-    """What the home's move pauses and resumes after it (0.10.2.1), as the plan read it
-    (``UpgradePlan.home_busy``: ``home_migration.WhatPauses.said``): the agents by project,
-    the watcher, Remote, the other rlx windows, the service and any session rlx cannot resume,
-    each once, in rlx's words, and what that costs each agent; or the ``live`` agents the frame
-    shows when the plan read none (the reviewer's m7 on #31). asq names no command (R13)."""
-    text = Text()
-    if plan.home_blocked is not None:
-        text.append("⚠ rlx cannot pause everything on this home, so it does not move it: ")
-        text.append(plan.home_blocked)
-        return text
-    if plan.home_move is not None and plan.home_move.startswith(RESUME_LEFT):
-        # Moved already by a run that stopped before it resumed: the press resumes, and pauses
-        # and moves nothing (the tester's MINOR on #758).
-        text.append("The home moved, but the run that moved it stopped before it resumed what")
-        text.append(" it paused. rlx resumes:")
-        for line in plan.home_busy:
-            text.append("\n")
-            text.append(line)
-        return text
-    if not plan.home_busy:
-        if live:
-            agents = "the running agent" if live == 1 else f"the {live} running agents"
-            text.append(
-                f"To move it, rlx pauses {agents} and resumes each after it, under its own name."
-            )
-        else:
-            text.append("Nothing runs on this home: nothing is paused.")
-        return text
-    text.append("To move it, rlx pauses everything that runs on it and resumes it all after:")
+def resume_text(plan: UpgradePlan) -> Text:
+    """What the press brings back (``UpgradePlan.home_busy``: ``home_migration.resumes_said``):
+    the home moved, and the run that moved it stopped before it resumed what it paused. It
+    pauses and moves nothing (the tester's MINOR on #758). asq names no command (R13)."""
+    text = Text("rlx's home moved, but the move stopped before it resumed what it had paused.")
+    text.append(" rlx resumes:")
     for line in plan.home_busy:
         text.append("\n")
         text.append(line)
@@ -197,10 +174,11 @@ class UpdateScreen(ModalScreen[bool]):
             button.label = self.confirm_label
 
     @property
-    def moves_home_only(self) -> bool:
-        """Whether the press moves a home from before 0.10.2 and installs nothing: the plan has
-        a move (``UpgradePlan.home_move``) and :attr:`version` is no newer than the one that
-        runs (#31). A newer release PyPI names makes it an update that also moves the home."""
+    def resumes_only(self) -> bool:
+        """Whether the press brings back what a move of the home left paused and installs
+        nothing: the plan has it (``UpgradePlan.home_move``) and :attr:`version` is no newer than
+        the one that runs (#31). A newer release PyPI names makes it an update that resumes them
+        too."""
         return (
             self.plan.home_move is not None
             and newer_release(self.version, self.plan.current) is not True
@@ -209,7 +187,7 @@ class UpdateScreen(ModalScreen[bool]):
     @property
     def adds_tray_only(self) -> bool:
         """Whether the press adds the tray extra this install lacks and installs nothing newer,
-        with no home to move: the plan adds it (``UpgradePlan.tray``) and :attr:`version` is no
+        with nothing to resume: the plan adds it (``UpgradePlan.tray``) and :attr:`version` is no
         newer than the one that runs (PL15). A newer release makes it an update, which adds it
         too, as every update of such an install does."""
         return (
@@ -225,34 +203,27 @@ class UpdateScreen(ModalScreen[bool]):
 
     @property
     def confirm_label(self) -> str:
-        """The press's words: the home moved alone, the tray's icon added alone, or an update."""
-        if self.moves_home_only:
-            return "Restart & move"
+        """The press's words: the agents resumed alone, the tray's icon added alone, or an
+        update."""
+        if self.resumes_only:
+            return "Restart & resume"
         return "Restart & add" if self.adds_tray_only else "Restart & update"
 
     @property
     def offers_update(self) -> bool:
         """Whether *Restart & update* is offered: an install asq updates, with nothing of
-        another program's in the way (:func:`taken_line`); or the home's move alone, which is
-        rlx's own on any install (#31), unless there is something on the home rlx cannot pause
-        (``UpgradePlan.home_blocked``), which the dialog says instead."""
-        if self.moves_home_only:
-            return self.plan.home_blocked is None
+        another program's in the way (:func:`taken_line`); or the agents' resume alone, which is
+        rlx's own on any install (#31)."""
+        if self.resumes_only:
+            return True
         return self.plan.runnable and taken_line(self.plan) is None
 
     def body(self) -> Text:
         """What the dialog says, above its buttons."""
         text = Text()
-        move = self.plan.home_move
-        if self.moves_home_only and move is not None:
-            if move.startswith(RESUME_LEFT):
-                where = move.rpartition(": ")[2]
-                text.append(
-                    f"rlx closes, finishes the move of its home ({where}) and reopens here.\n"
-                )
-            else:
-                text.append(f"rlx closes, moves its home ({move}) and reopens here.\n")
-            text.append(home_pause_text(self.plan, self.live))
+        if self.resumes_only:
+            text.append("rlx closes, resumes your agents and reopens here.\n")
+            text.append(resume_text(self.plan))
             if self.plan.tray:
                 # The same run reinstalls the release that runs with the extra (PL15).
                 text.append(f"\nIt also adds rlx's {self.tray_words}.")
@@ -292,11 +263,8 @@ class UpdateScreen(ModalScreen[bool]):
                 "and reopens here.\n"
             )
             text.append(agents_line(self.live))
-        if move is not None and not self.moves_home_only:
-            text.append(
-                f"\nIt also moves rlx's home ({move}): it pauses every agent for the move and "
-                "resumes each after it."
-            )
+        if self.plan.home_move is not None:
+            text.append("\nIt also resumes the agents a move of rlx's home left paused.")
         remote = remote_line(self.plan)
         if remote is not None:
             text.append("\n")
@@ -309,8 +277,8 @@ class UpdateScreen(ModalScreen[bool]):
     def heading(self) -> Text:
         """``Update aisquare 0.8.2 → 0.8.3`` once PyPI has answered, ``Update aisquare 0.8.2``
         until then: the versions are data, never markup."""
-        if self.moves_home_only:
-            return Text("Move rlx's home")
+        if self.resumes_only:
+            return Text("Resume your agents")
         if self.adds_tray_only:
             return Text(f"Add rlx's {self.tray_words}")
         text = Text("Update rlx ")

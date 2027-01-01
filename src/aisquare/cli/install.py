@@ -111,7 +111,8 @@ def _plan_json(plan: lifecycle_service.UpgradePlan) -> dict[str, Any]:
         "tools_regained": list(plan.tools_regained),
         # The settings a move back reads from that release's defaults, not this one's.
         "config_defaults_lost": list(plan.config_defaults_lost),
-        # The move of a home from before 0.10.2 to ~/.rlx the run makes (#31), and why not.
+        # What is left of a move of the home that has begun, which the run finishes (#31), and
+        # why it cannot. An old home nobody asked to move has neither (0.10.8).
         "home_move": plan.home_move,
         "home_refusal": plan.home_refusal,
         "home_busy": list(plan.home_busy),
@@ -160,12 +161,12 @@ def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
     _say(f"{release_name(plan.current)} — {plan.route.describe()}")
     _say(_latest_line(plan))
     if plan.home_move is not None:
-        # The move is said with or without a newer release: on the release that runs,
-        # `rlx upgrade` makes it (#31; the manager's #1937 (A) and #1985 (1)).
-        _say(f"home: laid out before 0.10.2 — `{prog.word()} upgrade` moves it ({plan.home_move})")
+        # Said with or without a newer release: on the release that runs, `rlx upgrade`
+        # finishes it (#31; the manager's #1937 (A) and #1985 (1)).
+        _say(f"home: its move stopped — `{prog.word()} upgrade` finishes it ({plan.home_move})")
         _pause_lines(plan)
     elif plan.home_refusal is not None:
-        _say(f"home: laid out before 0.10.2, and cannot be moved as it stands: {plan.home_refusal}")
+        _say(f"home: its move stopped, and this rlx cannot finish it: {plan.home_refusal}")
     # A release PyPI does not list may be on an index the command reads and this CLI does
     # not: PIP_INDEX_URL, pip.conf, pipx's default index, uv.toml, UV_INDEX_URL. Every
     # route's, a uv tool's too, whose receipt does not record an index set in uv's own
@@ -180,7 +181,7 @@ def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
     if plan.runnable:
         if plan.up_to_date:
             # Not "upgrade with: aisquare upgrade", which answers "nothing to do" (sweep of #257);
-            # with a home to move, it does that (the line above).
+            # with a home's move to finish, it does that (the line above).
             _say("nothing newer to install" if plan.home_move is not None else "nothing to upgrade")
             return
         if plan.target is None and plan.update_available is None:
@@ -268,20 +269,26 @@ def _emit_plan(plan: lifecycle_service.UpgradePlan) -> None:
 
 
 def _home_plan_lines(plan: lifecycle_service.UpgradePlan) -> None:
-    """The home's move in the plan (#31): made before the hooks, only while nothing runs."""
+    """What the run finishes of a home's move that has begun (#31): before the hooks."""
     if plan.home_move is not None and not plan.backwards:
-        _say(f"  then:    moves the home: {plan.home_move}, pausing what runs on it")
+        _say(f"  then:    finishes the home's move: {plan.home_move}")
         _pause_lines(plan)
     if plan.home_refusal is not None:
         _say(f"  leaves:  the home where it is — {plan.home_refusal}")
 
 
 def _pause_lines(plan: lifecycle_service.UpgradePlan) -> None:
-    """What the home's move pauses and resumes after it (0.10.2.1), and what it cannot."""
+    """What the home's move pauses and resumes after it (0.10.2.1), or what it only resumes, as
+    it is made already (``lifecycle.RESUME_LEFT``); and what it cannot pause."""
     for line in plan.home_busy:
-        _say(f"  pauses:  {line}")
+        _say(f"  {'resumes:' if _only_resumes(plan) else 'pauses: '} {line}")
     if plan.home_blocked is not None:
         _say(f"  but it cannot pause this, and is refused: {plan.home_blocked}")
+
+
+def _only_resumes(plan: lifecycle_service.UpgradePlan) -> bool:
+    """Whether all that is left of the home's move is to bring back what it paused."""
+    return plan.home_move is not None and plan.home_move.startswith(lifecycle_service.RESUME_LEFT)
 
 
 def _home_lines(home: lifecycle_service.HomeMove) -> None:
@@ -500,11 +507,10 @@ def _move_the_home(
     one_click: bool,
     started: datetime | None,
 ) -> None:
-    """``rlx upgrade`` with a home from before 0.10.2 to move and nothing to install (#31): the
-    release is the latest, or rlx does not upgrade this install itself (Homebrew, pipx): the
-    release that moves homes was installed by one that did not (0.10.1's upgrade knows no
-    move), so its own upgrade makes the move. Asked first at a terminal, as an install is;
-    off one, a dry run unless ``--yes``. After it, at a terminal, the cache is offered."""
+    """``rlx upgrade`` with a home's move to finish and nothing to install (#31): the release is
+    the latest, or rlx does not upgrade this install itself (Homebrew, pipx). Asked first at a
+    terminal, as an install is; off one, a dry run unless ``--yes``. After it, at a terminal,
+    the cache is offered."""
     json_output = get_state().json_output
     where = (
         f"{release_name(plan.current)} is up to date"
@@ -516,28 +522,32 @@ def _move_the_home(
         if json_output:
             _echo_json({"dry_run": True, "upgraded": False, "up_to_date": True, **_plan_json(plan)})
             return
-        _say(f"{where}; its home would move: {plan.home_move}")
+        _say(f"{where}; it would finish its home's move: {plan.home_move}")
         _pause_lines(plan)
         if not dry_run:
             _say(
-                "dry run: nothing moved — rlx pauses what runs on the home for the move and "
-                "asks first: run it again at a terminal, or with --yes"
+                "dry run: nothing changed — rlx asks first: run it again at a terminal, or "
+                "with --yes"
             )
         return
     if not yes:
         # One question, after the list of what pauses (0.10.2.1): asq's ⬆ dialog asked it
         # already, and `--one-click` comes with --yes.
-        _say(f"{where}. rlx moves its home: {plan.home_move}")
+        _say(f"{where}. rlx finishes its home's move: {plan.home_move}")
         _pause_lines(plan)
         question = (
-            home_cli.PAUSE_QUESTION if plan.home_busy else f"Move its home, {plan.home_move}?"
+            "Resume them?"
+            if _only_resumes(plan)
+            else home_cli.PAUSE_QUESTION
+            if plan.home_busy
+            else "Finish it?"
         )
         if not typer.confirm(question, default=False):
             _say("nothing changed")
             _reopen(reopen, one_click=one_click, started=started)
             return
     if not json_output:
-        _say(f"moving the home ({plan.home_move}): pausing what runs on it first")
+        _say(f"finishing the home's move ({plan.home_move})")
     home = lifecycle_service.move_home_here(progress=None if json_output else _moving)
     if json_output:
         _echo_json(
@@ -933,7 +943,7 @@ def _upgrade(
         return
     if not plan.runnable and plan.home_move is not None and not plan.backwards:
         # rlx installs nothing here, but the home's move is its own, on any install (#31): it is
-        # made, and the way this install upgrades is said after (the reviewer's m6).
+        # finished, and the way this install upgrades is said after (the reviewer's m6).
         _move_the_home(
             plan, yes=yes, dry_run=dry_run, reopen=reopen, one_click=one_click, started=started
         )

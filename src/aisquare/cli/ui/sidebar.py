@@ -1286,8 +1286,11 @@ def status_line_tooltip(
     return f"{' · '.join(said)}. {opens}"
 
 
-HOME_MOVE_ROW = "Move rlx's home"
-"""The ⬆ row's words for the move of a home from before 0.10.2 alone (#31): no command (R13)."""
+HOME_MOVE_ROW = "Resume your agents"
+"""The ⬆ row's words while agents a move of rlx's home paused are still paused (#31): the home
+moved, and the run that moved it stopped before it brought them back. No command (R13). Until
+0.10.8 the row offered the move itself, on every start; now it is the person's own, in
+Settings."""
 
 
 def update_row_text(
@@ -1296,7 +1299,8 @@ def update_row_text(
     """``⬆ 0.8.3 · restart to update`` — the row under *⚙ Settings* while a newer release is
     out. An install asq does not update itself (Homebrew, pip) is told how instead, so the
     row says that: its dialog shows the command and no restart. ``home``: no newer release,
-    and a home from before 0.10.2 to move (``updates.Offer.home_only``): ``⬆ Move rlx's home``.
+    and agents a move of the home left paused (``updates.Offer.home_only``): ``⬆ Resume your
+    agents``.
     ``tray``: no newer release, and the icon the tray extra this install lacks shows
     (``updates.Offer.tray_only``, PL15): ``⬆ Add rlx's menu bar icon``."""
     text = Text(no_wrap=True, overflow="ellipsis")
@@ -3039,7 +3043,7 @@ class UpdateRow(Activatable):
         home: bool = False,
         tray: str | None = None,
     ) -> None:
-        """Show the row for ``version`` (``home``: the home's move alone; ``tray``: the tray
+        """Show the row for ``version`` (``home``: the paused agents alone; ``tray``: the tray
         extra's icon alone); ``None`` takes it away."""
         self.version = version
         if version is not None:
@@ -4586,8 +4590,8 @@ class Sidebar(Vertical):
         tray: str | None = None,
     ) -> None:
         """The ⬆ row for a newer release (``services.updates.check_for_release``), or for the
-        move of a home from before 0.10.2 alone (``home``), or for the tray extra's icon alone
-        (``tray``); ``None`` hides it."""
+        agents a move of the home left paused alone (``home``), or for the tray extra's icon
+        alone (``tray``); ``None`` hides it."""
         self.query_one(UpdateRow).offer(version, runnable=runnable, home=home, tray=tray)
 
     def _paint_status(self) -> None:

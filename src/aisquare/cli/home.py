@@ -1,8 +1,9 @@
 """``rlx move-home``: move a home from before 0.10.2 to ``~/.rlx``, in the new layout (#31).
 
-Hidden: ``rlx upgrade`` (and the app's Update, which runs it) is the way a person moves the home,
-and runs this in the new install, detached (``services.lifecycle._run_the_mover``). The work is
-``services.home_migration``; this module parses, asks, prints and honours ``--json``.
+The one way to move such a home: no update does it unasked (0.10.8). ``rlx upgrade`` runs it in
+the new install, detached (``services.lifecycle._run_the_mover``), only to finish a move that
+began. Hidden in the help. The work is ``services.home_migration``; this module parses, asks,
+prints and honours ``--json``.
 
 Since 0.10.2.1 a busy home is not refused: what runs on it is paused, the home moved, and all
 of it resumed. It is said first, and asked at a terminal (``--yes`` skips the question); off a

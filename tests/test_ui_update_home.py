@@ -1,10 +1,11 @@
-"""The app's own way to move a home from before 0.10.2 (#31; the manager's decision #1985).
+"""What the ⬆ row says of rlx's home: the agents a stopped move left paused, and nothing else.
 
-The ⬆ row offers *Move rlx's home* even with no newer release; its dialog says the move, and its
-press hands off to the same one-click upgrade (``upgrade --one-click``), which moves the home and
-reopens rlx. Driven through the real row and dialog with the upgrade stubbed. The daily check's
-offer, the one-click run itself and the Doctor's row are tests/test_home_migration.py's, with no
-UI fake of tmux in the way of the quiet check.
+*Move rlx's home* stood there for every home from before 0.10.2, at every start (#31). Since
+0.10.8 such a home stays as it is and nothing asks about it. A move that was made, and stopped
+before it resumed what it had paused, still has the row: its press hands off to the one-click
+upgrade (``upgrade --one-click``), which resumes them and reopens rlx. Driven through the real
+row and dialog with the upgrade stubbed. The daily check's offer, the one-click run itself and
+Doctor's row are tests/test_home_migration.py's.
 """
 
 from __future__ import annotations
@@ -36,8 +37,9 @@ from tests.test_ui_update_row import (  # noqa: F401
 )
 from tests.ui_workers import settle_page
 
-MOVE = "~/.aisquare → ~/.rlx"
-HOME_OFFER = updates.Offer("0.9.0", "0.9.0", runnable=True, announce=False, home_move=MOVE)
+LEFT = f"{lifecycle.RESUME_LEFT}: ~/.rlx"
+BUSY = ("· 1 agent on rlx: coder-1", "· the watcher, if it is not running")
+HOME_OFFER = updates.Offer("0.9.0", "0.9.0", runnable=True, announce=False, home_move=LEFT)
 
 
 def _home_plan(latest: str = "0.9.0") -> UpgradePlan:
@@ -49,13 +51,14 @@ def _home_plan(latest: str = "0.9.0") -> UpgradePlan:
         argv=("uv", "tool", "install", "--force", "aisquare-cli>=0.9.0"),
         env={},
         reason=None,
-        home_move=MOVE,
+        home_move=LEFT,
+        home_busy=BUSY,
     )
 
 
 @pytest.fixture
 def home_planned(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """``upgrade_plan`` as the dialog asks it, for a home from before 0.10.2 to move."""
+    """``upgrade_plan`` as the dialog asks it, for a home whose move left agents paused."""
     asked: list[dict[str, Any]] = []
 
     def plan(target: str | None = None, **kwargs: Any) -> UpgradePlan:
@@ -70,7 +73,7 @@ def home_planned(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 # --- the row ---------------------------------------------------------------------------------
 
 
-def test_an_old_home_with_nothing_newer_has_the_row_offer_to_move_it() -> None:
+def test_agents_a_stopped_move_left_paused_have_the_row_with_nothing_newer() -> None:
     async def body(pilot: Pilot[None], app: FleetApp) -> tuple[bool, str, list[str]]:
         row = app.query_one(UpdateRow)
         return row.display, shown(row), await _toasts(app)
@@ -82,13 +85,13 @@ def test_an_old_home_with_nothing_newer_has_the_row_offer_to_move_it() -> None:
     assert not any("is out" in toast for toast in toasts), "no release to announce"
 
 
-def test_the_dialog_says_the_move_stays_on_nothing_newer_and_hands_off_to_one_click(
+def test_the_dialog_says_who_resumes_stays_on_nothing_newer_and_hands_off_to_one_click(
     home_planned: list[dict[str, Any]],
     fresh: Fresh,  # noqa: F811
     alive_now: list[Collection[str]],  # noqa: F811
 ) -> None:
-    """PyPI's answer that nothing is newer closed the dialog with "nothing to update": with a
-    home to move it stays, as the move alone, and its press is the one-click upgrade."""
+    """PyPI's answer that nothing is newer closes the dialog with "nothing to update": with
+    agents to resume it stays, as the resume alone, and its press is the one-click upgrade."""
     fresh.answer = "0.9.0"
 
     async def body(pilot: Pilot[None], app: FleetApp) -> dict[str, Any]:
@@ -110,17 +113,17 @@ def test_the_dialog_says_the_move_stays_on_nothing_newer_and_hands_off_to_one_cl
     seen = _drive(body, offer=HOME_OFFER)
 
     assert seen["open"], "the dialog stays open on PyPI's answer"
-    assert seen["heading"] == "Move rlx's home"
-    assert f"moves its home ({MOVE})" in seen["body"]
-    assert "Nothing runs on this home: nothing is paused." in seen["body"]
-    assert seen["button"] == "Restart & move"
+    assert seen["heading"] == "Resume your agents"
+    assert "rlx closes, resumes your agents and reopens here." in seen["body"]
+    assert all(line in seen["body"] for line in BUSY), seen["body"]
+    assert seen["button"] == "Restart & resume"
     assert not any("nothing to update" in toast for toast in seen["toasts"])
     assert seen["row"].endswith(HOME_MOVE_ROW)
     assert seen["hand_off"] == ui_app.UPDATE_HAND_OFF == ("upgrade", "--one-click")
-    assert "rlx " not in seen["body"].replace("rlx closes", "").replace("rlx reopens", "")
+    assert "`" not in seen["body"] and "rlx upgrade" not in seen["body"], "no command to type"
 
 
-def test_a_newer_release_makes_it_an_update_that_also_moves_the_home(
+def test_a_newer_release_makes_it_an_update_that_also_resumes_them(
     home_planned: list[dict[str, Any]],
     fresh: Fresh,  # noqa: F811
 ) -> None:
@@ -139,18 +142,7 @@ def test_a_newer_release_makes_it_an_update_that_also_moves_the_home(
     seen = _drive(body, offer=HOME_OFFER)
 
     assert seen["heading"] == "Update rlx 0.9.0 → 0.9.1"
-    assert "installs 0.9.1" in seen["body"] and f"also moves rlx's home ({MOVE})" in seen["body"]
+    assert "installs 0.9.1" in seen["body"]
+    assert "It also resumes the agents a move of rlx's home left paused." in seen["body"]
     assert seen["button"] == "Restart & update"
     assert "0.9.1 · restart to update" in seen["row"]
-
-
-def test_live_agents_are_named_as_what_the_move_pauses_and_resumes() -> None:
-    """The plan read nothing on the home but the frame shows agents (the reviewer's m7 on #31):
-    the dialog names them as what the move pauses, not "nothing runs" (0.10.2.1)."""
-    screen = UpdateScreen(_home_plan(), 2, "0.9.0", checking=False)
-
-    said = screen.body().plain
-
-    assert "rlx pauses the 2 running agents and resumes each after it, under its own name" in said
-    assert "Nothing runs" not in said and "keep running" not in said
-    assert screen.offers_update

@@ -175,17 +175,16 @@ def test_a_newer_release_makes_it_an_update_which_adds_the_icon_too(
     assert "0.9.1 · restart to update" in seen["row"]
 
 
-def test_an_old_home_s_move_says_it_adds_the_icon_too() -> None:
-    """The jump from 0.10.1: the home to move and the extra to add, in one press (the row says
-    the move, tests/test_home_migration.py's offer)."""
-    move = "~/.aisquare → ~/.rlx"
+def test_the_resume_after_a_stopped_move_says_it_adds_the_icon_too() -> None:
+    """The agents to resume and the extra to add, in one press."""
+    move = f"{lifecycle.RESUME_LEFT}: ~/.rlx"
     screen = UpdateScreen(_tray_plan(home_move=move), 0, "0.9.0", checking=False)
 
     said = screen.body().plain
 
-    assert screen.moves_home_only and not screen.adds_tray_only
-    assert f"moves its home ({move})" in said and f"It also adds rlx's {ICON}." in said
-    assert screen.confirm_label == "Restart & move"
+    assert screen.resumes_only and not screen.adds_tray_only
+    assert "resumes your agents" in said and f"It also adds rlx's {ICON}." in said
+    assert screen.confirm_label == "Restart & resume"
     control = UpdateScreen(
         replace(_tray_plan(home_move=move), tray=False), 0, "0.9.0", checking=False
     )
@@ -269,12 +268,16 @@ def test_control_a_reopen_on_the_same_release_with_no_tray_is_still_a_warning(
 @pytest.mark.parametrize(
     ("added", "said"),
     [
-        (True, f"the {ICON} was added to rlx 0.9.0, but the home was not moved"),
-        (False, f"the {ICON} was not added and the home was not moved: rlx 0.9.0 runs as it did"),
+        (True, f"the {ICON} was added to rlx 0.9.0, but the home's move is not finished"),
+        (
+            False,
+            f"the {ICON} was not added and the home's move is not finished: "
+            "rlx 0.9.0 runs as it did",
+        ),
     ],
     ids=["added", "not-added"],
 )
-def test_a_tray_press_that_left_the_home_where_it_was_reopens_as_a_warning(
+def test_a_tray_press_that_left_the_home_s_move_unfinished_reopens_as_a_warning(
     monkeypatch: pytest.MonkeyPatch, added: bool, said: str
 ) -> None:
     """Review of #748, MINOR 4: the move stopped or was refused, which a press for the move

@@ -1,8 +1,8 @@
 # rlx's home: where it is and how it is laid out
 
 rlx keeps its configuration and state in one folder, its home. Since 0.10.2 the home is
-`~/.rlx`. A home from before 0.10.2 (`~/.aisquare`) keeps working as it is, in its own layout,
-until `rlx upgrade` moves it ([Moving a home from before 0.10.2](#moving-a-home-from-before-0102)).
+`~/.rlx`. A home from before 0.10.2 (`~/.aisquare`) keeps working where it is and in its own
+layout, until you move it ([Moving a home from before 0.10.2](#moving-a-home-from-before-0102)).
 
 ## The layout
 
@@ -127,9 +127,14 @@ Everything else has the same name in both.
 
 ## Moving a home from before 0.10.2
 
-`rlx upgrade` moves an old home to the new layout: `~/.aisquare` becomes `~/.rlx`, and a home
-`RLX_HOME` or `AISQUARE_HOME` names is laid out anew where it is. Nothing else moves a home: no
-other command, no hook and no start of rlx does.
+An old home works where it is and as it is, and rlx does not ask you to move it. To move it,
+run `rlx move-home`: `~/.aisquare` becomes `~/.rlx` in the new layout, and a home `RLX_HOME` or
+`AISQUARE_HOME` names is laid out anew where it is. Nothing else moves a home: no update, no other
+command, no hook and no start of rlx does.
+
+Up to 0.10.7 an update moved it too, and the app offered **Move rlx's home** at every start. An
+upgrade is run by the release you upgrade from, so the one from 0.10.2 to 0.10.7 up to this
+release still says that it moves an old home, and moves it.
 
 A variable that names `~/.aisquare` itself (`RLX_HOME` or `AISQUARE_HOME`; every window the fleet
 opens has both) still means the default home: it moves to `~/.rlx` and is linked, as without the
@@ -139,30 +144,27 @@ so each account reads signed in. It does so by any spelling of `~/.aisquare`: a 
 trailing slash, or resolved. Such a variable is read in every way as no variable: on a machine
 with no home yet rlx makes `~/.rlx`, and a `~/.aisquare` left as a link to nothing is passed by.
 
-In the app, the ⬆ row under Settings offers **Move rlx's home** while the home is old, even when
-no newer release is out. Its *Restart & move* closes rlx, moves the home and reopens rlx. An
-update to a newer release moves the home too. Doctor's `home-layout` row says the home is laid
-out before 0.10.2 until it moves. An install rlx does not upgrade itself (Homebrew, pipx) moves
-its home with `rlx move-home`.
+Doctor's `home-layout` row says that a home is laid out as before 0.10.2, as a plain fact. A move
+that began and did not end is another matter. `rlx move-home` finishes one that stopped part-way,
+or puts it back with `--rollback`, and `rlx upgrade` finishes it too. When the move was made, but
+stopped before it resumed the agents it had paused, the ⬆ row under Settings offers **Resume your
+agents**, and Doctor says it.
 
-The release that moves homes is 0.10.2, and an upgrade from 0.10.1 runs 0.10.1's code, which does
-not know how. So on a home from before 0.10.2, run `rlx upgrade` twice: the first installs 0.10.2,
-and the second (nothing newer to install) moves the home.
+### What runs on the home is paused
 
-### Only while nothing runs on the home
+At a terminal `rlx move-home` says what runs on the home and asks. With your yes, or with `--yes`,
+it pauses it, moves the home and resumes it. It pauses the agents of every project, the watcher,
+Remote and the rlx service. It asks other open rlx windows to quit, and ends the agents you started in a terminal with
+`rlx launch`, `rlx accounts run` or `rlx team spawn --exec`: rlx cannot resume those, and says so
+before it asks.
 
-The move refuses, and names each thing it found, while any of these run on the home:
+What it cannot pause it names, and then it refuses before it has paused anything:
 
-- an rlx (the app), here or on another machine that shares the home;
-- a fleet agent of any project;
-- a window on rlx's tmux server, or on a server a launch record names;
-- the watcher;
-- Remote, served from another process;
-- an agent started by rlx 0.10.2 or later with `rlx launch`, on any account and any system,
-  or with `rlx accounts run` or `rlx team spawn --exec` on macOS or Linux.
+- an older rlx, or one it cannot read, that runs on the home;
+- a window on rlx's tmux server, or on a server a launch record names, that is no agent's;
+- Remote, served from a terminal.
 
-Stop them, then run `rlx upgrade` again. Nothing is touched until the home is quiet. The app's
-Move rlx's home says what runs before it closes rlx.
+Close them, then run `rlx move-home` again.
 
 Some agents leave no record, so the move cannot see them: stop them first. On Windows,
 `rlx accounts run` and `rlx team spawn --exec` start the agent and leave no record. An agent
