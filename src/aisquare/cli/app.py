@@ -8,7 +8,9 @@ the same refusal is one JSON object, because there stdout belongs to a program.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
 from typing import Annotated, Any
 
 import typer
@@ -120,6 +122,8 @@ def main_callback(
     ctx.obj = state
     if not _asks_for_help(list(ctx.meta.get(DISPATCHED_WORDS, []))):
         _refuse_a_home_naming_no_user(ctx.invoked_subcommand)
+    if ctx.invoked_subcommand in _NOT_DURING_A_MOVE and not _only_asks(ctx):
+        _refuse_during_a_move()
     if ctx.invoked_subcommand not in _WITHOUT_ITS_HOME and not _only_asks(ctx):
         _refuse_a_home_that_is_away(ctx)
     if ctx.invoked_subcommand not in _THROUGH_A_MOVE and not _only_asks(ctx):
@@ -161,6 +165,22 @@ _THROUGH_A_MOVE = frozenset({"move-home", "upgrade"})
 _WITHOUT_ITS_HOME = frozenset({"move-home", "uninstall"})
 
 
+#: The commands that take away what a move of the home to another folder runs on, or copies.
+_NOT_DURING_A_MOVE = frozenset({"uninstall", "upgrade"})
+
+
+def _refuse_during_a_move() -> None:
+    """Start none of them while the home moves to another folder, its long copy included."""
+    from aisquare.core import home_away
+
+    if home_away.moves_now():
+        fail(
+            "rlx's files are being moved to another folder right now: wait until that is done, "
+            "or stop it first",
+            error="home_moving",
+        )
+
+
 def _refuse_a_home_that_is_away(ctx: typer.Context) -> None:
     """Start no command while the home's disk is not connected, or something else stands where
     it was (``core.home_away``): one would make a new empty home, or write into the wrong one.
@@ -171,6 +191,11 @@ def _refuse_a_home_that_is_away(ctx: typer.Context) -> None:
 
     away = home_away.why_no_home()
     if away is None:
+        if home_away.needs_mending():
+            from aisquare.services import home_change  # lazy: hardly ever
+
+            with contextlib.suppress(OSError, sqlite3.Error):
+                home_change.mend()
         return
     words = list(ctx.meta.get(DISPATCHED_WORDS, []))
     if words[:1] == ["hook"]:

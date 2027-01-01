@@ -2089,8 +2089,14 @@ def move_home(
     :data:`FORWARD_ONLY`, else left for the next run to finish.
 
     With ``pause`` (0.10.2.1), a busy home is not refused: what runs on it is paused, the home
-    moved, and all of it resumed (:func:`_pause_move_resume`); the caller asked first."""
+    moved, and all of it resumed (:func:`_pause_move_resume`); the caller asked first.
+
+    A move to another folder that broke off (``services.home_change``) is finished or undone
+    first: what it paused is in the record this resumes."""
+    from aisquare.services import home_change
+
     with _as_the_default_home():
+        home_change.finish_what_broke_off(say)
         if pause:
             return _pause_move_resume(drop_cache=drop_cache, say=say)
         return _move_home(drop_cache=drop_cache, say=say)
@@ -2122,49 +2128,7 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
         return _resume_a_finished_move(left, say)
     with _one_at_a_time(str(found.old_root), named=found.named):
         root = found.journal.root if found.journal is not None else found.old_root
-        try:
-            # A move part-way is read no further than its journal: nothing can have started on
-            # such a home (every command is refused on it), and its store is not opened where
-            # it may be in neither layout's place.
-            now = what_pauses() if found.journal is None else WhatPauses()
-        except Exception as exc:
-            raise MigrationRefused(
-                f"whether anything runs on the home could not be told ({_why_stopped(exc)})"
-            ) from exc
-        if now.blocked:
-            if left is not None:
-                _refused_after_pausing(left, root, say, now.blocked[0])
-            raise MigrationRefused(now.blocked[0])
-        pause = _merged(left, now, found)
-        try:
-            _save_pause(root, pause)
-        except OSError as exc:
-            raise MigrationRefused(
-                f"its record of what it pauses could not be written ({_why_stopped(exc)})"
-            ) from exc
-        if found.journal is None:
-            say(f"pausing what runs on the home: {found.shown}")
-        # From the first stop on, whatever raises has what was paused resumed, never a fleet left
-        # stopped: a record that cannot be written (a full disk), a watcher whose stop raised,
-        # a service whose stop raised what it does not say (review of #758, MINOR 3).
-        try:
-            _pause_everything(pause, root, say)
-        except _NotPaused as exc:
-            _refused_after_pausing(pause, root, say, str(exc))
-        except Exception as exc:
-            _refused_after_pausing(pause, root, say, f"the pause stopped ({_why_stopped(exc)})")
-        try:
-            # Started again after the move when this run stopped it, or when the record says
-            # it ran: a run that stopped part-way stopped it already.
-            stopped = _stop_the_service() or pause.service
-        except MigrationRefused as exc:
-            _refused_after_pausing(pause, root, say, exc.reason)
-        except Exception as exc:
-            # It may have stopped: started again when it ran, as it is only when none runs.
-            why = f"rlx's service did not stop ({_why_stopped(exc)})"
-            if pause.service:
-                why = f"{why}; {_start_the_service_again()}"
-            _refused_after_pausing(pause, root, say, why)
+        pause, stopped = _paused_for(found, left, root, say)
         try:
             still = _what_still_runs()
             if still is not None:
@@ -2190,6 +2154,90 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
         say("resuming what the move paused")
         moved.resumed = said_of_resume(_resume_everything(pause, moved.new_root, say))
         return moved
+
+
+def _paused_for(
+    found: Plan, left: Pause | None, root: Path, say: Callable[[str], None]
+) -> tuple[Pause, bool]:
+    """Everything that runs on the home at ``root`` paused and its service stopped, as steps 1
+    and 2 of :func:`_pause_move_resume` say, its move lock held by the caller: the record, and
+    whether the service ran. Refused, what was paused is resumed first."""
+    try:
+        # A move part-way is read no further than its journal: nothing can have started on
+        # such a home (every command is refused on it), and its store is not opened where
+        # it may be in neither layout's place.
+        now = what_pauses() if found.journal is None else WhatPauses()
+    except Exception as exc:
+        raise MigrationRefused(
+            f"whether anything runs on the home could not be told ({_why_stopped(exc)})"
+        ) from exc
+    if now.blocked:
+        if left is not None:
+            _refused_after_pausing(left, root, say, now.blocked[0])
+        raise MigrationRefused(now.blocked[0])
+    pause = _merged(left, now, found)
+    try:
+        _save_pause(root, pause)
+    except OSError as exc:
+        raise MigrationRefused(
+            f"its record of what it pauses could not be written ({_why_stopped(exc)})"
+        ) from exc
+    if found.journal is None:
+        say(f"pausing what runs on the home: {found.shown}")
+    # From the first stop on, whatever raises has what was paused resumed, never a fleet left
+    # stopped: a record that cannot be written (a full disk), a watcher whose stop raised,
+    # a service whose stop raised what it does not say (review of #758, MINOR 3).
+    try:
+        _pause_everything(pause, root, say)
+    except _NotPaused as exc:
+        _refused_after_pausing(pause, root, say, str(exc))
+    except Exception as exc:
+        _refused_after_pausing(pause, root, say, f"the pause stopped ({_why_stopped(exc)})")
+    try:
+        # Started again after the move when this run stopped it, or when the record says
+        # it ran: a run that stopped part-way stopped it already.
+        stopped = _stop_the_service() or pause.service
+    except MigrationRefused as exc:
+        _refused_after_pausing(pause, root, say, exc.reason)
+    except Exception as exc:
+        # It may have stopped: started again when it ran, as it is only when none runs.
+        why = f"rlx's service did not stop ({_why_stopped(exc)})"
+        if pause.service:
+            why = f"{why}; {_start_the_service_again()}"
+        _refused_after_pausing(pause, root, say, why)
+    return pause, stopped
+
+
+@dataclass(frozen=True)
+class PausedHome:
+    """A home on which nothing runs (:func:`pause_the_home`)."""
+
+    pause: Pause
+    service_ran: bool
+
+
+def pause_the_home(root: Path, *, say: Callable[[str], None]) -> PausedHome:
+    """What runs on the home at ``root`` paused, for a move to another folder
+    (``services.home_change``), which holds the move lock. Its record is in the home, so it is
+    there whichever folder that is, and a run that stops is taken up as any move's is."""
+    found = Plan(root, root, False, ())
+    return PausedHome(*_paused_for(found, _read_pause(root), root, say))
+
+
+def resume_the_home(
+    paused: PausedHome, root: Path, *, say: Callable[[str], None]
+) -> tuple[list[str], list[str]]:
+    """What :func:`pause_the_home` paused, brought back on the home at ``root``: what to say of
+    the service, and of the rest."""
+    service_said = _start_the_service_after_the_move(ran=paused.service_ran)
+    say("resuming what the move paused")
+    resumed = said_of_resume(_resume_everything(paused.pause, root, say))
+    return ([] if service_said is None else [service_said]), resumed
+
+
+def what_still_runs() -> str | None:
+    """What runs on the home although everything was paused (:func:`_what_still_runs`)."""
+    return _what_still_runs()
 
 
 def _home_now(found: Plan) -> Path:

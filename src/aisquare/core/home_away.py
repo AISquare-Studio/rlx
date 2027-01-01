@@ -57,12 +57,15 @@ class Away:
 def why_no_home() -> Away | None:
     """Why this process's home cannot be used now; ``None`` when it can, and for a home a
     variable names, which is that variable's to say."""
-    home, _layout = paths.home_of()
-    if home != Path.home() / paths.HOME_NAME:
+    if paths.home_of()[0] != Path.home() / paths.HOME_NAME:
         return None
-    moving = _being_moved()
-    if moving is not None:
-        return moving
+    return _being_moved() or not_there()
+
+
+def not_there() -> Away | None:
+    """:func:`why_no_home` but for a move that runs: what the move itself asks, or the run that
+    takes up one which broke off, each of which holds its lock."""
+    home = Path.home() / paths.HOME_NAME
     try:
         link = stat.S_ISLNK(os.lstat(home).st_mode)
     except FileNotFoundError:
@@ -72,6 +75,10 @@ def why_no_home() -> Away | None:
     return _through_the_link(home) if link else None
 
 
+_NOTHING_THERE = (errno.ENOENT, errno.ENOTDIR, errno.ENXIO, errno.ENODEV)
+"""What a folder on a disk that was taken away answers."""
+
+
 def _through_the_link(home: Path) -> Away | None:
     folder = _leads_to(home)
     try:
@@ -79,16 +86,23 @@ def _through_the_link(home: Path) -> Away | None:
     except OSError as exc:
         if exc.errno in (errno.EACCES, errno.EPERM):
             return Away("closed", folder, _closed(folder))
+        if exc.errno not in _NOTHING_THERE:
+            return Away(
+                "closed",
+                folder,
+                f"rlx's files are in {folder}, and that folder cannot be read "
+                f"({exc.strerror}). Look after that disk, then try again.",
+            )
         return Away(
             "away",
             folder,
             f"rlx's files are in {folder}, and that disk is not connected. Connect it, then try "
             "again.",
         )
-    place = read_place()
+    mark = read_mark(home)
+    place = _by_the_steps(home, mark) or read_place()
     if place is None:
         return None  # a link the person made themselves: whatever it leads to is the home
-    mark = read_mark(home)
     if mark is None and not os.access(home, os.R_OK | os.X_OK):
         return Away("closed", folder, _closed(folder))
     wrong = _not_the_home(place, mark)
@@ -109,6 +123,22 @@ def _through_the_link(home: Path) -> Away | None:
         f"If that is right, run `{prog.word()} move-home --to {_quoted(folder.parent)}`.",
         usable=True,
     )
+
+
+def _by_the_steps(home: Path, mark: Mark | None) -> Place | None:
+    """Where the home is, by the steps of a move that switched ``~/.rlx`` and stopped before it
+    wrote that down: only when it is the folder ``~/.rlx`` leads to, and holds what the move put
+    there."""
+    steps = paths.read_small_object(paths.place_steps_path())
+    if steps is None:
+        return None
+    folder, which, count = steps.get("folder"), steps.get("id"), steps.get("count")
+    volume = steps.get("volume")
+    if not (isinstance(folder, str) and isinstance(which, str) and isinstance(count, int)):
+        return None
+    if os.readlink(home) != folder or mark is None or (mark.id, mark.count) != (which, count):
+        return None
+    return Place(Path(folder), which, count, volume if isinstance(volume, str) else None)
 
 
 def _not_the_home(place: Place, mark: Mark | None) -> str | None:
@@ -147,7 +177,15 @@ def _closed(folder: Path) -> str:
 def _unlinked() -> Away | None:
     place = read_place()
     if place is None:
-        return None  # no home here yet
+        record = paths.place_record_path()
+        if not os.path.lexists(record):
+            return None  # no home here yet
+        return Away(
+            "closed",
+            record,
+            f"~/{paths.HOME_NAME} is gone, and {record}, which says where rlx's files are, cannot "
+            "be read. Put it right, then try again.",
+        )
     return Away(
         "unlinked",
         place.folder,
@@ -168,6 +206,16 @@ def _quoted(path: Path) -> str:
     import shlex
 
     return shlex.quote(str(path))
+
+
+def needs_mending() -> bool:
+    """Whether the home in use is one that a move left behind, or that a move which broke off may
+    have closed for writing: ``services.home_change.mend`` makes it a home again. One or two looks
+    at small files, as every command asks."""
+    if os.path.lexists(paths.place_steps_path()):
+        return True
+    mark = read_mark(Path.home() / paths.HOME_NAME)
+    return mark is not None and mark.left is not None
 
 
 # --- a program that runs on ----------------------------------------------------------------------
@@ -208,6 +256,13 @@ def _which_folder(home: Path) -> Folder | None:
         return there.st_dev, there.st_ino, stat.S_ISLNK(os.lstat(home).st_mode)
     except OSError:
         return None
+
+
+def moves_now() -> bool:
+    """Whether a move of this home to another folder runs, its long first part included."""
+    steps = paths.read_small_object(paths.place_steps_path())
+    lock = None if steps is None else steps.get("lock")
+    return isinstance(lock, str) and bool(is_locked(Path(lock)))
 
 
 # --- a move of the home that runs ----------------------------------------------------------------

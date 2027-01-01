@@ -1527,7 +1527,7 @@ def test_after_a_mover_killed_before_the_resume_the_dialog_says_what_the_press_r
     assert screen.resumes_only and screen.offers_update
     assert said.splitlines() == [
         "rlx closes, resumes your agents and reopens here.",
-        "rlx's home moved, but the move stopped before it resumed what it had paused. rlx resumes:",
+        "The move of rlx's home stopped before it resumed what it had paused. rlx resumes:",
         "· 1 agent on alpha: manager",
         "· 1 agent on beta: manager",
         "· the watcher, if it is not running",

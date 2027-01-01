@@ -86,7 +86,7 @@ def _seen(info: os.stat_result) -> Seen:
 
 def _as_made(database: bytes) -> tuple[int, int, int]:
     """What tells whether a copied database was written to since: it, and what its log holds."""
-    now, log = os.stat(database), 0
+    now, log = os.lstat(database), 0
     with contextlib.suppress(FileNotFoundError):
         log = os.stat(database + b"-wal").st_size
     return now.st_size, now.st_mtime_ns, log
@@ -102,6 +102,8 @@ class _Listing:
             "CREATE TABLE IF NOT EXISTS listed (path BLOB PRIMARY KEY, kind TEXT, size INTEGER,"
             " mtime INTEGER, ctime INTEGER, mode INTEGER, ino INTEGER, round INTEGER)"
             " WITHOUT ROWID;"
+            "CREATE TABLE IF NOT EXISTS made (path BLOB PRIMARY KEY, size INTEGER,"
+            " mtime INTEGER, log INTEGER) WITHOUT ROWID;"
         )
 
     def get(self, path: bytes) -> tuple[str, Seen] | None:
@@ -115,6 +117,16 @@ class _Listing:
             "INSERT OR REPLACE INTO listed VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (path, kind, *seen, number),
         )
+
+    def made(self, path: bytes) -> tuple[int, int, int] | None:
+        """:func:`_as_made` of a database or a link, as the copy left it."""
+        row = self._db.execute(
+            "SELECT size, mtime, log FROM made WHERE path = ?", (path,)
+        ).fetchone()
+        return None if row is None else (row[0], row[1], row[2])
+
+    def put_made(self, path: bytes, made: tuple[int, int, int]) -> None:
+        self._db.execute("INSERT OR REPLACE INTO made VALUES (?, ?, ?, ?)", (path, *made))
 
     def still(self, path: bytes, number: int) -> None:
         self._db.execute("UPDATE listed SET round = ? WHERE path = ?", (number, path))
@@ -176,7 +188,7 @@ class Copy:
         self._said_at = 0.0
         self._round = 0
         self._linked: dict[tuple[int, int], bytes] = {}
-        self._databases: dict[bytes, tuple[int, int, int]] = {}
+        self.kept: list[str] = []
         top = os.stat(source)
         self._top = (top.st_dev, top.st_ino)
 
@@ -234,18 +246,17 @@ class Copy:
         return sorted(changed, key=lambda path: (not path.startswith(ahead), path))
 
     def bring_over(self, paths: list[bytes]) -> list[str]:
-        """Copy those of ``paths`` again, each in one step, except where the copy's own is newer
-        still: it is in use by then. What was brought over, by name."""
+        """Copy those of ``paths`` again, each in one step, and only where the copy still has what
+        the rounds put there: one that is in use by then may have changed too, and keeps its own
+        (:attr:`kept`). What was brought over, by name."""
         brought = []
         for path in paths:
             info = self._look(path)
             if info is None or stat.S_ISDIR(info.st_mode):
                 continue
             there = os.path.join(self._to, path)
-            if path in self._databases:
-                if _as_made(there) != self._databases[path]:
-                    continue
-            elif os.path.lexists(there) and os.lstat(there).st_mtime_ns > info.st_mtime_ns:
+            if not self._as_it_was_left(path, there):
+                self.kept.append(os.fsdecode(path))
                 continue
             os.makedirs(os.path.dirname(there), mode=0o700, exist_ok=True)
             made = there + b".rlx-new"
@@ -268,6 +279,21 @@ class Copy:
             os.replace(made, there)
             brought.append(os.fsdecode(path))
         return brought
+
+    def _as_it_was_left(self, path: bytes, there: bytes) -> bool:
+        """Whether the copy's own ``path`` is what the rounds made it: nothing, for one they did
+        not have."""
+        was = self._listing.get(path)
+        try:
+            now = os.lstat(there)
+        except FileNotFoundError:
+            return was is None
+        if was is None:
+            return False
+        if was[0] != "file":
+            return self._listing.made(path) == _as_made(there)
+        whole_seconds = was[1][1] - was[1][1] % 1_000_000_000  # HFS+ keeps no more
+        return now.st_size == was[1][0] and now.st_mtime_ns in (was[1][1], whole_seconds)
 
     # --- one pass --------------------------------------------------------------------------
 
@@ -364,6 +390,7 @@ class Copy:
             elif kind == "link":
                 text = os.fsdecode(os.readlink(os.path.join(self._from, path)))
                 os.symlink(self._rewrite(text), os.fsdecode(there))
+                self._listing.put_made(path, _as_made(there))
             elif kind == "database":
                 self._database(path, info)
                 seen = _seen(self._look(path) or info)
@@ -461,7 +488,7 @@ class Copy:
                     copy_bytes(here + ending, there + ending, beside, stop=self._stop)
                     os.chmod(there + ending, stat.S_IMODE(beside.st_mode))
         os.chmod(there, stat.S_IMODE(info.st_mode))
-        self._databases[path] = _as_made(there)
+        self._listing.put_made(path, _as_made(there))
         self._files += 1
         self._bytes += info.st_size
 
@@ -536,28 +563,40 @@ def same_bytes(one: bytes, other: bytes) -> bool:
                 return True
 
 
-def copy_database(here: Path, there: Path, *, held: sqlite3.Connection | None = None) -> None:
+LOCKED_SECONDS = 60.0
+"""How long a database that somebody writes to is waited for."""
+
+
+def copy_database(here: Path, there: Path) -> None:
     """The database ``here`` in a new file ``there`` by SQLite's own backup, and the copy checked.
-    ``held``: a connection that holds its write lock, to read it through. Raises
-    ``sqlite3.Error`` for one SQLite cannot read, or whose copy is not whole.
+    Raises ``sqlite3.Error`` for one SQLite cannot read, that stays locked, or whose copy is not
+    whole.
 
     Opened to be read only: opened otherwise, SQLite deletes the log beside a file it does not
-    know, and that log may be all there is of what a program wrote last."""
-    source = held
-    if source is None:
-        source = sqlite3.connect(f"{here.absolute().as_uri()}?mode=ro", uri=True, timeout=10.0)
+    know, and that log may be all there is of what a program wrote last. And by a connection of
+    its own also where the caller holds the write lock: SQLite reads no backup through the one
+    that holds it."""
+    waits_until = time.monotonic() + LOCKED_SECONDS
+
+    def told(status: int, _left: int, _all: int) -> None:
+        # Python tries a locked one again for ever.
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and (
+            time.monotonic() > waits_until
+        ):
+            raise sqlite3.OperationalError("it stays locked by another program")
+
+    source = sqlite3.connect(f"{here.absolute().as_uri()}?mode=ro", uri=True, timeout=10.0)
     try:
         target = sqlite3.connect(there)
         try:
-            source.backup(target)
+            source.backup(target, progress=told)
             found = target.execute("PRAGMA quick_check(1)").fetchone()
             if found is None or found[0] != "ok":
                 raise sqlite3.DatabaseError(f"the copy is not whole: {found}")
         finally:
             target.close()
     finally:
-        if held is None:
-            source.close()
+        source.close()
 
 
 def flush(folder: Path) -> None:

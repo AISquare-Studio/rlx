@@ -248,6 +248,12 @@ def _refuse_what_is_there(folder: Path) -> None:
     held -= _LEFT_BY_FINDER
     if held <= {paths.MARK}:
         return
+    mark = read_mark(folder)
+    if mark is not None and mark.left is not None:
+        raise PlaceRefused(
+            f"{folder} holds an older copy of rlx's files, left there on {mark.left}: delete it "
+            "first, or choose another folder"
+        )
     if paths.MARK in held or held & {*paths.NEW_LAYOUT_MARKERS, *paths.OLD_LAYOUT_MARKERS}:
         raise PlaceRefused(f"{folder} holds the files of another rlx: choose another folder")
     raise PlaceRefused(f"{folder} has files in it already: choose another folder")
@@ -540,11 +546,16 @@ def start_empty() -> Path:
     except OSError as exc:
         shutil.rmtree(made, ignore_errors=True)
         raise PlaceRefused(f"{home} could not be made ({exc.strerror or exc})") from exc
+    set_the_record_aside(place)
+    return home
+
+
+def set_the_record_aside(place: Place | None) -> None:
+    """Keep the small file of a home the person goes on without under another name."""
     record = paths.place_record_path()
     if place is not None:
         with contextlib.suppress(OSError):
             os.rename(record, record.with_name(f"{paths.HOME_NAME}-place-{place.id}.json"))
-    return home
 
 
 @dataclass(frozen=True)
@@ -592,12 +603,22 @@ def drop_the_link(home: Path) -> None:
 
 
 def folders_left() -> list[Path]:
-    """The homes that stand beside ``~/.rlx`` since a move (``~/.rlx-before-<date>``): each holds
-    the person's files and logins as they were that day."""
+    """The folders this home has left that are there still (``~/.rlx-before-<date>``, or one on a
+    disk that is connected): each holds the person's files and logins as they were that day."""
+    home = Path.home() / paths.HOME_NAME
+    beside = Path.home().glob(f"{paths.HOME_NAME}-before-*")
+    now = read_mark(home)
+    elsewhere = []
+    for name in () if now is None else now.older:
+        mark = read_mark(Path(name))
+        if now is not None and mark is not None and mark.left is not None and mark.id == now.id:
+            elsewhere.append(Path(name))
     return sorted(
         found
-        for found in Path.home().glob(f"{paths.HOME_NAME}-before-*")
-        if found.is_dir() and not found.is_symlink()
+        for found in {*beside, *elsewhere}
+        if found.is_dir()
+        and not found.is_symlink()
+        and os.path.realpath(found) != os.path.realpath(home)
     )
 
 

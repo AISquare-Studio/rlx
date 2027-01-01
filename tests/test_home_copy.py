@@ -279,6 +279,22 @@ def test_a_database_s_writes_in_its_log_come_along(
     writer.close()
 
 
+def test_a_database_that_stays_locked_is_waited_for_and_not_for_ever(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(home_copy, "LOCKED_SECONDS", 0.3)
+    db = sqlite3.connect(source / "rlx.db", isolation_level=None)
+    db.execute("BEGIN IMMEDIATE")
+    home_copy.copy_database(source / "rlx.db", tmp_path / "while-held")
+    assert notes(tmp_path / "while-held") == ["one"], "the write lock lets a reader in"
+    db.execute("ROLLBACK")
+    db.execute("PRAGMA journal_mode=DELETE")
+    db.execute("BEGIN EXCLUSIVE")
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        home_copy.copy_database(source / "rlx.db", tmp_path / "never")
+    db.close()
+
+
 def test_what_was_written_after_the_last_look_is_found_logins_first(
     source: Path, start: Callable[..., Copy]
 ) -> None:

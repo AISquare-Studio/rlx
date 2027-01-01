@@ -23,7 +23,7 @@ from aisquare.core import paths
 from aisquare.core import program as prog
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
-from aisquare.services import home_migration, home_place
+from aisquare.services import home_change, home_migration, home_place
 
 PAUSE_QUESTION = "Pause them, move the home, and resume them after?"
 """The one question a terminal is asked before what runs is paused."""
@@ -125,7 +125,8 @@ def migrate_home(
     except home_migration.MigrationRefused as exc:
         fail(f"the home was not moved: {exc.reason}", error="home_move_refused")
     say = (_say_progress if progress else _says_nothing) if json_output else _say_home
-    if found is None and not dry_run and home_migration.pause_left() is not None:
+    left = home_migration.pause_left() is not None or home_change.left_by_a_crash() is not None
+    if found is None and not dry_run and left:
         # The move was made by a run that stopped before it resumed what it paused: resumed
         # now, as the person agreed to when that run began.
         _move(drop_cache=drop_cache, say=say)

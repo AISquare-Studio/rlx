@@ -1001,14 +1001,14 @@ def home_move_left() -> tuple[str | None, str | None]:
 
     A home from before 0.10.2 that nobody asked to move has none: since 0.10.8 no update moves
     it, and nothing offers to (``rlx move-home`` still does)."""
-    from aisquare.services import home_migration
+    from aisquare.services import home_change, home_migration
 
     try:
         found = home_migration.begun_move()
     except home_migration.MigrationRefused as exc:
         return None, exc.reason
     if found is None:
-        if home_migration.pause_left() is not None:
+        if home_migration.pause_left() is not None or home_change.switched_by_a_crash():
             # The move was made, and the run that made it stopped before it resumed what it
             # paused (0.10.2.1): the next run of it resumes them.
             return f"{RESUME_LEFT}: {paths.shown(paths.aisquare_home())}", None

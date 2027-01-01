@@ -107,7 +107,7 @@ def resume_text(plan: UpgradePlan) -> Text:
     """What the press brings back (``UpgradePlan.home_busy``: ``home_migration.resumes_said``):
     the home moved, and the run that moved it stopped before it resumed what it paused. It
     pauses and moves nothing (the tester's MINOR on #758). asq names no command (R13)."""
-    text = Text("rlx's home moved, but the move stopped before it resumed what it had paused.")
+    text = Text("The move of rlx's home stopped before it resumed what it had paused.")
     text.append(" rlx resumes:")
     for line in plan.home_busy:
         text.append("\n")

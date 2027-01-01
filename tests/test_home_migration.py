@@ -2250,7 +2250,7 @@ def test_the_dialog_says_what_a_stopped_move_left_to_resume_and_names_no_command
 
     assert said == (
         "rlx closes, resumes your agents and reopens here.\n"
-        "rlx's home moved, but the move stopped before it resumed what it had paused. "
+        "The move of rlx's home stopped before it resumed what it had paused. "
         "rlx resumes:\n"
         "· 2 agents on rlxs: manager, coder-1\n"
         "· the watcher"

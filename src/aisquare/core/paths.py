@@ -1539,7 +1539,7 @@ def place_record_path() -> Path:
 def place_steps_path() -> Path:
     """What a move of the home to another folder has done so far (``services.home_change``),
     beside the home: readable whichever folder ``~/.rlx`` is at that moment."""
-    return Path.home() / f"{HOME_NAME}-place-steps.json"
+    return Path.home() / f"{HOME_NAME}-move-steps.json"
 
 
 def shown(path: Path) -> str:

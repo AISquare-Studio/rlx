@@ -38,6 +38,8 @@ class Mark:
     numbers_from: int = 0
     """The lowest number a new account may take: a home started anew goes on above the accounts
     of the one it follows, whose logins the system still keeps by their numbers."""
+    older: tuple[str, ...] = ()
+    """The folders it has left on its way, as far as they may be there still."""
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,7 @@ def read_mark(home: Path) -> Mark | None:
     found = paths.read_small_object(home / paths.MARK) or {}
     which, count = found.get("id"), found.get("count")
     computer, left = found.get("computer"), found.get("left")
+    older = found.get("older")
     if not isinstance(which, str):
         return None
     return Mark(
@@ -71,6 +74,9 @@ def read_mark(home: Path) -> Mark | None:
         computer=computer if isinstance(computer, str) else None,
         left=left if isinstance(left, str) else None,
         numbers_from=_whole(found.get("numbers_from")),
+        older=tuple(one for one in older if isinstance(one, str))
+        if isinstance(older, list)
+        else (),
     )
 
 
