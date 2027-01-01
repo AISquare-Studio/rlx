@@ -275,14 +275,22 @@ def bundles_in(files: list[os.DirEntry[str]]) -> list[str]:
     return [path for path, said in read.items() if said]
 
 
-def holds_repository(path: Path, *, below_only: bool = False) -> bool:
+def holds_repository(
+    path: Path,
+    *,
+    below_only: bool = False,
+    names_none: Callable[[Path], bool] | None = None,
+) -> bool:
     """Whether a git repository of any kind is at or anywhere under ``path``: a ``.git`` (a
     clone's directory, a worktree's or a submodule's file, ``.GIT`` on a case-insensitive disk),
     a bare repository or a bundle (:func:`is_bundle`), ignored by git or not, links not
     followed (review of #58, C-a).
     ``below_only``: ``path``'s own ``.git`` (a checkout's) is neither counted nor walked into, a
     repository inside it counts. A folder or a file that cannot be read (#3804), or a folder
-    on another filesystem (a mount: no rule crosses one, M3), is taken to hold one: kept."""
+    on another filesystem (a mount: no rule crosses one, M3), is taken to hold one: kept.
+    ``names_none``: asked of each ``.git``, by its path; one it says yes of is a file like any
+    other, and the walk goes on past it. Only ``rlx tidy``'s rule for a session's whole folder
+    passes one: for everyone else any ``.git`` is a repository's."""
     device = _device(path)
     if device is None:
         return True
@@ -302,7 +310,8 @@ def holds_repository(path: Path, *, below_only: bool = False) -> bool:
             if _is_git(entry.name):
                 if top and below_only:
                     continue  # the checkout's own repository: never walked into, nor counted
-                return True
+                if names_none is None or not names_none(Path(entry.path)):
+                    return True
             if not paths.lists_a_folder_of_its_own(entry):
                 if entry.is_file(follow_symlinks=False):
                     files.append(entry)

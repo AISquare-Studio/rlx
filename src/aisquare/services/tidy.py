@@ -44,8 +44,10 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    :data:`NOT_A_WORKTREE`, :data:`WORKTREE_LOCKED`).
    The whole directory goes only once it ended :data:`EVIDENCE_TTL` ago, nothing in it moved
    since (:func:`_unsettled`) and it holds no repository at all; one over for so long that stays
-   is named with why. The directory is renamed before it is deleted, so a delete cut off is
-   finished by the next plan (:data:`GOING`). The per-agent ``TMPDIR`` is rule 5's.
+   is named with why. A copy of a source tree whose ``.git`` is an EMPTY file is no repository
+   here, and goes with the directory (:class:`_Copies`). The directory is renamed before it is
+   deleted, so a delete cut off is finished by the next plan (:data:`GOING`). The per-agent
+   ``TMPDIR`` is rule 5's.
    Claude Code now names a session's scratch folder by a number instead
    (``claude-<uid>/s/<number>/``, DK1). It is judged by the same rules under the one session
    the number follows from (:func:`_numbers`), and by three that keep more: nothing of it goes
@@ -268,6 +270,19 @@ repository so. A session's linked worktrees are reap's rule's to judge
 (:func:`_linked_worktree`)."""
 A_PROJECTS = "it holds, or lies in, a project's own folder, and tidy deletes nothing of one: kept"
 """Why a path that a rule would free stays (:meth:`Plan.add`)."""
+PLAIN_COPY = (
+    "a plain copy, as its .git is an empty file and names no repository: it goes with its "
+    "session's folder, not by itself"
+)
+"""What is said of a copy of a source tree in a session's folder that does not go now: a review
+makes such copies, with all they need to run, and they were the largest part of a scratch folder
+(:class:`_Copies`)."""
+EMPTIED = (
+    "its .git is empty, but a project still lists it as its worktree: `git worktree repair` "
+    "there brings it back, so it is kept"
+)
+"""Why a tree with an empty ``.git`` is kept all the same: a crash or a full disk can empty a real
+worktree's, and the work in it is then nowhere else."""
 MAIN_GONE = (
     "a worktree whose main repository is gone: git cannot remove it, so it is kept "
     "(remove it by hand if you don't need it)"
@@ -517,10 +532,21 @@ class Plan:
     listed: list[Item] = field(default_factory=list)
     """What the first periodic pass that may free a kind of scratch folder would free of it, and
     only lists (:func:`_announce`)."""
+    copies: dict[Path, int] = field(default_factory=dict)
+    """How many plain copies of a source tree go with a session's whole folder
+    (:class:`_Copies`): most of what it takes, and said where it is named."""
 
     def of(self, path: Path) -> str | None:
-        """Whose scratch folder ``path`` is in, or is (:attr:`whose`)."""
-        return next((self.whose[at] for at in (path, *path.parents) if at in self.whose), None)
+        """Whose scratch folder ``path`` is in, or is (:attr:`whose`), and what of note goes
+        with it (:attr:`copies`)."""
+        said = [next((self.whose[at] for at in (path, *path.parents) if at in self.whose), None)]
+        count = self.copies.get(path)
+        if count:
+            said.append(
+                f"{count} plain {'copy' if count == 1 else 'copies'} of a source tree in it, "
+                "with an empty .git"
+            )
+        return "; ".join(each for each in said if each) or None
 
     @property
     def bytes(self) -> int:
@@ -1083,6 +1109,7 @@ def _take(found: Plan, result: Plan, *, listed: bool) -> None:
     result.kept.extend(found.kept)
     result.ignored.extend(found.ignored)
     result.whose.update(found.whose)
+    result.copies.update(found.copies)
     if listed:
         result.listed.extend(found.items)
     else:
@@ -1287,22 +1314,113 @@ LISTED_WHY = {
 }
 
 
-def _repositories(directory: Path, *, bundles: bool = True) -> list[Path]:
+def _empty_git(dot: Path) -> os.stat_result | None:
+    """What ``lstat`` says of ``dot``, a ``.git``, when it is an empty regular file of this
+    user's, with no other system's repository beside it: it names no repository at all. ``None``
+    for any other: one with a single byte in it, a link, a folder, one that cannot be read."""
+    try:
+        info = os.lstat(dot)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size or not _mine(info):
+        return None
+    return None if any(_there(dot.parent / name) for name in OTHER_REPOSITORIES) else info
+
+
+def _common_git_dir(root: Path) -> Path | None:
+    """The git directory that lists the worktrees of the repository ``root`` is in, read from
+    the files alone; ``None`` where there is none to be found."""
+    for here in (root, *root.parents):
+        dot = here / ".git"
+        if _there(dot):
+            own = _real(dot) if dot.is_dir() else _gitfile_line(dot, "gitdir: ")
+            return own.parent.parent if own and own.parent.name == "worktrees" else own
+        if cachedir._is_bare_repository(here):
+            return here
+    return None
+
+
+def _listed_worktrees(checkouts: Iterable[Path]) -> frozenset[tuple[int, int]] | None:
+    """The ``.git`` of each worktree that a repository of ``checkouts`` lists, by device and
+    number, whatever it holds now; ``None`` where a list is there and cannot be read."""
+    found: set[tuple[int, int]] = set()
+    for git in {git for git in map(_common_git_dir, checkouts) if git is not None}:
+        try:
+            names = os.listdir(git / "worktrees")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return None
+        for name in names:
+            dot = _gitfile_line(git / "worktrees" / name / "gitdir")
+            with contextlib.suppress(OSError):
+                if dot is not None:
+                    info = os.lstat(dot)
+                    found.add((info.st_dev, info.st_ino))
+    return frozenset(found)
+
+
+class _Copies:
+    """Which ``.git`` in a session's folder names no repository, so that the folder it lies in is
+    a plain copy of a source tree, as the sessions that review a pull request make them, and goes
+    with the session's folder like any other. An empty one alone (:func:`_empty_git`), and never
+    one that a repository of a known project lists as its worktree's (:data:`EMPTIED`). Only that
+    rule asks it: an agent's own temp, a cache and reap's rule take any ``.git`` for a
+    repository's. Each is made for one look, and reads the lists anew."""
+
+    def __init__(self, checkouts: Iterable[Path]) -> None:
+        self.found: list[Path] = []
+        """The copies :func:`_repositories` went through, the outermost only."""
+        self._checkouts = checkouts
+
+    @functools.cached_property
+    def _listed(self) -> frozenset[tuple[int, int]] | None:
+        return _listed_worktrees(self._checkouts)
+
+    def __call__(self, dot: Path) -> bool:
+        info = _empty_git(dot)
+        if info is None or self._listed is None:
+            return False
+        return (info.st_dev, info.st_ino) not in self._listed
+
+    def emptied(self, tree: Path) -> bool:
+        """Whether ``tree`` is a known project's worktree whose ``.git`` was emptied."""
+        info = _empty_git(tree / ".git")
+        return (
+            info is not None
+            and self._listed is not None
+            and (info.st_dev, info.st_ino) in self._listed
+        )
+
+    def add(self, tree: Path) -> None:
+        if not any(tree.is_relative_to(copy) for copy in self.found):
+            self.found.append(tree)
+
+
+def _repositories(
+    directory: Path, *, bundles: bool = True, copies: _Copies | None = None
+) -> list[Path]:
     """Every git repository in ``directory``, ``directory`` itself among them when it is one:
     each folder holding a ``.git`` (a clone's, a worktree's or a submodule's) and each bare
     repository, and each bundle (``cachedir.is_bundle``: a repository in one file, manager
     #3697), the outermost only, links not followed (nor a Windows junction, JF2) and no mount
     walked (M3: one holds what no rule judges, :func:`_one_session`). A tag hides none (review
     of #58, C2). Without ``bundles``, files are opened in tagged caches alone, which can go by
-    themselves (DK1)."""
+    themselves (DK1). With ``copies``, a plain copy is none, and is gone through for what lies
+    deeper in it."""
     found: list[Path] = []
     pending = [(directory, bundles)]
     device = cachedir._device(directory)
     while pending:
         here, opens = pending.pop()
-        if _there(here / ".git") or cachedir._is_bare_repository(here):
+        dot = here / ".git"
+        there = _there(dot)
+        plain = there and copies is not None and copies(dot)
+        if (there and not plain) or cachedir._is_bare_repository(here):
             found.append(here)
             continue
+        if plain and copies is not None:
+            copies.add(here)
         cachedir.in_time()
         try:
             with os.scandir(here) as listing:
@@ -1568,14 +1686,20 @@ def _session_checkouts(
     repositories: list[Path],
     result: Plan,
     board: str | None,
+    copies: _Copies,
 ) -> list[Path]:
     """Each of a session's ``repositories`` kept, with why and its size, or planned to go whole:
-    a linked worktree reap's rule keeps nothing in (:func:`_free_linked`). The trees that go,
-    whose caches go with them, never listed apart."""
+    a linked worktree reap's rule keeps nothing in (:func:`_free_linked`); and its plain
+    ``copies``, which stay as long as its folder does. The trees that go, whose caches go with
+    them, never listed apart."""
     going: list[Path] = []
     for repository in repositories:
         cachedir.in_time()  # no tree's git steps start past a budgeted look's deadline
-        judged = _session_checkout_kept(repository, directory, result.roots)
+        judged = (
+            EMPTIED
+            if copies.emptied(repository)
+            else _session_checkout_kept(repository, directory, result.roots)
+        )
         if isinstance(judged, _Linked):
             going.append(repository)
             item = Item(SESSION_CHECKOUT, repository, cachedir.allocated_bytes(repository), board)
@@ -1584,6 +1708,9 @@ def _session_checkouts(
             continue
         size = cachedir.allocated_bytes(repository) if result.size_kept else None
         result.kept.append(Kept(SESSION_CHECKOUT, repository, judged, size))
+    for copy in sorted(copies.found):
+        size = cachedir.allocated_bytes(copy) if result.size_kept else None
+        result.kept.append(Kept(SESSION_CHECKOUT, copy, PLAIN_COPY, size))
     return going
 
 
@@ -1623,29 +1750,32 @@ def _one_session(
     It is searched for bundles outside its caches, which opens every file in it, only where all
     else says it goes whole, and once: it can hold more than a million, and no other rule asks."""
     roots = result.roots
-    repositories = _repositories(directory, bundles=False)
+    copies = _Copies(roots.checkouts)
+    repositories = _repositories(directory, bundles=False, copies=copies)
     if not repositories and at - ended_at >= EVIDENCE_TTL:
         stays = _unsettled(directory, at)
-        if stays is None and cachedir.holds_repository(directory):
-            repositories = _repositories(directory)  # a bundle, to be named
+        if stays is None and cachedir.holds_repository(directory, names_none=copies):
+            repositories = _repositories(directory, copies=copies)  # a bundle, to be named
             stays = None if repositories else UNSEEN_THROUGH  # a mount too: no rule crosses one
         if stays is None and not repositories:
             whole = Item(SESSION_DIR, directory, cachedir.allocated_bytes(directory), board)
 
             def drop() -> str | None:
-                if cachedir.holds_repository(directory):
+                if cachedir.holds_repository(directory, names_none=_Copies(roots.checkouts)):
                     return "skipped: a repository is there now"
                 if _unsettled(directory, _now()) is not None:
                     return "skipped: something in it moved this week"
                 _remove(directory, roots, aside=True)
                 return None
 
+            if copies.found:
+                result.copies[directory] = len(copies.found)
             result.add([whole], _guarded(session_id, directory, drop, at_least=EVIDENCE_TTL))
             return
         if stays is not None:
             size = cachedir.allocated_bytes(directory) if result.size_kept else None
             result.kept.append(Kept(SESSION_DIR, directory, stays, size))
-    going = _session_checkouts(directory, session_id, repositories, result, board)
+    going = _session_checkouts(directory, session_id, repositories, result, board, copies)
     for tagged in _session_caches(directory, result, going):
         item = Item(SESSION_CACHE, tagged, cachedir.allocated_bytes(tagged), board)
 

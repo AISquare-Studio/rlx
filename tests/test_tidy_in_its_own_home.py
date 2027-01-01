@@ -2,8 +2,9 @@
 
 The captain and a Bossman work on a board of their own: a project whose root is rlx's home. The
 accounts' cache lies in the home, so Tidy took every ended session's folder for a part of that
-project and refused it, though its dry run and its first list promised it. And the largest
-folders stayed: a look that gave up after 200,000 files called them in use.
+project and refused it, though its dry run and its first list promised it. Two more things kept
+the largest folders: copies of a source tree with an empty ``.git``, read as somebody's
+repository, and a look that gave up after 200,000 files and called the folder in use.
 
 It makes rlx delete more on everyone's machine, so most of this is what stays.
 """
@@ -31,7 +32,8 @@ from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamEvent
 from aisquare.services import agent_tmp, tidy
 from tests import test_tidy as by_id
-from tests.test_tidy import BOARD, BY_ID, HOUR, aged, numbered, planned, rules, tag
+from tests.test_fleet_service import _git
+from tests.test_tidy import BOARD, BY_ID, HOUR, TAG, aged, numbered, planned, rules, tag
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="as test_tidy: rlx tidy deletes nothing on native Windows"
@@ -78,6 +80,15 @@ def _second_row(root: Path) -> None:
             link = root.parent / "the-same-home"
             link.symlink_to(root, target_is_directory=True)
             _home_row("prj_ownhome0002", link)
+
+
+def _copy(where: Path) -> Path:
+    """A plain copy of a source tree, as a session that reviews a pull request makes one."""
+    (where / "node_modules" / "left-pad").mkdir(parents=True)
+    (where / "node_modules" / "left-pad" / "index.js").write_text("pad\n", encoding="utf-8")
+    (where / "main.py").write_text("print(1)\n", encoding="utf-8")
+    (where / ".git").touch()
+    return where
 
 
 def _why(made: tidy.Plan, path: Path) -> str:
@@ -376,6 +387,166 @@ def test_a_list_that_cannot_be_written_frees_none_by_id(monkeypatch: pytest.Monk
             assert "by_id_from" not in tidy.read_stamp()
 
 
+# --- a copy with an empty .git ----------------------------------------------------------------
+
+
+@LAYOUTS
+def test_a_plain_copy_goes_with_its_sessions_folder_and_not_before(
+    tmp_path: Path, make: Any
+) -> None:
+    old, recent = make(ended=OLD), make(ended=3 * DAY)
+    for folder, ago in ((old, OLD), (recent, 3 * DAY)):
+        _copy(_copy(folder / "scratchpad" / "pr-7") / "node_modules" / "inner")
+        aged(folder, ago)
+    made = planned(tmp_path)
+    assert rules(made) == {old: tidy.SESSION_DIR}
+    said = made.of(old)
+    assert said is not None and "1 plain copy of a source tree in it" in said
+    assert _why(made, recent / "scratchpad" / "pr-7") == tidy.PLAIN_COPY, "the outermost alone"
+    tidy.apply(made)
+    assert not old.exists() and (recent / "scratchpad" / "pr-7" / "main.py").is_file()
+
+
+@LAYOUTS
+@pytest.mark.parametrize(
+    "dot", ["a byte", "a line break", "text", "a link", "a folder", "unreadable", "beside .hg"]
+)
+def test_any_other_git_file_keeps_its_folder(tmp_path: Path, make: Any, dot: str) -> None:
+    folder = make(ended=OLD)
+    copy = _copy(folder / "scratchpad" / "pr-7")
+    mark = copy / ".git"
+    if dot in ("a byte", "a line break", "text"):
+        mark.write_text({"a byte": "x", "a line break": "\n"}.get(dot, "gitdir: gone\n"))
+    elif dot == "beside .hg":
+        (copy / ".hg").mkdir()
+    elif dot == "unreadable":
+        mark.write_text("gitdir: gone\n")
+        mark.chmod(0)
+    else:
+        mark.unlink()
+        if dot == "a folder":
+            mark.mkdir()
+        else:
+            (tmp_path / "empty").touch()
+            mark.symlink_to(tmp_path / "empty")
+    aged(folder, OLD)
+    made = _stays(tmp_path, folder)
+    assert _why(made, copy) in (tidy.NOT_A_WORKTREE, tidy.NEVER_A_REPOSITORY)
+
+
+@LAYOUTS
+@pytest.mark.parametrize("inside", ["clone", "unpushed worktree", "submodule", "bare", "bundle"])
+def test_a_repository_deeper_in_a_copy_keeps_itself_and_the_folder(
+    tmp_path: Path, repo: Path, make: Any, inside: str
+) -> None:
+    folder = make(ended=OLD)
+    copy = _copy(_copy(folder / "scratchpad" / "pr-7") / "node_modules" / "inner")
+    deep = copy / "deep"
+    if inside == "clone":
+        by_id._clone(repo, deep)
+    elif inside == "unpushed worktree":
+        by_id._scratch_worktree(repo, deep)
+        by_id._commit(deep, "only here")
+    elif inside == "submodule":
+        deep.mkdir()
+        (deep / ".git").write_text("gitdir: ../.git/modules/deep\n", encoding="utf-8")
+    elif inside == "bare":
+        _git("init", "--bare", "-q", str(deep), cwd=repo)
+    else:
+        by_id._bundle(deep, repo)
+    aged(folder, OLD)
+    made = _stays(tmp_path, folder)
+    assert deep in {kept.path for kept in made.kept}, "named itself"
+    assert _why(made, folder / "scratchpad" / "pr-7") == tidy.PLAIN_COPY
+
+
+@LAYOUTS
+@pytest.mark.parametrize("main", ["a project", "a folder in one", "another worktree", "forgotten"])
+def test_a_real_worktree_whose_git_file_was_emptied_is_kept_with_how_to_repair_it(
+    tmp_path: Path, repo: Path, make: Any, main: str
+) -> None:
+    """A crash or a full disk empties it. Its main repository still lists the tree, and git
+    brings it back: the work in it is nowhere else."""
+    if main == "a folder in one":
+        (repo / "packages").mkdir()
+        known = _a_project_at(repo / "packages")
+    elif main == "another worktree":
+        known = _a_project_at(by_id._scratch_worktree(repo, tmp_path / "beside"))
+    else:
+        known = _a_project_at(repo)
+    if main == "forgotten":
+        with store_session() as store:
+            store.forget_project(known.id)
+    folder = make(ended=OLD)
+    tree = by_id._scratch_worktree(repo, folder / "scratchpad" / "tree")
+    (tree / "unsaved.txt").write_text("nowhere else\n", encoding="utf-8")
+    (tree / ".git").write_text("", encoding="utf-8")
+    aged(folder, OLD)
+    assert _why(_stays(tmp_path, folder), tree) == tidy.EMPTIED
+    _git("worktree", "repair", cwd=repo)
+    assert "unsaved.txt" in _git("status", "--short", cwd=tree)
+
+
+@LAYOUTS
+def test_lists_of_worktrees_that_cannot_be_read_keep_every_copy(
+    tmp_path: Path, repo: Path, make: Any
+) -> None:
+    _a_project_at(repo)
+    folder = make(ended=OLD)
+    _copy(folder / "scratchpad" / "pr-7")
+    aged(folder, OLD)
+    lists = repo / ".git" / "worktrees"
+    lists.mkdir(exist_ok=True)
+    lists.chmod(0)
+    try:
+        _stays(tmp_path, folder)
+    finally:
+        lists.chmod(0o700)
+    _goes(tmp_path, folder)
+
+
+@LAYOUTS
+@pytest.mark.parametrize("change", ["a word in it", "a clone beside it", "a file today"])
+def test_what_changes_after_the_plan_keeps_it(
+    tmp_path: Path, repo: Path, make: Any, change: str
+) -> None:
+    folder = make(ended=OLD)
+    copy = _copy(folder / "scratchpad" / "pr-7")
+    aged(folder, OLD)
+    made = planned(tmp_path)
+    assert rules(made) == {folder: tidy.SESSION_DIR}
+    if change == "a word in it":
+        (copy / ".git").write_text("gitdir: gone\n", encoding="utf-8")
+    elif change == "a clone beside it":
+        by_id._clone(repo, copy / "node_modules" / "clone")
+    else:
+        (copy / "main.py").write_text("print(2)\n", encoding="utf-8")
+    if change != "a file today":
+        aged(folder, OLD)
+    report = tidy.apply(made)
+    [(_item, why)] = report.not_freed
+    assert folder.is_dir() and why.startswith("skipped: ") and not report.failed
+
+
+def test_every_other_rule_still_takes_an_empty_git_for_a_repositorys(tmp_path: Path) -> None:
+    """An ended agent's temp goes ten minutes after it, a cache before the seven days."""
+    temp = _ended_agents_temp()
+    _copy(temp / "left" / "pr-7")
+    aged(temp, OLD)
+    recent = numbered(ended=2 * DAY)
+    cache = tag(recent / "scratchpad" / "target")
+    _copy(cache / "pr-8")
+    rooted = _copy(recent / "scratchpad" / "pr-9")
+    (rooted / cachedir.TAG).write_bytes(TAG)
+    aged(recent, 2 * DAY)
+    with store_session() as store:
+        assert agent_tmp.sweep_ended(store) == []
+    made = planned(tmp_path)
+    assert made.items == []
+    tidy.apply(made)
+    assert all((at / "main.py").is_file() for at in (temp / "left/pr-7", cache / "pr-8", rooted))
+
+
 # --- the largest folders ----------------------------------------------------------------------
 
 
@@ -512,17 +683,18 @@ def test_only_a_folder_tidy_set_aside_itself_is_finished(
 
 
 @LAYOUTS
-def test_what_another_user_owns_is_not_finished(
+def test_what_another_user_owns_is_neither_finished_nor_a_plain_copy(
     tmp_path: Path, make: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     folder = make(ended=OLD)
+    copy = _copy(folder / "scratchpad" / "pr-7")
     left = folder.parent / f"{tidy.GOING}{folder.parts[-1]}"
     left.mkdir()
     aged(folder, OLD)
     mine = os.getuid()
     with monkeypatch.context() as other:
         other.setattr(os, "getuid", lambda: mine + 1)
-        assert left not in rules(planned(tmp_path))
+        assert planned(tmp_path).items == [] and not tidy._Copies(())(copy / ".git")
     assert set(rules(planned(tmp_path))) == {folder, left}
 
 

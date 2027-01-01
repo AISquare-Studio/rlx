@@ -60,6 +60,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stays. A number that fits no session, or two, stays. The first time, Tidy frees nothing: it writes
   a list of what would go and why, says so on the board, and starts a day later. `rlx tidy
   --dry-run` shows the same list at any time.
+- **Tidy frees the largest scratch folders too.** Where the captain or a Bossman had ever run, it
+  freed no ended session's folder at all, though its dry run said it would. Folders of more than
+  200,000 files, and those with copies of a project in them whose `.git` is an empty file, as a
+  session that reviews a pull request makes, stayed for good, and nothing said so. All of them now
+  go by the rules above: whole, once the session is over and nothing in them has changed for seven
+  days, or not at all. What stays for longer is named with why. Where the captain or a Bossman has
+  run, the list that Tidy writes before its first delete names the older folders as well. A large
+  delete rests in between, so that other programs on your Mac keep hearing of changed files, and one
+  that is cut off goes on with the next pass.
 - **A merged task's agents leave the list by themselves.** Its coder, reviewer and tester used to
   stay as *done* until you asked your manager to clear them. Now the manager closes a merged task
   with `rlx task done <id> --merged`, and those that have finished go at once, one that still runs
