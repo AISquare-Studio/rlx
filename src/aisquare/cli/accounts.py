@@ -2392,7 +2392,7 @@ def _on_now(account: ClaudeAccount, ref: str) -> kimi_accounts.Profile | None:
 
 @app.command("workspace", context_settings=SLOT_ARGS)
 def workspace_(ref: SlotRef, list_only: ListOnlyOpt = False) -> None:
-    """Put a Kimi Code CLI login on another workspace: a Kimi Business one, or its personal one.
+    """Put a Kimi Code login on another workspace: a Kimi Business one, or its personal one.
 
     A Kimi Code sign-in is for one workspace. Kimi Code's own ``/workspace`` switches it, in a
     session: this opens Kimi Code in the slot's home (the plain one too); type ``/workspace``
@@ -2403,7 +2403,7 @@ def workspace_(ref: SlotRef, list_only: ListOnlyOpt = False) -> None:
     if core.kind(account.agent).profile is None:  # no profile, no workspace (SlotProfile)
         fail(
             f"{core.label(account)} is {core.with_article(core.agent_label(account.agent))} "
-            "account: only a Kimi Code CLI login is on a workspace",
+            "account: only a Kimi Code login is on a workspace",
             error="usage",
             ref=ref,
         )

@@ -564,7 +564,7 @@ def test_accounts_workspace_lists_without_opening_and_refuses_what_has_no_worksp
     claude = core.create_account()
     refused = runner.invoke(app, ["accounts", "workspace", str(claude.slot)])
     assert refused.exit_code != 0
-    assert "only a Kimi Code CLI login is on a workspace" in " ".join(refused.output.split())
+    assert "only a Kimi Code login is on a workspace" in " ".join(refused.output.split())
 
 
 def test_accounts_workspace_needs_a_terminal_and_names_the_step_without_one(
