@@ -798,9 +798,9 @@ def test_one_that_had_crashed_before_the_merge_leaves_with_it(
     agent, task = _on_a_task(project, tmux, role, tmp_path)
     _died_before_the_merge(project, tmux, agent, status)
     said = " ".join(_done(task, "--merged").split())
-    assert f"retired {agent.label}: #{task.number} is merged" in said
-    assert _listed(project) == {} and _marks() == {}
     died = f"{agent.label} (it had died, exit {status})"
+    assert f"retired {died}: #{task.number} is merged" in said
+    assert _listed(project) == {} and _marks() == {}
     assert _said_of_the_merge(project) == [f"#{task.number} is merged: retired its 1 agent, {died}"]
     assert _row(agent).ended_by == "stopped"
 
@@ -886,9 +886,15 @@ def test_one_that_had_gone_from_the_list_before_the_merge_is_not_said_to_be_reti
     assert "retired" not in said and _said_of_the_merge(project) == [] and _marks() == {}
 
 
+@pytest.mark.parametrize("when", ["after the merge", "before it", "before it, and reaped"])
 def test_what_one_that_died_left_in_its_worktree_is_named(
-    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    when: str,
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Also of one whose window was gone: it is not said to be retired, and its work is named."""
     made = fleet_service.spawn
     with monkeypatch.context() as own_tree:
         own_tree.setattr(
@@ -896,10 +902,19 @@ def test_what_one_that_died_left_in_its_worktree_is_named(
         )
         agent, task = _on_a_task(project, tmux, "coder", tmp_path)
     (agent.cwd / "half.txt").write_text("half done\n", encoding="utf-8")
-    _died_at_work(project, tmux, agent, task, 1)
+    told = ""
+    if when == "after the merge":
+        _died_at_work(project, tmux, agent, task, 1)
+    else:
+        _died_before_the_merge(project, tmux, agent, 1)
+        if when.endswith("reaped"):
+            tmux.vanish(agent.pane_id)
+        told = " ".join(_done(task, "--merged").split())
     _tick()
-    assert _listed(project) == {}
-    said = f"{agent.label} left work in its worktree, which stays: uncommitted changes"
-    assert said in _said_of_the_merge(project)[-1]
+    assert _listed(project) == {} and _marks() == {}
+    left = f"{agent.label} left work in its worktree, which stays: uncommitted changes"
+    [line] = _said_of_the_merge(project)
+    assert left in line and ("retired" in line) is not when.endswith("reaped")
+    assert when == "after the merge" or left in told
     fleet_service.reap(project)
     assert (agent.cwd / "half.txt").is_file()
