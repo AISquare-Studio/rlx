@@ -38,7 +38,7 @@ kimi_on_path = notes.kimi_on_path
 awake = notes.awake
 
 THE_RESULT = "the last result of the night"
-PASSES = (0, 1, 2, 4, 14, 16, 17, 29, 31, 32, 33, 61, 120, 240, 480)
+PASSES = (0, 1, 2, 4, 14, 16, 17, 29, 31, 32, 33, 35, 61, 120, 240, 480)
 """Minutes after the news at which the service passes: more often in truth."""
 
 
@@ -67,6 +67,11 @@ class Night:
         ):
             monkeypatch.setattr(module, name, self.now)
         monkeypatch.setattr(store_module, "_now_iso", lambda: self.now().isoformat())
+        monkeypatch.setattr(
+            store_module.SqliteStore,
+            "_seen_not_before_its_stamp",
+            lambda *_: self.now().isoformat(),
+        )
         self.shows(idle)
         self.quiet_since(minutes=5)
 
@@ -252,12 +257,12 @@ class Moment(NamedTuple):
 
 MOMENTS = {
     "its turn was ended with Esc": Moment(_esc_in_its_turn, 4, after=4),
-    "it was at a question, closed with Esc": Moment(_esc_at_a_question, 32, after=4),
+    "it was at a question, closed with Esc": Moment(_esc_at_a_question, 35, after=4),
     "tmux did not answer once": Moment(_tmux_did_not_answer_once, 1),
     "the limit of the hour": Moment(_at_its_limit_of_the_hour, 1),
     "its window had just printed": Moment(_its_window_had_just_printed, 1),
     "its window draws a clock": Moment(_its_window_draws_a_clock, 1),
-    "Esc, and its window draws a clock": Moment(_esc_in_a_window_with_a_clock, 31, after=4),
+    "Esc, and its window draws a clock": Moment(_esc_in_a_window_with_a_clock, 35, after=4),
 }
 
 
@@ -287,6 +292,68 @@ def test_news_that_comes_after_an_esc_waits_for_the_three_minutes_too(night: Nig
     assert night.wakes() == 1
 
 
+@pytest.mark.parametrize("later", [0, 1], ids=["news-before", "news-a-minute-after"])
+@pytest.mark.parametrize(
+    ("state", "hooks"),
+    [
+        *(("working", minutes) for minutes in (0, 20, 28, 29, 31, 40)),
+        *(("attention", minutes) for minutes in (28, 29, 31, 40)),
+    ],
+)
+def test_the_three_minutes_hold_however_old_its_last_hook_is(
+    state: str, hooks: int, later: int, night: Night
+) -> None:
+    """Claude Code says nothing between a turn's start and its end: a turn that a person stops
+    after half an hour was typed to at the next pass, as they read."""
+    night.is_at(state)
+    _rests_for(night, hooks)
+    if not later:
+        night.news()
+    night.esc()
+    woken = None
+    for quarter in range(8 * 4):
+        if later and quarter == later * 4:
+            night.news()
+        night.passes(quarter / 4)
+        if night.wakes():
+            woken = quarter / 4
+            break
+
+    assert woken is not None and 3 <= woken <= 6, woken
+
+
+def test_an_esc_after_a_new_turn_has_its_own_three_minutes(night: Night) -> None:
+    """What was seen idle before that turn is no measure of it."""
+    night.is_at("working")
+    _rests_for(night, 40)
+    night.esc()
+    night.news()
+    night.passes(0)
+    night.later = timedelta(minutes=1)
+    night.is_at("working")
+    night.later = timedelta(minutes=45)
+    night.esc()
+
+    for minute in (45, 46, 47):
+        night.passes(minute)
+        assert night.wakes() == 0, minute
+    night.passes(49)
+    assert night.wakes() == 1
+
+
+@pytest.mark.parametrize("night", ["claude"], indirect=True)
+def test_a_manager_at_its_usage_limit_is_not_typed_to_for_its_empty_box(night: Night) -> None:
+    """Its hooks are old and its box is idle there too, for as long as the limit lasts."""
+    with store_session() as store:
+        store.mark_limited(night.manager.session_id or "", night.now() + timedelta(hours=5))
+    _rests_for(night, 40)
+    night.news()
+
+    for minute in (0, 1, 4, 10, 60, 240):
+        night.passes(minute)
+        assert night.wakes() == 0, minute
+
+
 def test_a_draft_in_a_window_that_draws_a_clock_is_the_persons_too(night: Night) -> None:
     """It read as at work for as long as it drew: not woken, and nobody was told."""
     _rests_for(night, 40)
@@ -300,15 +367,21 @@ def test_a_draft_in_a_window_that_draws_a_clock_is_the_persons_too(night: Night)
 
 
 def test_more_news_than_a_prompt_shows_is_read_to_its_end_past_the_limit(night: Night) -> None:
-    """The rest is older than the wake that brought the first page, so nobody asked again."""
+    """The rest is older than the wake that brought the first page, so nobody asked again. From a
+    full hour on: in a new one the turn's end hands the rest over, with no wake."""
+    first = 60 - datetime.now(tz=UTC).minute
+    night.later = timedelta(minutes=first)
+    me = night.manager.session_id or ""
     night.is_at("working")
     for n in range(40):
         night.news(f"result {n}")
-    notes._has_had_its_wakes(night.manager)
+    with store_session() as store:
+        key = team_service.continuation_key(me, night.now())
+        store.set_meta(key, str(team_service.continuation_cap()))
 
     for minute in range(1, 21):
-        team_service.hook_stop(night.manager.session_id or "", night.project.root)
-        night.passes(minute)
+        team_service.hook_stop(me, night.project.root)
+        night.passes(first + minute)
         if not night.unread():
             break
 

@@ -26721,6 +26721,8 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
 AFTER_ESC = timedelta(minutes=3)
 """How long no wake is typed to a manager whose turn a person ended with Esc: they read there what
 it did."""
+_idle_since: dict[str, tuple[datetime, datetime]] = {}
+"""By session: its last hook, and when its box was first seen idle after it (:func:`_idle_for`)."""
 TEND_EVERY = 15.0
 """How often a process asks :func:`tend_managers`, in seconds: its tickers run far more often."""
 _tended_at: float | None = None
@@ -26867,6 +26869,16 @@ def _nudge_one(
         return False
 
 
+def _idle_for(session: TeamSession, now: datetime) -> timedelta:
+    """How long the box of ``session`` was seen idle since its last hook. A new turn begins it
+    anew."""
+    hook, since = _idle_since.get(session.id, (None, now))
+    if hook != session.last_seen_at:
+        since = now
+        _idle_since[session.id] = (session.last_seen_at, since)
+    return now - since
+
+
 def _wake_at_its_prompt(
     store: ContextStore,
     row: FleetAgent,
@@ -26885,7 +26897,8 @@ def _wake_at_its_prompt(
     ``missed``: the net asks (:func:`tend_managers`), and an idle box is at rest whatever the board
     says, as a listing reads it (#123): a turn that Esc ended fires no Stop in Claude Code. Once its
     window was quiet for :data:`AFTER_ESC`; and, where its hooks are no word any more, whatever the
-    window draws, a clock in its status line say."""
+    window draws, a clock in its status line say. There its box must have been idle for as long,
+    unless the board's last word is that it waits: an Esc may have ended a long turn just now."""
     if facts is None or not _its_agent(row, facts):
         return False  # not the agent, or the id is another agent's on another server
     view = _PaneView(facts.dead, facts.dead_status, facts.current_command, facts.last_output)
@@ -26902,8 +26915,16 @@ def _wake_at_its_prompt(
         idle_box=idle_box,
         quiet=max(AFTER_ESC, timedelta(seconds=settings().busy_quiet_seconds)),
     )
-    if state == "working" and not _hooks_fresh(session, now) and idle_box():
-        state = "waiting"
+    if holds and state in ("working", "waiting") and not _hooks_fresh(session, now):
+        waits = session.state == "waiting"
+        if not waits and not missed:
+            return False  # the net asks
+        if not idle_box():
+            _idle_since.pop(session.id, None)
+        elif waits or _idle_for(session, now) >= AFTER_ESC:
+            state = "waiting"
+        else:
+            return False
     if not _at_its_prompt(pane, row, session, state, now):
         return False
     adapter = recorded_adapter(row.agent)
