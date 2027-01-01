@@ -931,6 +931,7 @@ def run(
     """The watcher's loop, holding this home's lock for its whole life; returns on
     SIGTERM or SIGINT. Raises :class:`AlreadyWatching`."""
     watch_dir().mkdir(parents=True, exist_ok=True)
+    home = home_away.Watch()  # as it is before any wait for the lock
     fd = locking.open_lock_file(lock_path())
     try:
         locking.acquire(fd, wait_s=0)
@@ -941,6 +942,11 @@ def run(
             f"a watcher already runs for this home (pid {pid})"
             + prog.shell_advice(f": `{prog.word()} watch --status`")
         ) from exc
+    gone = home.left()
+    if gone is not None:  # the lock is the old home's: nothing of another one is this one's
+        os.close(fd)
+        on_error(f"the watcher stops: {gone}")
+        return
     stop = False
     kept = KeptOpen()
 
@@ -954,7 +960,6 @@ def run(
         pid_path().write_text(str(os.getpid()), encoding="utf-8")
         with contextlib.suppress(ValueError):  # not the main thread (tests)
             signal.signal(signal.SIGTERM, stopping)
-        home = home_away.Watch()
         watcher = Watcher()
         every = interval or watcher.settings.interval_seconds
         while not stop:

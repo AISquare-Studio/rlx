@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from aisquare.core import home_away, selfcli
+from aisquare.core import home_away, locking, selfcli
 from aisquare.services import service_host, watch
 from aisquare.services.service_host import PartHealth
 from tests.test_home_away import Kept, kept
@@ -151,24 +151,27 @@ def test_the_log_of_a_home_that_is_gone_takes_no_more_lines(
     service_host._let_go_of_the_log()  # a second time is nothing
 
 
+class _Nothing:
+    """A watcher with nothing to look at."""
+
+    settings = type("Settings", (), {"interval_seconds": 0.01})()
+
+    def tick(self) -> None:
+        return None
+
+
 def test_the_watcher_stops_when_its_home_is_gone(
     kept: Kept, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     said: list[str] = []
     ticks: list[object] = []
 
-    class Nothing:
-        settings = type("Settings", (), {"interval_seconds": 0.01})()
-
-        def tick(self) -> None:
-            return None
-
     def ticked(report: object) -> None:
         ticks.append(report)
         if len(ticks) == 2:
             kept.pull()
 
-    monkeypatch.setattr(watch, "Watcher", Nothing)
+    monkeypatch.setattr(watch, "Watcher", _Nothing)
     watch.run(interval=0.01, on_tick=ticked, on_error=said.append)
 
     assert len(ticks) == 2 and len(said) == 1
@@ -186,3 +189,32 @@ def test_a_home_moved_to_another_folder_is_let_go_of_too(kept: Kept, tmp_path: P
     kept.link.unlink()
     kept.link.mkdir()
     assert home.left() == "rlx's files are in another folder now."
+
+
+def test_a_watcher_whose_home_goes_before_it_has_the_lock_takes_no_other(
+    kept: Kept, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It may wait for the lock, and the home may go meanwhile and another stand in its place, with
+    a watcher of its own."""
+    takes = locking.acquire
+    said: list[str] = []
+
+    def after_a_wait(fd: int, *, wait_s: float) -> None:
+        monkeypatch.setattr(locking, "acquire", takes)
+        kept.pull()
+        kept.link.unlink()
+        watch.watch_dir().mkdir(parents=True)
+        watch.pid_path().write_text("5151", encoding="utf-8")
+        watch.release_path().write_text("5151 0.10.8", encoding="utf-8")
+        takes(fd, wait_s=wait_s)
+
+    def ticked(report: object) -> None:
+        pytest.fail("it looks at a home that is not its own")
+
+    monkeypatch.setattr(watch, "Watcher", _Nothing)
+    monkeypatch.setattr(locking, "acquire", after_a_wait)
+    watch.run(interval=0.01, on_tick=ticked, on_error=said.append)
+
+    assert len(said) == 1 and said[0].startswith("the watcher stops: ")
+    assert watch.pid_path().read_text("utf-8") == "5151", "the other home's watcher is left alone"
+    assert watch.release_path().read_text("utf-8") == "5151 0.10.8"
