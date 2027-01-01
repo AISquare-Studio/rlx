@@ -77,7 +77,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A merged task's agents leave the list by themselves.** Its coder, reviewer and tester used to
   stay as *done* until you asked your manager to clear them. Now the manager closes a merged task
   with `rlx task done <id> --merged`, and those that have finished go at once, one that still runs
-  when it has, a restart in between or not. In doubt an agent stays, and the board says why:
+  when it has, a restart in between or not. One that died goes too, before the merge or after it,
+  but for one that died as it was started: that one stays, with its reason. In doubt an agent
+  stays, and the board says why:
   another of its tasks is open, or was closed without `--merged`, or it was given something to do
   since. A worktree with work found nowhere else stays too, and is named. In the list a finished
   agent says what it waits for, *done · #12 in review*, or that its task is closed.

@@ -776,6 +776,116 @@ def test_one_that_died_as_it_was_started_leaves_once_a_restart_brings_it_up(
     assert _listed(project) == {} and _marks() == {}
 
 
+def _died_before_the_merge(
+    project: ProjectInfo, tmux: FakeTmux, agent: FleetAgent, status: int
+) -> None:
+    """``agent`` is in the middle of a turn, its task in review, and dies."""
+    hooks_service.prompt_submitted("go on", agent.cwd, session_id=agent.session_id)
+    _read_up(agent, state="working")
+    tmux.die(agent.pane_id, status)
+    fleet_service.list_agents(project)
+    assert (_row(agent).ended_by, _row(agent).exit_status) == ("died", status)
+    assert set(_listed(project)) == {agent.label}
+
+
+@pytest.mark.parametrize("status", [1, 139], ids=["an error", "a fault of its own"])
+@pytest.mark.parametrize("role", ROLES)
+def test_one_that_had_crashed_before_the_merge_leaves_with_it(
+    role: str, status: int, tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """It stayed in the list, and in the red dot's count, until somebody stopped it: the merge
+    looked for running and parked agents alone."""
+    agent, task = _on_a_task(project, tmux, role, tmp_path)
+    _died_before_the_merge(project, tmux, agent, status)
+    said = " ".join(_done(task, "--merged").split())
+    assert f"retired {agent.label}: #{task.number} is merged" in said
+    assert _listed(project) == {} and _marks() == {}
+    died = f"{agent.label} (it had died, exit {status})"
+    assert _said_of_the_merge(project) == [f"#{task.number} is merged: retired its 1 agent, {died}"]
+    assert _row(agent).ended_by == "stopped"
+
+
+@pytest.mark.parametrize("looks", [True, False], ids=["rlx looked", "nobody looks"])
+def test_one_that_was_killed_before_the_merge_waits_for_rlxs_look(
+    looks: bool,
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, task = _on_a_task(project, tmux, "coder", tmp_path)
+    _died_before_the_merge(project, tmux, agent, 137)
+    _done(task, "--merged")
+    _tick()
+    assert set(_listed(project)) == {agent.label} and _said_of_the_merge(project) == []
+    if looks:
+        moment = datetime.now(UTC) + revive.AFTER + timedelta(seconds=1)
+        assert revive.look_for_killed(now=moment).revived == []
+    else:
+        late = datetime.now(UTC) + revive.WINDOW + timedelta(seconds=1)
+        monkeypatch.setattr(retire, "_now", lambda: late)
+    _tick()
+    assert _listed(project) == {} and _marks() == {}
+
+
+@pytest.mark.parametrize("why", ["another task", "a note"])
+def test_one_that_had_died_before_the_merge_stays_where_somebody_counts_on_it(
+    why: str, tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    agent, task = _on_a_task(project, tmux, "coder", tmp_path)
+    other, _ = team_service.add_task("the second pull request", role="coder", cwd=project.root)
+    if why == "another task":
+        team_service.claim_task(other.id, session_ref=agent.session_id)
+    _died_before_the_merge(project, tmux, agent, 1)
+    if why == "a note":
+        team_service.add_note("one thing more", to_role=agent.label, cwd=project.root)
+    _done(task, "--merged")
+    _tick()
+    assert _row(agent).ended_by == "died" and set(_listed(project)) == {agent.label}
+    assert _said_of_the_merge(project) == []
+    _done(other, "--merged")
+    _tick()
+    assert set(_listed(project)) == (set() if why == "another task" else {agent.label})
+
+
+@pytest.mark.parametrize("how", ["an error before its first turn", "a reason, and no error"])
+def test_one_that_died_as_it_was_started_before_the_merge_stays_with_its_reason(
+    how: str, tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    agent, task = _on_a_task(project, tmux, "coder", tmp_path)
+    _restarted(project, tmux, agent)
+    row = _head(project, agent.label)
+    tmux.die(row.pane_id, 1 if how.startswith("an error") else 0)
+    if how.startswith("a reason"):
+        delivery.note_failed_start(row.id, "its server did not answer")
+    fleet_service.list_agents(project)
+    _done(task, "--merged")
+    _tick()
+    assert _row(row).ended_by == "died" and set(_listed(project)) == {agent.label}
+    assert _said_of_the_merge(project) == []
+
+
+@pytest.mark.parametrize("gone", ["reaped", "a day ago"])
+def test_one_that_had_gone_from_the_list_before_the_merge_is_not_said_to_be_retired(
+    gone: str,
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, task = _on_a_task(project, tmux, "coder", tmp_path)
+    _died_before_the_merge(project, tmux, agent, 1)
+    if gone == "reaped":
+        tmux.vanish(agent.pane_id)
+        assert _listed(project) == {}
+    else:
+        late = datetime.now(UTC) + fleet_service.RECENTLY_ENDED + timedelta(seconds=1)
+        monkeypatch.setattr(retire, "_now", lambda: late)
+    said = _done(task, "--merged")
+    _tick()
+    assert "retired" not in said and _said_of_the_merge(project) == [] and _marks() == {}
+
+
 def test_what_one_that_died_left_in_its_worktree_is_named(
     tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

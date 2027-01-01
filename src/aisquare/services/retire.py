@@ -32,8 +32,8 @@ takes the mark away, and an agent given something since leaves it: it is parked 
 told, like any other. One that rlx starts again meanwhile (a restart, a pause and its resume, a
 switch, a revive) is the same agent: the mark waits for it (:func:`_may_be_back`) and goes with it
 into a new session where its own does not go along (:func:`_agent_marked`), and what the row before
-it was spawned for and judged still counts (:func:`merged_under`). One that died, and that rlx
-does not bring back, has finished too (:func:`_stays_dead`).
+it was spawned for and judged still counts (:func:`merged_under`). One that died, before the
+merge or after it, and that rlx does not bring back, has finished too (:func:`_stays_dead`).
 
 Retired is what ``fleet stop`` of a parked agent does: its row ends, its transcript stays, its
 worktree waits for ``fleet reap``, which keeps one that holds work found nowhere else. The
@@ -301,7 +301,7 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
                 running.append(row.label)
                 waiting.append(runs_as)
                 continue
-            fleet.stop(
+            stopped = fleet.stop(
                 project,
                 row.label,
                 agent_id=row.id,
@@ -310,6 +310,8 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
                 nudge=False,
                 live_only=False,
             )
+            if dead and stopped.marked_only:
+                continue  # no window of it was left: it had gone from the list before
             retired.append(row)
         except Exception:  # woken, stopped or locked meanwhile: the next tick looks again
             waiting.append(session_id)
@@ -556,15 +558,15 @@ def _rlx_moved(store: ContextStore, row: FleetAgent, left: str) -> bool:
 
 
 def _agents_on_merged(store: ContextStore, task: TeamTask, by: str | None) -> list[FleetAgent]:
-    """The agents that work on ``task``, running or parked: spawned for it, or by what they did
-    there. A running one's row no longer names a task that has closed; the close kept that. Of a
-    project's several managers, ``by`` ends its own agents alone, as any of its commands does
-    (:func:`managers.own_agents`)."""
+    """The agents that work on ``task``, running, parked or dead (:func:`_lately_died`): spawned
+    for it, or by what they did there. A running one's row no longer names a task that has closed;
+    the close kept that. Of a project's several managers, ``by`` ends its own agents alone, as any
+    of its commands does (:func:`managers.own_agents`)."""
     from aisquare.services import fleet
 
     only = managers.own_agents(store, by)
     found = {}
-    for row in [*store.live_fleet_agents(), *fleet.parked_rows(store)]:
+    for row in [*store.live_fleet_agents(), *fleet.parked_rows(store), *_lately_died(store)]:
         if row.session_id is None or fleet.board_of_row(row) != task.project_id:
             continue
         if autostop.never_stopped(row) or (only is not None and not only.has(row)):
@@ -573,6 +575,22 @@ def _agents_on_merged(store: ContextStore, task: TeamTask, by: str | None) -> li
         if task.id in its.named | its.held | its.judged:
             found[row.id] = row
     return list(found.values())
+
+
+def _lately_died(store: ContextStore) -> list[FleetAgent]:
+    """The agents that died and that the list may still show: each label's newest row, for as long
+    as it shows a dead one's window (``fleet.RECENTLY_ENDED``)."""
+    from aisquare.services import fleet
+
+    since = _now() - fleet.RECENTLY_ENDED
+    return [
+        row
+        for row in store.fleet_label_heads()
+        if row.ended_by == "died"
+        and row.paused_at is None
+        and row.ended_at is not None
+        and row.ended_at >= since
+    ]
 
 
 def _spawned_for_closed(store: ContextStore, row: FleetAgent) -> str | None:
