@@ -32,6 +32,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
   the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
   was so for Kimi and Ergo accounts only. `--force` removes it all the same.
+- **On Linux, an agent's crash is no longer missed.** tmux there now and then loses how a program
+  ended. rlx then showed a crashed agent as *exited*, and nothing told you. Now it asks tmux again:
+  the agent reads *crashed* and *Needs you* says so, and one that something else ended is started
+  again where rlx does that, as on a Mac.
 - **rlx left idle no longer writes files for nothing.** Every rlx process replaced a small file
   every five seconds only to say it still ran, and its service another to say how it was. On a Mac
   each of those wears on the file-event service (`fseventsd`), which after enough of them stops
