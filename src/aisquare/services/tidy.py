@@ -42,8 +42,10 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    it is KEPT and listed with its size, with why: a standalone one always
    (:data:`NEVER_A_REPOSITORY`), a worktree for reap's reason or its main's (:data:`MAIN_GONE`,
    :data:`NOT_A_WORKTREE`, :data:`WORKTREE_LOCKED`).
-   The whole directory goes only once it ended :data:`EVIDENCE_TTL` ago and holds no
-   repository at all. The per-agent ``TMPDIR`` is rule 5's.
+   The whole directory goes only once it ended :data:`EVIDENCE_TTL` ago, nothing in it moved
+   since (:func:`_unsettled`) and it holds no repository at all; one over for so long that stays
+   is named with why. The directory is renamed before it is deleted, so a delete cut off is
+   finished by the next plan (:data:`GOING`). The per-agent ``TMPDIR`` is rule 5's.
    Claude Code now names a session's scratch folder by a number instead
    (``claude-<uid>/s/<number>/``, DK1). It is judged by the same rules under the one session
    the number follows from (:func:`_numbers`), and by three that keep more: nothing of it goes
@@ -209,6 +211,9 @@ STAGING_KEPT = (
 )
 """Why rule 7 keeps a staging folder (manager #3585: tidy never deletes a repository): a copy
 of a folder that held clones holds copies of them."""
+GOING = ".rlx-going-"
+"""What tidy puts before the name of a session's whole folder as it deletes it
+(:func:`_remove`): a name nothing else makes, so what bears it was judged, and only goes."""
 WORKTREES_DIR = ".aisquare-worktrees"
 """The folder under each project's root where the fleet makes its agents' trees."""
 _DARWIN_USER_TEMP_DIR = 65537
@@ -302,6 +307,10 @@ class Refused(Exception):
     """A delete :func:`_remove` would not do: the path is outside rlx's roots, or a link."""
 
 
+class Unfinished(Exception):
+    """A folder set aside to be deleted (:data:`GOING`) that could not go whole."""
+
+
 def _real(path: Path) -> Path | None:
     try:
         return path.resolve()
@@ -392,11 +401,16 @@ def _is_a_repository(folder: Path) -> bool:
     ) or cachedir._is_bare_repository(folder)
 
 
-def _remove(path: Path, roots: Roots) -> None:
+def _remove(path: Path, roots: Roots, *, aside: bool = False) -> None:
     """THE one delete: ``path`` (a directory and all it holds, or a file), when ``roots``
     allows it; :class:`Refused` for a link, a Windows junction among them
     (``paths.is_link_or_junction``, JF2), or a path they do not. Links inside a directory are
-    unlinked, never followed (``cachedir.remove_dir``)."""
+    unlinked, never followed (``cachedir.remove_dir``).
+
+    ``aside``: a directory is first renamed in its own folder (:data:`GOING`). That one step
+    decides it: cut off after it, the delete is finished by the next plan (:func:`_going`), where
+    each file that went had made the rest look used just now, for seven days more.
+    :class:`Unfinished` when it then does not go whole."""
     info = os.lstat(path)
     if paths.is_link_or_junction(info):
         raise Refused(f"{path} is a link: tidy deletes no link's target, nor the link")
@@ -421,7 +435,19 @@ def _remove(path: Path, roots: Roots) -> None:
         if (here.st_dev, here.st_ino) != (info.st_dev, info.st_ino) or stat.S_ISLNK(here.st_mode):
             raise Refused(f"{path} changed while tidy looked")
         if stat.S_ISDIR(here.st_mode):
-            cachedir.remove_dir(path.name, dir_fd=fd)  # a cache's tag last (#59)
+            name = path.name
+            if aside:
+                name = GOING + path.name
+                os.rename(path.name, name, src_dir_fd=fd, dst_dir_fd=fd)
+            try:
+                # A cache's tag last (#59), and with rests: one folder can hold a million files.
+                cachedir.remove_dir(name, dir_fd=fd, pace=cachedir.Pace())
+            except OSError as exc:
+                if not aside:
+                    raise
+                if not _there(parent / name):
+                    return  # a person's tidy beside the pass finished it
+                raise Unfinished(f"part of it is left, as {parent / name}: {exc}") from exc
         else:
             os.unlink(path.name, dir_fd=fd)
     finally:
@@ -567,6 +593,7 @@ def plan(*, now: datetime | None = None, size_kept: bool = True, into: Plan | No
             if config.idle_build_hours > 0:
                 rows = [row for row in every if row.project_id == project.id]
                 _idle_build_output(store, project, rows, config, at, result)
+        _going(result)
         _session_trees(store, every, commands, at, result)
     _ended_message_folders(every, commands, at, result)
     _stale_locks(at, result)
@@ -605,13 +632,13 @@ def apply(made: Plan, *, down_to: tuple[int, int] | None = None) -> Report:
         if down_to is not None and down_to[0] - report.bytes <= down_to[1]:
             report.left.extend(action.items)
             continue
-        raised = False
+        raised = left = False
         try:
             why = action.run()
-        except (OSError, Refused, ValueError, fleet_service.FleetError) as exc:
-            why, raised = str(exc), True
+        except (OSError, Refused, Unfinished, ValueError, fleet_service.FleetError) as exc:
+            why, raised, left = str(exc), True, isinstance(exc, Unfinished)
         for item in action.items:
-            if _there(item.path):
+            if left or _there(item.path):
                 report.not_freed.append((item, why or "still there"))
                 if raised or why is None:
                     report.failed.append((item, why or "still there"))
@@ -1061,6 +1088,26 @@ def _take(found: Plan, result: Plan, *, listed: bool) -> None:
     else:
         result.items.extend(found.items)
         result.actions.extend(found.actions)
+
+
+def _going(result: Plan) -> None:
+    """What an earlier delete of a session's whole folder left when it was cut off: a folder
+    named by :data:`GOING`, where a session's own is. It was judged then, so it goes now."""
+    for slot in _subdirs(claude_accounts.tmp_root()):
+        for user in _subdirs(slot):
+            if not user.name.startswith("claude-"):
+                continue
+            for path in (path for folder in _subdirs(user) for path in _subdirs(folder)):
+                if not path.name.startswith(GOING) or not _is_mine(path):
+                    continue
+                result.whose[path] = "what is left of a session's folder that tidy began to free"
+
+                def finish(path: Path = path) -> str | None:
+                    _remove(path, result.roots)
+                    return None
+
+                item = Item(SESSION_DIR, path, cachedir.allocated_bytes(path))
+                result.add([item], finish)
 
 
 # --- the same, in folders named by a number (DK1) ---------------------------------------------
@@ -1570,37 +1617,35 @@ def _one_session(
     rule keeps nothing in go, through git (hub #4443); every other repository is kept and listed
     with its size and why (a standalone one always, manager #3585); its caches holding no
     repository go, but those in a tree that goes, which are the tree's; and once it ended
-    :data:`EVIDENCE_TTL` ago, the whole directory, if it holds no repository at all.
+    :data:`EVIDENCE_TTL` ago, the whole directory, if it holds no repository at all. One that
+    ended so long ago and stays is named with why.
 
-    A numbered folder (DK1) is searched for bundles outside its caches, which opens every file
-    in it, only where all else says it goes whole: they hold millions, and no other rule asks."""
-    if _is_numbered(directory):
-        due = at - ended_at >= EVIDENCE_TTL and _settled_a_week(directory, at)
-        repositories = _repositories(directory, bundles=False)
-        if due and not repositories:
-            repositories = _repositories(directory)
-    else:
-        repositories = _repositories(directory)
-    going = _session_checkouts(directory, session_id, repositories, result, board)
+    It is searched for bundles outside its caches, which opens every file in it, only where all
+    else says it goes whole, and once: it can hold more than a million, and no other rule asks."""
     roots = result.roots
-    if (
-        not repositories
-        and at - ended_at >= EVIDENCE_TTL
-        and _settled_a_week(directory, at)
-        and not cachedir.holds_repository(directory)  # nor a mount, which no rule crosses (M3)
-    ):
-        whole = Item(SESSION_DIR, directory, cachedir.allocated_bytes(directory), board)
+    repositories = _repositories(directory, bundles=False)
+    if not repositories and at - ended_at >= EVIDENCE_TTL:
+        stays = _unsettled(directory, at)
+        if stays is None and cachedir.holds_repository(directory):
+            repositories = _repositories(directory)  # a bundle, to be named
+            stays = None if repositories else UNSEEN_THROUGH  # a mount too: no rule crosses one
+        if stays is None and not repositories:
+            whole = Item(SESSION_DIR, directory, cachedir.allocated_bytes(directory), board)
 
-        def drop() -> str | None:
-            if cachedir.holds_repository(directory):
-                return "skipped: a repository is there now"
-            if not _settled_a_week(directory, _now()):
-                return "skipped: something in it moved this week"
-            _remove(directory, roots)
-            return None
+            def drop() -> str | None:
+                if cachedir.holds_repository(directory):
+                    return "skipped: a repository is there now"
+                if _unsettled(directory, _now()) is not None:
+                    return "skipped: something in it moved this week"
+                _remove(directory, roots, aside=True)
+                return None
 
-        result.add([whole], _guarded(session_id, directory, drop, at_least=EVIDENCE_TTL))
-        return
+            result.add([whole], _guarded(session_id, directory, drop, at_least=EVIDENCE_TTL))
+            return
+        if stays is not None:
+            size = cachedir.allocated_bytes(directory) if result.size_kept else None
+            result.kept.append(Kept(SESSION_DIR, directory, stays, size))
+    going = _session_checkouts(directory, session_id, repositories, result, board)
     for tagged in _session_caches(directory, result, going):
         item = Item(SESSION_CACHE, tagged, cachedir.allocated_bytes(tagged), board)
 
@@ -1613,12 +1658,20 @@ def _one_session(
         result.add([item], _guarded(session_id, directory, free))
 
 
-def _settled_a_week(directory: Path, at: datetime) -> bool:
-    """Whether nothing anywhere under ``directory`` moved for :data:`EVIDENCE_TTL` (a bounded,
-    link-free walk, ``cachedir.newest_mtime``; one it cannot finish is taken to have moved:
-    review of #58, M2), asked at the plan and again just before the directory goes."""
-    newest = cachedir.newest_mtime(directory)
-    return newest is not None and at - datetime.fromtimestamp(newest, UTC) >= EVIDENCE_TTL
+MOVED_THIS_WEEK = "something in it changed in the last 7 days: it goes once nothing has"
+"""Why a session's folder stays though the session has been over for longer."""
+
+
+def _unsettled(directory: Path, at: datetime) -> str | None:
+    """Why ``directory`` may not go whole yet: something anywhere under it moved within
+    :data:`EVIDENCE_TTL`, or a part of it cannot be looked at (review of #58, M2); ``None`` when
+    nothing did. A link-free walk of all of it, however many files it holds, that ends at the
+    first thing that moved; asked at the plan and again just before the directory goes."""
+    until = (at - EVIDENCE_TTL).timestamp()
+    newest = cachedir.newest_mtime(directory, until=until)
+    if newest is None:
+        return UNSEEN_THROUGH
+    return MOVED_THIS_WEEK if newest > until else None
 
 
 def _guarded(
@@ -2028,6 +2081,13 @@ def _pytest_roots() -> list[Path]:
         if stat.S_ISDIR(info.st_mode) and _mine(info):
             found.append(root)
     return found
+
+
+def _is_mine(path: Path) -> bool:
+    try:
+        return _mine(os.lstat(path))
+    except OSError:
+        return False
 
 
 def _mine(info: os.stat_result) -> bool:

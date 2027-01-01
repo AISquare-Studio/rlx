@@ -190,9 +190,12 @@ class ReadBefore:
     times. Any write to any of them, a new file and one that is gone change it, and the whole
     folder is read again. A folder with a file changed in the last :data:`SETTLED_S` is not
     kept: a second write could leave the same time on some file systems. In memory alone, of the
-    process that walks, and only what the last two walks saw (:meth:`begin`)."""
+    process that walks, and only what the last two walks saw (:meth:`begin`), up to
+    :data:`MOST` folders: one scratch folder alone can hold hundreds of thousands, and a folder
+    that is not known is only read again."""
 
     SETTLED_S = 5.0
+    MOST = 100_000
 
     def __init__(self) -> None:
         self._last: set[bytes] = set()
@@ -224,11 +227,12 @@ class ReadBefore:
             return True
         if key not in self._last:
             return False
-        self._now.add(key)
+        self.add(key)
         return True
 
     def add(self, key: bytes) -> None:
-        self._now.add(key)
+        if len(self._now) < self.MOST:
+            self._now.add(key)
 
 
 _READ_BEFORE: ContextVar[ReadBefore | None] = ContextVar("read_before", default=None)
@@ -314,17 +318,20 @@ def holds_repository(path: Path, *, below_only: bool = False) -> bool:
     return False
 
 
-def newest_mtime(path: Path, *, limit: int = 200_000) -> float | None:
+def newest_mtime(path: Path, *, until: float | None = None) -> float | None:
     """The newest modification time of ``path`` and everything under it, links not followed;
-    ``None`` past ``limit`` entries, at a mount (never crossed, M3), or where something cannot
-    be read: a caller then takes it to be recent."""
+    ``None`` at a mount (never crossed, M3), or where something cannot be read: a caller then
+    takes it to be recent. With ``until`` the walk ends at the first thing newer than that, and
+    gives its time. It counts nothing: one that gave up after 200,000 entries called the largest
+    folders recent for good, and ``lstat`` alone goes through a million in about ten seconds."""
     device = _device(path)
     try:
         newest = os.lstat(path).st_mtime
     except OSError:
         return None
+    if until is not None and newest > until:
+        return newest
     pending = [path]
-    seen = 0
     while pending:
         here = pending.pop()
         in_time()
@@ -334,13 +341,12 @@ def newest_mtime(path: Path, *, limit: int = 200_000) -> float | None:
         except OSError:
             return None
         for entry in entries:
-            seen += 1
-            if seen > limit:
-                return None
             try:
                 info = os.lstat(entry.path)
             except OSError:
                 return None
+            if until is not None and info.st_mtime > until:
+                return info.st_mtime
             newest = max(newest, info.st_mtime)
             if paths.is_folder_of_its_own(info):
                 if _device(entry.path) != device:
@@ -434,7 +440,31 @@ def only_caches(root: Path) -> bool:
     )
 
 
-def remove_dir(path: Path | str, *, dir_fd: int | None = None) -> None:
+class Pace:
+    """Rests in a long delete: called after each folder that goes, it sleeps for
+    :data:`REST_S` once :data:`WORK_S` of work has passed since the last rest. macOS's
+    file-event service spends nearly as long on a deleted file as the delete itself does, and
+    every program that watches files waits behind it: for minutes, where a scratch folder holds
+    more than a million. A delete shorter than :data:`WORK_S` never rests."""
+
+    WORK_S = 0.2
+    REST_S = 0.2
+    LEVELS = 12
+    """How many folders deep a delete stops to rest; what lies deeper goes with its folder. Each
+    level holds one file open while the ones under it go, as ``shutil.rmtree`` does too."""
+
+    def __init__(self) -> None:
+        self._since = time.monotonic()
+
+    def __call__(self) -> None:
+        if time.monotonic() - self._since >= self.WORK_S:
+            time.sleep(self.REST_S)
+            self._since = time.monotonic()
+
+
+def remove_dir(
+    path: Path | str, *, dir_fd: int | None = None, pace: Pace | None = None, _level: int = 0
+) -> None:
     """Delete the directory ``path`` and all it holds, following no link (``shutil.rmtree``
     unlinks a link it meets, and refuses one given as ``path``). With ``dir_fd``, ``path`` is a
     name in that folder, opened and checked by the caller (``rlx tidy``'s pinned delete). What
@@ -443,8 +473,10 @@ def remove_dir(path: Path | str, *, dir_fd: int | None = None) -> None:
 
     A cache's own :data:`TAG` goes last (:func:`_all_but_the_tag`, #59): a delete ended
     mid-way, its process killed, leaves a cache still tagged, which the next tidy or reap
-    frees, never an untagged rest that no rule judges again and that keeps its tree."""
-    _all_but_the_tag(path, dir_fd)
+    frees, never an untagged rest that no rule judges again and that keeps its tree.
+
+    With ``pace`` the folders in it go one by one the same way, and it may rest after each."""
+    _all_but_the_tag(path, dir_fd, pace if _level < Pace.LEVELS else None, _level)
     top = None if dir_fd is not None else os.path.realpath(path)
 
     def loosen(_function: Callable[..., object], name: str, _exc: BaseException | object) -> None:
@@ -481,14 +513,19 @@ def remove_dir(path: Path | str, *, dir_fd: int | None = None) -> None:
         shutil.rmtree(path, onerror=loosen, **kwargs)
     if not gone():
         shutil.rmtree(path, **kwargs)  # what still refuses is raised now
+    if pace is not None:
+        pace()
 
 
-def _all_but_the_tag(path: Path | str, dir_fd: int | None) -> None:
-    """Everything in the folder ``path`` but its own :data:`TAG`, when it holds one, deleted
-    first, as :func:`remove_dir` deletes (no link followed: the folder is opened without
-    following one, and must be the one looked at). What refuses here (a read-only folder) is
-    left to ``remove_dir``'s rmtree, which loosens it, the order then its own. Only where rmtree
-    deletes by descriptor (not on Windows, where tidy deletes nothing and reap frees no cache)."""
+def _all_but_the_tag(
+    path: Path | str, dir_fd: int | None, pace: Pace | None = None, level: int = 0
+) -> None:
+    """Everything in the folder ``path`` but its own :data:`TAG`, when it holds one (or there is
+    a ``pace`` to keep), deleted first, as :func:`remove_dir` deletes (no link followed: the
+    folder is opened without following one, and must be the one looked at). What refuses here
+    (a read-only folder) is left to ``remove_dir``'s rmtree, which loosens it, the order then
+    its own. Only where rmtree deletes by descriptor (not on Windows, where tidy deletes nothing
+    and reap frees no cache)."""
     if not shutil.rmtree.avoids_symlink_attacks:  # pragma: no cover - not on POSIX
         return
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -504,13 +541,13 @@ def _all_but_the_tag(path: Path | str, dir_fd: int | None) -> None:
             return  # moved since it was looked at: rmtree's own check judges it
         with os.scandir(inner) as listing:
             entries = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in listing]
-        if TAG not in {name for name, _ in entries}:
+        if pace is None and TAG not in {name for name, _ in entries}:
             return
         for name, is_dir in entries:
             if name == TAG:
                 continue
             if is_dir:
-                remove_dir(name, dir_fd=inner)
+                remove_dir(name, dir_fd=inner, pace=pace, _level=level + 1)
             else:
                 os.unlink(name, dir_fd=inner)
     except OSError:

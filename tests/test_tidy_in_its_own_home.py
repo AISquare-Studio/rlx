@@ -2,7 +2,8 @@
 
 The captain and a Bossman work on a board of their own: a project whose root is rlx's home. The
 accounts' cache lies in the home, so Tidy took every ended session's folder for a part of that
-project and refused it, though its dry run and its first list promised it.
+project and refused it, though its dry run and its first list promised it. And the largest
+folders stayed: a look that gave up after 200,000 files called them in use.
 
 It makes rlx delete more on everyone's machine, so most of this is what stays.
 """
@@ -14,6 +15,7 @@ import os
 import shutil
 import sqlite3
 import sys
+import time
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -24,7 +26,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import claude_accounts, paths
+from aisquare.core import cachedir, claude_accounts, paths
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamEvent
 from aisquare.services import agent_tmp, tidy
@@ -372,3 +374,222 @@ def test_a_list_that_cannot_be_written_frees_none_by_id(monkeypatch: pytest.Monk
         for hours in (0, 30):
             assert tidy.periodic_pass(now + hours * HOUR) is not None and old.is_dir()
             assert "by_id_from" not in tidy.read_stamp()
+
+
+# --- the largest folders ----------------------------------------------------------------------
+
+
+@LAYOUTS
+def test_a_folder_of_any_size_gets_an_answer(
+    tmp_path: Path, make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A look that gave up after 200,000 entries took the largest folders to be in use."""
+    folder = make(ended=OLD)
+    (folder / "many").mkdir()
+    real = os.scandir
+    (folder / "many" / "one").touch()
+    aged(folder, OLD)
+
+    class Many:
+        """A listing of 200,001 names of one file."""
+
+        def __init__(self, path: Any) -> None:
+            with real(path) as listing:
+                self.entries = list(listing) * 200_001
+
+        def __enter__(self) -> Any:
+            return iter(self.entries)
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    def scandir(path: Any = ".") -> Any:
+        return Many(path) if str(path).endswith("/many") else real(path)
+
+    with monkeypatch.context() as large:
+        large.setattr(os, "scandir", scandir)
+        newest = cachedir.newest_mtime(folder)
+        assert newest is not None and time.time() - newest > 9 * 86400
+        assert tidy._unsettled(folder, datetime.now(UTC)) is None
+    _goes(tmp_path, folder)
+
+
+@LAYOUTS
+def test_a_look_ends_at_the_first_thing_that_moved_and_says_so(
+    tmp_path: Path, make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is over for long and stays was named nowhere."""
+    folder = make(ended=OLD)
+    for n in range(20):
+        (folder / f"d{n}").mkdir()
+    aged(folder, OLD)
+    now = time.time()
+    os.utime(folder / "d19", (now - 3 * 86400, now - 3 * 86400))
+    until = now - 7 * 86400
+    listed: list[str] = []
+    real = os.scandir
+
+    def scandir(path: Any = ".") -> Any:
+        listed.append(str(path))
+        return real(path)
+
+    with monkeypatch.context() as counted:
+        counted.setattr(os, "scandir", scandir)
+        newest = cachedir.newest_mtime(folder, until=until)
+    assert newest is not None and newest > until and len(listed) == 1, "no folder opened after it"
+    assert _why(_stays(tmp_path, folder), folder) == tidy.MOVED_THIS_WEEK
+
+
+@LAYOUTS
+def test_a_folder_that_cannot_be_looked_through_is_named_with_why(
+    tmp_path: Path, make: Any
+) -> None:
+    folder = make(ended=OLD)
+    shut = folder / "shut"
+    shut.mkdir()
+    aged(folder, OLD)
+    shut.chmod(0)
+    try:
+        made = planned(tmp_path)
+        assert made.items == [] and _why(made, folder) == tidy.UNSEEN_THROUGH
+    finally:
+        shut.chmod(0o700)
+
+
+@LAYOUTS
+def test_a_delete_that_is_cut_off_is_finished_by_the_next_plan(
+    tmp_path: Path, make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each file that goes makes its folder look used just now, so what was left waited seven
+    days more, each time anew. Tidy renames the folder first, and what bears that name goes."""
+    folder = make(ended=OLD)
+    for n in range(5):
+        (folder / f"d{n}").mkdir()
+        (folder / f"d{n}" / "file").touch()
+    aged(folder, OLD)
+    made = planned(tmp_path)
+
+    def stopped(name: str, *, dir_fd: int, **_: Any) -> None:
+        shutil.rmtree(f"{name}/d0", dir_fd=dir_fd)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as cut:
+        cut.setattr(cachedir, "remove_dir", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            tidy.apply(made)
+    [left] = folder.parent.iterdir()
+    assert left.name == f"{tidy.GOING}{folder.parts[-1]}" and (left / "d1" / "file").is_file()
+    again = planned(tmp_path)
+    assert rules(again) == {left: tidy.SESSION_DIR} and again.bytes > 0
+    assert "began to free" in str(again.of(left)), "said in a dry run"
+    assert left.resolve() in {path for path, _ in tidy._measure(again.roots.temp, 1e12).sizes}
+    assert [item.path for item in tidy.apply(again).freed] == [left]
+    assert list(folder.parent.iterdir()) == []
+
+
+@LAYOUTS
+@pytest.mark.parametrize("how", ["a link", "a project in it", "another's name"])
+def test_only_a_folder_tidy_set_aside_itself_is_finished(
+    tmp_path: Path, make: Any, how: str
+) -> None:
+    folder = make(ended=HOUR)
+    left = folder.parent / f"{tidy.GOING}{folder.parts[-1]}"
+    if how == "a link":
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "work").touch()
+        left.symlink_to(elsewhere, target_is_directory=True)
+    elif how == "a project in it":
+        (left / "mine").mkdir(parents=True)
+        _a_project_at(left / "mine")
+    else:
+        left = left.with_name("rlx-going")
+        left.mkdir()
+    made = planned(tmp_path)
+    assert made.items == []
+    tidy.apply(made)
+    assert left.exists() and (how != "a link" or (tmp_path / "elsewhere" / "work").is_file())
+
+
+@LAYOUTS
+def test_what_another_user_owns_is_not_finished(
+    tmp_path: Path, make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = make(ended=OLD)
+    left = folder.parent / f"{tidy.GOING}{folder.parts[-1]}"
+    left.mkdir()
+    aged(folder, OLD)
+    mine = os.getuid()
+    with monkeypatch.context() as other:
+        other.setattr(os, "getuid", lambda: mine + 1)
+        assert left not in rules(planned(tmp_path))
+    assert set(rules(planned(tmp_path))) == {folder, left}
+
+
+@LAYOUTS
+def test_a_delete_that_leaves_a_part_is_never_said_to_have_freed_it(
+    tmp_path: Path, make: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = make(ended=OLD)
+    aged(folder, OLD)
+    made = planned(tmp_path)
+
+    def refused(*_: Any, **__: Any) -> None:
+        raise PermissionError("held by another program")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(cachedir, "remove_dir", refused)
+        report = tidy.apply(made)
+    assert report.freed == [] and len(report.failed) == 1 and tidy.GOING in report.failed[0][1]
+
+
+def test_a_long_delete_rests_and_a_short_one_does_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """macOS's file-event service is as busy as the delete, and all that watch files wait."""
+    clock = [0.0]
+    slept: list[float] = []
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", slept.append)
+    real = os.unlink
+
+    def unlink(path: Any, *a: Any, **k: Any) -> None:
+        clock[0] += cost
+        real(path, *a, **k)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    for cost, rests in ((0.0001, 0), (0.06, 5)):
+        top = tmp_path / "top"
+        for n in range(20):
+            (top / "copy" / "node_modules" / f"m{n}").mkdir(parents=True)
+            (top / "copy" / "node_modules" / f"m{n}" / "file").touch()
+        cachedir.remove_dir(top, pace=cachedir.Pace())
+        assert not top.exists() and len(slept) == rests, (cost, slept)
+
+
+def test_a_resting_delete_takes_what_a_plain_one_takes(tmp_path: Path) -> None:
+    """Read-only folders, links out, a tree deeper than it rests, a tag."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "work").touch()
+    top = tmp_path / "top"
+    deep = top.joinpath(*(f"l{n}" for n in range(cachedir.Pace.LEVELS + 8)))
+    deep.mkdir(parents=True)
+    (deep / "file").touch()
+    tag(top / "l0" / "cache")
+    (top / "link").symlink_to(outside, target_is_directory=True)
+    shut = top / "l0" / "shut"
+    shut.mkdir()
+    (shut / "file").touch()
+    shut.chmod(0o500)
+    cachedir.remove_dir(top, pace=cachedir.Pace())
+    assert not top.exists() and (outside / "work").is_file()
+
+
+def test_what_was_read_before_is_remembered_within_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A million folders' worth would stay in the watcher's memory for a day."""
+    monkeypatch.setattr(cachedir.ReadBefore, "MOST", 3)
+    read = cachedir.ReadBefore()
+    for n in range(10):
+        read.add(bytes([n]))
+    assert [n for n in range(10) if read.knows(bytes([n]))] == [0, 1, 2]
