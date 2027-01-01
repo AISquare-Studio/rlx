@@ -282,7 +282,7 @@ def test_an_agent_that_really_ends_gives_its_task_back_at_once(
 def _server(kit: Kit, row: FleetAgent) -> int:
     """The process id of the server that the window of ``row`` started for itself."""
     window = kit.srv.run("display-message", "-p", "-t", row.pane_id, "#{pane_pid}").strip()
-    asked = ["ps", "-A", "-o", "pid=,ppid=,command="]
+    asked = ["ps", "-A", "-ww", "-o", "pid=,ppid=,command="]  # Linux's cuts a line at COLUMNS
     shown = subprocess.run(asked, capture_output=True, text=True, errors="replace", check=True)
     lines = [line.split(None, 2) for line in shown.stdout.splitlines()]
     parents = {pid: parent for pid, parent, *_ in lines}
