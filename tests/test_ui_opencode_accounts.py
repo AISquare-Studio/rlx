@@ -161,6 +161,10 @@ async def _signed_in(pilot: Pilot[None], view: AccountsView) -> ClaudeAccount:
     return slot
 
 
+def _step(slot: int) -> str:
+    return f"Next: enable slot {slot}, or rlx\nstarts no agent on it by itself"
+
+
 @RUNS_HERE
 @pytest.mark.parametrize("by", ["the step", "the row"])
 @pytest.mark.parametrize("back", [None, "welcome"])
@@ -191,7 +195,7 @@ def test_a_new_account_is_to_be_enabled_before_anything_else(
         return first, on, notice(view), view.next_step_shown(), fleet.content.current
 
     first, on, said, then, there = drive(go, overview=accounts_service.overview())
-    assert (first, on) == ("Next: enable it, or rlx starts\nno agent on it by itself", "accounts")
+    assert (first, on) == (_step(_slots()[0].slot), "accounts")
     assert said.endswith("enabled — it runs on opencode, and is now in automatic selection")
     if back is None:
         assert (then, there) == ("Next: add a project (+ at the top-left)", "accounts")
@@ -200,12 +204,48 @@ def test_a_new_account_is_to_be_enabled_before_anything_else(
 
 
 @RUNS_HERE
+@pytest.mark.parametrize("way", ["the step", "another terminal", "removed"])
+def test_the_step_and_the_way_back_stand_until_the_account_is_enabled_or_gone(
+    machine: list[dict[str, Any]], way: str
+) -> None:
+    """What the page says of another account meanwhile took the step away and kept the way back:
+    Enable led nowhere, and the next account added there led to Welcome."""
+
+    async def go(pilot: Pilot[None]) -> tuple[Any, ...]:
+        fleet = fleet_app(pilot)
+        fleet._accounts = accounts_service.overview
+        view = await open_accounts(pilot)
+        fleet.after_sign_in = ReturnTo("welcome")
+        slot = await _signed_in(pilot, view)
+        view.arrange_accounts(lambda: None, done="✓ slot 9 moved")
+        await settle(fleet)
+        said, step = notice(view), view.next_step_shown()
+        assert fleet.after_sign_in == ReturnTo("welcome")
+        if way == "the step":
+            await press(pilot, "#accounts-next-enable")
+        elif way == "another terminal":
+            accounts_service.set_disabled(str(slot.slot), False)
+            fleet.refresh_accounts()
+        else:
+            view.remove_claude_account(slot.slot)
+        await settle(fleet)
+        there = fleet.content.current
+        return said, step, slot.slot, view.next_step_shown(), there, fleet.after_sign_in
+
+    said, step, slot, then, there, back = drive(go, overview=accounts_service.overview())
+    assert (said, step) == ("✓ slot 9 moved", _step(slot))
+    assert (then, back) == (None, None)
+    assert there == ("accounts" if way == "removed" else "welcome")
+
+
+@RUNS_HERE
 @pytest.mark.parametrize("size", [(80, 24), (120, 40)], ids=lambda s: f"{s[0]}x{s[1]}")
 def test_the_button_that_enables_it_is_on_the_screen_and_has_not_the_keyboard(
     machine: list[dict[str, Any]], size: tuple[int, int]
 ) -> None:
-    """Whole, in a small window too, with the new account's row there. An Enter more than the
-    sign-in took presses nothing."""
+    """Whole, in a small window too, with the new account's row there, and whatever line comes
+    above it later, unless the person scrolled. An Enter more than the sign-in took presses
+    nothing."""
 
     async def run() -> None:
         fleet = FleetApp(
@@ -222,9 +262,23 @@ def test_the_button_that_enables_it_is_on_the_screen_and_has_not_the_keyboard(
                 view.query_one("#accounts-next-enable"),
                 view.query_one("#accounts-next"),
             )
-            page = view.query_one("#accounts-body").content_region
-            for shown_whole in (enable, words):
-                assert page.contains_region(shown_whole.region), (page, shown_whole.region)
+            body = view.query_one("#accounts-body")
+            page = body.content_region
+
+            def in_view() -> bool:
+                return all(page.contains_region(each.region) for each in (enable, words))
+
+            assert in_view(), (page, enable.region, words.region)
+            tall = body.virtual_size.height
+            view.arrange_accounts(lambda: None, done="✓ slot 9 moved\n" * 20)
+            await settle(fleet)
+            assert body.virtual_size.height > max(tall, page.height) and in_view()
+            body.scroll_home(animate=False)
+            view.arrange_accounts(lambda: None, done="✓ slot 9 moved\n" * 21)
+            await settle(fleet)
+            assert body.scroll_y == 0, "where the person went"
+            body.scroll_end(animate=False)
+            await settle(fleet)
             await pilot.press("enter")
             await settle(fleet)
             assert not core.auto_selectable(slot)
