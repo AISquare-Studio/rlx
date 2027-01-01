@@ -408,6 +408,22 @@ def test_a_manager_at_its_usage_limit_is_not_typed_to_for_its_empty_box(night: N
         assert night.wakes() == 0, minute
 
 
+def test_a_prompt_of_the_persons_gets_no_wake_on_top(night: Night) -> None:
+    """Its hook marks the prompt first, and then hands over the news. The net came in between."""
+    night.shows(night.in_the_way)
+    night.news()
+    night.later = timedelta(minutes=1)
+    with store_session() as store:
+        store.mark_prompted(night.manager.session_id or "", night.now())
+    night.shows(night.idle)
+
+    for minute in (1, 2, 3):
+        night.passes(minute)
+        assert night.wakes() == 0, minute
+    night.passes(5)
+    assert night.wakes() == 1, "its hook died there, and the news is still unread"
+
+
 def test_a_draft_in_a_window_that_draws_a_clock_is_the_persons_too(night: Night) -> None:
     """It read as at work for as long as it drew: not woken, and nobody was told."""
     _rests_for(night, 40)
