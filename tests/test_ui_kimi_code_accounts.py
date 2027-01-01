@@ -1,7 +1,7 @@
 """Kimi Code the agent on the Accounts page (#112 part 2, KB3 of #111): its slots (#853) read in
-#106's columns as every other account's, and *+ Add account* ▾ offers *Kimi Code (native,
-experimental)* beside *Kimi (Claude Code on a Kimi key)*, which signs a new slot in with Kimi
-Code's own device-code sign-in.
+#106's columns as every other account's, and *+ Add account* ▾ offers *Kimi Code* beside *Kimi
+(Claude Code on a Kimi key)*, which signs a new slot in with Kimi Code's own device-code
+sign-in.
 """
 
 from __future__ import annotations
@@ -65,13 +65,13 @@ Kimi Code (decision 103)."""
 MENU = """\
 ✓ ✻  Claude Code                             2.1.266 · /opt/bin/claude · the default
   >_ Codex                                   0.162.1 · /opt/bin/codex
-  ⬢  Kimi Code (native, experimental)        2.9.0 · /opt/bin/kimi
+  ⬢  Kimi Code                               2.9.0 · /opt/bin/kimi
   ✻  Kimi (Claude Code on a Kimi key, beta)  a Kimi Code Console key
   ✻  Amazon Ergo (beta)                      Claude Code on an Amazon Bedrock API key"""
-"""The add button's ▾ where Kimi Code is installed: the agent's own entry, *(native,
-experimental)* in one parenthesis as its mark, beside the one that runs Claude Code on a Kimi
-key, which then reads :data:`claude_provider.MENU_NAME` with its *beta* inside that name's own
-parenthesis, never a second one (the test of #993); Amazon Ergo's last, beta too (0.10.5)."""
+"""The add button's ▾ where Kimi Code is installed: the agent's own entry beside the one that
+runs Claude Code on a Kimi key, :data:`claude_provider.MENU_NAME` with its *beta* inside that
+name's own parenthesis, never a second one (the test of #993); Amazon Ergo's last, beta too
+(0.10.5)."""
 
 
 @pytest.fixture
@@ -120,7 +120,7 @@ def _with(*statuses: ClaudeAccountStatus) -> AccountsOverview:
 def test_a_kimi_code_slot_reads_in_every_column_as_the_others_whole_and_narrow(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its row is #106's: its mark ⬢, the name ``/me`` gave, ``experimental`` under it as a beta
+    """Its row is #106's: its mark ⬢, the name ``/me`` gave, nothing under it where a beta
     kind's slot says ``beta`` (RP3c's style), its five-hour window and its month with their
     resets under them, its week a dim dash as a Kimi key slot's is, and its plan in
     the same words as that slot's (``Kimi Ultra``). Its action is *Log in again* (Kimi Code
@@ -134,7 +134,7 @@ def test_a_kimi_code_slot_reads_in_every_column_as_the_others_whole_and_narrow(
     assert table == EVERY_AGENT_TABLE + (
         f"\n↑ ↓ {slot}  ⬢  owner@kimi.example    ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  "
         "Kimi Ultra Log in again Disable Remove\n"
-        "          experimental          ↻ 2h 05m                    ↻ 18d 16h"
+        "                                ↻ 2h 05m                    ↻ 18d 16h"
     )
     # Its fullest window, the month's 35%, leaves 65 as the Kimi key slot's does: (60 + 29 + 58
     # + 65 + 65) / 5. The month counts both Kimi accounts.
@@ -147,7 +147,7 @@ def test_a_kimi_code_slot_reads_in_every_column_as_the_others_whole_and_narrow(
     narrow, narrow_fleet, _ = _snapshot(overview, width=120)
     assert narrow == EVERY_AGENT_NARROW + (
         "\n↑ ↓ ⬢  owner@kimi.example    ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra ⋯\n"
-        "       experimental          ↻ 2h 05m                    ↻ 18d 16h"
+        "                             ↻ 2h 05m                    ↻ 18d 16h"
     )
     assert narrow_fleet == fleet
 
@@ -182,7 +182,7 @@ def test_kimi_code_native_opens_its_device_sign_in_in_a_new_kimi_code_slot(
     windows: list[dict[str, Any]],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """*Kimi Code (native, experimental)* makes a Kimi Code slot, its region marker the global one
+    """*Kimi Code* makes a Kimi Code slot, its region marker the global one
     unless told (``prepare_slot``), and opens ``kimi login`` (its device code) in the sign-in
     pane, which says whose sign-in runs there and never its command (R13). When a login lands,
     the page asks ``/me`` who it is (the real ``refresh_profile``, on a fake Kimi API) before it
@@ -250,13 +250,11 @@ def test_kimi_code_native_opens_its_device_sign_in_in_a_new_kimi_code_slot(
 
 def test_the_two_kimi_entries_are_named_apart_by_their_adapters() -> None:
     """The names come from the adapters, never from a word the page keeps for one agent: the
-    key entry's is ``claude_provider.MENU_NAME``, with its provider row's mark, and an agent
-    whose label is that provider's reads ``(native, experimental)`` after it as its mark, one
-    parenthesis (``native_mark``), dim where a beta kind's ``(beta)`` is (RP3c's style)."""
+    key entry's is ``claude_provider.MENU_NAME``, with its provider row's mark, and the
+    agent's its own label, with none."""
     kinds = {entry.kind: entry for entry in accounts_view.account_kinds(_with())}
     assert kinds[KIMI_CODE].name == claude_provider.LABEL  # the add button's own words
-    assert kinds[KIMI_CODE].shown == f"{claude_provider.LABEL} (native, experimental)"
-    assert accounts_view.native_mark(core.AGENT) == " (native)"  # a stable agent's
+    assert kinds[KIMI_CODE].shown == claude_provider.LABEL
     assert kinds[KIMI_KEY].name == claude_provider.MENU_NAME
     # MENU_NAME ends in its own parenthesis: the stage goes in it, never a second one beside
     # it (the merge-in point of the test of #993), dim as a mark is.

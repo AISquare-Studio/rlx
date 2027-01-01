@@ -339,9 +339,9 @@ def bind_binary(profile: RoleLaunchProfile) -> str:
 
 
 def bind_off(profile: RoleLaunchProfile) -> str:
-    """``" · Kimi Code is off (experimental)"`` for a bind to an agent whose experimental
+    """``" · opencode is off (experimental)"`` for a bind to an agent whose experimental
     switch is off, ``""`` for every other: its row says why picking it starts nothing. The
-    bind stays as it was made (``team bind coder --agent kimi``), and works again once the
+    bind stays as it was made (``team bind coder --agent opencode``), and works again once the
     switch is on. The agent is looked up by its record: asked for by name, it raised in the
     picker's paint."""
     adapter = recorded_adapter(profile.agent)

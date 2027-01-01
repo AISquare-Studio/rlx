@@ -957,15 +957,15 @@ BETA_MEANS = "it works, it is new, and it may change"
 """What a beta kind of account is, for a person: the name's hover on its row says it."""
 
 EXPERIMENTAL_MEANS = "it is off until you turn it on, and it may change or go"
-"""What an experimental agent's account is, for a person (native Kimi Code's, behind
-``[experimental] kimi``): the name's hover on its row says it."""
+"""What an experimental agent's account is, for a person (opencode's, behind ``[experimental]
+opencode``): the name's hover on its row says it."""
 
 
 def stage_word(status: ClaudeAccountStatus) -> str:
-    """``beta`` for an account of a kind rlx ships as beta (a Kimi Code or Amazon Ergo
-    account: its provider row's ``release_stage``), ``experimental`` for an experimental
-    agent's (native Kimi Code's: its adapter's, ``stage_mark_of``), ``""`` for a stable kind's
-    (Claude Code's, Codex's)."""
+    """``beta`` for an account of a kind rlx ships as beta (Claude Code on a Kimi or an Amazon
+    Bedrock key: its provider row's ``release_stage``), ``experimental`` for an experimental
+    agent's (opencode's: its adapter's, ``stage_mark_of``), ``""`` for a stable kind's (Claude
+    Code's, Codex's, Kimi Code's)."""
     provider = status.provider
     found = claude_provider.provider_row(provider.name) if provider is not None else None
     if found is not None:
@@ -981,10 +981,10 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     table is narrow (120 columns and less), its *Enable* folded into its ⋯ (K1T, seq 8711;
     K2b's addendum 3); the row is two lines tall, so the name is never cut for it.
 
-    An account of a beta kind (Kimi Code, Amazon Ergo: :func:`stage_word`) says ``beta`` on
-    that line too, dim, after ``disabled`` where both are said: the word the add menu's
-    ``(beta)`` says, where a mark after the name would be cut. An experimental agent's account
-    (native Kimi Code's) says ``experimental`` there, in the same way.
+    An account of a beta kind (Claude Code on a Kimi key, Amazon Ergo: :func:`stage_word`) says
+    ``beta`` on that line too, dim, after ``disabled`` where both are said: the word the add
+    menu's ``(beta)`` says, where a mark after the name would be cut. An experimental agent's
+    account (opencode's) says ``experimental`` there, in the same way.
 
     A provider's slot with no alias is named by its kind, as ``display_name`` names it for
     every surface: ``Amazon Ergo``, never ``Amazon Bedrock key`` (the key it signs in with,
@@ -1370,21 +1370,6 @@ def add_label(name: str) -> str:
     return f"+ Add {name} account"
 
 
-NATIVE = "native"
-"""What the add menu writes after the name of an agent that bears a Claude Code provider's name
-(Kimi Code's), told apart from the entry that runs Claude Code on that provider's key: in one
-parenthesis with its release stage, *Kimi Code (native, experimental)* (:func:`native_mark`)."""
-
-
-def native_mark(agent: str) -> str:
-    """``" (native, experimental)"``: :data:`NATIVE` and ``agent``'s release stage in one
-    parenthesis, the add menu's mark after Kimi Code's name (``AccountKind.stage``, dim, where a
-    beta kind's ``(beta)`` is), and ``" (native)"`` once the agent is stable, whose stage mark
-    is none (``types.stage_mark``). Two parentheses read as two asides (the manager, #861)."""
-    stage = stage_mark_of(agent).strip().removeprefix("(").removesuffix(")")
-    return f" ({', '.join(word for word in (NATIVE, stage) if word)})"
-
-
 def account_kinds(
     overview: AccountsOverview | None, *, dark: bool = True, chosen: str | None = None
 ) -> list[AccountKind]:
@@ -1392,22 +1377,18 @@ def account_kinds(
     other agent with account slots (Codex, Kimi Code), Kimi — Claude Code on a Kimi Code Console
     key — and Amazon Ergo — Claude Code on an Amazon Bedrock API key —, each installed when
     Claude Code is. Each by its agent's mark and its name with its release stage
-    (``types.stage_mark``, ``AccountKind.stage``: Kimi Code's and Amazon Ergo's ``(beta)``, the
-    provider row's ``release_stage``), and what is installed or how to install it. An agent
-    whose name is that provider's too (``claude_provider.LABEL``: Kimi Code the agent) reads
-    ``(native, experimental)`` after it, as its mark (:func:`native_mark`), and the Kimi-key
-    entry then reads ``claude_provider.MENU_NAME``, so the two Kimi entries are told apart
-    (#112); with no native entry listed it reads as before.
+    (``types.stage_mark``, ``AccountKind.stage``: Amazon Ergo's ``(beta)``, the provider row's
+    ``release_stage``), and what is installed or how to install it. The Kimi-key entry reads
+    ``claude_provider.MENU_NAME``, told apart from Kimi Code the agent's (#112).
 
     Every kind is listed, installed or not: Codex's *Add* hid until Codex was installed, and
-    the owner asked where Codex was. An opt-in agent (``AgentAccounts.opt_in``, Kimi Code's) is
-    the exception, listed only where the frame offers it (its ``installs``,
-    ``core.agents_to_add``: installed or with a slot here, decision 103, and only with
-    ``experimental.kimi`` on), so a machine without it reads as before; one with a box in
-    Settings is listed while that is ticked, installed or not. Before the page's
-    first frame (``overview`` ``None``) what is installed is not known yet: every other kind
-    reads as installed, with nothing said of it, as *+ Add* was enabled until a frame said
-    otherwise, and an opt-in agent is not listed.
+    the owner asked where Codex was. An agent that ships behind a switch (``core.has_a_switch``,
+    opencode) is the exception, listed only where the frame offers it (its ``installs``,
+    ``core.agents_to_add``: its switch on, and installed, with a slot here or ticked in
+    Settings), so a machine without it reads as before. Before the page's first frame
+    (``overview`` ``None``) what is installed is not known yet: every other kind reads as
+    installed, with nothing said of it, as *+ Add* was enabled until a frame said otherwise, and
+    an agent behind a switch is not listed.
 
     One is the default, the button's own (``AccountKind.default``): ``chosen``, the kind last
     chosen from the ▾, or Claude Code where that is none, not installed, or no longer listed."""
@@ -1422,25 +1403,19 @@ def account_kinds(
     claude_mark = marks.get(core.AGENT, Text())
     kinds.append(AccountKind(core.AGENT, claude_mark, core.agent_label(core.AGENT), said, ready))
     for agent in other_agents():
-        if core.kind(agent).opt_in and agent not in installs:
+        if core.has_a_switch(agent) and agent not in installs:
             continue  # decision 103: offered only where installed, with a slot or ticked
         found = installs.get(agent) if overview is not None else unread
         installed, words = install_words(agent, found)
         mark = marks.get(agent, Text())
-        name = core.agent_label(agent)
-        # The agent the Kimi-key entry below is not: its parenthesis says so (native_mark).
-        stage = native_mark(agent) if name == claude_provider.LABEL else stage_mark_of(agent)
+        name, stage = core.agent_label(agent), stage_mark_of(agent)
         kinds.append(AccountKind(agent, mark, name, words or "installed", installed, stage=stage))
-    # Past Claude Code's own entry, the first: an agent's named Kimi Code is the native one.
-    native = any(each.name == claude_provider.LABEL for each in kinds[1:])
-    if not ready:
-        kimi = f"needs Claude Code · {install_hint(core.AGENT)}"
-    elif native:
-        kimi = "a Kimi Code Console key"  # its name says Claude Code on it
-    else:
-        kimi = "Claude Code on a Kimi Code Console key"
-    kimi_name = claude_provider.MENU_NAME if native else claude_provider.LABEL
-    stage = claude_provider.KIMI_ROW.stage_mark
+    kimi = (
+        "a Kimi Code Console key"  # its name says Claude Code on it
+        if ready
+        else f"needs Claude Code · {install_hint(core.AGENT)}"
+    )
+    kimi_name, stage = claude_provider.MENU_NAME, claude_provider.KIMI_ROW.stage_mark
     kinds.append(AccountKind(KIMI_KEY, claude_mark, kimi_name, kimi, ready, stage=stage))
     ergo = (
         "Claude Code on an Amazon Bedrock API key"

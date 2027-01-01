@@ -3649,8 +3649,8 @@ def hooks_looked_for() -> str:
 
     An agent whose experimental switch is off is looked for all the same (the hooks it was
     connected with while it was on go too: ``agent_adapters.every_agent``), but named only where
-    one of its folders is here (:func:`_agent_homes`): with native Kimi Code off on a machine
-    that never had it, the question reads as 0.10.5's (m2 of the review of #993)."""
+    one of its folders is here (:func:`_agent_homes`), so a machine that never had it is not
+    asked about it (m2 of the review of #993)."""
     places: list[str] = []
     for agent in hook_agents():
         adapter = get_adapter(agent)

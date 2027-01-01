@@ -57,7 +57,7 @@ from aisquare.models import (
 
 MARK = " (beta)"
 EXPERIMENTAL = " (experimental)"
-"""Native Kimi Code's mark: experimental in 0.10.6, behind its switch (KM1)."""
+"""The mark of an agent behind a switch of its own, opencode's."""
 
 HEAD_SPAWN = [
     ("(role's: Claude Code)", ""),
@@ -74,7 +74,7 @@ HEAD_ACCOUNTS_CLAUDE_ONLY = (
     "✓ Claude Code 2.1.266 · /opt/bin/claude\n"
     "slot  label         signed in as   plan  hooks  directory                     \n"
     "1     plain claude  1@example.com  max   ✓      /h/.aisquare/claude-accounts/1\n"
-    "add one: rlx accounts add [--agent codex] · open one: rlx accounts run <slot> · "
+    "add one: rlx accounts add [--agent codex | kimi] · open one: rlx accounts run <slot> · "
     "the Accounts page in rlx does both\n"
 )
 HEAD_ACCOUNTS_BOTH = (
@@ -83,7 +83,7 @@ HEAD_ACCOUNTS_BOTH = (
     "slot  agent        label         signed in as   plan  hooks  directory                     \n"
     "1     Claude Code  plain claude  1@example.com  max   ✓      /h/.aisquare/claude-accounts/1\n"
     "2     Codex        account 2     2@example.com  max   ✓      /h/.aisquare/claude-accounts/2\n"
-    "add one: rlx accounts add [--agent codex] · open one: rlx accounts run <slot> · "
+    "add one: rlx accounts add [--agent codex | kimi] · open one: rlx accounts run <slot> · "
     "the Accounts page in rlx does both\n"
 )
 HEAD_AGENTS_LIST = (
@@ -125,7 +125,7 @@ HEAD_ACCOUNTS_ADD_HELP = """\
  in the slot's own ``CODEX_HOME``. Either way the slot's hooks are connected after.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --agent             AGENT  Whose account: claude-code (the default) or codex.                    │
+│ --agent             AGENT  Whose account: claude-code (the default), codex or kimi.              │
 │ --verbose   -v             Enable verbose output.                                                │
 │ --quiet     -q             Suppress non-essential output.                                        │
 │ --json                     Emit machine-readable JSON on stdout. Put --json before the           │
@@ -212,11 +212,11 @@ def test_claude_code_and_codex_are_stable_in_their_own_adapters() -> None:
 def test_the_spawn_and_settings_agent_pickers_read_as_the_head() -> None:
     picking = SimpleNamespace(_role_agent=lambda role, binary: "claude-code")
     spawn = SpawnDialog._agent_options(picking, "coder", "")  # type: ignore[arg-type]
-    # Codex's row too, byte for byte; Kimi Code's after them, experimental (KB1, #110; KM1).
-    assert spawn == [*HEAD_SPAWN, ("Kimi Code (experimental)", "kimi")]
+    # Codex's row too, byte for byte; Kimi Code's after them, with no mark since 0.10.8 (KM1).
+    assert spawn == [*HEAD_SPAWN, ("Kimi Code", "kimi")]
     on_codex = SimpleNamespace(_role_agent=lambda role, binary: "codex")
     assert SpawnDialog._agent_options(on_codex, "coder", "")[0][0] == "(role's: Codex)"  # type: ignore[arg-type]
-    assert app_settings._agent_choices() == [*HEAD_SETTINGS, ("Kimi Code (experimental)", "kimi")]
+    assert app_settings._agent_choices() == [*HEAD_SETTINGS, ("Kimi Code", "kimi")]
 
 
 def test_doctors_rows_read_as_the_head(
@@ -251,8 +251,8 @@ def test_aisquare_accounts_reads_as_the_head_with_codex_or_without(
     printed: Callable[..., str],
 ) -> None:
     """A machine without Codex: the head's lines exactly, the last naming the agents
-    ``accounts add`` takes, Codex among them (SMOKE14, seq 11065). With Codex's accounts too:
-    the head's install lines and table, byte for byte."""
+    ``accounts add`` takes, Codex among them (SMOKE14, seq 11065) and Kimi Code since 0.10.8.
+    With Codex's accounts too: the head's install lines and table, byte for byte."""
     alone = AccountsOverview(
         claude=CLAUDE, accounts=[_status(1, "claude-code")], installs={"claude-code": CLAUDE}
     )
@@ -310,13 +310,13 @@ def _agent_helps() -> dict[str, str]:
 #: with no mark since 0.10.1; ``captain since`` (a fleet agent's label), ``hook event`` (the
 #: adapter a hook was installed by) and ``hook held`` (a confined session's), which only a hook
 #: passes, choose none, and read as the head.
-#: Kimi Code follows them, marked: it ships experimental (KB1, #110; KM1).
-AGENTS = "claude-code, codex, kimi (experimental)"
+#: Kimi Code follows them, with no mark since 0.10.8 (KM1).
+AGENTS = "claude-code, codex, kimi"
 NOW_AGENT_HELPS = {
     "init": f"Agent to connect ({AGENTS}); repeat for several.",
     "launch": f"Coding agent family ({AGENTS}).",
-    "accounts default": HEAD_AGENT_HELPS["accounts default"],
-    "accounts add": HEAD_AGENT_HELPS["accounts add"],
+    "accounts default": "Whose account: claude-code (the default), codex or kimi.",
+    "accounts add": "Whose account: claude-code (the default), codex or kimi.",
     "team spawn": f"Coding agent family ({AGENTS}).",
     "team bind": f"Coding agent family ({AGENTS}).",
     "fleet spawn": f"Coding agent family ({AGENTS}).",
@@ -338,7 +338,7 @@ def test_every_agent_options_help_names_codex_and_claude_code_with_no_mark() -> 
     assert helps == NOW_AGENT_HELPS
     for path, said in helps.items():
         assert f"codex{MARK}" not in said and f"claude-code{MARK}" not in said, path
-        assert said.count(EXPERIMENTAL) == said.count("kimi"), path  # its mark alone
+        assert EXPERIMENTAL not in said, path
         assert "codex" in said or said == HEAD_AGENT_HELPS[path], path
 
 
@@ -540,14 +540,12 @@ def test_the_persona_export_dialogs_rows_read_as_the_head(
         "claude_project": str(repo / ".claude" / "skills" / "pair"),
         "codex_project": str(repo / ".agents" / "skills" / "pair"),
     }
-    # Kimi Code's rows after each kind's, experimental (KB1, #110; KM1).
+    # Kimi Code's rows after each kind's (KB1, #110; KM1).
     where["kimi_user"] = str(agent_core.home() / ".kimi-code" / "skills" / "pair")
     where["kimi_project"] = str(repo / ".kimi-code" / "skills" / "pair")
     rows = [*HEAD_EXPORT]
-    rows.insert(
-        2, ("export-personal-kimi", "Kimi Code (experimental) personal skills — {kimi_user}")
-    )
-    rows.append(("export-project-kimi", "Kimi Code (experimental) project skills — {kimi_project}"))
+    rows.insert(2, ("export-personal-kimi", "Kimi Code personal skills — {kimi_user}"))
+    rows.append(("export-project-kimi", "Kimi Code project skills — {kimi_project}"))
     head = [(ident, label.format(**where)) for ident, label in rows]
     if not in_a_repo:  # no project's root: the personal rows alone (R27)
         head = [(ident, label) for ident, label in head if "-project-" not in ident]

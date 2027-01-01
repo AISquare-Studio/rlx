@@ -34,7 +34,7 @@ from typing import Annotated, Any, Literal, NoReturn
 import typer
 from rich.table import Table
 from rich.text import Text
-from typer.core import TyperCommand, TyperGroup, TyperOption
+from typer.core import TyperCommand, TyperOption
 
 from aisquare.cli.common import expected_config_write_errors, fail, format_reset
 from aisquare.cli.fleet import not_interactive_reason
@@ -73,28 +73,12 @@ from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 
-KIMI_ONLY_COMMANDS = frozenset({"workspace"})
-"""The subcommands native Kimi Code brought, for its logins alone: listed in the group's help
-only while it is on (:class:`_Accounts`). Off, they still run when named."""
-
-
-class _Accounts(TyperGroup):
-    """``rlx accounts``: its help lists :data:`KIMI_ONLY_COMMANDS` only while native Kimi Code
-    is on, so a person who has not turned it on reads 0.10.5's help (KM1). Asked when the help
-    is drawn, never at import (``test_what_is_drawn_at_import_asks_no_switch``)."""
-
-    def list_commands(self, ctx: Any) -> list[str]:
-        names: list[str] = super().list_commands(ctx)
-        if experimental.kimi_enabled():
-            return names
-        return [name for name in names if name not in KIMI_ONLY_COMMANDS]
-
 
 class _Add(TyperCommand):
     """``rlx accounts add``: its help has ``--provider``, and the agent it is for under
     ``--agent``, only while an agent is on whose accounts sign in more than one way
-    (``AgentAccounts.sign_ins``), installed or not. Asked as the help is drawn, as
-    :class:`_Accounts` does; the option works when given."""
+    (``AgentAccounts.sign_ins``), installed or not. Asked as the help is drawn, never at import
+    (``test_what_is_drawn_at_import_asks_no_switch``); the option works when given."""
 
     def format_help(self, ctx: Any, formatter: Any) -> None:
         several = [each for each in adapters() if each.accounts and each.accounts.sign_ins]
@@ -107,8 +91,7 @@ class _Add(TyperCommand):
 
 
 app = typer.Typer(
-    cls=_Accounts,
-    help="Claude Code and Codex accounts rlx manages: list, add, remove, run, usage, "
+    help="Claude Code, Codex and Kimi Code accounts rlx manages: list, add, remove, run, usage, "
     "default, alias, order, move, disable, enable, trust, settings.",
     no_args_is_help=False,
     invoke_without_command=True,
@@ -135,32 +118,32 @@ ProjectOpt = Annotated[
 def whose_account_help(*also: AgentAdapter) -> str:
     """``--agent``'s help: the default agent, then every other agent with account slots, by
     their ids, a beta one's with its mark (``types.stage_mark``): ``Whose account:
-    claude-code (the default) or codex.`` Not an opt-in agent's (``AgentAccounts.opt_in``:
-    Kimi Code's): it is offered where it is here, on ``aisquare accounts``' last line
-    (:func:`_other_agents_choice`), and a help is drawn before anything is looked at.
+    claude-code (the default), codex or kimi.`` Not one that ships behind a switch
+    (``core.has_a_switch``: opencode): it is offered where it is here, on ``aisquare accounts``'
+    last line (:func:`_other_agents_choice`), and a help is drawn before anything is looked at.
     ``--agent`` takes it all the same.
 
     Drawn as this module is imported, so from the agents this build has (``registered``),
     never the ones offered (``adapters``): that walk asks an experimental agent's switch,
-    which reads the config, and an import reads no file of a home. The two say the same
-    here: an agent behind a switch is an opt-in one. ``also`` are the opt-in ones to name where
-    the switches have been asked (:class:`_Add`)."""
+    which reads the config, and an import reads no file of a home. ``also`` are the ones behind a
+    switch to name where the switches have been asked (:class:`_Add`)."""
     first = default_adapter()
     named = [f"{first.id}{stage_mark(first)} (the default)"]
     named += [
         f"{each.id}{stage_mark(each)}"
         for each in registered()
         if each in also
-        or (each.accounts is not None and each is not first and not each.accounts.opt_in)
+        or (each.accounts is not None and each is not first and not core.has_a_switch(each.id))
     ]
-    return f"Whose account: {' or '.join(named)}."
+    return f"Whose account: {' or '.join(filter(None, (', '.join(named[:-1]), named[-1])))}."
 
 
 def _other_agents_choice(overview: AccountsOverview | None = None) -> str:
     """`` [--agent codex]``: the other agents with account slots ``accounts add`` takes,
-    a beta one's with its mark (``types.stage_mark``); ``""`` with none. An opt-in agent's
-    (Kimi Code's) only where ``overview`` lists its install, which it does where the agent is
-    installed or has a slot (decision 103), or is ticked in Settings (``core.agents_to_add``)."""
+    a beta one's with its mark (``types.stage_mark``); ``""`` with none. One that ships behind a
+    switch (``core.has_a_switch``: opencode) only where ``overview`` lists its install, which it
+    does where the agent is installed or has a slot (decision 103), or is ticked in Settings
+    (``core.agents_to_add``)."""
     first = default_adapter()
     offered = overview.installs if overview is not None else {}
     others = [
@@ -168,7 +151,7 @@ def _other_agents_choice(overview: AccountsOverview | None = None) -> str:
         for each in adapters()
         if each.accounts is not None
         and each is not first
-        and (not each.accounts.opt_in or each.id in offered)
+        and (not core.has_a_switch(each.id) or each.id in offered)
     ]
     return f" [--agent {' | '.join(others)}]" if others else ""
 
@@ -288,12 +271,12 @@ _DASH = "—"
 
 @app.callback(invoke_without_command=True)
 def _group(ctx: typer.Context) -> None:
-    """Claude Code and Codex accounts rlx manages: list, add, remove, run, usage.
+    """Claude Code, Codex and Kimi Code accounts rlx manages: list, add, remove, run, usage.
 
     Bare ``rlx accounts`` lists them, offline. Slot 1 is the plain
     ``claude`` of this machine and slot 0 the plain ``codex``; every other slot
     is a directory rlx created with ``add`` and launches with ``run`` (or
-    ``rlx launch --account``), numbered on one ladder across both agents.
+    ``rlx launch --account``), numbered on one ladder across the agents.
     """
     if ctx.invoked_subcommand is None:
         list_(usage=False)
@@ -1534,8 +1517,7 @@ def add(
             agent, browser, key_file=key_file, region=region, profile=model, slot=slot, new=new
         )
         return
-    # An agent that signs in by region takes --region of its own (native Kimi Code's slots):
-    # none where it is off, so the flags, their order and the check's place are 0.10.5's.
+    # An agent that signs in by region takes --region of its own (Kimi Code's slots).
     regional = [a for a in core.account_agents() if core.kind(a).regions]
     if agent in regional:
         key_only["--region"] = False

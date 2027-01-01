@@ -212,17 +212,16 @@ class ExperimentalSettings(BaseModel):
     ``AISQUARE_EXPERIMENTAL_REMOTE``). ``true`` and ``false`` are a choice made, kept by a
     reset as ``[service]`` is, so an off is never turned back on behind the person's back.
 
-    ``kimi``: native Kimi Code CLI agents. Off, agent pickers and account lists omit them and
-    an explicit request refuses with how to turn them on. Claude Code accounts on Kimi keys
-    are independent of this switch. ``AISQUARE_EXPERIMENTAL_KIMI`` wins either way.
+    ``opencode``: native opencode agents. Off, agent pickers and account lists omit them and an
+    explicit request refuses with how to turn them on. ``AISQUARE_EXPERIMENTAL_OPENCODE`` wins
+    either way.
 
-    ``opencode``: native opencode agents, off and on as Kimi Code's are;
-    ``AISQUARE_EXPERIMENTAL_OPENCODE`` wins either way.
+    No field for an agent that left (``core.experimental.OUTGROWN``: ``kimi``, until 0.10.8):
+    a file that holds its key loads whatever the key says, and a save keeps it.
     """
 
     captain: bool = False
     remote: bool | None = None
-    kimi: bool = False
     opencode: bool = False
 
 

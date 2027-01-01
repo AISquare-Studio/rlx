@@ -24,7 +24,7 @@ from aisquare.cli import accounts as accounts_cli
 from aisquare.cli.app import app
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
-from aisquare.cli.ui.sidebar import AgentHeadroom, status_line_text
+from aisquare.cli.ui.sidebar import AgentHeadroom, status_line_tooltip
 from aisquare.cli.ui.views.accounts import AccountsView, OwnHome, account_cells
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
@@ -338,15 +338,13 @@ def test_turned_on_and_not_installed_it_is_listed_with_where_to_get_it(
     elsewhere: bool,
 ) -> None:
     monkeypatch.setattr(agent_core, "_outside_wsl", lambda: elsewhere)
-    monkeypatch.setenv(experimental.KIMI.env, "1")
     with monkeypatch.context() as bare:
         bare.setenv("PATH", str(tmp_path))
         overview = accounts_service.overview()
         assert AGENT not in core.offered_agents(), "for a hand-over and the rest it is not here"
         terminal = CliRunner().invoke(app, ["accounts", "list"]).output
     assert overview.installs[AGENT] == ClaudeInstall(installed=False)
-    assert "kimi" not in overview.installs, "a switch with no box in Settings lists nothing"
-    assert "--agent codex | opencode (experimental)" in " ".join(terminal.split())
+    assert "--agent codex | kimi | opencode (experimental)" in " ".join(terminal.split())
 
     async def go(pilot: Pilot[None]) -> tuple[dict[str | None, str], str]:
         view = await open_accounts(pilot)
@@ -575,9 +573,9 @@ def test_accounts_add_signs_in_with_the_account_or_a_providers_key(
 def test_the_sidebar_writes_opencode_as_it_writes_itself() -> None:
     room = HeadroomSummary(level="good", percent_left=70.0, usable=1)
     more = [AgentHeadroom(AGENT, room), AgentHeadroom("codex", room)]
-    text = status_line_text(room, name="claude", more=more, one_line=False).plain
-    named = [line.split(" ", 1)[1].split(":")[0] for line in text.splitlines()]
-    assert named == ["Claude", "opencode", "Codex"]
+    tip = status_line_tooltip(room, name="claude", more=more)
+    at = [tip.index(f"{name}: 1 account") for name in ("Claude Code", "opencode", "Codex")]
+    assert at == sorted(at), tip
 
 
 def test_the_help_has_opencode_and_its_provider_only_while_it_is_on(
@@ -588,7 +586,7 @@ def test_the_help_has_opencode_and_its_provider_only_while_it_is_on(
         return rendered.plain(shown.replace("│", " "))
 
     assert "--provider" in said()
-    assert "claude-code (the default) or codex or opencode" in said()
+    assert "claude-code (the default), codex, kimi or opencode" in said()
     monkeypatch.setenv(experimental.OPENCODE.env, "0")
     assert "--provider" not in said() and "opencode" not in said()
 

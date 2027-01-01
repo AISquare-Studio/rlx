@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from typing import Annotated
 
@@ -15,12 +16,26 @@ from aisquare.cli.common import (
     expected_config_write_errors,
     fail,
 )
+from aisquare.core import experimental
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
 from aisquare.models import RedactionLevel
 from aisquare.services import settings as settings_service
 
 app = typer.Typer(help="Read and write rlx configuration.", no_args_is_help=True)
+
+
+def _outgrown(key: str) -> bool:
+    """Whether ``key`` is the switch of an agent that needs none any more
+    (``experimental.OUTGROWN``: Kimi Code's), and then the line that says so: a step an older
+    guide names reads, writes and fails nothing."""
+    said = experimental.OUTGROWN.get(key)
+    if said is None:
+        return False
+    if get_state().json_output:
+        typer.echo(json.dumps({key: None}))
+    typer.echo(f"{key}: {said}", err=get_state().json_output)
+    return True
 
 
 @app.command("list")
@@ -48,6 +63,8 @@ def get(
     key: Annotated[str, typer.Argument(help="Dotted key, e.g. 'redaction.level'.")],
 ) -> None:
     """Print a single configuration value."""
+    if _outgrown(key):
+        return
     try:
         value = settings_service.get_value(key)
     except KeyError:
@@ -61,6 +78,8 @@ def set_(
     value: Annotated[str, typer.Argument(help="New value; comma-separated items for a list key.")],
 ) -> None:
     """Set a configuration value and save it."""
+    if _outgrown(key):
+        return
     try:
         with expected_config_write_errors():
             stored = settings_service.set_value(key, value)
@@ -84,6 +103,10 @@ def config_unset(
     key: Annotated[str, typer.Argument(help="Dotted key, e.g. 'ui.icons'.")],
 ) -> None:
     """Take a setting out of your config file, so it follows the system default again."""
+    if _outgrown(key):
+        with expected_config_write_errors():
+            settings_service.drop_outgrown(key)
+        return
     try:
         with expected_config_write_errors():
             stored = settings_service.unset_value(key)

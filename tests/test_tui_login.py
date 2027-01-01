@@ -279,21 +279,21 @@ def test_the_hubs_accounts_line_names_the_sign_in_only_while_it_is_shown(
             await settle_page(app)
             return app.query_one(SettingsHubView).query_one("#hub-accounts-row", SettingRow).help
 
-    agents = f"the {account_agents_named('and')} accounts"  # with Kimi Code's, while it is on
+    agents = f"the {account_agents_named('and')} accounts"
     assert asyncio.run(run()) == agents
     monkeypatch.setattr(tui_login, "TUI_LOGIN", True)
     assert asyncio.run(run()) == f"the AISquare sign-in and {agents}"
 
 
-@pytest.mark.parametrize("kimi_on", [False, True])
+@pytest.mark.parametrize("opencode_on", [False, True])
 @pytest.mark.parametrize("login_shown", [False, True])
-def test_the_hubs_accounts_line_follows_kimi_codes_switch_and_the_logins_each_its_own(
-    tui_login_off: None, monkeypatch: pytest.MonkeyPatch, kimi_on: bool, login_shown: bool
+def test_the_hubs_accounts_line_follows_an_agents_switch_and_the_logins_each_its_own(
+    tui_login_off: None, monkeypatch: pytest.MonkeyPatch, opencode_on: bool, login_shown: bool
 ) -> None:
-    """Two switches meet in one line (native Kimi Code's, KM1; the login's, LG1): it names
-    Kimi Code's accounts while that agent is on, and the AISquare sign-in while the app shows
-    it, each whatever the other says, as the hub draws it."""
-    monkeypatch.setenv("AISQUARE_EXPERIMENTAL_KIMI", "1" if kimi_on else "0")
+    """Two switches meet in one line (opencode's; the login's, LG1): it names opencode's accounts
+    while that agent is on, and the AISquare sign-in while the app shows it, each whatever the
+    other says, as the hub draws it."""
+    monkeypatch.setenv("AISQUARE_EXPERIMENTAL_OPENCODE", "1" if opencode_on else "0")
     monkeypatch.setattr(tui_login, "TUI_LOGIN", login_shown)
 
     async def run() -> str:
@@ -305,9 +305,9 @@ def test_the_hubs_accounts_line_follows_kimi_codes_switch_and_the_logins_each_it
             return app.query_one(SettingsHubView).query_one("#hub-accounts-row", SettingRow).help
 
     line = asyncio.run(run())
-    assert ("Kimi Code" in line) is kimi_on, line
+    assert ("opencode" in line) is opencode_on, line
     assert ("AISquare sign-in" in line) is login_shown, line
-    assert "Claude Code" in line and "Codex" in line, line
+    assert all(name in line for name in ("Claude Code", "Codex", "Kimi Code")), line
 
 
 def test_sharing_says_what_is_linked_and_never_to_sign_in(tui_login_off: None) -> None:

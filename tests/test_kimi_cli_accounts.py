@@ -931,14 +931,13 @@ def test_a_kimi_slot_needs_the_owners_opt_in_and_says_so(fake_home: Path) -> Non
     assert not core.auto_selectable(slot)
 
 
-def test_a_machine_with_no_kimi_reads_as_before_and_one_with_it_offers_it(
+def test_kimi_code_is_offered_installed_or_not_and_a_hand_over_wants_an_account_of_it(
     fake_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Decision 103: with no ``kimi`` installed and no Kimi slot, ``aisquare accounts`` lists no
-    Kimi install (nor ``--json``'s ``installs``), its last line offers no ``--agent kimi``, a
-    hand-over has nowhere on Kimi to go and the SSH refusal names no Kimi agent. Installed, each
-    offers it but the hand-over (no slot to go to); with a slot, even uninstalled, the
-    hand-over too. The accounts' ``--agent`` help never names it (drawn before any look)."""
+    """As Codex, on every machine: ``aisquare accounts`` names ``--agent kimi`` on its last line,
+    ``--json``'s ``installs`` has it, the SSH refusal and the accounts' ``--agent`` help name it.
+    Its own install's line is there once it is installed, and a hand-over once it has a slot to
+    go to, even uninstalled."""
     from aisquare.cli import accounts as accounts_cli
 
     bare = tmp_path / "bare-bin"
@@ -952,22 +951,22 @@ def test_a_machine_with_no_kimi_reads_as_before_and_one_with_it_offers_it(
         listed = json.loads(runner.invoke(app, ["--json", "accounts", "list"]).output)
         return (
             "kimi" in core.offered_agents(),
-            "Kimi Code (experimental)" in said,  # its install's line
-            "kimi (experimental)]"
-            in said,  # the last line's `[--agent codex | kimi (experimental)]`
+            "✓ Kimi Code" in said,  # its install's line
+            "[--agent codex | kimi]" in " ".join(said.split()),  # the last line
             "kimi" in listed["installs"],
             "kimi" in handoff.other_agents("codex", which=lambda binary: "/bin/x"),
             "Kimi Code agent" in fleet_service._file_login_agents(),
         )
 
     assert every == ("claude-code",)
-    assert offered() == (False, False, False, False, False, False)
+    assert offered() == (True, False, True, True, False, True)
     found = fakebin.executable_fake(bare, "kimi", posix="exit 0", windows="exit /b 0")
     assert offered() == (True, True, True, True, False, True)
     found.unlink()
+    assert offered() == (True, False, True, True, False, True)
     _slot("one")
-    assert offered() == (True, True, True, True, True, True)
-    assert "kimi" not in accounts_cli.whose_account_help()
+    assert offered() == (True, False, True, True, True, True)
+    assert "kimi" in accounts_cli.whose_account_help()
 
 
 # --- a hook names its transcript ----------------------------------------------------------------

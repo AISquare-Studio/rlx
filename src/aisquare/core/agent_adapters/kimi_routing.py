@@ -1,10 +1,10 @@
 """Which agent and which account run a Kimi model: decision 105 (manager, on #854).
 
 A Kimi model id (``claude_kimi.is_kimi_model``: ``k3.1-pro``, ``kimi-code/k3.1-pro``…) is served
-by two agents: Claude Code through a Kimi-backed slot (Route A, released in 0.10.3) and the
-beta Kimi Code CLI. Both claim it (``AgentAdapter.claims_model``), so ``model_owner`` names
+by two agents: Claude Code through a Kimi-backed slot (Route A, released in 0.10.3) and Kimi
+Code CLI. Both claim it (``AgentAdapter.claims_model``), so ``model_owner`` names
 neither, as it named no agent for one before the CLI came. A bare ``--model k3.1-pro`` never
-moves to the beta agent by itself. A launch that names a Kimi model and no agent
+moves from the one to the other by itself. A launch that names a Kimi model and no agent
 (:func:`agent_for`) runs:
 
 1. Kimi Code CLI when the default agent is it (``[agents] default``; a role binding,
@@ -52,14 +52,6 @@ def _kimi_cli() -> str:
     from aisquare.core.agent_adapters.kimi import KimiAdapter
 
     return KimiAdapter.id
-
-
-def _cli_offered() -> bool:
-    """Whether Kimi Code CLI is one this install offers (its experimental switch,
-    ``agent_adapters.offered``): off, no launch is routed to it and no refusal names it."""
-    from aisquare.core.agent_adapters import offered
-
-    return offered(_kimi_cli())
 
 
 def kimi_model(model: str | None) -> bool:
@@ -128,15 +120,9 @@ def agent_for(model: str, *, default: str | None, accounts: Iterable[ClaudeAccou
     listed = list(accounts)
     if any(_enabled_kimi_backed(account) for account in listed):
         return _claude_code()
-    native = _cli_offered()
-    if native and any(_enabled_kimi_cli(account) for account in listed):
+    if any(_enabled_kimi_cli(account) for account in listed):
         return _kimi_cli()
-    raise ValueError(
-        no_account(
-            model,
-            [a for a in listed if _kimi_account(a) and (native or a.agent != _kimi_cli())],
-        )
-    )
+    raise ValueError(no_account(model, [a for a in listed if _kimi_account(a)]))
 
 
 def _slots(numbers: Sequence[int]) -> str:
@@ -175,21 +161,9 @@ def no_account(model: str, off: Sequence[ClaudeAccount] = ()) -> str:
                 ),
             )
         )
-    if not _cli_offered():  # its experimental switch is off: the one way here is Route A's
-        return (
-            head
-            + "Claude Code runs it on a Kimi-backed slot — "
-            + prog.shell_advice(
-                f"add one ({prog.words(*ADD_KIMI_BACKED)}, then {prog.word()} accounts enable "
-                "<slot>), or name another model",
-                app="add one (the ▾ beside + Add, then Kimi Code, on the Accounts page), or "
-                "choose another Model",
-            )
-        )
     return (
         head
-        + "Claude Code runs it on a Kimi-backed slot, Kimi Code CLI (experimental) on a slot of "
-        "its own — "
+        + "Claude Code runs it on a Kimi-backed slot, Kimi Code on a slot of its own — "
         + prog.shell_advice(
             f"add one ({prog.words(*ADD_KIMI_BACKED)}, then {prog.word()} accounts enable "
             f"<slot>; or {prog.words(*ADD_KIMI_CLI)}), or name another model",
@@ -201,14 +175,9 @@ def no_account(model: str, off: Sequence[ClaudeAccount] = ()) -> str:
 def account_refusal(account: ClaudeAccount, model: str) -> str:
     """Why ``account``, which a flag, a role binding or a project default named, cannot run the
     Kimi model ``model``."""
-    where = (
-        "a Kimi-backed Claude Code slot or a Kimi Code CLI one"
-        if _cli_offered()
-        else "a Kimi-backed Claude Code slot"
-    )
     return (
         f"slot {account.slot} is not a Kimi account, and {model!r} is a Kimi model: it runs "
-        f"on {where}, never on another provider's "
+        "on a Kimi-backed Claude Code slot or a Kimi Code one, never on another provider's "
         "account — "
         + prog.shell_advice(
             "name one with --account, or another model",
@@ -219,11 +188,8 @@ def account_refusal(account: ClaudeAccount, model: str) -> str:
 
 def agent_refusal(label: str, model: str) -> str:
     """Why the agent ``label`` names cannot run the Kimi model ``model`` (Codex)."""
-    runs = (
-        "Claude Code runs one on a Kimi-backed slot, Kimi Code CLI (experimental) on its own"
-        if _cli_offered()
-        else "Claude Code runs one on a Kimi-backed slot"
-    )
-    return f"{label} does not run Kimi models ({model!r}): {runs} — " + prog.shell_advice(
-        "pass --agent, or name another model", app="choose another Agent"
+    return (
+        f"{label} does not run Kimi models ({model!r}): Claude Code runs one on a Kimi-backed "
+        "slot, Kimi Code on its own — "
+        + prog.shell_advice("pass --agent, or name another model", app="choose another Agent")
     )

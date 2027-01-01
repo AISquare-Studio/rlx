@@ -1,0 +1,236 @@
+"""Kimi Code is an agent like Claude Code and Codex: no switch, no mark, offered everywhere.
+
+Until 0.10.8 it shipped behind ``[experimental] kimi``. That setting and its variable mean nothing
+now, whatever they say, and a home where it was off gains an offer alone: no account, no hook, no
+file, and no launch that lands on it by itself.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from aisquare.cli.app import app
+from aisquare.cli.ui.views import settings_captain
+from aisquare.cli.ui.views.accounts import account_kinds
+from aisquare.core import agents as agent_core
+from aisquare.core import claude_accounts, config, experimental, kimi_accounts
+from aisquare.core.agent_adapters import (
+    adapters,
+    get_adapter,
+    kimi_routing,
+    offered,
+    requested_adapter,
+    stage_mark_of,
+    switch_environment,
+)
+from aisquare.core.agent_adapters.types import staged_label
+from aisquare.core.config import load_config, save_config
+from aisquare.models import ClaudeAccount
+from aisquare.services import agent_launch, diagnostics
+from aisquare.services import claude_accounts as accounts_service
+from tests import fakebin, rendered
+from tests.test_kimi_cli_accounts import _sign_in
+
+KIMI = "kimi"
+OLD_ENV = "AISQUARE_EXPERIMENTAL_KIMI"
+
+
+def _written(home: Path, text: str) -> Path:
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / "config.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+# --- the setting that was ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("variable", [None, "0", "1", "typo"])
+@pytest.mark.parametrize("said", [None, "false", "true", '"banana"', "[1, 2]"])
+def test_whatever_the_old_setting_says_kimi_code_is_there(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, said: str | None, variable: str | None
+) -> None:
+    _written(isolated_home, f"[experimental]\nkimi = {said}\n" if said is not None else "")
+    monkeypatch.delenv(OLD_ENV, raising=False)
+    if variable is not None:
+        monkeypatch.setenv(OLD_ENV, variable)
+    load_config()  # a value no release ever wrote is no reason to refuse the file
+    assert offered(KIMI) and requested_adapter(KIMI).id == KIMI
+    assert KIMI in {adapter.id for adapter in adapters()}
+    assert KIMI in claude_accounts.account_agents()
+    assert agent_launch.resolve(agent=KIMI).adapter.id == KIMI
+    assert switch_environment(get_adapter(KIMI)) == {}, "no window carries the variable on"
+
+
+@pytest.mark.parametrize("said", ["false", "true"])
+def test_a_save_keeps_the_old_setting_for_a_way_back(
+    isolated_home: Path, runner: CliRunner, said: str
+) -> None:
+    """0.10.7 reads it: what the person chose there is there again after a way back, and no
+    save of this release turns it on or off."""
+    path = _written(isolated_home, f"[experimental]\nkimi = {said}\n")
+    assert runner.invoke(app, ["config", "set", "capture.enabled", "false"]).exit_code == 0
+    save_config(load_config())
+    kept = config._parse_toml(path.read_bytes())["experimental"]
+    assert kept == {"kimi": said == "true"}
+
+
+def test_the_steps_an_older_guide_names_say_it_is_not_needed_and_fail_nothing(
+    isolated_home: Path, runner: CliRunner
+) -> None:
+    path = _written(isolated_home, "[experimental]\nkimi = false\n")
+    before = path.read_bytes()
+    line = f"experimental.kimi: {experimental.OUTGROWN['experimental.kimi']}"
+    for words in (["set", "experimental.kimi", "true"], ["get", "experimental.kimi"]):
+        answered = runner.invoke(app, ["config", *words])
+        assert (answered.exit_code, answered.output.strip()) == (0, line), words
+    asked = runner.invoke(app, ["--json", "config", "get", "experimental.kimi"])
+    assert json.loads(asked.stdout) == {"experimental.kimi": None}
+    assert path.read_bytes() == before
+
+    gone = runner.invoke(app, ["config", "unset", "experimental.kimi"])
+    assert (gone.exit_code, gone.output.strip()) == (0, line)
+    assert "kimi" not in path.read_text(encoding="utf-8")
+    listed = runner.invoke(app, ["config", "list"]).output
+    assert "opencode = false" in listed and not re.search(r"^kimi\b", listed, re.MULTILINE)
+
+
+# --- its name ------------------------------------------------------------------------------------
+
+
+def test_its_name_carries_no_mark_and_settings_has_no_box_for_it(runner: CliRunner) -> None:
+    kimi = get_adapter(KIMI)
+    assert (kimi.release_stage, staged_label(kimi), stage_mark_of(KIMI)) == (
+        "stable",
+        "Kimi Code",
+        "",
+    )
+    assert kimi.capabilities.experimental is None
+    assert [switch.key for switch in experimental.BOXED] == ["opencode"]
+    assert "Kimi" not in str(settings_captain.TITLE)
+    assert "kimi" not in diagnostics._experimental_check().detail.lower()
+    (entry,) = [kind for kind in account_kinds(None) if kind.kind == KIMI]
+    assert entry.shown == "Kimi Code"
+
+
+def test_the_helps_list_its_commands_in_plain_words(runner: CliRunner) -> None:
+    """Read by the commands a panel lists, its escapes stripped: on GitHub Actions typer draws a
+    terminal's colours, so a command's name has no plain space beside it."""
+
+    def commands(output: str) -> set[str]:
+        plain = rendered.ANSI.sub("", output)
+        return set(re.findall(r"^│ ([a-z][a-z-]*) ", plain, re.MULTILINE))
+
+    listed = runner.invoke(app, ["accounts", "--help"], terminal_width=120)
+    assert {"list", "add", "remove", "workspace"} <= commands(listed.output)
+    assert "Claude Code, Codex and Kimi Code accounts" in rendered.plain(listed.output)
+    hooks = runner.invoke(app, ["hook", "--help"], terminal_width=120)
+    assert {"session-start", "stop", "event", "kimi-asks"} <= commands(hooks.output)
+    said = rendered.plain(runner.invoke(app, ["hook", "kimi-asks", "--help"]).output)
+    assert "Kimi Code's check before a Bash command: a force push" in said and "``" not in said
+
+
+# --- a home where it was off ---------------------------------------------------------------------
+
+
+def _everything(root: Path) -> dict[str, bytes]:
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_a_home_where_it_was_off_gains_an_offer_and_nothing_else(
+    isolated_home: Path,
+    fake_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runner: CliRunner,
+) -> None:
+    """Kimi Code installed and signed in by the person's own hand, for themselves, and rlx told
+    nothing of it: listed as one to add, and otherwise as it was."""
+    _written(isolated_home, "[experimental]\nkimi = false\n")
+    own = fake_home / ".kimi-code"
+    monkeypatch.setenv(kimi_accounts.HOME_VAR, str(own))
+    _sign_in(own, "theirs")
+    before = _everything(own)
+    bare = tmp_path / "bare-bin"
+    bare.mkdir()
+    monkeypatch.setenv("PATH", str(bare))
+    for binary in ("claude", KIMI):
+        fakebin.executable_fake(bare, binary, posix="exit 0", windows="exit /b 0")
+
+    for words in (["accounts"], ["--json", "accounts", "list"], ["doctor"], ["agents", "list"]):
+        runner.invoke(app, words)
+    overview = accounts_service.overview()
+
+    assert overview.installs[KIMI].installed, "offered"
+    assert [status.account.agent for status in overview.accounts] == ["claude-code"]
+    assert _everything(own) == before, "its own home is as the person left it"
+    assert not agent_core.hooks_installed(KIMI, own)
+    assert not claude_accounts.accounts_root(KIMI).exists(), "no folder for its accounts"
+    assert agent_launch.resolve("coder").adapter.id == "claude-code"
+    assert "kimi = false" in (isolated_home / "config.toml").read_text(encoding="utf-8")
+
+
+def test_an_account_of_it_waits_for_the_person_before_any_automatic_pick(fake_home: Path) -> None:
+    """Decision 100, switch or no switch: a Kimi plan is spent only where its owner said."""
+    account = claude_accounts.create_account(KIMI)
+    assert claude_accounts.needs_opt_in(account) and not claude_accounts.auto_selectable(account)
+
+
+# --- where the program is missing ----------------------------------------------------------------
+
+
+def test_with_no_kimi_program_it_is_offered_as_codex_is_with_where_to_get_it(
+    fake_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner
+) -> None:
+    bare = tmp_path / "bare-bin"
+    bare.mkdir()
+    monkeypatch.setenv("PATH", str(bare))
+    assert {"codex", KIMI} <= set(claude_accounts.agents_to_add())
+    overview = accounts_service.overview()
+    kinds = {entry.kind: entry for entry in account_kinds(overview)}
+    for agent in ("codex", KIMI):
+        adapter, entry = get_adapter(agent), kinds[agent]
+        assert not entry.installed
+        assert entry.detail == f"not installed · install it from {adapter.install_page}"
+        with pytest.raises(accounts_service.ClaudeNotInstalled) as refused:
+            accounts_service.begin_sign_in(None, agent=agent)
+        assert adapter.install_hint in str(refused.value)
+    last = runner.invoke(app, ["accounts"], terminal_width=200).output
+    assert "[--agent codex | kimi]" in " ".join(last.split())
+    rows = {check.name: check.detail for check in diagnostics._check_other_agents()}
+    assert rows["codex"] == "Codex not detected on this machine"
+    assert rows[KIMI] == "Kimi Code not detected on this machine"
+
+
+# --- a Kimi model --------------------------------------------------------------------------------
+
+
+def test_a_kimi_models_refusals_name_kimi_code_by_its_name() -> None:
+    codex = ClaudeAccount(slot=3, agent="codex", config_dir=Path("/nonexistent/codex"))
+    for words in (
+        kimi_routing.no_account("k3.1-pro"),
+        kimi_routing.agent_refusal("Codex", "k3.1-pro"),
+        kimi_routing.account_refusal(codex, "k3.1-pro"),
+    ):
+        assert "Kimi Code" in words and "experimental" not in words, words
+        assert "Kimi Code CLI" not in words, words
+    assert "rlx accounts add --agent kimi" in kimi_routing.no_account("k3.1-pro")
+
+
+def test_a_kimi_model_goes_to_kimi_code_once_an_account_of_it_is_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = ClaudeAccount(slot=8, agent=KIMI, config_dir=Path("/nonexistent/kimi"))
+    with pytest.raises(ValueError, match="no enabled account here runs one: slot 8"):
+        kimi_routing.agent_for("k3.1-pro", default=None, accounts=[native])
+    monkeypatch.setattr(kimi_routing, "auto_selectable", lambda account: True)
+    assert kimi_routing.agent_for("k3.1-pro", default=None, accounts=[native]) == KIMI

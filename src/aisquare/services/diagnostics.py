@@ -4822,12 +4822,12 @@ def _check_code_index(cwd: Path | None = None) -> DoctorCheck:
 def _experimental_check() -> DoctorCheck:
     """``experimental: captain off, remote on``: the switches of Settings' *Experimental*
     (#46), each with what decides it when that is not the config alone; and each agent's own
-    (``AgentCapabilities.experimental``, the config's alone), ``kimi on``, while it is on.
+    (``AgentCapabilities.experimental``, the config's alone), ``opencode on``, while it is on.
 
     Ok either way: off is how each ships. While the captain or Remote is off, the row says how
-    to turn it on: by command at a shell, by Settings in rlx (R13). Native Kimi Code off, the
-    row is 0.10.5's word for word (KM1): a person who never turned it on is told of it by the
-    release notes and its guide, not by the Doctor.
+    to turn it on: by command at a shell, by Settings in rlx (R13). An agent that is off is not
+    in the row: a person who never turned it on is told of it by the release notes and its
+    guide, not by the Doctor.
     """
     captain = experimental.captain_enabled()
     remote = experimental.remote_enabled()

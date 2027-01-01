@@ -183,18 +183,27 @@ def account_agents() -> tuple[str, ...]:
     return tuple(adapter.id for adapter in adapters() if adapter.accounts is not None)
 
 
+def has_a_switch(agent: str) -> bool:
+    """Whether ``agent`` ships behind a switch its owner turns on (``AgentCapabilities.
+    experimental``: opencode's), rather than being there on every machine, as Claude Code, Codex
+    and Kimi Code are."""
+    from aisquare.core.agent_adapters import get_adapter
+
+    return get_adapter(agent).capabilities.experimental is not None
+
+
 def offered_agents() -> tuple[str, ...]:
-    """:func:`account_agents` as rlx offers them to a person or a hand-over: each, but an opt-in
-    agent's (``AgentAccounts.opt_in``: Kimi Code's, experimental) only where it is installed or has
-    a slot here (decision 103). ``aisquare accounts`` lists the installs of these and names
-    their ``--agent``, and the SSH refusal names these, so a machine with no such agent reads
-    as it did before it had accounts."""
+    """:func:`account_agents` as rlx offers them to a person: each, installed or not, but one
+    with a switch of its own (:func:`has_a_switch`) only where it is installed or has a slot
+    here (decision 103). ``aisquare accounts`` lists the installs of these and names their
+    ``--agent``, and the SSH refusal names these, so a machine with no such agent reads as it
+    did before it had accounts."""
     from aisquare.core.agent_adapters import get_adapter
 
     return tuple(
         agent
         for agent in account_agents()
-        if not kind(agent).opt_in
+        if not has_a_switch(agent)
         or has_accounts(agent)
         or shutil.which(get_adapter(agent).binary) is not None
     )
@@ -607,8 +616,8 @@ def slot_name(slot: int) -> str:
     (``plain codex`` for 0), ``account N`` otherwise — for the surfaces that hold
     a number and no account (``fleet ls``, the board's account chip). Every agent this build
     has names its own, one whose experimental switch is off too (``agent_adapters.registered``):
-    a slot is what it is, and a Kimi Code agent still running while ``experimental.kimi`` is
-    off read "account -3" (NIT-3 of the test of #993).
+    a slot is what it is, and an agent still running after its switch was turned off read
+    "account -3" (NIT-3 of the test of #993).
     """
     if slot == DEFAULT_SLOT:
         return default_label(slot)

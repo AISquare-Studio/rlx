@@ -98,8 +98,8 @@ LABEL: Final = "Kimi Code"
 
 MENU_NAME: Final = "Kimi (Claude Code on a Kimi key)"
 """What the ▾ beside the Accounts page's add button calls the entry that adds a Kimi-backed slot,
-beside Kimi Code the agent's, which bears :data:`LABEL` and so reads "Kimi Code (native,
-experimental)" there (``cli.ui.views.accounts.account_kinds``, #112)."""
+beside Kimi Code the agent's, which bears :data:`LABEL`
+(``cli.ui.views.accounts.account_kinds``, #112)."""
 
 IDENTITY: Final = "Kimi Code key"
 """What a Kimi slot reads as where an Anthropic slot shows its email (``ClaudeIdentity.email``):
@@ -423,15 +423,10 @@ class Provider:
         picker names a slot of it (Spawn's account list and default, the target picker,
         App settings' preset account), where an email would be.
 
-        Kimi's by its key, ``Kimi Code key (beta)`` (:data:`IDENTITY`, rc/kimi-cli's word for
-        the slot), while native Kimi Code is on (``experimental.kimi``): ``Kimi Code`` is the
-        agent's name then, whose own logins the same pickers list, and the add menu tells the
-        two apart too (:data:`MENU_NAME`, too wide for a picker's 36 cells). Off, as 0.10.5
-        names it (KM1)."""
-        from aisquare.core import experimental
-
-        native = self.name == KIMI and experimental.kimi_enabled()
-        return (self.identity if native else self.label) + self.stage_mark
+        Kimi's by its key, ``Kimi Code key (beta)`` (:data:`IDENTITY`): ``Kimi Code`` is an
+        agent's name, whose own logins the same pickers list, and the add menu tells the two
+        apart too (:data:`MENU_NAME`, too wide for a picker's 36 cells)."""
+        return (self.identity if self.name == KIMI else self.label) + self.stage_mark
 
     def base_url(self, region: str) -> str | None:
         """Where this provider's requests for ``region`` go (Kimi: the region's own base URL;

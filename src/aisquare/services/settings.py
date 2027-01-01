@@ -710,6 +710,12 @@ def unset_value(key: str) -> str:
     return get_value(key)
 
 
+def drop_outgrown(key: str) -> None:
+    """``config unset`` of a switch no release from this one on reads
+    (``core.experimental.OUTGROWN``): out of the user's file, where it holds one."""
+    save_config(load_config(), unset=[key])
+
+
 _STOP_PAIR = ("ui.confirm_stop", "ui.dont_ask")
 """Stop's choice, said in two keys for the releases before ``dont_ask`` (R17): unset together."""
 

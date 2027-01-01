@@ -24,7 +24,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import atomic, experimental, paths
+from aisquare.core import atomic, paths
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core.agent_adapters import claude_provider as provider
@@ -1142,22 +1142,17 @@ def test_accounts_add_kimi_without_a_terminal_asks_for_a_key_file(fake_home: Pat
 def test_app_settings_preset_account_names_a_kimi_slot_by_its_kind_with_its_mark(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
-    """App settings' preset account select names a Kimi Code slot as the add menu does,
-    ``Kimi Code (beta)``, where an email would be (RP3c, 0.10.5); a plain slot as before."""
+    """App settings' preset account select names a slot on a Kimi key by that key, where an
+    email would be: ``Kimi Code`` is an agent's name (KM1); a plain slot as before."""
     from aisquare.cli.ui.views.app_settings import account_options
     from aisquare.models import ClaudeAccount
 
     _installed(monkeypatch)  # Claude Code found by the test, not by PATH: Windows has no stand-in
     account = kimi_slots.add(FAKE_KEY).status.account
     plain = ClaudeAccount(slot=1, config_dir=fake_home / ".claude")
-    monkeypatch.setenv(experimental.KIMI_ENV, "0")  # as 0.10.5 ships
-    shown = {value: label.plain for label, value in account_options([plain, account], None)}
-    assert shown[str(account.slot)] == f"{account.slot} · Kimi Code (beta)"
-    assert shown["1"] == "1 · not signed in"
-    # Beside native Kimi Code, by its key: "Kimi Code" is the agent's name then (KM1).
-    monkeypatch.setenv(experimental.KIMI_ENV, "1")
     shown = {value: label.plain for label, value in account_options([plain, account], None)}
     assert shown[str(account.slot)] == f"{account.slot} · Kimi Code key (beta)"
+    assert shown["1"] == "1 · not signed in"
 
 
 def test_accounts_list_shows_the_provider(

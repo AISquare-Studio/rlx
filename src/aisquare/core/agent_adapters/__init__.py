@@ -211,7 +211,7 @@ in the box, as 0.9.2 typed Claude Code's; without it 0.2 s, since Codex reads ke
 one burst as a paste), `resumes_across_homes`, `resume_keeps_system_prompt` (a
 resumed session keeps the system prompt `system_prompt_args` gave its first launch and
 ignores a new one, Codex's: a restart's receipt says a persona changed since reaches it
-through the briefing alone), `exports_home_env`, `own_doctor_check` (the doctor has a dedicated check for it, Claude Code's, which Welcome's step 2 probes it with too; the per-adapter row and the generic probe skip it), `experimental` (an `experimental.AgentSwitch`, `[experimental] <key>` in config.toml, for an agent offered only once its owner turned it on, Kimi Code's; `None` for one always offered), `least_version` (the oldest release of it rlx drives, Kimi Code's 2.9.0: an older one installed is the doctor's `<agent>-version` warning and a line on Welcome's step 2, `types.older_than_least`, its version asked with a passing folder for each variable in `version_folders`, whose folders its binary makes when asked; none for Claude Code and Codex), `runs_others_models` (it runs other agents' models too, and its `claims_model` gives way to theirs and to the default agent a user set: opencode's `provider/model`), `refuses_older` (no spawn, launch or sign-in starts an older one, `core.agents.too_old`: opencode's, whose version 1 is another program under the same name; Kimi Code's is only warned about), `wsl_on_windows` (on Windows it is started inside WSL2 alone, the same gate: opencode), `before_starting` (what a person should know before they start one, beside the Spawn dialog's account: opencode has no sandbox), `model_ladders`,
+through the briefing alone), `exports_home_env`, `own_doctor_check` (the doctor has a dedicated check for it, Claude Code's, which Welcome's step 2 probes it with too; the per-adapter row and the generic probe skip it), `experimental` (an `experimental.AgentSwitch`, `[experimental] <key>` in config.toml, for an agent offered only once its owner turned it on, opencode's; `None` for one always offered), `least_version` (the oldest release of it rlx drives, Kimi Code's 2.9.0: an older one installed is the doctor's `<agent>-version` warning and a line on Welcome's step 2, `types.older_than_least`, its version asked with a passing folder for each variable in `version_folders`, whose folders its binary makes when asked; none for Claude Code and Codex), `runs_others_models` (it runs other agents' models too, and its `claims_model` gives way to theirs and to the default agent a user set: opencode's `provider/model`), `refuses_older` (no spawn, launch or sign-in starts an older one, `core.agents.too_old`: opencode's, whose version 1 is another program under the same name; Kimi Code's is only warned about), `wsl_on_windows` (on Windows it is started inside WSL2 alone, the same gate: opencode), `before_starting` (what a person should know before they start one, beside the Spawn dialog's account: opencode has no sandbox), `model_ladders`,
 `model_proxy` (its traffic goes through the explainability proxy, the lane the doctor and
 Remote's card judge it by; with `native_telemetry` instead, the card judges its own
 telemetry's lane, and with neither it reads untraced), `usage_shared` (its usage is in the
@@ -544,7 +544,7 @@ _EVERY_AGENT: ContextVar[bool] = ContextVar("aisquare_every_agent", default=Fals
 @contextmanager
 def every_agent() -> Iterator[None]:
     """Within it, an agent whose experimental switch is off is in :func:`adapters`' walk too.
-    For a removal alone: ``rlx uninstall`` takes rlx's hooks out of Kimi Code, and counts its
+    For a removal alone: ``rlx uninstall`` takes rlx's hooks out of every agent, and counts its
     account homes, whatever its switch says now. They were written while it was on,
     and a hook left behind would call a program that is gone. Nothing that offers an agent
     runs within it."""
@@ -565,8 +565,8 @@ def _on(adapter: AgentAdapter) -> bool:
     (:func:`requested_adapter`). It never decides what a thing that already exists is: a
     session that is running, its pane, its hooks, a role's binding and a stored account are
     still the agent's they name (:func:`get_adapter`, :func:`recorded_adapter`). Read by the
-    switch instead, a Kimi Code pane was typed into as Claude Code's, its ``/`` and ``!``
-    lines unguarded."""
+    switch instead, a Kimi Code pane was typed into as Claude Code's while Kimi Code had one,
+    its ``/`` and ``!`` lines unguarded."""
     return _EVERY_AGENT.get() or switched_on(adapter)
 
 
@@ -699,8 +699,8 @@ def model_owner(model: str | None) -> str | None:
     if not model or not model.strip():
         return None
     # Every adapter's claim, one whose experimental switch is off too: whose a model is does
-    # not turn on a switch. Asked of the offered alone, a Kimi model read as Claude Code's own
-    # with Kimi Code off, and skipped the rung that names the Kimi slot to enable.
+    # not turn on a switch. Asked of the offered alone, a model two agents claim read as the one
+    # offered agent's own, and skipped the rung that names the account to enable.
     claims = [adapter for adapter in _ADAPTERS.values() if adapter.claims_model(model)]
     owners = [a for a in claims if not a.capabilities.runs_others_models] or claims
     return owners[0].id if len(owners) == 1 else None

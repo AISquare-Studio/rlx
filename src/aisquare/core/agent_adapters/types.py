@@ -183,8 +183,8 @@ ReleaseStage = Literal["stable", "beta", "experimental"]
 """How far aisquare's support for an agent has come (:attr:`AgentAdapter.release_stage`), or
 for a kind of account on another provider's key (``claude_provider.Provider.release_stage``:
 Kimi Code, Amazon Ergo): ``stable``; ``beta`` while it works, is new, and may change; or
-``experimental``, an agent behind a switch of its own that is off by default (native Kimi
-Code, ``[experimental] kimi``), which may change or go. Leaving either is that one line of the
+``experimental``, an agent behind a switch of its own that is off by default (opencode,
+``[experimental] opencode``), which may change or go. Leaving either is that one line of the
 agent's adapter, or of the provider's row."""
 
 
@@ -521,8 +521,8 @@ class AgentCapabilities:
     (:meth:`AgentAdapter.telemetry_args`). Remote's explainability card judges its sessions
     by that lane, not the proxy's (``services.explainability_ops._check_lane``)."""
     experimental: AgentSwitch | None = None
-    """The switch the agent ships behind (``core.experimental.AgentSwitch``: Kimi Code's
-    ``[experimental] kimi``): off, no picker, listing or connect offers it and a request by its
+    """The switch the agent ships behind (``core.experimental.AgentSwitch``: opencode's
+    ``[experimental] opencode``): off, no picker, listing or connect offers it and a request by its
     name is refused with how to turn it on; what already runs is still its own
     (``agent_adapters.switched_on``). Its key is a field of ``config.ExperimentalSettings``.
     ``None`` for an agent every install offers."""
@@ -3327,13 +3327,9 @@ class AgentAccounts(Protocol):
     Code slot's, decision 9): a Kimi plan's quota is spent only where the owner said. False
     for Claude Code's and Codex's.
 
-    Nor does rlx offer such an agent where it is not here (decision 103): until it is
-    installed or has a slot, ``aisquare accounts`` lists no install of it and its last line
-    names no ``--agent`` for it, a hand-over has nowhere on it to go and the SSH refusal names
-    it not (``core.claude_accounts.offered_agents``); the accounts commands' ``--agent`` help
-    names it never. A machine without it reads as it did before it had accounts. One whose
-    switch has a box in Settings can be added while that is ticked: *Add account* and that last
-    line name it, installed or not (``core.claude_accounts.agents_to_add``)."""
+    Nor has a hand-over anywhere on such an agent to go until it has a slot
+    (``services.handoff.other_agents``). Whether rlx offers the agent at all is its switch's to
+    say, never this (``core.claude_accounts.offered_agents``)."""
 
     limits_from_errors: bool
     """Whether an account of it whose usage cannot be read now still has room in a pick while

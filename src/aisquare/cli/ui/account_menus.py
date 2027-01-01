@@ -2,7 +2,7 @@
 
 - **+ Add … account ▾** (:class:`AddAccountMenu`): the ▾ beside the page's add button lists every
   kind of account rlx makes — Claude Code, each other agent with account slots (Codex; Kimi
-  Code, *Kimi Code (native, experimental)*, where it is offered), Kimi (Claude Code on a Kimi
+  Code), Kimi (Claude Code on a Kimi
   Code Console key, :data:`KIMI_KEY`) and Amazon Ergo (Claude Code on an Amazon Bedrock API
   key) — and answers the one chosen. The kind the button
   itself adds carries a ✓ and has the cursor. An agent that is not installed stays listed, dim,
@@ -33,7 +33,7 @@ from textual.screen import ModalScreen
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
-from aisquare.core import experimental, kimi_accounts
+from aisquare.core import kimi_accounts
 from aisquare.core.agent_adapters import claude_provider
 from aisquare.models import AccountsOverview, SignIn
 
@@ -51,13 +51,13 @@ KEY_KINDS: frozenset[str] = frozenset({KIMI_KEY, ERGO})
 window): Kimi's and Ergo's (``claude_provider.PROVIDERS``)."""
 
 NATIVE_KIMI = kimi_accounts.AGENT
-"""Native Kimi Code's entry: its agent's id."""
+"""Kimi Code's entry: its agent's id."""
 
 _KEPT_AS = {KIMI_KEY: claude_provider.KIMI, NATIVE_KIMI: "kimi-native"}
 """How a chosen kind is kept for the next start (``views.accounts.ADD_KIND_KEY``) where that is
 not its id. rc/0.10.5 kept its Kimi-key entry as its provider's name (``claude_provider.KIMI``,
-``kimi``) before native Kimi Code took that word as its id, so a choice kept then still lands on
-the key; native Kimi Code is kept as a word nothing kept before (NIT-1 of the test of #993)."""
+``kimi``) before Kimi Code the agent took that word as its id, so a choice kept then still lands
+on the key; the agent is kept as a word nothing kept before (NIT-1 of the test of #993)."""
 
 
 def kept_as(kind: str) -> str:
@@ -275,15 +275,12 @@ class AddAccountMenu(_AnchoredMenu):
         return [(entry.kind, kind_line(entry, name_width=width)) for entry in self.kinds]
 
     def compose(self) -> ComposeResult:
-        # The screen's width is known now: the name column fits it (`name_column`), where
-        # native Kimi Code is on. Off, the menu is 0.10.5's at every width, its column the
-        # widest name (n1 of the review of #993): no entry there is wide enough to wrap one.
+        # The screen's width is known now: the name column fits it (`name_column`).
         self._fit()
         yield from super().compose()
 
     def _fit(self) -> None:
-        wide = experimental.kimi_enabled()
-        self.options = self._entries(room=self.app.size.width - MENU_FRAME if wide else None)
+        self.options = self._entries(room=self.app.size.width - MENU_FRAME)
 
     def show_frame(self, overview: AccountsOverview) -> None:
         """The entries as ``overview`` has them: an agent installed while the menu is open can be

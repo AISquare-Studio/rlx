@@ -1,4 +1,4 @@
-"""Kimi Code CLI (npm ``@moonshot-ai/kimi-code``), rlx's third agent family, experimental.
+"""Kimi Code CLI (npm ``@moonshot-ai/kimi-code``), rlx's third agent family.
 
 Read on 2.9.0 (its bundle) and measured against a loopback model (``tests/test_kimi_native.py``):
 
@@ -46,7 +46,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from aisquare.core import experimental, harness, kimi_accounts, regular_files
+from aisquare.core import harness, kimi_accounts, regular_files
 from aisquare.core.agent_adapters import claude_kimi, kimi_asks, kimi_config, kimi_screen
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.types import (
@@ -432,8 +432,7 @@ unpriced. Keyed by ``claude_kimi.canonical_model`` (``kimi-code/k3.1-pro`` is ``
 class KimiAdapter:
     id = AGENT
     label = LABEL
-    # Experimental in 0.10.6: behind `[experimental] kimi`, off by default (KM1).
-    release_stage: ReleaseStage = "experimental"
+    release_stage: ReleaseStage = "stable"  # out of its experimental switch in 0.10.8 (KM1)
     mark: AgentMark | None = AgentMark("⬢", on_dark="#4ADE80", on_light="#15803D")
     binary = "kimi"
     home_env = HOME_ENV
@@ -468,7 +467,6 @@ class KimiAdapter:
     model_flags: tuple[str, ...] = ("--model", "-m")
     effort_levels: tuple[str, ...] = ()
     capabilities = AgentCapabilities(
-        experimental=experimental.KIMI,
         hooks=(
             *(
                 HookSpec(event, GENERIC_HOOK, _TIMEOUTS.get(kind, _TIMEOUT))
