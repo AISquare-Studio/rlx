@@ -95,6 +95,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stood there with nothing telling you. A manager's own question goes to Bossman where he runs. The
   board says each no in one line. `rlx config set fleet.manager_answers_minutes` sets the minutes;
   `0` brings every question to you at once, as before.
+- **Claude Code's "How is Claude doing this session?" holds up no agent any more.** rlx types into no
+  window in which a question stands, so that one, drawn above an agent's input box, kept every
+  message and wake from it until somebody answered: a manager slept through a night of results. Every
+  window that rlx starts now has it switched off, as the captain's had. In a session you start in a
+  terminal of your own, Claude Code asks it as before.
 
 ## [0.10.7] - 2026-12-30
 

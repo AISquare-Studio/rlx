@@ -2763,9 +2763,9 @@ class AgentAdapter(Protocol):
         ...
 
     def unattended_env(self) -> Mapping[str, str]:
-        """Environment for a session nobody may be watching (the captain's, whose pane is
-        answered from a phone), which keeps out a prompt of the agent's own that would hold
-        its pane for the human and is no work's (Claude Code's session-rating survey);
+        """Environment for every fleet window, whose session nobody may be watching and into
+        which rlx types wakes and messages: it keeps out a prompt of the agent's own that would
+        hold its pane for the human and is no work's (Claude Code's session-rating survey);
         empty where none is kept out this way."""
         ...
 

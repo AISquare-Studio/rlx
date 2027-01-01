@@ -8356,6 +8356,12 @@ def spawn(
     # name it (AW1). Every window, not only a move's: a resume on the slot a session was
     # moved to is asked again, as that slot never records itself as the session's owner.
     env.update(selected.adapter.account_move_env())
+    # Nobody may be watching its pane, and rlx (rightly) never types into a question that
+    # stands there, so one of the agent's own that is no work's holds all that rlx would type
+    # (`unattended_env`). Claude Code's session-rating survey kept every wake from a manager for
+    # 36 hours, results and all, and every voice line from the captain (T1e). The screen's
+    # refusal (`typing_refused`) stays the backstop.
+    env.update(selected.adapter.unattended_env())
     # What its permission sets in its environment, where it has no flag for it
     # (`PermissionArgs.env`: a read-only Kimi Code agent's, which its hook reads).
     env.update(permission_env)
@@ -8372,12 +8378,6 @@ def spawn(
         # root (`_spawn_board_and_hub`), lands the launcher on the home board, which
         # the store keeps captured (T2).
         env["AISQUARE_HOME"] = env["RLX_HOME"] = str(paths.aisquare_home().resolve())
-        # Nobody may be watching its pane, which is answered from a phone: a prompt of the
-        # agent's own there holds it (`unattended_env`). Claude Code's session-rating survey
-        # drew in the captain's pane mid-conversation, and send (rightly) never types into a
-        # dialog: every voice line was refused, and from the phone the owner cannot answer
-        # it (T1e). The screen's refusal (`modal_on_screen`) stays the backstop.
-        env.update(selected.adapter.unattended_env())
         # The experimental switch as THIS process has it, when it has it. The window's
         # launcher looks the bundled `captain` persona up again, and with the switch set
         # only in the starting shell — the server started without it — the window said
