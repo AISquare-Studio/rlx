@@ -230,14 +230,22 @@ const open = () => window.setup({
 })
 const LONG = 200 // four times what it takes to end
 const seen = {}
-const close = await open()
+let close = await open()
 await pause(LONG)
 seen.before = ended
+await close()
 
+// A program that opencode started has its settings, and may start an opencode too: that one comes
+// and goes before the window's first look, and again while it looks.
 const first = await serve(options)
+await (await serve(options))()
+close = await open()
 const left = readdirSync(options.door)
 await pause(LONG)
 seen.served = ended
+await (await serve(options))()
+await pause(LONG)
+seen.beside = ended
 
 // A later opencode's second server, there before the looks are through.
 await first()
@@ -265,7 +273,8 @@ def test_the_window_ends_once_its_server_is_gone_and_no_other_came(tmp_path: Pat
     """opencode 2.7.0 starts no second server for an open window, so the window would stay for
     good with an agent nothing reaches. Should a later opencode start one, the new server says its
     own id: in time, the window goes on with it; later than that, the window is closed, which rlx
-    shows as a crash, and a restart goes on with the session."""
+    shows as a crash, and a restart goes on with the session. An opencode that only ran beside the
+    server, started with its settings by a tool, ends nothing."""
     options = {
         "session": "s",
         "window": "/the/window",
@@ -276,5 +285,6 @@ def test_the_window_ends_once_its_server_is_gone_and_no_other_came(tmp_path: Pat
     given = {"options": options, "other": {**options, "key": "another"}}
     seen, left = in_node(_SERVED, "tui.js", given)
     assert left == ["k.server"]
-    assert seen["before"] == seen["served"] == seen["again"] == seen["others"] == 0
-    assert seen["gone"] == [1, 1], "once, and as a crash"
+    gone = seen.pop("gone")
+    assert seen == dict.fromkeys(("before", "served", "beside", "again", "others"), 0)
+    assert gone == [1, 1], "once, and as a crash"

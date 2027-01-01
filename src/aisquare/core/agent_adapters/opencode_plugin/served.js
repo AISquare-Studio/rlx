@@ -8,7 +8,10 @@
 // An opencode that started its server again would have the new one's id here with its first load:
 // the window goes on if that comes within the looks below. They are also more than a window takes
 // that ends by itself, which ends its server first.
-import { readFileSync, writeFileSync } from "node:fs"
+//
+// Every id stays there, and the window ends once all of them are gone: what opencode starts has its
+// settings, so an opencode that a tool runs loads this too, and is no server of the window's.
+import { appendFileSync, readFileSync } from "node:fs"
 import path from "node:path"
 
 const LOOK_MS = 1_000
@@ -17,7 +20,7 @@ const LOOKS = 5
 // One for each launch: an earlier one may be ending still.
 const place = ({ door, key }) => path.join(door, `${key}.server`)
 
-export const serves = (launch) => writeFileSync(place(launch), String(process.pid), { mode: 0o600 })
+export const serves = (launch) => appendFileSync(place(launch), `${process.pid}\n`, { mode: 0o600 })
 
 const gone = (pid) => {
   try {
@@ -29,15 +32,15 @@ const gone = (pid) => {
 }
 
 export const whileServed = (launch, end) => {
-  let looks = 0 // in a row that found it gone
+  let looks = 0 // in a row that found them gone
   const timer = setInterval(() => {
-    let pid
+    let pids
     try {
-      pid = Number(readFileSync(place(launch), "utf8"))
+      pids = readFileSync(place(launch), "utf8").trim().split("\n").map(Number)
     } catch {
       return // not said yet
     }
-    looks = gone(pid) ? looks + 1 : 0
+    looks = pids.every(gone) ? looks + 1 : 0
     if (looks === LOOKS) end()
   }, LOOK_MS)
   return () => clearInterval(timer)

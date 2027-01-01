@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -289,9 +290,9 @@ def _server(kit: Kit, row: FleetAgent) -> int:
     def under(pid: str | None) -> bool:
         return pid == window or (pid in parents and under(parents[pid]))
 
-    (server,) = (
-        pid for pid, _, *words in lines if "opencode serve --stdio" in str(words) and under(pid)
-    )
+    # rlx's own tools are a `serve --stdio` too. opencode's program is an `.exe` on Linux as well.
+    serves = re.compile(r"opencode(\.exe)? serve --stdio")
+    (server,) = (pid for pid, _, *words in lines if serves.search(str(words)) and under(pid))
     return int(server)
 
 
