@@ -42,15 +42,20 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    it is KEPT and listed with its size, with why: a standalone one always
    (:data:`NEVER_A_REPOSITORY`), a worktree for reap's reason or its main's (:data:`MAIN_GONE`,
    :data:`NOT_A_WORKTREE`, :data:`WORKTREE_LOCKED`).
-   The whole directory goes only once it ended :data:`EVIDENCE_TTL` ago and holds no
-   repository at all. The per-agent ``TMPDIR`` is rule 5's.
+   The whole directory goes only once it ended :data:`EVIDENCE_TTL` ago, nothing in it moved
+   since (:func:`_unsettled`) and it holds no repository at all; one over for so long that stays
+   is named with why. A copy of a source tree whose ``.git`` is an EMPTY file is no repository
+   here, and goes with the directory (:class:`_Copies`). The directory is renamed before it is
+   deleted, so a delete cut off is finished by the next plan (:data:`GOING`). The per-agent
+   ``TMPDIR`` is rule 5's.
    Claude Code now names a session's scratch folder by a number instead
    (``claude-<uid>/s/<number>/``, DK1). It is judged by the same rules under the one session
    the number follows from (:func:`_numbers`), and by three that keep more: nothing of it goes
    before that session and its agent have been over for :data:`RESUMABLE`; a process that names
    the folder keeps it; and the first periodic pass that would free any frees none, and lists them
-   (:func:`_announce_numbered`). A number that follows from no session, or from two, is never
-   judged.
+   (:func:`_announce`). A number that follows from no session, or from two, is never
+   judged. In a home that is a project itself none of either kind could go before 0.10.8, so
+   there the folders named by an id are listed first too, in the same list (:attr:`Roots.home`).
 3. **Idle live coders' build output**: a live coder whose board session has waited
    ``[tidy] idle_build_hours`` with no task in doing loses the tagged directories in its
    worktree, never one that is a PEP 405 environment (``core.cachedir.is_environment``: the one
@@ -98,10 +103,11 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
 **Never touched:** anything outside rlx-owned roots (each project's ``.aisquare-worktrees``,
 the accounts' temp root, the agents' temp root, the session ids' names in the message folders'
 root, and those lock names in the system temp directories, and the ``pytest-<N>`` names in this
-user's ``pytest-of-<user>`` there); a project's own checkout; ``~/.claude``; a paused agent's
-anything; nothing else in the system temp directories (another user's runs, anything not named
-as a run, agents' scratch folders there). Every delete goes through :func:`_remove`, which
-refuses a path outside the roots
+user's ``pytest-of-<user>`` there); a project's own checkout, and what lies in one (rlx's home
+is one where the captain or a Bossman has run: it keeps all but those roots); ``~/.claude``; a
+paused agent's anything; nothing else in the system temp directories (another user's runs,
+anything not named as a run, agents' scratch folders there). Every delete goes through
+:func:`_remove`, which refuses a path outside the roots
 :func:`plan` computed, the roots themselves, and any symlink, whose target is never followed;
 but a worktree, which git alone removes (rule 1 through reap, rule 2 through
 :func:`_free_linked`), once those roots allow its path and it is no link.
@@ -207,6 +213,9 @@ STAGING_KEPT = (
 )
 """Why rule 7 keeps a staging folder (manager #3585: tidy never deletes a repository): a copy
 of a folder that held clones holds copies of them."""
+GOING = ".rlx-going-"
+"""What tidy puts before the name of a session's whole folder as it deletes it
+(:func:`_remove`): a name nothing else makes, so what bears it was judged, and only goes."""
 WORKTREES_DIR = ".aisquare-worktrees"
 """The folder under each project's root where the fleet makes its agents' trees."""
 _DARWIN_USER_TEMP_DIR = 65537
@@ -259,6 +268,21 @@ in hub #4443): a clone's ``.git`` folder (or a ``.git`` link), a bare repository
 a session folder that is a checkout itself. An agent's own temp (rule 5) keeps every
 repository so. A session's linked worktrees are reap's rule's to judge
 (:func:`_linked_worktree`)."""
+A_PROJECTS = "it holds, or lies in, a project's own folder, and tidy deletes nothing of one: kept"
+"""Why a path that a rule would free stays (:meth:`Plan.add`)."""
+PLAIN_COPY = (
+    "a plain copy, as its .git is an empty file and names no repository: it goes with its "
+    "session's folder, not by itself"
+)
+"""What is said of a copy of a source tree in a session's folder that does not go now: a review
+makes such copies, with all they need to run, and they were the largest part of a scratch folder
+(:class:`_Copies`)."""
+EMPTIED = (
+    "its .git is empty, but a project still lists it as its worktree: `git worktree repair` "
+    "there brings it back, so it is kept"
+)
+"""Why a tree with an empty ``.git`` is kept all the same: a crash or a full disk can empty a real
+worktree's, and the work in it is then nowhere else."""
 MAIN_GONE = (
     "a worktree whose main repository is gone: git cannot remove it, so it is kept "
     "(remove it by hand if you don't need it)"
@@ -298,6 +322,10 @@ class Refused(Exception):
     """A delete :func:`_remove` would not do: the path is outside rlx's roots, or a link."""
 
 
+class Unfinished(Exception):
+    """A folder set aside to be deleted (:data:`GOING`) that could not go whole."""
+
+
 def _real(path: Path) -> Path | None:
     try:
         return path.resolve()
@@ -324,6 +352,12 @@ class Roots:
     checkouts: frozenset[Path] = frozenset()
     """Every project's own root, forgotten ones included: never deleted, nor anything that
     holds one, nor anything inside one but its ``.aisquare-worktrees``."""
+    home: Path | None = None
+    """rlx's home, where it is one of :attr:`checkouts`: the board the captain and a Bossman
+    work on is a project at the home itself, and the accounts' and the agents' temp roots lie in
+    it, so that nothing of any ended session ever went there. It keeps nothing of rlx's own
+    folders in it (:meth:`_kept_by`), and all else a project keeps: itself, what holds it, and
+    what lies in it that no rule names. ``None`` where the home is no project."""
     runs: frozenset[Path] = frozenset()
     """Each system temp directory's ``pytest-of-<this user>`` (rule 6, A7): a ``pytest-<N>``
     folder directly in one, that name alone, as :attr:`locks` admits a lock's. Counted in the
@@ -344,27 +378,54 @@ class Roots:
         staged = parent in self.personas and STAGING_NAME.fullmatch(path.name)
         if staged or (parent in self.doors and launch_seal.native_id(path.name)):
             # Rules 7's and 8's names alone, and never one in a project's own checkout.
-            return not any(
-                here.is_relative_to(checkout) or checkout.is_relative_to(here)
-                for checkout in self.checkouts
-            )
+            return not any(self._kept_by(checkout, here) for checkout in self.checkouts)
         if parent in self.locks and LOCK_NAME.fullmatch(path.name):
             return True
         run = parent in self.runs and PYTEST_RUN_NAME.fullmatch(path.name) is not None
         in_trees = any(here.is_relative_to(root) for root in self.trees)
+        in_temp = any(here.is_relative_to(root) for root in self.temp)
         for checkout in self.checkouts:
             if checkout.is_relative_to(here):
                 return False  # is, or holds, a project's own checkout
-            if here.is_relative_to(checkout) and not in_trees:
+            if in_trees or (in_temp and not self._kept_by(checkout, here)):
+                continue
+            if here.is_relative_to(checkout):
                 return False
-        return in_trees or run or any(here.is_relative_to(root) for root in self.temp)
+        return in_trees or run or in_temp
+
+    def _kept_by(self, checkout: Path, here: Path) -> bool:
+        """Whether the project at ``checkout`` keeps ``here``, a path one of rlx's own folders
+        holds: one that is it or holds it, and one in it, but where the project is rlx's home
+        (:attr:`home`) and no person's repository. Asked at the plan and at the delete alike."""
+        if checkout.is_relative_to(here):
+            return True
+        return here.is_relative_to(checkout) and (
+            checkout != self.home or _is_a_repository(checkout)
+        )
 
 
-def _remove(path: Path, roots: Roots) -> None:
+OTHER_REPOSITORIES = (".hg", ".jj", ".svn")
+"""What marks a repository of another system than git, beside or without a ``.git``."""
+
+
+def _is_a_repository(folder: Path) -> bool:
+    """Whether ``folder`` is a repository of any kind at its root: a ``.git`` of any kind, a link
+    or an empty file too, a bare one's shape, or another system's mark."""
+    return any(
+        _there(folder / name) for name in (".git", *OTHER_REPOSITORIES)
+    ) or cachedir._is_bare_repository(folder)
+
+
+def _remove(path: Path, roots: Roots, *, aside: bool = False) -> None:
     """THE one delete: ``path`` (a directory and all it holds, or a file), when ``roots``
     allows it; :class:`Refused` for a link, a Windows junction among them
     (``paths.is_link_or_junction``, JF2), or a path they do not. Links inside a directory are
-    unlinked, never followed (``cachedir.remove_dir``)."""
+    unlinked, never followed (``cachedir.remove_dir``).
+
+    ``aside``: a directory is first renamed in its own folder (:data:`GOING`). That one step
+    decides it: cut off after it, the delete is finished by the next plan (:func:`_going`), where
+    each file that went had made the rest look used just now, for seven days more.
+    :class:`Unfinished` when it then does not go whole."""
     info = os.lstat(path)
     if paths.is_link_or_junction(info):
         raise Refused(f"{path} is a link: tidy deletes no link's target, nor the link")
@@ -389,7 +450,19 @@ def _remove(path: Path, roots: Roots) -> None:
         if (here.st_dev, here.st_ino) != (info.st_dev, info.st_ino) or stat.S_ISLNK(here.st_mode):
             raise Refused(f"{path} changed while tidy looked")
         if stat.S_ISDIR(here.st_mode):
-            cachedir.remove_dir(path.name, dir_fd=fd)  # a cache's tag last (#59)
+            name = path.name
+            if aside:
+                name = GOING + path.name
+                os.rename(path.name, name, src_dir_fd=fd, dst_dir_fd=fd)
+            try:
+                # A cache's tag last (#59), and with rests: one folder can hold a million files.
+                cachedir.remove_dir(name, dir_fd=fd, pace=cachedir.Pace())
+            except OSError as exc:
+                if not aside:
+                    raise
+                if not _there(parent / name):
+                    return  # a person's tidy beside the pass finished it
+                raise Unfinished(f"part of it is left, as {parent / name}: {exc}") from exc
         else:
             os.unlink(path.name, dir_fd=fd)
     finally:
@@ -457,12 +530,23 @@ class Plan:
     """Each numbered scratch folder judged, by whose it is and since when its session is over
     (DK1): its name says nothing to a person."""
     listed: list[Item] = field(default_factory=list)
-    """What the first periodic pass that knows numbered folders would free of them, and only
-    lists (:func:`_announce_numbered`)."""
+    """What the first periodic pass that may free a kind of scratch folder would free of it, and
+    only lists (:func:`_announce`)."""
+    copies: dict[Path, int] = field(default_factory=dict)
+    """How many plain copies of a source tree go with a session's whole folder
+    (:class:`_Copies`): most of what it takes, and said where it is named."""
 
     def of(self, path: Path) -> str | None:
-        """Whose numbered scratch folder ``path`` is in, or is (:attr:`whose`)."""
-        return next((self.whose[at] for at in (path, *path.parents) if at in self.whose), None)
+        """Whose scratch folder ``path`` is in, or is (:attr:`whose`), and what of note goes
+        with it (:attr:`copies`)."""
+        said = [next((self.whose[at] for at in (path, *path.parents) if at in self.whose), None)]
+        count = self.copies.get(path)
+        if count:
+            said.append(
+                f"{count} plain {'copy' if count == 1 else 'copies'} of a source tree in it, "
+                "with an empty .git"
+            )
+        return "; ".join(each for each in said if each) or None
 
     @property
     def bytes(self) -> int:
@@ -475,7 +559,13 @@ class Plan:
         return {rule: n for rule, n in found.items() if n}
 
     def add(self, items: list[Item], run: Callable[[], str | None]) -> None:
-        if items:
+        """Plan ``items``, which go together, unless the delete would refuse one of them
+        (:meth:`Roots.allows`, the one question it asks too): then that is kept, with why, so
+        neither a dry run nor the first list promises what stays."""
+        refused = [item for item in items if not self.roots.allows(item.path)]
+        for item in refused:
+            self.kept.append(Kept(item.rule, item.path, A_PROJECTS, item.bytes))
+        if items and not refused:
             self.items.extend(items)
             self.actions.append(_Action(items, run))
 
@@ -529,6 +619,7 @@ def plan(*, now: datetime | None = None, size_kept: bool = True, into: Plan | No
             if config.idle_build_hours > 0:
                 rows = [row for row in every if row.project_id == project.id]
                 _idle_build_output(store, project, rows, config, at, result)
+        _going(result)
         _session_trees(store, every, commands, at, result)
     _ended_message_folders(every, commands, at, result)
     _stale_locks(at, result)
@@ -567,13 +658,13 @@ def apply(made: Plan, *, down_to: tuple[int, int] | None = None) -> Report:
         if down_to is not None and down_to[0] - report.bytes <= down_to[1]:
             report.left.extend(action.items)
             continue
-        raised = False
+        raised = left = False
         try:
             why = action.run()
-        except (OSError, Refused, ValueError, fleet_service.FleetError) as exc:
-            why, raised = str(exc), True
+        except (OSError, Refused, Unfinished, ValueError, fleet_service.FleetError) as exc:
+            why, raised, left = str(exc), True, isinstance(exc, Unfinished)
         for item in action.items:
-            if _there(item.path):
+            if left or _there(item.path):
                 report.not_freed.append((item, why or "still there"))
                 if raised or why is None:
                     report.failed.append((item, why or "still there"))
@@ -595,13 +686,16 @@ def _roots(projects: Iterable[ProjectInfo], every: Iterable[ProjectInfo]) -> Roo
     def real(paths_: Iterable[Path]) -> frozenset[Path]:
         return frozenset(found for found in (_real(path) for path in paths_) if found is not None)
 
+    checkouts = real(project.root for project in every)
+    home = _real(paths.aisquare_home())
     return Roots(
         trees=real(project.root / WORKTREES_DIR for project in projects),
         temp=real((claude_accounts.tmp_root(), paths.agent_tmp_root())),
         locks=real(_system_temp_dirs()),
         personas=real(_staging_folders()),
         doors=real(each.message_door.root() for each in registered() if each.message_door),
-        checkouts=real(project.root for project in every),
+        checkouts=checkouts,
+        home=home if home in checkouts else None,
         # Review of #872, MINOR 2: where tidy deletes nothing (native Windows), pytest's runs
         # are not counted either, so no limit is read against a size rlx cannot free there.
         runs=real(_pytest_roots()) if DELETES else frozenset(),
@@ -984,6 +1078,9 @@ def _session_trees(
     at: datetime,
     result: Plan,
 ) -> None:
+    how = _NUMBERED.get() if result.roots.home is not None else None
+    if how is not None and how.by_id == "wait":
+        return
     root = claude_accounts.tmp_root()
     sessions = _session_dirs(root)
     if sessions and commands is None:
@@ -998,7 +1095,46 @@ def _session_trees(
         moved = _last_moved(directory, alive.wrote)
         if moved is None or at - moved < ENDED_IDLE:
             continue
-        _one_session(directory, session_id, alive.ended_at, at, result, board=alive.board)
+        if how is None or how.by_id == "free":
+            _one_session(directory, session_id, alive.ended_at, at, result, board=alive.board)
+            continue
+        found = Plan(roots=result.roots, size_kept=result.size_kept)
+        found.whose[directory] = _whose(store, session_id, every, alive.ended_at)
+        _one_session(directory, session_id, alive.ended_at, at, found, board=alive.board)
+        _take(found, result, listed=True)
+
+
+def _take(found: Plan, result: Plan, *, listed: bool) -> None:
+    """One session's plan into the whole: to be freed, or only ``listed``."""
+    result.kept.extend(found.kept)
+    result.ignored.extend(found.ignored)
+    result.whose.update(found.whose)
+    result.copies.update(found.copies)
+    if listed:
+        result.listed.extend(found.items)
+    else:
+        result.items.extend(found.items)
+        result.actions.extend(found.actions)
+
+
+def _going(result: Plan) -> None:
+    """What an earlier delete of a session's whole folder left when it was cut off: a folder
+    named by :data:`GOING`, where a session's own is. It was judged then, so it goes now."""
+    for slot in _subdirs(claude_accounts.tmp_root()):
+        for user in _subdirs(slot):
+            if not user.name.startswith("claude-"):
+                continue
+            for path in (path for folder in _subdirs(user) for path in _subdirs(folder)):
+                if not path.name.startswith(GOING) or not _is_mine(path):
+                    continue
+                result.whose[path] = "what is left of a session's folder that tidy began to free"
+
+                def finish(path: Path = path) -> str | None:
+                    _remove(path, result.roots)
+                    return None
+
+                item = Item(SESSION_DIR, path, cachedir.allocated_bytes(path))
+                result.add([item], finish)
 
 
 # --- the same, in folders named by a number (DK1) ---------------------------------------------
@@ -1044,14 +1180,20 @@ class _Looked:
     kept: tuple[Kept, ...]
 
 
+_Stage = Literal["list", "wait", "free"]
+"""``list``: no pass has listed any yet, so what this one would free it lists alone
+(:attr:`Plan.listed`). ``wait``: until a day after that, none is looked at. ``free``."""
+
+
 @dataclass
 class _Numbered:
     """How a periodic pass takes numbered folders; a person's ``rlx tidy`` has none of it, and
     looks at each one now."""
 
-    stage: Literal["list", "wait", "free"]
-    """``list``: no pass has listed any yet, so what this one would free it lists alone
-    (:attr:`Plan.listed`). ``wait``: until a day after that, none is looked at. ``free``."""
+    stage: _Stage
+    by_id: _Stage = "free"
+    """The same of folders named by the session's id, in a home that is a project itself
+    (:attr:`Roots.home`): there none could go before either, so a pass says first what goes."""
     looked: dict[Path, _Looked] = field(default_factory=dict)
 
 
@@ -1092,13 +1234,7 @@ def _numbered_trees(commands: list[str] | None, at: datetime, result: Plan) -> N
             result.whose[directory] = _whose(store, session_id, every, alive.ended_at)
             found = Plan(roots=result.roots, size_kept=result.size_kept)
             _one_session(directory, session_id, alive.ended_at, at, found, board=alive.board)
-            result.kept.extend(found.kept)
-            result.ignored.extend(found.ignored)
-            if how is not None and how.stage == "list":
-                result.listed.extend(found.items)
-            else:
-                result.items.extend(found.items)
-                result.actions.extend(found.actions)
+            _take(found, result, listed=how is not None and how.stage == "list")
             if how is not None and not found.items:
                 how.looked[directory] = _Looked(at, tuple(found.kept))
 
@@ -1114,15 +1250,20 @@ def first_list_path() -> Path:
     return paths.watch_dir() / "tidy-first-list.txt"
 
 
-def _listing_stage(stamp: dict[str, Any], at: datetime) -> Literal["list", "wait", "free"]:
-    begins = _last_pass_at(stamp, "numbered_from")
+LISTED_FROM = ("numbered_from", "by_id_from")
+"""The stamp's word on when passes begin to free each kind of scratch folder that they list
+first: those named by a number, and those named by the session's id (:attr:`_Numbered.by_id`)."""
+
+
+def _listing_stage(stamp: dict[str, Any], at: datetime, kind: str = LISTED_FROM[0]) -> _Stage:
+    begins = _last_pass_at(stamp, kind)
     if begins is None or begins - at > ANNOUNCED:  # none listed yet, or by a clock set back since
         return "list"
     return "wait" if at < begins else "free"
 
 
-def _announce_numbered(at: datetime, made: Plan) -> str | None:
-    """Write what the first pass would free of numbered folders (:attr:`Plan.listed`) to
+def _announce(at: datetime, made: Plan) -> str | None:
+    """Write what the first pass would free of sessions' scratch folders (:attr:`Plan.listed`) to
     :func:`first_list_path`, largest first, each with its size, whose it is and the rule, and
     say it once: one plain note on the board most of it counts to, which wakes no one. Returns
     when freeing begins, for the stamp; ``None`` where there was nothing to list, or where the
@@ -1137,8 +1278,8 @@ def _announce_numbered(at: datetime, made: Plan) -> str | None:
     total = size_text(sum(item.bytes for item in made.listed))
     lines = [
         f"From {when} on, tidy frees these by itself: {total} in {len(made.listed)} places. They "
-        "are scratch folders of Claude Code sessions that are over, which tidy could not tell "
-        "from live ones before. To keep something, move it out of its folder before then.",
+        "are scratch folders of Claude Code sessions that are over, which tidy has left lying "
+        "until now. To keep something, move it out of its folder before then.",
         "",
     ]
     for item in sorted(made.listed, key=lambda item: (-item.bytes, str(item.path))):
@@ -1173,22 +1314,113 @@ LISTED_WHY = {
 }
 
 
-def _repositories(directory: Path, *, bundles: bool = True) -> list[Path]:
+def _empty_git(dot: Path) -> os.stat_result | None:
+    """What ``lstat`` says of ``dot``, a ``.git``, when it is an empty regular file of this
+    user's, with no other system's repository beside it: it names no repository at all. ``None``
+    for any other: one with a single byte in it, a link, a folder, one that cannot be read."""
+    try:
+        info = os.lstat(dot)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size or not _mine(info):
+        return None
+    return None if any(_there(dot.parent / name) for name in OTHER_REPOSITORIES) else info
+
+
+def _common_git_dir(root: Path) -> Path | None:
+    """The git directory that lists the worktrees of the repository ``root`` is in, read from
+    the files alone; ``None`` where there is none to be found."""
+    for here in (root, *root.parents):
+        dot = here / ".git"
+        if _there(dot):
+            own = _real(dot) if dot.is_dir() else _gitfile_line(dot, "gitdir: ")
+            return own.parent.parent if own and own.parent.name == "worktrees" else own
+        if cachedir._is_bare_repository(here):
+            return here
+    return None
+
+
+def _listed_worktrees(checkouts: Iterable[Path]) -> frozenset[tuple[int, int]] | None:
+    """The ``.git`` of each worktree that a repository of ``checkouts`` lists, by device and
+    number, whatever it holds now; ``None`` where a list is there and cannot be read."""
+    found: set[tuple[int, int]] = set()
+    for git in {git for git in map(_common_git_dir, checkouts) if git is not None}:
+        try:
+            names = os.listdir(git / "worktrees")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return None
+        for name in names:
+            dot = _gitfile_line(git / "worktrees" / name / "gitdir")
+            with contextlib.suppress(OSError):
+                if dot is not None:
+                    info = os.lstat(dot)
+                    found.add((info.st_dev, info.st_ino))
+    return frozenset(found)
+
+
+class _Copies:
+    """Which ``.git`` in a session's folder names no repository, so that the folder it lies in is
+    a plain copy of a source tree, as the sessions that review a pull request make them, and goes
+    with the session's folder like any other. An empty one alone (:func:`_empty_git`), and never
+    one that a repository of a known project lists as its worktree's (:data:`EMPTIED`). Only that
+    rule asks it: an agent's own temp, a cache and reap's rule take any ``.git`` for a
+    repository's. Each is made for one look, and reads the lists anew."""
+
+    def __init__(self, checkouts: Iterable[Path]) -> None:
+        self.found: list[Path] = []
+        """The copies :func:`_repositories` went through, the outermost only."""
+        self._checkouts = checkouts
+
+    @functools.cached_property
+    def _listed(self) -> frozenset[tuple[int, int]] | None:
+        return _listed_worktrees(self._checkouts)
+
+    def __call__(self, dot: Path) -> bool:
+        info = _empty_git(dot)
+        if info is None or self._listed is None:
+            return False
+        return (info.st_dev, info.st_ino) not in self._listed
+
+    def emptied(self, tree: Path) -> bool:
+        """Whether ``tree`` is a known project's worktree whose ``.git`` was emptied."""
+        info = _empty_git(tree / ".git")
+        return (
+            info is not None
+            and self._listed is not None
+            and (info.st_dev, info.st_ino) in self._listed
+        )
+
+    def add(self, tree: Path) -> None:
+        if not any(tree.is_relative_to(copy) for copy in self.found):
+            self.found.append(tree)
+
+
+def _repositories(
+    directory: Path, *, bundles: bool = True, copies: _Copies | None = None
+) -> list[Path]:
     """Every git repository in ``directory``, ``directory`` itself among them when it is one:
     each folder holding a ``.git`` (a clone's, a worktree's or a submodule's) and each bare
     repository, and each bundle (``cachedir.is_bundle``: a repository in one file, manager
     #3697), the outermost only, links not followed (nor a Windows junction, JF2) and no mount
     walked (M3: one holds what no rule judges, :func:`_one_session`). A tag hides none (review
     of #58, C2). Without ``bundles``, files are opened in tagged caches alone, which can go by
-    themselves (DK1)."""
+    themselves (DK1). With ``copies``, a plain copy is none, and is gone through for what lies
+    deeper in it."""
     found: list[Path] = []
     pending = [(directory, bundles)]
     device = cachedir._device(directory)
     while pending:
         here, opens = pending.pop()
-        if _there(here / ".git") or cachedir._is_bare_repository(here):
+        dot = here / ".git"
+        there = _there(dot)
+        plain = there and copies is not None and copies(dot)
+        if (there and not plain) or cachedir._is_bare_repository(here):
             found.append(here)
             continue
+        if plain and copies is not None:
+            copies.add(here)
         cachedir.in_time()
         try:
             with os.scandir(here) as listing:
@@ -1454,14 +1686,20 @@ def _session_checkouts(
     repositories: list[Path],
     result: Plan,
     board: str | None,
+    copies: _Copies,
 ) -> list[Path]:
     """Each of a session's ``repositories`` kept, with why and its size, or planned to go whole:
-    a linked worktree reap's rule keeps nothing in (:func:`_free_linked`). The trees that go,
-    whose caches go with them, never listed apart."""
+    a linked worktree reap's rule keeps nothing in (:func:`_free_linked`); and its plain
+    ``copies``, which stay as long as its folder does. The trees that go, whose caches go with
+    them, never listed apart."""
     going: list[Path] = []
     for repository in repositories:
         cachedir.in_time()  # no tree's git steps start past a budgeted look's deadline
-        judged = _session_checkout_kept(repository, directory, result.roots)
+        judged = (
+            EMPTIED
+            if copies.emptied(repository)
+            else _session_checkout_kept(repository, directory, result.roots)
+        )
         if isinstance(judged, _Linked):
             going.append(repository)
             item = Item(SESSION_CHECKOUT, repository, cachedir.allocated_bytes(repository), board)
@@ -1470,6 +1708,9 @@ def _session_checkouts(
             continue
         size = cachedir.allocated_bytes(repository) if result.size_kept else None
         result.kept.append(Kept(SESSION_CHECKOUT, repository, judged, size))
+    for copy in sorted(copies.found):
+        size = cachedir.allocated_bytes(copy) if result.size_kept else None
+        result.kept.append(Kept(SESSION_CHECKOUT, copy, PLAIN_COPY, size))
     return going
 
 
@@ -1503,37 +1744,38 @@ def _one_session(
     rule keeps nothing in go, through git (hub #4443); every other repository is kept and listed
     with its size and why (a standalone one always, manager #3585); its caches holding no
     repository go, but those in a tree that goes, which are the tree's; and once it ended
-    :data:`EVIDENCE_TTL` ago, the whole directory, if it holds no repository at all.
+    :data:`EVIDENCE_TTL` ago, the whole directory, if it holds no repository at all. One that
+    ended so long ago and stays is named with why.
 
-    A numbered folder (DK1) is searched for bundles outside its caches, which opens every file
-    in it, only where all else says it goes whole: they hold millions, and no other rule asks."""
-    if _is_numbered(directory):
-        due = at - ended_at >= EVIDENCE_TTL and _settled_a_week(directory, at)
-        repositories = _repositories(directory, bundles=False)
-        if due and not repositories:
-            repositories = _repositories(directory)
-    else:
-        repositories = _repositories(directory)
-    going = _session_checkouts(directory, session_id, repositories, result, board)
+    It is searched for bundles outside its caches, which opens every file in it, only where all
+    else says it goes whole, and once: it can hold more than a million, and no other rule asks."""
     roots = result.roots
-    if (
-        not repositories
-        and at - ended_at >= EVIDENCE_TTL
-        and _settled_a_week(directory, at)
-        and not cachedir.holds_repository(directory)  # nor a mount, which no rule crosses (M3)
-    ):
-        whole = Item(SESSION_DIR, directory, cachedir.allocated_bytes(directory), board)
+    copies = _Copies(roots.checkouts)
+    repositories = _repositories(directory, bundles=False, copies=copies)
+    if not repositories and at - ended_at >= EVIDENCE_TTL:
+        stays = _unsettled(directory, at)
+        if stays is None and cachedir.holds_repository(directory, names_none=copies):
+            repositories = _repositories(directory, copies=copies)  # a bundle, to be named
+            stays = None if repositories else UNSEEN_THROUGH  # a mount too: no rule crosses one
+        if stays is None and not repositories:
+            whole = Item(SESSION_DIR, directory, cachedir.allocated_bytes(directory), board)
 
-        def drop() -> str | None:
-            if cachedir.holds_repository(directory):
-                return "skipped: a repository is there now"
-            if not _settled_a_week(directory, _now()):
-                return "skipped: something in it moved this week"
-            _remove(directory, roots)
-            return None
+            def drop() -> str | None:
+                if cachedir.holds_repository(directory, names_none=_Copies(roots.checkouts)):
+                    return "skipped: a repository is there now"
+                if _unsettled(directory, _now()) is not None:
+                    return "skipped: something in it moved this week"
+                _remove(directory, roots, aside=True)
+                return None
 
-        result.add([whole], _guarded(session_id, directory, drop, at_least=EVIDENCE_TTL))
-        return
+            if copies.found:
+                result.copies[directory] = len(copies.found)
+            result.add([whole], _guarded(session_id, directory, drop, at_least=EVIDENCE_TTL))
+            return
+        if stays is not None:
+            size = cachedir.allocated_bytes(directory) if result.size_kept else None
+            result.kept.append(Kept(SESSION_DIR, directory, stays, size))
+    going = _session_checkouts(directory, session_id, repositories, result, board, copies)
     for tagged in _session_caches(directory, result, going):
         item = Item(SESSION_CACHE, tagged, cachedir.allocated_bytes(tagged), board)
 
@@ -1546,12 +1788,20 @@ def _one_session(
         result.add([item], _guarded(session_id, directory, free))
 
 
-def _settled_a_week(directory: Path, at: datetime) -> bool:
-    """Whether nothing anywhere under ``directory`` moved for :data:`EVIDENCE_TTL` (a bounded,
-    link-free walk, ``cachedir.newest_mtime``; one it cannot finish is taken to have moved:
-    review of #58, M2), asked at the plan and again just before the directory goes."""
-    newest = cachedir.newest_mtime(directory)
-    return newest is not None and at - datetime.fromtimestamp(newest, UTC) >= EVIDENCE_TTL
+MOVED_THIS_WEEK = "something in it changed in the last 7 days: it goes once nothing has"
+"""Why a session's folder stays though the session has been over for longer."""
+
+
+def _unsettled(directory: Path, at: datetime) -> str | None:
+    """Why ``directory`` may not go whole yet: something anywhere under it moved within
+    :data:`EVIDENCE_TTL`, or a part of it cannot be looked at (review of #58, M2); ``None`` when
+    nothing did. A link-free walk of all of it, however many files it holds, that ends at the
+    first thing that moved; asked at the plan and again just before the directory goes."""
+    until = (at - EVIDENCE_TTL).timestamp()
+    newest = cachedir.newest_mtime(directory, until=until)
+    if newest is None:
+        return UNSEEN_THROUGH
+    return MOVED_THIS_WEEK if newest > until else None
 
 
 def _guarded(
@@ -1963,6 +2213,13 @@ def _pytest_roots() -> list[Path]:
     return found
 
 
+def _is_mine(path: Path) -> bool:
+    try:
+        return _mine(os.lstat(path))
+    except OSError:
+        return False
+
+
 def _mine(info: os.stat_result) -> bool:
     """Whether this user owns what ``info`` describes. Native Windows has no uid: a folder in
     this user's own temp directory is this user's there."""
@@ -2280,7 +2537,7 @@ def periodic_pass(
     stamp = read_stamp()
     # A failed pass keeps the last full count (OA6), so the next one may still skip its walk,
     # and the last ask, so the day between two asks is still kept.
-    keys = ("count", "ask", "numbered_from")
+    keys = ("count", "ask", *LISTED_FROM)
     kept: dict[str, Any] = {key: stamp[key] for key in keys if key in stamp}
     if last_count(stamp) is None:
         kept.pop("count", None)
@@ -2304,6 +2561,7 @@ def periodic_pass(
                 return None  # never during a move of the home: it stays due (manager #3815)
             _read_before.begin()
             _numbered.stage = _listing_stage(stamp, at) if DELETES else "free"
+            _numbered.by_id = _listing_stage(stamp, at, LISTED_FROM[1]) if DELETES else "free"
             token = _NUMBERED.set(_numbered)
             try:
                 with cachedir.remembering(_read_before):  # the plan alone: a delete reads afresh
@@ -2312,11 +2570,16 @@ def periodic_pass(
                 _NUMBERED.reset(token)
             unlisted = None
             try:
-                begins = _announce_numbered(at, made)
+                begins = _announce(at, made)
             except OSError as exc:  # a full disk: none of them goes, and the rest does (#1080)
                 begins, unlisted = None, f"{type(exc).__name__}: {exc}"
+            stages = dict(zip(LISTED_FROM, (_numbered.stage, _numbered.by_id), strict=True))
+            if made.roots.home is None:  # those named by an id go here, and always have
+                stages.pop(LISTED_FROM[1])
+                stamp.setdefault(LISTED_FROM[1], at.isoformat(timespec="seconds"))
             if begins is not None:
-                failed["numbered_from"] = stamp["numbered_from"] = begins
+                stamp.update({kind: begins for kind, stage in stages.items() if stage == "list"})
+            failed.update({kind: stamp[kind] for kind in LISTED_FROM if kind in stamp})
             began = _begin(at, made.roots, stamp)  # OA6: under the lock, one walk at a time
             if began.over:
                 _pytest_runs(at, made, dict(began.sizes))  # A7: only while over the limit
@@ -2341,7 +2604,7 @@ def periodic_pass(
                     ),
                     **_totals(report),
                     **said,
-                    **{key: stamp[key] for key in ("numbered_from",) if key in stamp},
+                    **{key: stamp[key] for key in LISTED_FROM if key in stamp},
                     **({"unlisted": unlisted} if unlisted is not None else {}),
                     "not_freed_paths": failing,
                     **({"early": True} if early else {}),
@@ -2656,8 +2919,8 @@ def fresh_pass(at: datetime) -> _Fresh | None:
         return None
     if at - last >= timedelta(minutes=2 * every):
         return None
-    begins = _last_pass_at(stamp, "numbered_from")
-    if stamp.get("unlisted") or (begins is not None and last < begins):
+    begins = [_last_pass_at(stamp, kind) for kind in LISTED_FROM]
+    if stamp.get("unlisted") or any(each is not None and last < each for each in begins):
         return None
     freed, left = stamp.get("freed_bytes"), stamp.get("not_freed")
     if type(freed) is not int or type(left) is not int or left:
