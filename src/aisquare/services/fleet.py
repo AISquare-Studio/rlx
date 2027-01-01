@@ -298,7 +298,7 @@ _STATUS_WINDOW = 1.0
 
 _STATUS_LOOKS = 5
 _STATUS_LOOK_GAP = 0.05
-"""How often a read asks again for it, and the seconds between (:func:`_with_its_status`)."""
+"""How often a read asks again for it, and the seconds between (:func:`_with_late_statuses`)."""
 
 _POLL_INTERVAL = 0.25
 _PROMPT_SETTLE = 2.0
@@ -5576,37 +5576,51 @@ def _observe(
         for placement in placements:
             row_id = placement.row.id
             if row_id in seen and not placement.pane.outlived(started):
-                views[row_id] = _with_its_status(placement, seen[row_id])
+                views[row_id] = seen[row_id]
             elif placement.row.ended_at is None and _on_another_server(
                 placement.agent, started, reads
             ):
                 views[row_id] = HELD
-        return views
+        return _with_late_statuses(srv, placements, views)
     except TmuxError:
         return None
 
 
-def _with_its_status(placement: Placed, view: _PaneView) -> _PaneView:
-    """``view``, with the exit status of a live row's dead pane where tmux had not said it:
-    a row is ended with what this read says, and without a status a crash reads ``exited``
-    for good, and nobody is told.
+def _with_late_statuses(
+    srv: TmuxServer, placements: Sequence[Placed], views: _Observed
+) -> _Observed:
+    """``views``, with the exit status of each live row's dead pane that tmux had not said: a
+    row is ended with what this read says, and without a status a crash reads ``exited`` for
+    good, and nobody is told.
 
     It lands some milliseconds after the pane's end, or never: Linux's tmux (3.3a, 3.4)
     misses the SIGCHLD of a process that ends within about a millisecond of its terminal,
-    and leaves it uncollected until another child of its own ends. So it is given one.
+    and leaves it uncollected until another child of its own ends. So it is given one, for
+    all of them. At the first question tmux does not answer, what was read stands.
     """
-    if placement.row.ended_at is not None or not view.dead or view.dead_status is not None:
-        return view
+    silent: dict[str, tuple[PlacedPane, _PaneView]] = {}
+    for placement in placements:
+        view = views.get(placement.row.id)
+        if placement.row.ended_at is not None or not isinstance(view, _PaneView):
+            continue
+        if view.dead and view.dead_status is None:
+            silent[placement.row.id] = (placement.pane, view)
+    if not silent:
+        return views
     with suppress(TmuxError):
-        placement.pane.server().run("run-shell", "-b", "true")
-    for _ in range(_STATUS_LOOKS):
-        facts = placement.pane.facts()
-        if facts is None or not facts.dead:
-            break
-        if facts.dead_status is not None:
-            return replace(view, dead_status=facts.dead_status)
-        _sleep(_STATUS_LOOK_GAP)
-    return view
+        srv.run("run-shell", "-b", "true")
+        for look in range(_STATUS_LOOKS):
+            if look:
+                _sleep(_STATUS_LOOK_GAP)
+            for row_id, (pane, view) in list(silent.items()):
+                facts = pane.facts_or_raise()
+                if facts is None or facts.dead_status is not None:
+                    del silent[row_id]
+                if facts is not None and facts.dead_status is not None:
+                    views[row_id] = replace(view, dead_status=facts.dead_status)
+            if not silent:
+                break
+    return views
 
 
 def _observe_sockets(

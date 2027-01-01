@@ -160,6 +160,7 @@ class FakeTmux(TmuxServer):
         self.honours_exit = True
         """Whether a typed ``/exit`` makes the pane die with status 0 (a real agent does)."""
         self.status_lag = 0
+        self.nudges = 0
         self.uncollected: dict[str, int] = {}
         """Pane id → the exit status of a process this tmux missed the end of: it says none
         until a child of its own ends (``run-shell``), as Linux's 3.3a and 3.4 do."""
@@ -298,6 +299,7 @@ class FakeTmux(TmuxServer):
         self.binary()
         match list(args):
             case ["run-shell", "-b", "true"]:
+                self.nudges += 1
                 for pane, status in self.uncollected.items():
                     self.die(pane, status)
                 self.uncollected.clear()
@@ -6557,18 +6559,56 @@ def test_a_dead_pane_whose_end_tmux_missed_is_recorded_with_its_status(
     assert needs_model.agent_need(shown) == need
 
 
-def test_a_dead_pane_whose_status_never_lands_is_recorded_without_it_at_once(
-    tmux: FakeTmux, clock: FakeClock, claude_on_path: Path, project: ProjectInfo
+def test_only_a_dead_pane_without_a_status_is_asked_about_again(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    runs, crashed = _coder(project), _coder(project)
+    tmux.die(crashed.pane_id, 1)
+    fleet_service.list_agents(project)
+    assert tmux.nudges == 0
+    missed = [runs, _coder(project)]
+    for agent in missed:
+        tmux.facts[agent.pane_id] = replace(tmux.facts[agent.pane_id], dead=True)
+        tmux.uncollected[agent.pane_id] = 1
+    shown = {s.agent.id: s.agent.exit_status for s in fleet_service.list_agents(project)}
+    assert [shown[agent.id] for agent in missed] == [1, 1]
+    assert tmux.nudges == 1, "one for all of them"
+
+
+@pytest.mark.parametrize("answers", [True, False], ids=["never lands", "tmux does not answer"])
+def test_a_dead_pane_whose_status_is_not_to_be_had_is_recorded_without_it_at_once(
+    tmux: FakeTmux,
+    clock: FakeClock,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: bool,
 ) -> None:
     agent = _coder(project)
     tmux.facts[agent.pane_id] = replace(tmux.facts[agent.pane_id], dead=True)
+    asked: list[str] = []
+    run, facts = tmux.run, tmux.pane_facts_or_raise
+
+    def nudged(*args: str, stdin: bytes | None = None) -> str:
+        if args[0] == "run-shell" and not answers:
+            asked.append("nudge")
+            raise TmuxError("tmux did not answer within 30s (fake)")
+        return run(*args, stdin=stdin)
+
+    def looked(pane_id: str) -> PaneFacts | None:
+        asked.append("look")
+        return facts(pane_id)
+
+    monkeypatch.setattr(tmux, "run", nudged)
+    monkeypatch.setattr(tmux, "pane_facts_or_raise", looked)
     before = clock.now
     [shown] = fleet_service.list_agents(project)
     assert (shown.state, shown.agent.exit_status) == ("exited", None)
-    assert shown.agent.ended_at is not None and 0 < clock.now - before < 0.5
-    before = clock.now
+    assert shown.agent.ended_at is not None and needs_model.agent_need(shown) is None
+    assert asked == (["look"] * 5 if answers else ["nudge"]) and clock.now - before < 0.5
+    asked.clear()
     fleet_service.list_agents(project)
-    assert clock.now == before, "asked again for once"
+    assert not asked, "recorded once"
 
 
 def test_stop_kills_after_the_grace_period_when_exit_is_ignored(
