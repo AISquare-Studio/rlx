@@ -4,6 +4,7 @@ Code's question looked for there (``services.teach_auto_mode``), nor a question 
 answered for it (``services.questions``)."""
 
 import json
+import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -25,6 +26,8 @@ from tests.test_opencode_fleet import (
     team,  # noqa: F401 - fixture, by name
 )
 from tests.test_questions import _asks as claude_codes
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="its agents run in WSL2 there")
 
 NOTE = "the new head is up, please read it again"
 
