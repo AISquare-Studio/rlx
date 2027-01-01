@@ -23896,26 +23896,25 @@ def pause_agent(
         _wait_until_it_is_up(agent)
     with store_session() as store:
         session = store.get_session(agent.session_id) if agent.session_id else None
-        if finished is not None:
-            # Marked before the stop: the row reads paused the moment it ends, and a listing
-            # between the two must not read a pause the owner asked for.
-            park = {"at": _now().isoformat(), "reason": finished, "tasks": list(tasks), "on": on}
-            store.set_meta(auto_parked_key(agent.id), json.dumps(park))
-        else:
-            # Any other pause is no park: a mark an auto-stop that died between its mark and
-            # its stop left on the live row made this pause read done, woken by a tell
-            # (tester-b's E2 on #916).
-            _forget_park(store, agent.id)
     if session is not None:
-        # Refused when a hand-over holds it already (the mark is a compare-and-set).
-        try:
-            _mark_handing_over(project, agent, session, "pause", label)
-        except BaseException:
-            if finished is not None:
-                with store_session() as store:
-                    _forget_park(store, agent.id)
-            raise
+        # Refused when a hand-over holds it already (the mark is a compare-and-set), and before
+        # the park is touched: of two that stop it at once, that is the other one's.
+        _mark_handing_over(project, agent, session, "pause", label)
     try:
+        with store_session() as store:
+            now_row = store.get_fleet_agent(agent.id)
+            if now_row is None or now_row.ended_at is not None:
+                pass  # ended since it was read: whoever did has said how, and the stop refuses
+            elif finished is not None:
+                # Marked before the stop: the row reads paused the moment it ends, and a listing
+                # between the two must not read a pause the owner asked for.
+                park = {"at": _now().isoformat(), "reason": finished, "tasks": list(tasks)}
+                store.set_meta(auto_parked_key(agent.id), json.dumps({**park, "on": on}))
+            else:
+                # Any other pause is no park: a mark an auto-stop that died between its mark and
+                # its stop left on the live row made this pause read done, woken by a tell
+                # (tester-b's E2 on #916).
+                _forget_park(store, agent.id)
         receipt = stop(
             project,
             label,
