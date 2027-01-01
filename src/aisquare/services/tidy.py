@@ -52,10 +52,12 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    (``claude-<uid>/s/<number>/``, DK1). It is judged by the same rules under the one session
    the number follows from (:func:`_numbers`), and by three that keep more: nothing of it goes
    before that session and its agent have been over for :data:`RESUMABLE`; a process that names
-   the folder keeps it; and the first periodic pass that would free any frees none, and lists them
-   (:func:`_announce`). A number that follows from no session, or from two, is never
-   judged. In a home that is a project itself none of either kind could go before 0.10.8, so
-   there the folders named by an id are listed first too, in the same list (:attr:`Roots.home`).
+   the folder keeps it. A number that follows from no session, or from two, is never judged.
+   The first periodic pass that would free any of either kind frees none, and lists them
+   (:func:`_announce`): the largest of both had stayed until then, and said nothing.
+   Whether the session is over is asked once more right before each delete, after the walks that
+   come first, and with the projects there are then (:func:`_guarded`): in a folder of a million
+   files they take minutes, in which an agent can come back.
 3. **Idle live coders' build output**: a live coder whose board session has waited
    ``[tidy] idle_build_hours`` with no task in doing loses the tagged directories in its
    worktree, never one that is a PEP 405 environment (``core.cachedir.is_environment``: the one
@@ -194,7 +196,7 @@ LOOK_AGAIN = timedelta(hours=24)
 """How long a periodic pass leaves a numbered folder it found nothing to free in: they hold
 millions of files, and an hourly walk of them all is the watcher's day (WT1, DK1)."""
 ANNOUNCED = timedelta(hours=24)
-"""How long after it listed them a periodic pass begins to free numbered folders (DK1)."""
+"""How long after it listed them a periodic pass begins to free sessions' scratch folders (DK1)."""
 EVIDENCE_TTL = timedelta(days=7)
 """How long an ended session's small files (logs, notes) are kept before its directory goes."""
 LOCK_AGE = timedelta(hours=24)
@@ -1099,8 +1101,8 @@ def _session_trees(
     at: datetime,
     result: Plan,
 ) -> None:
-    how = _NUMBERED.get() if result.roots.home is not None else None
-    if how is not None and how.by_id == "wait":
+    how = _NUMBERED.get()
+    if how is not None and how.stage == "wait":
         return
     root = claude_accounts.tmp_root()
     sessions = _session_dirs(root)
@@ -1116,7 +1118,7 @@ def _session_trees(
         moved = _last_moved(directory, alive.wrote)
         if moved is None or at - moved < ENDED_IDLE:
             continue
-        if how is None or how.by_id == "free":
+        if how is None or how.stage == "free":
             _one_session(directory, session_id, alive.ended_at, at, result, board=alive.board)
             continue
         found = Plan(roots=result.roots, size_kept=result.size_kept)
@@ -1208,14 +1210,12 @@ _Stage = Literal["list", "wait", "free"]
 
 @dataclass
 class _Numbered:
-    """How a periodic pass takes numbered folders; a person's ``rlx tidy`` has none of it, and
-    looks at each one now."""
+    """How a periodic pass takes sessions' scratch folders; a person's ``rlx tidy`` has none of
+    it, and looks at each one now."""
 
     stage: _Stage
-    by_id: _Stage = "free"
-    """The same of folders named by the session's id, in a home that is a project itself
-    (:attr:`Roots.home`): there none could go before either, so a pass says first what goes."""
     looked: dict[Path, _Looked] = field(default_factory=dict)
+    """Numbered folders alone."""
 
 
 _NUMBERED: ContextVar[_Numbered | None] = ContextVar("numbered", default=None)
@@ -1267,17 +1267,18 @@ def _whose(store: ContextStore, session_id: str, every: _Rows, ended_at: datetim
 
 
 def first_list_path() -> Path:
-    """What the first pass that knows numbered folders would free of them, beside its stamp."""
+    """What the first pass would free of sessions' scratch folders, beside its stamp."""
     return paths.watch_dir() / "tidy-first-list.txt"
 
 
-LISTED_FROM = ("numbered_from", "by_id_from")
-"""The stamp's word on when passes begin to free each kind of scratch folder that they list
-first: those named by a number, and those named by the session's id (:attr:`_Numbered.by_id`)."""
+LISTED_FROM = "scratch_from"
+"""The stamp's word on when passes begin to free sessions' scratch folders, which one lists first.
+Not ``numbered_from``, as 0.10.8's candidates wrote it: their list had neither the largest folders
+nor those with a plain copy of a source tree in them, nor any named by an id."""
 
 
-def _listing_stage(stamp: dict[str, Any], at: datetime, kind: str = LISTED_FROM[0]) -> _Stage:
-    begins = _last_pass_at(stamp, kind)
+def _listing_stage(stamp: dict[str, Any], at: datetime) -> _Stage:
+    begins = _last_pass_at(stamp, LISTED_FROM)
     if begins is None or begins - at > ANNOUNCED:  # none listed yet, or by a clock set back since
         return "list"
     return "wait" if at < begins else "free"
@@ -2613,7 +2614,7 @@ def periodic_pass(
     stamp = read_stamp()
     # A failed pass keeps the last full count (OA6), so the next one may still skip its walk,
     # and the last ask, so the day between two asks is still kept.
-    keys = ("count", "ask", *LISTED_FROM)
+    keys = ("count", "ask", LISTED_FROM)
     kept: dict[str, Any] = {key: stamp[key] for key in keys if key in stamp}
     if last_count(stamp) is None:
         kept.pop("count", None)
@@ -2637,7 +2638,6 @@ def periodic_pass(
                 return None  # never during a move of the home: it stays due (manager #3815)
             _read_before.begin()
             _numbered.stage = _listing_stage(stamp, at) if DELETES else "free"
-            _numbered.by_id = _listing_stage(stamp, at, LISTED_FROM[1]) if DELETES else "free"
             token = _NUMBERED.set(_numbered)
             try:
                 with cachedir.remembering(_read_before):  # the plan alone: a delete reads afresh
@@ -2649,13 +2649,8 @@ def periodic_pass(
                 begins = _announce(at, made)
             except OSError as exc:  # a full disk: none of them goes, and the rest does (#1080)
                 begins, unlisted = None, f"{type(exc).__name__}: {exc}"
-            stages = dict(zip(LISTED_FROM, (_numbered.stage, _numbered.by_id), strict=True))
-            if made.roots.home is None:  # those named by an id go here, and always have
-                stages.pop(LISTED_FROM[1])
-                stamp.setdefault(LISTED_FROM[1], at.isoformat(timespec="seconds"))
             if begins is not None:
-                stamp.update({kind: begins for kind, stage in stages.items() if stage == "list"})
-            failed.update({kind: stamp[kind] for kind in LISTED_FROM if kind in stamp})
+                failed[LISTED_FROM] = stamp[LISTED_FROM] = begins
             began = _begin(at, made.roots, stamp)  # OA6: under the lock, one walk at a time
             if began.over:
                 _pytest_runs(at, made, dict(began.sizes))  # A7: only while over the limit
@@ -2680,7 +2675,7 @@ def periodic_pass(
                     ),
                     **_totals(report),
                     **said,
-                    **{key: stamp[key] for key in LISTED_FROM if key in stamp},
+                    **({LISTED_FROM: stamp[LISTED_FROM]} if LISTED_FROM in stamp else {}),
                     **({"unlisted": unlisted} if unlisted is not None else {}),
                     "not_freed_paths": failing,
                     **({"early": True} if early else {}),
@@ -2982,8 +2977,8 @@ def fresh_pass(at: datetime) -> _Fresh | None:
     pass frees nothing, :data:`DELETES`), or the stamp is stale, failed or torn, or its pass
     left anything (reviewer #4085, MINOR 2): what it left may be what its re-check declined (an
     agent back, a repository there now), which tidy would not free, so a dry run says what it
-    would. Nor one from before numbered folders are freed (:func:`_listing_stage`): it planned
-    none of what it listed, or could not list (DK1)."""
+    would. Nor one from before sessions' scratch folders are freed (:func:`_listing_stage`): it
+    planned none of what it listed, or could not list (DK1)."""
     if not DELETES:
         return None
     every = _settings().every_minutes
@@ -2995,8 +2990,8 @@ def fresh_pass(at: datetime) -> _Fresh | None:
         return None
     if at - last >= timedelta(minutes=2 * every):
         return None
-    begins = [_last_pass_at(stamp, kind) for kind in LISTED_FROM]
-    if stamp.get("unlisted") or any(each is not None and last < each for each in begins):
+    begins = _last_pass_at(stamp, LISTED_FROM)
+    if stamp.get("unlisted") or (begins is not None and last < begins):
         return None
     freed, left = stamp.get("freed_bytes"), stamp.get("not_freed")
     if type(freed) is not int or type(left) is not int or left:

@@ -3014,6 +3014,7 @@ def test_a_pass_killed_mid_delete_leaves_no_stamp_and_the_next_frees_the_rest(
 
     assert cachedir.TAG in left and 30 < len(left) < 41, "killed mid-delete, the tag kept"
     assert not tidy.stamp_path().exists() and tidy.is_due(at, 60)
+    tidy._write_stamp({tidy.LISTED_FROM: at.isoformat()})  # its list was a day ago
     passed = PERIODIC_PASS(at)
     assert passed is not None and passed.freed == {tidy.SESSION_CACHE: 1}
     assert not cache.exists() and tidy.read_stamp()["last_pass_at"] == at.isoformat(

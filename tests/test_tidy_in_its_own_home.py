@@ -344,24 +344,30 @@ def _said() -> list[TeamEvent]:
 
 
 @pytest.mark.usefixtures("passes")
-@pytest.mark.parametrize("stamp", ["none", "numbered ones listed long ago"])
-def test_folders_by_id_get_the_same_list_and_the_same_day(tmp_path: Path, stamp: str) -> None:
-    """In a home that is a project Tidy has freed none of them so far, so a pass says first what
-    goes: one list for both kinds."""
-    _home_row()
+@pytest.mark.parametrize("home", ["a project", "no project"])
+@pytest.mark.parametrize("stamp", ["none", "a candidate's"])
+def test_folders_by_id_get_the_same_list_and_the_same_day(
+    tmp_path: Path, home: str, stamp: str
+) -> None:
+    """The largest of either kind had stayed in every home, and in one that is a project all of
+    them: a pass says first what goes, in one list."""
+    if home == "a project":
+        _home_row()
     old, new = BY_ID(ended=OLD), numbered(ended=OLD)
+    _copy(new / "scratchpad" / "pr-7")
     for folder in (old, new):
         aged(folder, OLD)
     now = datetime.now(UTC)
-    if stamp != "none":  # a 0.10.8 candidate had listed the numbered ones, and freed none
-        tidy._write_stamp({"numbered_from": (now - DAY).isoformat()})
+    if stamp != "none":  # its list had none by id, no copy and nothing large
+        tidy._write_stamp({"numbered_from": (now - 3 * DAY).isoformat()})
     first = tidy.periodic_pass(now)
-    assert first is not None and old.is_dir() and (stamp != "none" or new.is_dir())
+    assert first is not None and first.freed == {} and old.is_dir() and new.is_dir()
     said = tidy.first_list_path().read_text(encoding="utf-8")
-    assert old.name in said and (stamp != "none" or new.parts[-1] in said)
-    assert said.count(", over since ") == (2 if stamp == "none" else 1), "each by whose it is"
+    assert old.name in said and new.parts[-1] in said
+    assert said.count(", over since ") == 2, "each by whose it is"
     for hours in (1, 23):
-        assert tidy.periodic_pass(now + hours * HOUR) is not None and old.is_dir()
+        assert tidy.periodic_pass(now + hours * HOUR) is not None
+        assert old.is_dir() and new.is_dir()
     assert tidy.disk_use(budget_s=30, now=now + 23.5 * HOUR).would_free > 0, "said until it goes"
     assert len(_said()) == 1
     assert tidy.periodic_pass(now + 24 * HOUR) is not None
@@ -371,12 +377,14 @@ def test_folders_by_id_get_the_same_list_and_the_same_day(tmp_path: Path, stamp:
 @pytest.mark.usefixtures("passes")
 def test_a_home_that_becomes_a_project_later_gives_no_second_notice(tmp_path: Path) -> None:
     now = datetime.now(UTC)
-    assert tidy.periodic_pass(now) is not None
+    first, second = BY_ID(ended=OLD), BY_ID(ended=OLD)
+    aged(first, OLD)
+    assert tidy.periodic_pass(now) is not None and first.is_dir()
+    assert tidy.periodic_pass(now + 24 * HOUR) is not None and not first.exists()
     _home_row()
-    old = BY_ID(ended=OLD)
-    aged(old, OLD)
-    assert tidy.periodic_pass(now + 2 * HOUR) is not None
-    assert not old.exists() and _said() == []
+    aged(second, OLD)
+    assert tidy.periodic_pass(now + 26 * HOUR) is not None
+    assert not second.exists() and len(_said()) == 1
 
 
 @pytest.mark.usefixtures("passes")
@@ -390,7 +398,7 @@ def test_a_list_that_cannot_be_written_frees_none_by_id(monkeypatch: pytest.Monk
         full.setattr(tidy, "first_list_path", lambda: tidy.stamp_path() / "under" / "a-file")
         for hours in (0, 30):
             assert tidy.periodic_pass(now + hours * HOUR) is not None and old.is_dir()
-            assert "by_id_from" not in tidy.read_stamp()
+            assert tidy.LISTED_FROM not in tidy.read_stamp()
 
 
 # --- what happens during the last looks ------------------------------------------------------
