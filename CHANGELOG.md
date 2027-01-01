@@ -104,12 +104,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An agent that cannot be woken is told of after 15 minutes.** rlx holds a wake back while a draft
   or a dialog is in the agent's window, and nobody heard of it. Now *Needs you* says that your
   manager can't be woken and what is in the way, and rings once. Of any other agent its manager is
-  told, and you only where no manager can take it. It goes once the agent has read its messages.
-  The same goes for an agent that was woken as often as the hour allows (`[fleet]
-  max_continuations_per_hour`): `rlx note` tells the sender that it reads the note later, and it is
-  woken once more when the hour turns, which it was not.
-  Agents that were already running when you updated are covered too. Your rlx has to be open, or its
-  service running.
+  told, and you where no manager can take it, or it is still so 15 minutes later. It goes once the
+  agent has read its messages.
+- **A manager is woken for news that found it busy.** In a project with one manager, rlx asked once,
+  as the news was written, whether it can be woken. Where its turn had just been ended with Esc, or
+  tmux did not answer, it slept until the next news. Now rlx asks again every few seconds, as it does
+  where several managers run.
+- **A note from you or from its manager wakes an agent that was woken as often as the hour allows**
+  (`[fleet] max_continuations_per_hour`). Another agent's waits for its next prompt or the next note
+  of a later hour, so that two agents that thank one another still come to rest, and `rlx note` tells
+  the sender so.
+  Agents that were already running when you updated are covered by all of this. Your rlx has to be
+  open, or its service running.
 - **A manager whose turn failed is woken for what came meanwhile.** After an API error, such as an
   overloaded one, a manager waited for the next news, and what its agents had reported during that
   turn lay unread. Any other agent is woken for its notes then, and now a manager is for its news.

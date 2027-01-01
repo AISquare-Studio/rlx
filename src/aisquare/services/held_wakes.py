@@ -5,13 +5,16 @@ person's draft or a question stands. So the wake is held, and tried again every 
 the window is free, which can be never: Claude Code's session survey held a manager's for 36 hours,
 and a night of results with it, while nothing said so.
 
-- :func:`look`, from the pass that sends held wakes, finds the ones that still stand after
-  :data:`AFTER`. It reads the mark every wake leaves that is held back (``fleet.NUDGE_DEFERRED``),
-  whatever holds it and whichever rlx held it; Bossman's leave none, and are found by the post he
-  has not read.
+- :func:`look`, after the pass that sends held wakes, finds the ones that still stand after
+  :data:`AFTER`. A manager and Bossman are found by the news they have not read, whatever kept the
+  wake from them, any other agent by the mark its wake leaves (``fleet.NUDGE_DEFERRED``).
 - Who hears of it, once for each: the agent's manager, by a note, where one can take it; of a
   manager's own and Bossman's, and where none can, the person: :func:`with_the_person` is what a
-  listing says then, a need like any other (``services.needs``), gone once the wake went out.
+  listing says then, a need like any other (``services.needs``), gone once the wake went out. Where
+  the manager that was told is gone, or the wake is still held :data:`AFTER` later, the person too.
+- That an agent has had all its wakes of an hour is told once while it lasts, hour after hour
+  (:data:`LASTS`), and no person is called for it where a manager was told: two agents that thank
+  one another have come to rest.
 
 Nothing is told of a wake that waits for what somebody chose (a schedule, a paused fleet), or whose
 agent is at work or at a question of its own, of which others tell. No key is pressed and nothing is
@@ -23,7 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, NamedTuple
 
@@ -42,6 +45,8 @@ AFTER: Final = timedelta(minutes=15)
 """How long a wake is held before anybody hears of it: a person's draft is mostly sent by then."""
 EVERY: Final = 20.0
 """Seconds between two looks."""
+LASTS: Final = timedelta(hours=2)
+"""An agent at its hour's limit again within this is still at the one that was told."""
 MARK: Final = "held-wake:"
 """``team_meta``: a held wake's :class:`Mark` by its agent's row id."""
 
@@ -58,8 +63,9 @@ class Mark(NamedTuple):
     since: str
     """Which wake: when it was held back, as the mark it left says."""
     seen: datetime
-    """When a look first found it held with its agent waiting: :data:`AFTER` counts from here, as
-    a wake may be held for hours by a schedule before anything stands in its way."""
+    """When a look first found it held with its agent waiting, and then when it was told of:
+    :data:`AFTER` counts from here, as a wake may be held for hours by a schedule before anything
+    stands in its way."""
     why: str | None = None
     """What held it when it was told of; ``None`` until then."""
     persons: bool = False
@@ -91,9 +97,13 @@ def with_the_person(
 
 
 def _as_shown(status: FleetAgentStatus, mark: Mark | None) -> FleetAgentStatus:
-    if mark is None or not mark.persons or not _waits(status):
+    if mark is None or not mark.persons or status.session is None:
         return status
-    if status.session is None or _prompted_since(status.session, mark.since):
+    # A window that printed something reads as at work for a moment, and the need rang anew.
+    printed = status.state == "working" and status.session.state == "waiting"
+    if not (_waits(status) or (printed and status.turn_failed is None)):
+        return status
+    if _prompted_since(status.session, mark.since):
         return status
     return status.model_copy(
         update={"state": "attention", "detail": f"{CANT_BE_WOKEN}: {mark.why}"}
@@ -107,7 +117,7 @@ def _waits(status: FleetAgentStatus) -> bool:
 
 def _prompted_since(session: TeamSession, since: str) -> bool:
     prompted = session.prompted_at
-    return prompted is not None and prompted >= datetime.fromisoformat(since)
+    return prompted is not None and prompted > datetime.fromisoformat(since)
 
 
 # --- the looks -----------------------------------------------------------------------------------
@@ -134,101 +144,139 @@ class _Held(NamedTuple):
     row: FleetAgent
     session: TeamSession
     since: str
+    limited: bool = False
+    """By the hour's limit on its wakes (``team.past_the_limit``)."""
 
 
 def _look_at_all() -> int:
-    from aisquare.services import fleet
-
     with store_session() as store:
-        held = {one.row.id: one for one in _held(store)}
-        marked = marks(store)
-        for over in marked.keys() - held.keys():
-            store.delete_meta(MARK + over)
-    told, now = 0, _utc()
+        held, unread = _held(store)
+        marked, now = marks(store), _utc()
+        for row_id in marked.keys() - held.keys() - unread:
+            if not _lasts(read_mark(marked[row_id]), now):
+                store.delete_meta(MARK + row_id)
+    told = 0
     for row_id, one in held.items():
-        raw = marked.get(row_id)
-        mark = read_mark(raw)
-        if mark is not None and mark.since == one.since:
-            if mark.why is None and now - mark.seen >= AFTER:
-                told += _tell_of(one, mark, raw)
-        elif _waits(fleet.status_of(one.row)):
-            with store_session() as store:
-                _set(store, row_id, raw, Mark(one.since, now))
+        try:
+            told += _look_at(one, marked.get(row_id), now)
+        except Exception:  # what one cannot be asked hides no other
+            _log.warning("%s was not looked at for a held wake", one.row.label, exc_info=True)
     return told
 
 
-def _held(store: ContextStore) -> Iterator[_Held]:
-    """Each wake that is held back and still due: its agent runs, has not prompted since, and has
-    news for which it would be woken now."""
+def _look_at(one: _Held, raw: str | None, now: datetime) -> bool:
+    """Whether the held wake ``one``, marked as ``raw``, was told of now."""
+    from aisquare.services import fleet
+
+    mark = read_mark(raw)
+    if mark is not None and one.limited and _lasts(mark, now):
+        if mark.since != one.since:  # at its limit again: it goes on lasting, and was told
+            with store_session() as store:
+                _set(store, one.row.id, raw, mark._replace(seen=now))
+            return False
+    elif mark is None or mark.since != one.since or mark.why == THE_HOUR:
+        if _waits(fleet.status_of(one.row)):
+            with store_session() as store:
+                _set(store, one.row.id, raw, Mark(one.since, now))
+        return False
+    if mark.persons or (mark.why is None and now - mark.seen < AFTER):
+        return False
+    return _tell_of(one, mark, raw)
+
+
+def _lasts(mark: Mark | None, now: datetime) -> bool:
+    """Whether ``mark`` tells of an hour's limit that may go on in the next hour."""
+    return mark is not None and mark.why == THE_HOUR and now - mark.seen < LASTS
+
+
+def _held(store: ContextStore) -> tuple[dict[str, _Held], set[str]]:
+    """Each wake that is held back and still due, by its agent's row id: its agent runs, has not
+    prompted since, and has news for which it would be woken now. And the agents that could not be
+    asked, or whose wake waits for something that passes: what was told of one is not told anew."""
+    held: dict[str, _Held] = {}
+    unread: set[str] = set()
+    for row in store.live_fleet_agents():
+        try:
+            found = _held_for(store, row)
+        except Exception:
+            _log.warning("%s was not asked for a held wake", row.label, exc_info=True)
+            found = True
+        if isinstance(found, _Held):
+            held[row.id] = found
+        elif found:
+            unread.add(row.id)
+    return held, unread
+
+
+def _held_for(store: ContextStore, row: FleetAgent) -> _Held | bool:
+    """The wake of ``row``'s agent that is held back; else whether one waits for something that
+    passes: the end of a pause, or its first message."""
+    from aisquare.core import orchestrator
     from aisquare.services import bossman, fleet
-
-    for key, since in store.list_meta(fleet.NUDGE_DEFERRED).items():
-        session = store.get_session(key.removeprefix(fleet.NUDGE_DEFERRED)) if since else None
-        row = store.fleet_agent_for_session(session.id) if session is not None else None
-        if session is None or row is None or _is_over(row, session, since):
-            continue
-        if not row.is_bossman and _is_due(store, row, session):
-            yield _Held(row, session, since)
-    for project_id in {row.project_id for row in store.live_fleet_agents() if row.is_bossman}:
-        found = bossman.unread_by_bossman(store, project_id)
-        row, post = found if found is not None else (None, None)
-        session = store.get_session(row.session_id) if row and row.session_id else None
-        if row is None or post is None or session is None:
-            continue
-        since = post.created_at.isoformat()
-        if not _is_over(row, session, since):
-            yield _Held(row, session, since)
-
-
-def _is_over(row: FleetAgent, session: TeamSession, since: str) -> bool:
-    ended = row.ended_at is not None or session.ended_at is not None
-    return ended or _prompted_since(session, since)
-
-
-def _is_due(store: ContextStore, row: FleetAgent, session: TeamSession) -> bool:
-    """Whether ``row``'s agent is to be woken now: a manager's routine news may wait for its
-    schedule, and any other agent's for the end of a pause or for its first message."""
     from aisquare.services import team as team_service
 
-    if row.is_manager:
-        return team_service.pending_wake(store, session).now is not None
-    if row.first_prompt in team_service.FIRST_MESSAGE_OPEN or team_service.fleet_paused(store, row):
+    session = store.get_session(row.session_id) if row.session_id else None
+    if session is None or session.ended_at is not None:
         return False
-    return team_service._note_waiting(store, row) is not None
+    if row.is_bossman:
+        found = bossman.unread_by_bossman(store, row.project_id)
+        if found is None or found[0].id != row.id:
+            return False
+        since = found[1].created_at.isoformat()
+        return not _prompted_since(session, since) and _Held(row, session, since)
+    if row.is_manager:
+        # By what it has not read, whatever kept the wake from it: some of that leaves no mark.
+        # From its last prompt on, which read a page of it. Where no prompt reads any, as the
+        # person chose, none is missed.
+        news = team_service.pending_wake(store, session).now
+        if news is None or not orchestrator.delta_enabled():
+            return False
+        begins = max(news.created_at, session.prompted_at or news.created_at)
+        return _Held(row, session, begins.isoformat())
+    mark = store.get_meta(f"{fleet.NUDGE_DEFERRED}{session.id}")
+    if not mark or _prompted_since(session, mark):
+        return False
+    if team_service._note_waiting(store, row) is None:
+        return False
+    if row.first_prompt in team_service.FIRST_MESSAGE_OPEN or team_service.fleet_paused(store, row):
+        return True
+    return _Held(row, session, mark, limited=team_service.past_the_limit(store, row))
 
 
 def _tell_of(one: _Held, mark: Mark, raw: str | None) -> bool:
-    """Tell of the wake ``one``, held for long enough: whether it was told now. Not while a person
-    types in that window, who sees what stands there, nor where its agent does not wait any more."""
+    """Tell of the wake ``one``, held for long enough: whether it was told now. Its manager first,
+    and the person where there is none, or where that one was told (``mark.why``) and it is gone, or
+    the wake held :data:`AFTER` later. Not while a person types in that window, who sees what stands
+    there, nor where its agent does not wait any more."""
     from aisquare.services import fleet
-    from aisquare.services import team as team_service
 
     placement = fleet.resolve_place(one.row)
     if not isinstance(placement, fleet.Placed) or placement.rewritten is not None:
         return False  # its window is gone: another need says so
     with store_session() as store:
         project = store.get_project(one.row.project_id)
-        hour = not (one.row.is_manager or one.row.is_bossman) and team_service.wakes_used_up(
-            store, one.session.id, _utc()
-        )
-    why = THE_HOUR if hour else _in_the_way(placement)
-    if project is None or why is None:
+    if project is None:
         return False
     statuses = fleet.list_agents(project)
     if not any(status.agent.id == one.row.id and _waits(status) for status in statuses):
         return False
-    to = None
+    now, to = _utc(), None
     if not (one.row.is_manager or one.row.is_bossman):
-        its = fleet._taking_manager(statuses, _utc(), one.row.manager)
+        its = fleet._taking_manager(statuses, now, one.row.manager)
         to = questions.can_take(its, one.row, statuses)
-    told = mark._replace(why=why, persons=to is None)
+        if mark.why is not None and its is not None and (one.limited or now - mark.seen < AFTER):
+            return False  # it was told, and is there
+    there = _in_the_way(placement)
+    if there is None:
+        return False
+    told = Mark(mark.since, now, THE_HOUR if one.limited else there, to is None or bool(mark.why))
     with store_session() as store:
         if not _set(store, one.row.id, raw, told):
             return False  # another looker's
-    if to is None:
+    if told.persons or to is None:
         return True
     try:
-        _tell(project, one.row, one.session, why)
+        _tell(project, one, there)
     except Exception:  # nobody was told: the next look tries again
         with store_session() as store:
             _set(store, one.row.id, told.as_stored(), mark)
@@ -257,20 +305,25 @@ def _in_the_way(placement: Placed) -> str | None:
     return dialog or (A_DRAFT if held is not None else NO_ANSWER)
 
 
-def _tell(project: ProjectInfo, agent: FleetAgent, session: TeamSession, why: str) -> None:
-    """The board's one line to ``agent``'s manager, in the agent's name."""
+def _tell(project: ProjectInfo, one: _Held, there: str) -> None:
+    """The board's one line to its agent's manager, in the agent's name; ``there`` is what stands
+    in its window (:func:`_in_the_way`)."""
     from aisquare.services import team as team_service
 
-    if why == THE_HOUR:
+    agent = one.row
+    see = f"See its window: `{fleet_command('peek', project, agent.label)}`"
+    if not one.limited:
+        then = f"{see}. If only your person can clear it, ask them"
+    elif there == NO_ANSWER:
         say = fleet_command("tell", project, agent.label, '"…"')
-        then = f"It is woken once more when the hour turns; `{say}` reaches it now"
+        then = f"A note from you wakes it, and so does `{say}`"
     else:
-        see = fleet_command("peek", project, agent.label)
-        then = f"See its window: `{see}`. If only your person can clear it, ask them"
+        then = f"A note from you would wake it, but {there}. {see}"
     team_service.add_note(
-        f"{agent.label} {CANT_BE_WOKEN}: {why}. A message to it has waited there for "
-        f"{AFTER.seconds // 60} minutes, and it reads it with its next prompt. {then}",
-        session_ref=session.id,
+        f"{agent.label} {CANT_BE_WOKEN}: {THE_HOUR if one.limited else there}. A message to it has "
+        f"waited there for {AFTER.seconds // 60} minutes, and it reads it with its next prompt. "
+        f"{then}",
+        session_ref=one.session.id,
         to_role=managers.MANAGER,
     )
 
