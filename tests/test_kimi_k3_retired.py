@@ -151,14 +151,14 @@ def test_the_add_refuses_a_retired_id_saying_why_before_asking_kimi(model: str) 
     assert asked == []  # refused before the key went anywhere
 
 
-def test_accounts_add_refuses_a_retired_id_before_it_says_it_checks_the_key(
+def test_the_command_refuses_a_retired_id_before_it_says_it_checks_the_key(
     tmp_path: Path,
 ) -> None:
     key = tmp_path / "key"
     key.write_text("sk-kimi-test-km2-fake-key-0000\n", encoding="utf-8")
     key.chmod(0o600)
     refused = CliRunner().invoke(
-        app, ["accounts", "add", "--kimi", "--model", "k3", "--key-file", str(key)]
+        app, ["accounts", "add", "--kimi", "--slot", "3", "--model", "k3", "--key-file", str(key)]
     )
     said = " ".join(refused.output.split())
     assert refused.exit_code != 0

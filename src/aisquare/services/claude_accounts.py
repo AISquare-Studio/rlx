@@ -942,6 +942,9 @@ def _signed_in_as(
     match read, and two are refused as ambiguous.
     """
 
+    if email == claude_provider.IDENTITY_BEFORE.lower():
+        email = claude_provider.IDENTITY.lower()
+
     def matches(account: ClaudeAccount) -> bool:
         identity = core.identity(account)
         return identity is not None and identity.email.lower() == email
@@ -1099,7 +1102,7 @@ def display_name(account: ClaudeAccount, identity: ClaudeIdentity | None) -> str
     A provider's slot with no alias is named by its kind, as the add menu names it, where its
     login's words do not say the kind: ``Amazon Ergo``, never ``Amazon Bedrock key``, the
     key it signs in with (RP3c tester, seq 12455; the Accounts page, the agent header, the
-    board and *Move to* alike, reviewer-fu2's NIT 5). ``Kimi Code key`` says it already."""
+    board and *Move to* alike, reviewer-fu2's NIT 5). ``Claude Code on Kimi`` says it already."""
     if account.alias:
         return account.alias
     if identity is not None and identity.email:
@@ -1131,7 +1134,7 @@ def name_apart(account: ClaudeAccount) -> str:
 def _kind_of_login(words: str) -> str | None:
     """The kind of provider whose slots read as ``words`` where an email would be
     (``Provider.identity``), when those words do not name it: ``Amazon Ergo`` for
-    ``Amazon Bedrock key``; ``None`` for ``Kimi Code key`` and for an email."""
+    ``Amazon Bedrock key``; ``None`` for ``Claude Code on Kimi`` and for an email."""
     for row in claude_provider.PROVIDERS.values():
         if row.identity == words and row.label not in words:
             return row.label
@@ -8140,7 +8143,7 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
         if not force:
             if claude_provider.is_provided(account):
                 found = claude_provider.provider_of(account)
-                label = found.spec.label if found is not None else claude_provider.LABEL
+                label = found.spec.service if found is not None else claude_provider.SERVICE
                 on, loses = (
                     f"runs on {label} and",
                     f"deletes its key, so {their} next request fails",
@@ -8189,7 +8192,11 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     # Read before the key goes: a key-signed slot (Kimi Code, Amazon Ergo) is no "slot that
     # had no login".
     provider = claude_provider.provider_of(account)
-    signed_by = f"a {provider.label} key account" if provider is not None else None
+    signed_by = None
+    if provider is not None:
+        kimi = claude_provider.names_kimi(provider.name)
+        # "a Claude Code on Kimi key account" reads as no kind of account at all.
+        signed_by = "an account on a Kimi key" if kimi else f"a {provider.label} key account"
     from aisquare.services import key_denies
 
     guarding = key_denies.guard_of(account)  # kept in its folder, which is leaving
@@ -8258,7 +8265,7 @@ def _retarget_bindings(
     the operator's intent and dangles honestly: ``launch`` refuses with the
     rung named, ``doctor`` flags it, and it resolves again the day that person
     signs back in. With no email to name (a slot that never signed in, or one signed by a
-    key: ``signed_by`` says which, ``a Kimi Code key account``), the binding's account is
+    key: ``signed_by`` says which, ``an account on a Kimi key``), the binding's account is
     cleared instead. Both go through the one config writer, ``bind_role``.
     """
     # The notes, where asq shows them (Settings > Accounts' Remove notice), say *preset*, as

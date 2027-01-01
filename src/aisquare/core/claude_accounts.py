@@ -2785,7 +2785,7 @@ def _provider(account: ClaudeAccount) -> SlotProvider | None:
 
 
 def _provider_identity(provider: SlotProvider) -> ClaudeIdentity:
-    """What a provider-backed slot reads as where an email would be: ``Kimi Code key`` or
+    """What a provider-backed slot reads as where an email would be: ``Claude Code on Kimi`` or
     ``Amazon Bedrock key`` (its provider's row), where it runs as the organisation (``Kimi
     Code · global (kimi.ai)``, ``Amazon Ergo · us-west-2 · global profile (Bedrock)``), and a
     digest of its key as the account id (two slots with one key are one login), never the

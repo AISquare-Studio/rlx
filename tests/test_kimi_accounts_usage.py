@@ -458,7 +458,7 @@ def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
     # A refused key says so, with the fix: re-add it (R1's B2).
     assert "Kimi refused the slot's key (HTTP 401)" in text
     assert f"re-add its key: rlx accounts add --kimi --slot {refused.slot}" in text
-    kimi_rows = text[text.index("Kimi Code key") :]
+    kimi_rows = text[text.index(claude_provider.LABEL) :]
     assert "Log in" not in kimi_rows  # not a login problem: nothing to log in to
 
 
@@ -1017,7 +1017,7 @@ def test_naming_a_kimi_slot_the_machine_default_is_the_owners_opt_in(
     assert result.exit_code == 0, result.output
     said = " ".join(result.output.split())
     assert "machine default" in said
-    assert "it runs on Kimi Code: as the default it is in automatic selection too" in said
+    assert "it runs on Kimi: as the default it is in automatic selection too" in said
     assert core.auto_selectable(service.resolve(str(kimi.slot)))
     chosen = service.choose(role="coder", project=work)
     assert chosen.account is not None and chosen.account.slot == kimi.slot
@@ -1082,10 +1082,10 @@ def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: Proje
 
 
 def test_held_out_says_slots_of_several_and_slot_of_one(fake_home: Path) -> None:
-    """The #785 pre-review's nit: two held Kimi slots read "Kimi Code (beta) slots 2, 3 are out
-    of automatic selection"; several are "slots", one is "slot". And its verdict's: with several
-    the tail names one of them ("Name one: --account 2"), not "it". The kind carries its beta
-    mark, as every other place names it (RP3c tester, seq 12455)."""
+    """The #785 pre-review's nit: two held Kimi slots read "Claude Code on Kimi (beta) slots 2, 3
+    are out of automatic selection"; several are "slots", one is "slot". And its verdict's: with
+    several the tail names one of them ("Name one: --account 2"), not "it". The kind carries its
+    beta mark, as every other place names it (RP3c tester, seq 12455)."""
     first, second = _kimi_slot("a"), _kimi_slot("b")
 
     several = str(service.HeldOut([first, second]))
@@ -1187,8 +1187,7 @@ def test_the_opt_in_hint_names_the_command(fake_home: Path) -> None:
     kimi = _kimi_slot("a")
     hint = claude_kimi.opt_in_hint(kimi)
     assert f"rlx accounts enable {kimi.slot}" in hint and f"--account {kimi.slot}" in hint
-    # the kind as the add menu names it, its beta mark on it (RP3c tester, seq 12455): Kimi
-    # Code key (beta) beside native Kimi Code (KM1)
+    # the kind as the pickers name it, its beta mark on it (RP3c tester, seq 12455)
     kind = claude_provider.KIMI_ROW.shown
     assert hint.startswith(f"{kind} slot {kimi.slot} is out of automatic selection")
 
@@ -1244,7 +1243,7 @@ def test_a_model_the_kimi_slot_cannot_run_is_refused_in_plain_words(model: str) 
     with pytest.raises(claude_kimi.ModelRefused) as refused:
         claude_kimi.model_for(model, _provider(), slot=8)
     assert str(refused.value) == (
-        f"slot 8 runs on Kimi Code (k3.1-pro): {model!r} is not a Kimi model and would not run "
+        f"slot 8 runs on Kimi (k3.1-pro): {model!r} is not a Kimi model and would not run "
         "there. Use one of k3.1-pro, k3.1-pro[1m], k3.1-pro-highspeed, kimi-for-coding, "
         "kimi-for-coding-highspeed, or a tier (opus, sonnet…) for the slot's own model"
     )
@@ -1762,23 +1761,19 @@ class _KimiCheck:
         return 401, b'{"error": {"message": "Invalid Authentication"}}', {}
 
 
-def test_the_add_command_says_how_to_opt_in_and_a_new_key_keeps_the_choice(
+def test_a_new_key_says_how_to_opt_in_and_keeps_the_choice_once_made(
     fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from tests.test_codex_device_sign_in import _claude_installed
-
-    # A new slot needs Claude Code on PATH: said here, not left to the runner (windows-latest
-    # has no `claude`, so the add refused there: run 47284170718).
-    _claude_installed(monkeypatch)
+    account = _kimi_slot("a")
     monkeypatch.setattr(service, "http_get", _KimiCheck())
     key = tmp_path / "key"
     key.write_text("sk-kimi-test-add\n", encoding="utf-8")
     key.chmod(0o600)
 
-    added = runner.invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key)])
+    rekey = ["accounts", "add", "--kimi", "--key-file", str(key), "--slot", str(account.slot)]
+    added = runner.invoke(app, rekey)
 
     assert added.exit_code == 0, added.output
-    account = next(a for a in service.list_accounts() if claude_provider.is_kimi(a))
     said = " ".join(added.output.split())
     assert (
         f"{claude_provider.KIMI_ROW.shown} slot {account.slot} is out of automatic selection "
@@ -1788,13 +1783,11 @@ def test_the_add_command_says_how_to_opt_in_and_a_new_key_keeps_the_choice(
     assert "sk-kimi-test-add" not in added.output
     assert not core.auto_selectable(account)
 
-    # Opted in, then its key replaced in place: the owner's choice stays, and the add says
-    # nothing about opting in again.
+    # Opted in, then its key replaced again: the owner's choice stays, and nothing is said
+    # about opting in.
     service.set_disabled(str(account.slot), False)
     key.write_text("sk-kimi-test-new\n", encoding="utf-8")
-    again = runner.invoke(
-        app, ["accounts", "add", "--kimi", "--key-file", str(key), "--slot", str(account.slot)]
-    )
+    again = runner.invoke(app, rekey)
     assert again.exit_code == 0, again.output
     assert core.auto_selectable(service.resolve(str(account.slot)))
     assert "out of automatic selection" not in again.output
@@ -2192,7 +2185,7 @@ def test_the_doctors_routing_row_names_a_kimi_slots_endpoint_as_kimi_codes(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The docs walk (#31392): `rlx doctor`'s "anthropic routing" row called a Kimi slot's
-    base URL "your own gateway, left as it is". It names it as Kimi Code's endpoint for that
+    base URL "your own gateway, left as it is". It names it as Kimi's endpoint for that
     slot and its region (``claude_provider.kimi_region``); a Kimi URL anywhere else (a shell a
     Kimi session started) as Kimi's endpoint; an operator's own gateway as before."""
     from aisquare.services import kimi_slots
@@ -2217,7 +2210,7 @@ def test_the_doctors_routing_row_names_a_kimi_slots_endpoint_as_kimi_codes(
     assert both.status is CheckStatus.ok
     assert both.detail.startswith(gateway.detail + " · "), both.detail  # the gateway's, as is
     assert (
-        f"Kimi Code · global (kimi.ai) for {core.label(kimi)}: {endpoint} in "
+        f"Kimi · global (kimi.ai) for {core.label(kimi)}: {endpoint} in "
         f"{kimi.config_dir / 'settings.json'} (the slot's own endpoint)"
     ) in both.detail
     assert both.detail.count("your own gateway") == 1
@@ -2230,7 +2223,7 @@ def test_the_doctors_routing_row_names_a_kimi_slots_endpoint_as_kimi_codes(
     settings.write_text(json.dumps(edited), encoding="utf-8")
     moved = _row()
     assert (
-        f"Kimi Code · China (kimi.com): {claude_provider.REGIONS['china']} in {settings} "
+        f"Kimi · China (kimi.com): {claude_provider.REGIONS['china']} in {settings} "
         "(Kimi's endpoint)"
     ) in moved.detail
     assert f"for {core.label(kimi)}" not in moved.detail, moved.detail
@@ -2242,7 +2235,7 @@ def test_the_doctors_routing_row_names_a_kimi_slots_endpoint_as_kimi_codes(
     monkeypatch.setenv("ANTHROPIC_BASE_URL", claude_provider.REGIONS["china"])
     shell = _row()
     assert (
-        "Kimi Code · China (kimi.com): https://api.kimi.com/coding/ in this process's "
+        "Kimi · China (kimi.com): https://api.kimi.com/coding/ in this process's "
         "environment (Kimi's endpoint)"
     ) in shell.detail, shell.detail
     assert shell.detail.count("China") == 1 and shell.detail.count("your own gateway") == 1

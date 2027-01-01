@@ -1,7 +1,7 @@
 """Kimi Code the agent on the Accounts page (#112 part 2, KB3 of #111): its slots (#853) read in
-#106's columns as every other account's, and *+ Add account* ▾ offers *Kimi Code* beside *Kimi
-(Claude Code on a Kimi key)*, which signs a new slot in with Kimi Code's own device-code
-sign-in.
+#106's columns as every other account's, and *+ Add account* ▾ offers *Kimi Code*, which signs a
+new slot in with Kimi Code's own device-code sign-in. A Claude Code account on a Kimi key reads
+apart from them, and none is offered (0.10.8).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from textual.containers import Vertical
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
-from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, kind_line
+from aisquare.cli.ui.account_menus import ERGO
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.core import claude_accounts as core
 from aisquare.core import kimi_accounts as kimi
@@ -63,15 +63,12 @@ WITH_KIMI_CODE = {**INSTALLS, KIMI_CODE: KIMI_INSTALLED}
 Kimi Code (decision 103)."""
 
 MENU = """\
-✓ ✻  Claude Code                             2.1.266 · /opt/bin/claude · the default
-  >_ Codex                                   0.162.1 · /opt/bin/codex
-  ⬢  Kimi Code                               2.9.0 · /opt/bin/kimi
-  ✻  Kimi (Claude Code on a Kimi key, beta)  a Kimi Code Console key
-  ✻  Amazon Ergo (beta)                      Claude Code on an Amazon Bedrock API key"""
-"""The add button's ▾ where Kimi Code is installed: the agent's own entry beside the one that
-runs Claude Code on a Kimi key, :data:`claude_provider.MENU_NAME` with its *beta* inside that
-name's own parenthesis, never a second one (the test of #993); Amazon Ergo's last, beta too
-(0.10.5)."""
+✓ ✻  Claude Code         2.1.266 · /opt/bin/claude · the default
+  >_ Codex               0.162.1 · /opt/bin/codex
+  ⬢  Kimi Code           2.9.0 · /opt/bin/kimi
+  ✻  Amazon Ergo (beta)  Claude Code on an Amazon Bedrock API key"""
+"""The add button's ▾ where Kimi Code is installed: its own entry, with no mark, and none that adds
+a Claude Code account on a Kimi key; Amazon Ergo's last, beta (0.10.5)."""
 
 
 @pytest.fixture
@@ -241,28 +238,22 @@ def test_kimi_code_native_opens_its_device_sign_in_in_a_new_kimi_code_slot(
     assert "CLAUDE_CONFIG_DIR" not in window["env"]  # a Kimi Code window carries its own home
     assert "Kimi Code's sign-in runs in this pane" in seen["header"]
     assert "Claude Code's login" not in seen["header"] and "kimi login" not in seen["header"]
-    assert seen["screen"] != "KimiAddScreen"  # the key box is the other entry's
+    assert seen["screen"] != "KimiKeyScreen"  # that box is for a Claude Code slot's key
     assert steps == ["me", f"wire {account.slot} {KIMI_CODE}"]
     assert not seen["box"]
     assert seen["notice"].startswith(f"✓ account {account.slot}: {ME['email']}"), seen["notice"]
     assert kimi.PENDING_IDENTITY not in seen["notice"]
 
 
-def test_the_two_kimi_entries_are_named_apart_by_their_adapters() -> None:
-    """The names come from the adapters, never from a word the page keeps for one agent: the
-    key entry's is ``claude_provider.MENU_NAME``, with its provider row's mark, and the
-    agent's its own label, with none."""
+def test_kimi_code_and_an_account_on_a_kimi_key_are_told_apart_by_name() -> None:
+    """The agent by its adapter's label, a Claude Code slot on a Kimi key by its provider row's:
+    neither name holds the other, and the menu has the agent alone."""
     kinds = {entry.kind: entry for entry in accounts_view.account_kinds(_with())}
-    assert kinds[KIMI_CODE].name == claude_provider.LABEL  # the add button's own words
-    assert kinds[KIMI_CODE].shown == claude_provider.LABEL
-    assert kinds[KIMI_KEY].name == claude_provider.MENU_NAME
-    # MENU_NAME ends in its own parenthesis: the stage goes in it, never a second one beside
-    # it (the merge-in point of the test of #993), dim as a mark is.
-    assert kinds[KIMI_KEY].shown == "Kimi (Claude Code on a Kimi key, beta)"
-    assert kinds[KIMI_KEY].parts == ("Kimi (Claude Code on a Kimi key", ", beta", ")")
-    assert [entry.shown for entry in kinds.values() if ") (" in entry.shown] == []
-    line = kind_line(kinds[KIMI_KEY], name_width=40)
-    assert [line.plain[span.start : span.end] for span in line.spans if span.style == "dim"][
-        -2:
-    ] == [", beta", "a Kimi Code Console key"]
-    assert [entry.kind for entry in kinds.values()][-2:] == [KIMI_KEY, ERGO]
+    assert (kinds[KIMI_CODE].name, kinds[KIMI_CODE].shown) == ("Kimi Code", "Kimi Code")
+    assert list(kinds)[-2:] == [KIMI_CODE, ERGO]
+    key = claude_provider.KIMI_ROW
+    assert (key.label, key.shown) == ("Claude Code on Kimi", "Claude Code on Kimi (beta)")
+    assert "Kimi Code" not in key.shown and "Kimi Code" not in key.service
+    assert (key.short, key.service) == ("Kimi", "Kimi")
+    plan = claude_kimi.plan_label(ClaudeAccount(slot=8, config_dir=Path("/nonexistent/8")))
+    assert plan == "Kimi", "its plan, its tier not read"

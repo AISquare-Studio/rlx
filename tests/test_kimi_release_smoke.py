@@ -15,7 +15,9 @@ real ``claude``.
 The journey runs in an rlx home, a git repository and a tmux server of its own, under one
 ``/var/tmp`` directory that is removed after, with nothing installed:
 
-1. ``rlx accounts add --kimi --key-file <key>``: the key is checked with Kimi and the slot made.
+1. The slot is made by the service, as 0.10.7's ``accounts add --kimi`` made one (rlx offers no
+   new one since 0.10.8), and ``rlx accounts add --kimi --slot <slot> --key-file <key>`` replaces
+   its key, checked with Kimi.
 2. ``rlx accounts enable <slot>``: the slot is in automatic selection.
 3. ``rlx accounts settings --sync`` brings in the owner's ``git add``/``git commit`` rules, and
    ``rlx accounts trust`` trusts the repository.
@@ -61,7 +63,7 @@ from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import ClaudeAccount, FleetAgent, ProjectInfo, TeamTask
 from aisquare.services import claude_accounts as accounts_service
-from aisquare.services import fleet, team
+from aisquare.services import fleet, kimi_slots, team
 from tests.test_claude_native import AGENT, QUIET_ENV, end_server, installed_claude, scrub_agent_env
 from tests.test_claude_native_kimi_fleet import DIALOG, Live, _assistant_texts, _merge
 from tests.test_kimi_accounts_usage import KIMI_5H, STOP_FAILURE
@@ -78,7 +80,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 STEPS: tuple[tuple[str, str], ...] = (
-    ("add", "rlx accounts add --kimi --key-file: the key checked with Kimi, the slot made"),
+    ("add", "rlx accounts add --kimi --slot --key-file: the key checked with Kimi and replaced"),
     ("enable", "rlx accounts enable: the slot in automatic selection"),
     ("settings", "rlx accounts settings --sync and accounts trust: the owner's rules"),
     ("spawn", "fleet spawn: the Kimi coder adds one line and commits it"),
@@ -307,19 +309,14 @@ def _task(project: ProjectInfo, task_id: str) -> TeamTask:
 
 
 def add_kimi(key_file: Path, key: Hidden, *, new: bool) -> ClaudeAccount:
-    """``rlx --json accounts add --kimi --key-file <key> [--new]``: the slot it made."""
-    result = _invoke(
-        "--json",
-        "accounts",
-        "add",
-        "--kimi",
-        "--key-file",
-        str(key_file),
-        *(["--new"] if new else []),
-    )
+    """A slot on a Kimi key as an rlx before 0.10.8 left one, then ``rlx --json accounts add
+    --kimi --slot <slot> --key-file <key>`` on it, which keeps the slot."""
+    made = kimi_slots.add(key, new=new).status.account
+    words = ["--json", "accounts", "add", "--kimi", "--slot", str(made.slot)]
+    result = _invoke(*words, "--key-file", str(key_file))
     _not_said(key, _said(result), "rlx accounts add's output")
-    added = json.loads(result.stdout)
-    account = next(a for a in core.managed_accounts() if a.slot == added["slot"])
+    assert json.loads(result.stdout)["refreshed"] == made.slot
+    account = next(a for a in core.managed_accounts() if a.slot == made.slot)
     assert claude_provider.is_kimi(account) and core.hooks_in(account)
     # The board rules, and the owner's own merged in once the plain claude has some.
     allow = _allow(account)

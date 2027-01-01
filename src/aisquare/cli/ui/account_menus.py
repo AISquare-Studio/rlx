@@ -2,9 +2,8 @@
 
 - **+ Add … account ▾** (:class:`AddAccountMenu`): the ▾ beside the page's add button lists every
   kind of account rlx makes — Claude Code, each other agent with account slots (Codex; Kimi
-  Code), Kimi (Claude Code on a Kimi
-  Code Console key, :data:`KIMI_KEY`) and Amazon Ergo (Claude Code on an Amazon Bedrock API
-  key) — and answers the one chosen. The kind the button
+  Code) and Amazon Ergo (Claude Code on an Amazon Bedrock API key) — and answers the one chosen.
+  The kind the button
   itself adds carries a ✓ and has the cursor. An agent that is not installed stays listed, dim,
   with its install page (never a command: asq names none, R13): the page says so when it is
   chosen, and makes nothing (the owner asked where Codex was while its button hid until it was
@@ -38,17 +37,18 @@ from aisquare.core.agent_adapters import claude_provider
 from aisquare.models import AccountsOverview, SignIn
 
 KIMI_KEY = "kimi-key"
-"""The add menu's entry for a Claude Code account on a Kimi Code key: not an agent of its own,
-so an id no agent has (Kimi Code the agent, whose slots it lists beside this one, is
-``kimi``)."""
+"""A Claude Code account on a Kimi key, an entry of the add menu until 0.10.8 and on it no more. An
+id no agent has (Kimi Code is ``kimi``), so that a choice of it kept before (:data:`_KEPT_AS`)
+names it still, and never Kimi Code: the button then adds a Claude Code account, as for every kind
+no longer listed."""
 
 ERGO = "ergo"
 """The add menu's entry for a Claude Code account on Amazon Ergo, from an Amazon Bedrock API
 key: not an agent of its own either."""
 
-KEY_KINDS: frozenset[str] = frozenset({KIMI_KEY, ERGO})
+KEY_KINDS: frozenset[str] = frozenset({ERGO})
 """The entries that add a Claude Code account on another provider's key (a box, no sign-in
-window): Kimi's and Ergo's (``claude_provider.PROVIDERS``)."""
+window)."""
 
 NATIVE_KIMI = kimi_accounts.AGENT
 """Kimi Code's entry: its agent's id."""
@@ -56,8 +56,9 @@ NATIVE_KIMI = kimi_accounts.AGENT
 _KEPT_AS = {KIMI_KEY: claude_provider.KIMI, NATIVE_KIMI: "kimi-native"}
 """How a chosen kind is kept for the next start (``views.accounts.ADD_KIND_KEY``) where that is
 not its id. rc/0.10.5 kept its Kimi-key entry as its provider's name (``claude_provider.KIMI``,
-``kimi``) before Kimi Code the agent took that word as its id, so a choice kept then still lands
-on the key; the agent is kept as a word nothing kept before (NIT-1 of the test of #993)."""
+``kimi``) before Kimi Code the agent took that word as its id, so a choice kept then still names
+the key, and no sign-in to Kimi Code nobody chose; the agent is kept as a word nothing kept before
+(NIT-1 of the test of #993)."""
 
 
 def kept_as(kind: str) -> str:
@@ -88,21 +89,9 @@ class AccountKind(NamedTuple):
     stage: str = ""
 
     @property
-    def parts(self) -> tuple[str, str, str]:
-        """The name as the menu says it, in three parts: the name's words, the stage's (dim),
-        and what closes them. ``("Amazon Ergo", " (beta)", "")``; a name that ends in its own
-        parenthesis takes the stage into it, so no name reads two in a row:
-        ``("Kimi (Claude Code on a Kimi key", ", beta", ")")`` (the test of #993)."""
-        word = self.stage.strip()
-        if self.name.endswith(")") and word.startswith("(") and word.endswith(")"):
-            return self.name[:-1], f", {word[1:-1]}", ")"
-        return self.name, self.stage, ""
-
-    @property
     def shown(self) -> str:
-        """``Amazon Ergo (beta)``: the name as the menu says it, with its stage's mark
-        (:attr:`parts`: ``Kimi (Claude Code on a Kimi key, beta)``)."""
-        return "".join(self.parts)
+        """``Amazon Ergo (beta)``: the name as the menu says it, with its stage's mark."""
+        return self.name + self.stage
 
 
 MENU_FRAME = 4
@@ -124,8 +113,8 @@ def name_column(kinds: Sequence[AccountKind], room: int | None = None) -> int:
     the widest line then fits in ``room`` (the cells a line has on screen; ``None``: not known
     yet). Where it would not, the column narrows to what lets the longest
     detail fit, and a name wider than that runs on into its own row's detail, so no entry
-    wraps: the Kimi-key entry's 32-cell name (decision 134) wrapped Codex's install page at
-    100 columns (N2 of #861)."""
+    wraps: a 32-cell name (a Kimi-key entry's, gone since) wrapped Codex's install page at 100
+    columns (N2 of #861)."""
     widest = max((cell_len(entry.shown) for entry in kinds), default=0)
     if room is None:
         return widest
@@ -139,17 +128,14 @@ def kind_line(entry: AccountKind, *, name_width: int) -> Text:
     """``✓ ✻  Claude Code  2.1.335 · /usr/bin/claude · the default``: one entry's words (its mark
     two cells wide, ``agent_marks``), the ✓ on the default alone and first, where a narrow
     terminal never cuts it; dim as a whole where what it needs is not installed. A beta or
-    experimental kind's mark follows its name, dim (``✻  Amazon Ergo (beta)``), inside the
-    name's own parenthesis where it ends in one (:attr:`AccountKind.parts`)."""
+    experimental kind's mark follows its name, dim (``✻  Amazon Ergo (beta)``)."""
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append("✓ " if entry.default else "  ", style="" if entry.installed else "dim")
     # Not installed: its mark too, in no agent's colour (AC5 of #6762: a fact, not an alarm).
     line.append_text(entry.mark if entry.installed else Text(entry.mark.plain, style="dim"))
     line.append(" ")
-    name, stage, close = entry.parts
-    line.append(name, style="" if entry.installed else "dim")
-    line.append(stage, style="dim")
-    line.append(close, style="" if entry.installed else "dim")
+    line.append(entry.name, style="" if entry.installed else "dim")
+    line.append(entry.stage, style="dim")
     line.append(" " * (name_width - cell_len(entry.shown)))
     line.append("  ")
     line.append(entry.detail, style="dim")

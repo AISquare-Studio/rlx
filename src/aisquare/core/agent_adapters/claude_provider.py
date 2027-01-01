@@ -91,19 +91,25 @@ REGIONS: Mapping[str, str] = MappingProxyType(
 the global region, kimi.com's for mainland China. Tried in this order when no region is named."""
 
 REGION_LABELS: Mapping[str, str] = MappingProxyType(
-    {"global": "Kimi Code · global (kimi.ai)", "china": "Kimi Code · China (kimi.com)"}
+    {"global": "Kimi · global (kimi.ai)", "china": "Kimi · China (kimi.com)"}
 )
 
-LABEL: Final = "Kimi Code"
+LABEL: Final = "Claude Code on Kimi"
+"""A Kimi-backed slot's kind, wherever a person reads one. Never ``Kimi Code``: that is an agent's
+name, with accounts of its own beside these (``core.kimi_accounts``). rlx offers no new one since
+0.10.8; those there are run, are picked and are re-keyed as before."""
 
-MENU_NAME: Final = "Kimi (Claude Code on a Kimi key)"
-"""What the ▾ beside the Accounts page's add button calls the entry that adds a Kimi-backed slot,
-beside Kimi Code the agent's, which bears :data:`LABEL`
-(``cli.ui.views.accounts.account_kinds``, #112)."""
+SERVICE: Final = "Kimi"
+"""Whose servers a Kimi-backed slot's requests go to, in a sentence (``account 8 runs on
+Kimi``), and what its plan reads while its tier is not known."""
 
-IDENTITY: Final = "Kimi Code key"
+IDENTITY: Final = LABEL
 """What a Kimi slot reads as where an Anthropic slot shows its email (``ClaudeIdentity.email``):
 it is signed in by a key, not by a person's login."""
+
+IDENTITY_BEFORE: Final = "Kimi Code key"
+"""What it read as up to 0.10.7. Named so, in a role binding or a flag, it is found still
+(``services.claude_accounts``)."""
 
 DEFAULT_MODEL: Final = "k3.1-pro"
 LONG_CONTEXT_MODEL: Final = "k3.1-pro[1m]"
@@ -388,6 +394,9 @@ class Provider:
     """``Kimi``, ``Ergo``: the provider in a short phrase (``Kimi slot 8``)."""
     key_noun: str
     """``Kimi key``, ``Bedrock key``: the slot's key as a short line names it."""
+    service: str
+    """``Kimi``, ``Amazon Ergo``: what a slot of it runs on, in a sentence (``account 8 runs on
+    Kimi``), where :attr:`label` is the kind of account it is."""
     records_place: bool = False
     """Whether a launch's spec records the slot's route with the name (``ergo@us-west-2/global``,
     ``LaunchSpec.provider``), so a session written on one Region or profile stays that route's
@@ -419,14 +428,10 @@ class Provider:
 
     @property
     def shown(self) -> str:
-        """``Amazon Ergo (beta)``: the kind as the add menu names it, with its mark; how a
+        """``Amazon Ergo (beta)``, ``Claude Code on Kimi (beta)``: the kind with its mark; how a
         picker names a slot of it (Spawn's account list and default, the target picker,
-        App settings' preset account), where an email would be.
-
-        Kimi's by its key, ``Kimi Code key (beta)`` (:data:`IDENTITY`): ``Kimi Code`` is an
-        agent's name, whose own logins the same pickers list, and the add menu tells the two
-        apart too (:data:`MENU_NAME`, too wide for a picker's 36 cells)."""
-        return (self.identity if self.name == KIMI else self.label) + self.stage_mark
+        App settings' preset account), where an email would be."""
+        return self.label + self.stage_mark
 
     def base_url(self, region: str) -> str | None:
         """Where this provider's requests for ``region`` go (Kimi: the region's own base URL;
@@ -437,7 +442,7 @@ class Provider:
         return bedrock_url(region)
 
     def place_label(self, region: str, model: str) -> str:
-        """``Kimi Code · global (kimi.ai)``, ``Amazon Ergo · us-west-2 · global profile
+        """``Kimi · global (kimi.ai)``, ``Amazon Ergo · us-west-2 · global profile
         (Bedrock)``: where a slot of it runs, as a person reads it."""
         if self.name == KIMI:
             return region_label(region)
@@ -468,6 +473,7 @@ KIMI_ROW: Final = Provider(
     key_source="the Kimi Code Console",
     short="Kimi",
     key_noun="Kimi key",
+    service=SERVICE,
     retired=RETIRED_MODELS,
     release_stage="beta",
 )
@@ -487,6 +493,7 @@ ERGO_ROW: Final = Provider(
     key_source="the Amazon Bedrock console (API keys, long-term)",
     short="Ergo",
     key_noun="Bedrock key",
+    service=ERGO_LABEL,
     records_place=True,
     default_effort=ERGO_EFFORT,
     release_stage="beta",
@@ -843,7 +850,7 @@ def kimi_region(url: str) -> str | None:
 
 def region_label(region: str) -> str:
     """``Kimi Code · global (kimi.ai)``: the region as a person reads it."""
-    return REGION_LABELS.get(region, f"Kimi Code · {region}")
+    return REGION_LABELS.get(region, f"{SERVICE} · {region}")
 
 
 def names_kimi(name: str | None) -> bool:

@@ -31,9 +31,8 @@ docs/plans/claude-accounts.md. Two halves, one page:
   (:func:`needs_login`) — then the window waits for a NEW login, not the stale
   one on disk. Nothing is typed for the user and nothing is written into
   Claude Code's files. Its ▾ lists every kind of account, installed or not
-  (:func:`account_kinds`): Claude Code, Codex, Kimi Code (a Claude Code account on a Kimi Code
-  Console key, ``ui.kimi_dialog``) and Amazon Ergo (one on an Amazon Bedrock API key,
-  ``ui.provider_dialog``): a key each, no sign-in window. A kind chosen there starts
+  (:func:`account_kinds`): Claude Code, Codex, Kimi Code and Amazon Ergo (a Claude Code account on
+  an Amazon Bedrock API key, ``ui.provider_dialog``: no sign-in window). A kind chosen there starts
   its add at once and is the button's own from then on (*+ Add Codex account*), in the next
   start of the app too (:data:`ADD_KIND_KEY`). A kind whose agent is not installed says how to
   install it, calmly, and makes nothing.
@@ -765,7 +764,7 @@ def offers_login_again(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -
 
 REPLACE_KEY = "Replace key"
 """A provider-backed slot's action (#106): its provider's box, opened on that account
-(``ui.kimi_dialog.KimiAddScreen``'s, ``ui.provider_dialog.ErgoAddScreen``'s ``replacing``). It
+(``ui.kimi_dialog.KimiKeyScreen``'s, ``ui.provider_dialog.ErgoAddScreen``'s ``replacing``). It
 has a key, never a sign-in: *Log in* opened Claude Code's own login in a slot that has no
 Anthropic account."""
 
@@ -988,7 +987,7 @@ def name_text(status: ClaudeAccountStatus) -> Text:
 
     A provider's slot with no alias is named by its kind, as ``display_name`` names it for
     every surface: ``Amazon Ergo``, never ``Amazon Bedrock key`` (the key it signs in with,
-    RP3c tester, seq 12455); ``Kimi Code key`` says it already."""
+    RP3c tester, seq 12455); ``Claude Code on Kimi`` says it already."""
     account = status.account
     text = Text(
         accounts_service.display_name(account, status.identity),
@@ -1374,12 +1373,11 @@ def account_kinds(
     overview: AccountsOverview | None, *, dark: bool = True, chosen: str | None = None
 ) -> list[AccountKind]:
     """Every kind of account the add button's ▾ adds (#106), in its order: Claude Code, each
-    other agent with account slots (Codex, Kimi Code), Kimi — Claude Code on a Kimi Code Console
-    key — and Amazon Ergo — Claude Code on an Amazon Bedrock API key —, each installed when
-    Claude Code is. Each by its agent's mark and its name with its release stage
-    (``types.stage_mark``, ``AccountKind.stage``: Amazon Ergo's ``(beta)``, the provider row's
-    ``release_stage``), and what is installed or how to install it. The Kimi-key entry reads
-    ``claude_provider.MENU_NAME``, told apart from Kimi Code the agent's (#112).
+    other agent with account slots (Codex, Kimi Code), and Amazon Ergo — Claude Code on an Amazon
+    Bedrock API key —, installed when Claude Code is. Each by its agent's mark and its name with
+    its release stage (``types.stage_mark``, ``AccountKind.stage``: Amazon Ergo's ``(beta)``, the
+    provider row's ``release_stage``), and what is installed or how to install it. Claude Code on
+    a Kimi key is not among them since 0.10.8: Kimi Code is, and who has such an account keeps it.
 
     Every kind is listed, installed or not: Codex's *Add* hid until Codex was installed, and
     the owner asked where Codex was. An agent that ships behind a switch (``core.has_a_switch``,
@@ -1392,7 +1390,7 @@ def account_kinds(
 
     One is the default, the button's own (``AccountKind.default``): ``chosen``, the kind last
     chosen from the ▾, or Claude Code where that is none, not installed, or no longer listed."""
-    from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, AccountKind
+    from aisquare.cli.ui.account_menus import ERGO, AccountKind
 
     unread = ClaudeInstall(installed=True)  # no frame yet: nothing known, nothing refused
     claude = overview.claude if overview is not None else unread
@@ -1410,13 +1408,6 @@ def account_kinds(
         mark = marks.get(agent, Text())
         name, stage = core.agent_label(agent), stage_mark_of(agent)
         kinds.append(AccountKind(agent, mark, name, words or "installed", installed, stage=stage))
-    kimi = (
-        "a Kimi Code Console key"  # its name says Claude Code on it
-        if ready
-        else f"needs Claude Code · {install_hint(core.AGENT)}"
-    )
-    kimi_name, stage = claude_provider.MENU_NAME, claude_provider.KIMI_ROW.stage_mark
-    kinds.append(AccountKind(KIMI_KEY, claude_mark, kimi_name, kimi, ready, stage=stage))
     ergo = (
         "Claude Code on an Amazon Bedrock API key"
         if ready
@@ -3173,8 +3164,7 @@ class AccountsView(SavesAsYouGo, Vertical):
         sign in; whether any opened. One whose agent is not installed says how to install it, one
         that rlx does not start why, and makes nothing, as a sign-in refused while another is open
         does."""
-        from aisquare.cli.ui.account_menus import ERGO, KEY_KINDS
-        from aisquare.core.agent_adapters import claude_provider
+        from aisquare.cli.ui.account_menus import KEY_KINDS
 
         entry = next((each for each in account_kinds(self.overview) if each.kind == kind), None)
         if entry is not None and not entry.installed:
@@ -3192,7 +3182,7 @@ class AccountsView(SavesAsYouGo, Vertical):
             self._missing = needs if found is None or not found.installed else None
             return False
         if kind in KEY_KINDS:
-            self.open_key_box(ERGO_NAME if kind == ERGO else claude_provider.KIMI)
+            self.open_ergo()
             return True
         if ways := core.kind(kind).sign_ins:
             return not self._sign_in_is_open() and self._ask_how(kind, ways, near)
@@ -3232,11 +3222,10 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._notice(f"a sign-in for {self._name_of(opening)} is already open below", "warn")
         return True
 
-    def open_kimi(self, replacing: int | None = None) -> None:
-        """The Kimi box (``ui.kimi_dialog``): a Claude Code account on a Kimi Code subscription,
-        a key and no sign-in window; ``replacing`` opens it on that Kimi account's re-key, a
-        row's *Replace key*."""
-        from aisquare.cli.ui.kimi_dialog import KimiAddScreen, added_words, kimi_slots_listed
+    def open_kimi(self, replacing: int) -> None:
+        """The Kimi box (``ui.kimi_dialog``): the re-key of an account that runs Claude Code on a
+        Kimi key, ``replacing``, whose row's *Replace key* was pressed."""
+        from aisquare.cli.ui.kimi_dialog import KimiKeyScreen, added_words, kimi_slots_listed
 
         def answered(added: object) -> None:
             if added is None:
@@ -3245,7 +3234,7 @@ class AccountsView(SavesAsYouGo, Vertical):
             self.post_message(AccountsChanged())
 
         existing = None if self.overview is None else kimi_slots_listed(self.overview.accounts)
-        self.app.push_screen(KimiAddScreen(existing, replacing=replacing), answered)
+        self.app.push_screen(KimiKeyScreen(existing, replacing=replacing), answered)
 
     def open_ergo(self, replacing: int | None = None) -> None:
         """The Amazon Ergo box (``ui.provider_dialog.ErgoAddScreen``): a Claude Code account on
@@ -3264,8 +3253,9 @@ class AccountsView(SavesAsYouGo, Vertical):
         )
         self.app.push_screen(ErgoAddScreen(existing, replacing=replacing), answered)
 
-    def open_key_box(self, provider: str, replacing: int | None = None) -> None:
-        """The box of ``provider`` (a ``claude_provider.PROVIDERS`` name): Kimi's or Ergo's."""
+    def open_key_box(self, provider: str, replacing: int) -> None:
+        """The box that replaces the key of slot ``replacing``, ``provider``'s (a
+        ``claude_provider.PROVIDERS`` name): Kimi's or Ergo's."""
         if provider == ERGO_NAME:
             self.open_ergo(replacing)
         else:

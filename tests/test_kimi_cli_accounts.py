@@ -23,7 +23,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import kimi_accounts as kimi
-from aisquare.core.agent_adapters import claude_kimi, claude_provider, get_adapter
+from aisquare.core.agent_adapters import claude_kimi, get_adapter
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, FleetAgent, ProjectInfo, TeamSession, UsageCause
@@ -184,7 +184,7 @@ def test_add_takes_a_region_for_kimi_alone(fake_home: Path) -> None:
     result = runner.invoke(app, ["accounts", "add", "--region", "china"])
     assert result.exit_code != 0
     assert (
-        "--region go with --kimi only, or with --ergo (--region also with --agent kimi)"
+        "--region goes with --ergo or --kimi only (--region also with --agent kimi)"
         in result.output
     )
     result = runner.invoke(app, ["accounts", "add", "--agent", "kimi", "--region", "moon"])
@@ -344,7 +344,7 @@ def test_its_plan_reads_as_a_kimi_key_slots_does(fake_home: Path) -> None:
     accounts = KIMI.accounts
     assert accounts is not None
     assert accounts.subscription(core.create_account("kimi")) is None
-    assert accounts.subscription(_slot("one")) == claude_provider.LABEL == "Kimi Code"
+    assert accounts.subscription(_slot("one")) == KIMI.label == "Kimi Code"
     named = ("Allegretto", "Ultra", "Kimi Ultra", None)
     assert [claude_kimi.tier_label(tier) for tier in named] == [
         "Kimi Allegretto",
@@ -922,7 +922,8 @@ def test_a_kimi_slot_needs_the_owners_opt_in_and_says_so(fake_home: Path) -> Non
         service.choose(None, agent="kimi")
 
     result = CliRunner().invoke(app, ["accounts", "enable", str(slot.slot)])
-    assert result.exit_code == 0 and claude_kimi.ENABLED_NOTE in result.output, result.output
+    assert result.exit_code == 0, result.output
+    assert "it runs on Kimi Code, and is now in automatic selection" in result.output
     assert core.auto_selectable(slot) and service.auto_pickable([slot]) == [slot]
     marker = json.loads((slot.config_dir / core.MARKER).read_text(encoding="utf-8"))
     assert marker[claude_kimi.AUTO_FIELD] is True and marker["agent"] == "kimi"

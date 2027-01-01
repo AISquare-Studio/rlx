@@ -685,21 +685,21 @@ def refresh_plan(
 
 def tier_label(tier: str | None) -> str:
     """How a Kimi Code membership tier reads in a plan column: ``Kimi Ultra`` for the ``Ultra``
-    ``/me`` names (a tier already starting with "Kimi" as it is), ``Kimi Code`` (:data:`LABEL`)
-    for none. One wording for a Kimi-backed Claude Code slot (:func:`plan_label`) and a Kimi Code
-    CLI slot (``core.kimi_accounts``), so the two read alike side by side (#112)."""
+    ``/me`` names (a tier already starting with "Kimi" as it is), ``Kimi Code`` for none. One
+    wording for a Kimi-backed Claude Code slot (:func:`plan_label`) and a Kimi Code CLI slot
+    (``core.kimi_accounts``), so the two read alike side by side (#112)."""
     if tier is None:
-        return LABEL
+        return "Kimi Code"
     return tier if tier.lower().startswith("kimi") else f"Kimi {tier}"
 
 
 def plan_label(account: ClaudeAccount) -> str:
     """What a Kimi-backed slot's plan reads: ``Kimi Ultra``, the tier ``/me`` named for its
-    current key, or ``Kimi Code`` (:data:`LABEL`) when none was named, or was named for a key the
-    slot no longer has (:func:`tier_label`). Read from :data:`PLAN_FILE` alone: no request."""
+    current key, or ``Kimi`` (``claude_provider.SERVICE``) when none was named, or was named for a
+    key the slot no longer has. Read from :data:`PLAN_FILE` alone: no request."""
     kept = read_plan(account)
-    if kept is None or kept.digest != _key_digest(account):
-        return LABEL
+    if kept is None or kept.tier is None or kept.digest != _key_digest(account):
+        return provider_core.SERVICE
     return tier_label(kept.tier)
 
 
@@ -841,15 +841,15 @@ def set_auto(account: ClaudeAccount, on: bool) -> bool:
         return False
 
 
-ENABLED_NOTE: Final = "it runs on Kimi Code, and is now in automatic selection"
+ENABLED_NOTE: Final = f"it runs on {provider_core.SERVICE}, and is now in automatic selection"
 """What enabling a Kimi-backed slot also did, said after "enabled" by `accounts enable` and
 asq's Enable (H1 tester's R1 S10, #31421): the enable is the owner's opt-in."""
 
 
 def opt_in_hint(account: ClaudeAccount, *, program: str = "rlx", ref: str | None = None) -> str:
     """What the add command ends with: how to let automatic selection take the new slot (a Kimi
-    slot's, another provider's, or an agent's whose slots all wait), its kind named as the add
-    menu names it, a beta one's mark on it (``Kimi Code (beta) slot 4``).
+    slot's, another provider's, or an agent's whose slots all wait), its kind named as the
+    pickers name it, a beta one's mark on it (``Claude Code on Kimi (beta) slot 4``).
     ``ref`` is how a command names it (``services.claude_accounts.ref_for``:
     ``claude-code:5`` where a Codex account holds 5 too, and the bare number is refused);
     its number when not given."""
@@ -1045,8 +1045,8 @@ ModelRefused = provider_core.ModelRefused
 def _refusal(requested: str, provider: SlotProvider, slot: int | None) -> ModelRefused:
     where = f"slot {slot}" if slot is not None else "this slot"
     return ModelRefused(
-        f"{where} runs on {LABEL} ({provider.model}): {requested!r} is not a Kimi model and "
-        "would not run there. Use one of " + ", ".join(KIMI_IDS) + ", or a tier "
+        f"{where} runs on {provider_core.SERVICE} ({provider.model}): {requested!r} is not a Kimi "
+        "model and would not run there. Use one of " + ", ".join(KIMI_IDS) + ", or a tier "
         "(opus, sonnet…) for the slot's own model"
     )
 
@@ -1120,7 +1120,7 @@ EFFORT_FLAG: Final = provider_core.EFFORT_FLAG
 fallback_models = provider_core.fallback_models
 
 RULES: Final = provider_core.ModelRules(
-    label=LABEL,
+    label=provider_core.SERVICE,
     model_for=lambda requested, provider, slot: model_for(requested, provider, slot=slot),
     effort_for=lambda requested: effort_for(requested),
     scale="low, high or max",
@@ -1438,7 +1438,7 @@ def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow
     ok = all(check.ok for check in found)
     if fetch is None and ok:
         said += "; endpoint, key and model: checked with --live"
-    head = f"slot {account.slot} · {LABEL} {provider.region} · {provider.model}: "
+    head = f"slot {account.slot} · {LABEL} · {provider.region} · {provider.model}: "
     for model in retired_kept(account, provider):
         said += f"; {retired_said(model, now=provider.model)}, and its next launch records it"
     first = next((check for check in found if not check.ok and check.fix), None)

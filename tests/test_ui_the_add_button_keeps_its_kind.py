@@ -20,7 +20,7 @@ from rich.text import Text
 from textual.pilot import Pilot
 from textual.widgets import Button, OptionList
 
-from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, NATIVE_KIMI
+from aisquare.cli.ui.account_menus import ERGO, NATIVE_KIMI
 from aisquare.cli.ui.provider_dialog import ErgoAddScreen
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.cli.ui.views.accounts import AccountsTable, AccountsView, account_kinds
@@ -49,7 +49,7 @@ CLAUDE = core.AGENT
 CODEX = "codex"
 KEY = "accounts.add_kind"
 RC_KIMI_KEY = "kimi"
-"""The word rc/0.10.5 kept a Kimi-key choice as, still the one kept (NIT-1 of the test of #993)."""
+"""The word rc/0.10.5 to 0.10.7 kept a Kimi-key choice as (NIT-1 of the test of #993)."""
 LABELS = {
     CLAUDE: "+ Add Claude Code account",
     CODEX: "+ Add Codex account",
@@ -164,7 +164,7 @@ def test_a_fresh_homes_button_says_it_adds_a_claude_code_account_and_does(
     (label, tooltip), entries, at = drive(go, overview=EVERYTHING)
     assert label == LABELS[CLAUDE]
     assert tooltip == "add a new Claude Code account · ▾ changes which kind this button adds"
-    assert list(entries) == [CLAUDE, CODEX, NATIVE_KIMI, KIMI_KEY, ERGO]
+    assert list(entries) == [CLAUDE, CODEX, NATIVE_KIMI, ERGO]
     assert marked(entries) == [CLAUDE] and at == CLAUDE
     assert started == [CLAUDE]
     assert stored() is None, "nothing was chosen: nothing is kept"
@@ -420,21 +420,22 @@ WITH_NATIVE = EVERYTHING.model_copy(
 )
 
 
-def test_a_kimi_key_choice_rc_0_10_5_kept_still_lands_on_the_key() -> None:
-    """NIT-1 of the test of #993: rc/0.10.5 kept a Kimi-key choice as ``kimi``, the id Kimi Code
-    has here. Read back it is the key's, where it would have been a sign-in to Kimi Code nobody
-    chose."""
+@pytest.mark.parametrize("word", [RC_KIMI_KEY, "kimi-key"])
+def test_a_kimi_key_choice_kept_before_is_claude_codes_now_and_never_kimi_codes(word: str) -> None:
+    """NIT-1 of the test of #993: a Kimi-key choice was kept as ``kimi``, the id Kimi Code has
+    here. Nothing adds such an account since 0.10.8, so the button is Claude Code's, as for any
+    kind no longer listed, and not a sign-in to Kimi Code nobody chose. What was kept stays: a
+    way back to 0.10.7 finds it."""
     assert NATIVE_KIMI == kimi_accounts.AGENT
-    remember(RC_KIMI_KEY)
+    remember(word)
 
     async def go(pilot: Pilot[None]) -> tuple[str, list[str]]:
         view = await open_accounts(pilot)
         return button(view)[0], marked((await menu(pilot))[0])
 
     label, marks = drive(go, overview=WITH_NATIVE)
-    assert marks == [KIMI_KEY]
-    assert label == "+ Add Kimi (Claude Code on a Kimi key) account"
-    assert stored() == RC_KIMI_KEY
+    assert (label, marks) == (LABELS[CLAUDE], [CLAUDE])
+    assert stored() == word
 
 
 def test_a_kimi_code_choice_is_kept_as_its_own_word_and_comes_back_as_it(

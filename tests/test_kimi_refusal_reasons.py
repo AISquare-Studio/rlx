@@ -202,21 +202,24 @@ def test_a_key_kimi_says_is_invalid_or_expired_quotes_kimi_and_never_blames_the_
     assert kimi.paths() == ["api.kimi.ai/models", "api.kimi.com/models"]
 
 
-def test_the_add_command_says_kimis_words_and_exits_having_added_nothing(
+def test_the_command_says_kimis_words_and_exits_having_changed_nothing(
     installed: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    account = _kimi_slot("there")
+    before = (account.config_dir / provider.KEY_FILE).read_text()
     _serve(monkeypatch, Kimi({"models": _error(401, EXPIRED)}))
     key_file = tmp_path / "kimi.key"
     key_file.write_text(KEY + "\n")
 
-    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
+    rekey = ["accounts", "add", "--kimi", "--slot", str(account.slot), "--key-file", str(key_file)]
+    result = CliRunner().invoke(app, rekey)
 
     assert result.exit_code != 0
     text = " ".join(result.output.split())
-    assert f'Kimi said "{EXPIRED}"' in text and "Nothing was added." in text, text
+    assert f'Kimi said "{EXPIRED}"' in text and "Nothing was changed." in text, text
     assert "Open Platform" not in text, text
     _key_said_nowhere(result.output)
-    _nothing_added(installed, KEY)
+    assert (account.config_dir / provider.KEY_FILE).read_text() == before
 
 
 # --------------------------------------------------------------- A2: an Open Platform key
@@ -544,7 +547,8 @@ def test_the_add_goes_on_as_before_whatever_me_would_say_and_asks_kimi_only_for_
     # The command says what it always said: no word of a plan, a tier or a workspace.
     key_file = tmp_path / "kimi.key"
     key_file.write_text(KEY + "\n")
-    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
+    rekey = ["accounts", "add", "--kimi", "--slot", str(account.slot), "--key-file", str(key_file)]
+    result = CliRunner().invoke(app, rekey)
     assert result.exit_code == 0, result.output
     assert f"{provider.KIMI_ROW.shown} account {account.slot}" in result.output, result.output
     for unsaid in ("Free", "Ultra", "Made-up Workspace", "Kimi Code access", "plan"):

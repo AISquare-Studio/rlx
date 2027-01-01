@@ -1,4 +1,9 @@
-"""Kimi Code-backed Claude Code accounts: add one from a Kimi Code Console key, or refresh its key.
+"""Claude Code accounts on a Kimi key: replace the key of one, or write one.
+
+rlx offers no new one since 0.10.8 (``accounts add --kimi`` without ``--slot`` is refused, and the
+app lists none to add): Kimi Code, the agent, has accounts of its own. Those there are keep working,
+and their key is replaced here. :func:`add` still writes a new slot where it is asked with none,
+which no command and no page does: the tests make theirs so, as 0.10.7 did.
 
 A Kimi slot is a managed Claude Code slot (``core.claude_accounts``) whose provider is Kimi
 Code (``core.agent_adapters.claude_provider``, the seam every other module asks). Adding one
@@ -27,7 +32,7 @@ Anything that fails after the slot was made takes the slot away again: a refused
 without Kimi Code, or a write that failed, leaves no slot behind, and a refreshed slot as it
 was.
 
-Re-adding (``accounts add --kimi`` while a Kimi slot exists) or naming a slot refreshes that
+Naming a slot (``accounts add --kimi --slot N``, the page's *Replace key*) refreshes that
 slot's key, and its region or model when given, in place: the same number, the same hooks,
 the same transcripts. A region or model not given is the slot's own: its region is the one
 asked first, and its model is kept.

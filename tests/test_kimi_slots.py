@@ -1047,11 +1047,11 @@ def test_a_plain_settings_file_that_does_not_read_still_makes_the_slot_and_says_
 ) -> None:
     _installed(monkeypatch)
     (fake_home / ".claude" / "settings.json").write_text("{not json")
-    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
+    account = kimi_slots.add(FAKE_KEY).status.account
+    result = CliRunner().invoke(app, _rekey(account, key_file))
     assert result.exit_code == 0, result.output
     assert "permissions were not merged into it" in result.output
     assert "accounts settings --sync" in result.output
-    (account,) = core.managed_accounts()
     assert provider.is_kimi(account) and _rules(account)["allow"] == provider.board_rules()
 
 
@@ -1082,68 +1082,134 @@ def key_file(tmp_path: Path) -> Path:
     return path
 
 
-def test_accounts_add_kimi_names_the_new_slot(
+def _rekey(account: Any, key_file: Path | str) -> list[str]:
+    return [
+        *("accounts", "add", "--kimi", "--slot"),
+        str(account.slot),
+        "--key-file",
+        str(key_file),
+    ]
+
+
+def _keys(account: Any) -> str:
+    return Path(account.config_dir / provider.KEY_FILE).read_text(encoding="utf-8").strip()
+
+
+@pytest.mark.parametrize("more", [[], ["--new"], ["--agent", "kimi"], ["--region", "global"]])
+def test_accounts_add_kimi_adds_none_and_names_kimi_codes_own_way_in_one_sentence(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi, key_file: Path, more: list[str]
+) -> None:
+    """0.10.8: Kimi Code is offered, Claude Code on a Kimi key no more. No key is asked for, none
+    is sent, and where such an account is here its key's replacement is named beside."""
+    _installed(monkeypatch)
+    asked: list[str] = []
+    monkeypatch.setattr(service, "http_get", lambda url, headers: asked.append(url))
+    words = ["accounts", "add", "--kimi", *more, "--key-file", str(key_file)]
+    refused = CliRunner().invoke(app, words)
+    said = " ".join(refused.output.split())
+    assert refused.exit_code == 1
+    assert said == (
+        "✗ rlx adds no new account that runs Claude Code on a Kimi key: add a Kimi Code account "
+        "with rlx accounts add --agent kimi"
+    )
+    assert core.managed_accounts() == [] and asked == []
+
+    monkeypatch.setattr(service, "http_get", kimi)
+    first = kimi_slots.add(FAKE_KEY).status.account
+    beside = " ".join(CliRunner().invoke(app, words).output.split())
+    again = f"rlx accounts add --kimi --slot {first.slot}"
+    assert beside == f"{said}, or replace the key of account {first.slot} with {again}"
+
+    monkeypatch.setattr(service, "http_get", Kimi(takes={GLOBAL: OTHER_KEY}))
+    second = kimi_slots.add(OTHER_KEY, new=True).status.account
+    several = " ".join(CliRunner().invoke(app, words).output.split())
+    both = f"{first.slot}, {second.slot}"
+    command = "rlx accounts add --kimi --slot <slot>"
+    assert several == f"{said}, or replace the key of one of accounts {both} with {command}"
+    assert [a.slot for a in core.managed_accounts()] == [first.slot, second.slot]
+
+
+def test_the_command_replaces_the_key_of_the_slot_it_names(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi, key_file: Path
 ) -> None:
     _installed(monkeypatch)
-    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
+    account = kimi_slots.add(FAKE_KEY).status.account
+    result = CliRunner().invoke(app, _rekey(account, key_file))
     assert result.exit_code == 0, result.output
-    (account,) = core.managed_accounts()
-    # the kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6):
-    # Kimi Code key (beta) beside native Kimi Code (KM1)
     kind = provider.KIMI_ROW.shown
-    assert f"Added {kind} account {account.slot}" in result.output, result.output
+    assert f"Replaced the key of {kind} account {account.slot}" in result.output, result.output
     assert FAKE_KEY not in result.output and FAKE_KEY[-8:] not in result.output
 
-    result = CliRunner().invoke(
-        app, ["--json", "accounts", "add", "--kimi", "--key-file", str(key_file)]
-    )
+    result = CliRunner().invoke(app, ["--json", *_rekey(account, key_file)])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["refreshed"] == account.slot and payload["added"] is None
     assert payload["provider"]["region"] == "global"
+    assert [a.slot for a in core.managed_accounts()] == [account.slot]
 
 
-def test_accounts_add_kimi_with_a_wrong_key_exits_non_zero_and_adds_nothing(
-    fake_home: Path, monkeypatch: pytest.MonkeyPatch, key_file: Path
+def test_a_key_kimi_refuses_exits_non_zero_and_leaves_the_slot_its_own(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi, key_file: Path
 ) -> None:
     _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
     monkeypatch.setattr(service, "http_get", Kimi())
-    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
+    result = CliRunner().invoke(app, _rekey(account, key_file))
     assert result.exit_code != 0
-    assert "Kimi refused the key" in result.output and "Nothing was added" in result.output
+    assert "Kimi refused the key" in result.output and "Nothing was changed" in result.output
     assert FAKE_KEY[-8:] not in result.output
-    assert core.managed_accounts() == []
+    assert _keys(account) == FAKE_KEY
 
 
-def test_accounts_add_kimi_reads_the_key_from_stdin(
+def test_the_command_reads_the_key_from_stdin(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
     _installed(monkeypatch)
-    result = CliRunner().invoke(
-        app, ["accounts", "add", "--kimi", "--key-file", "-"], input=FAKE_KEY + "\n"
-    )
+    account = kimi_slots.add(FAKE_KEY).status.account
+    result = CliRunner().invoke(app, _rekey(account, "-"), input=FAKE_KEY + "\n")
     assert result.exit_code == 0, result.output
-    assert len(core.managed_accounts()) == 1
+    assert _keys(account) == FAKE_KEY
+
+
+def test_a_slot_of_another_kind_is_refused_and_no_new_one_is_suggested(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi, key_file: Path
+) -> None:
+    _installed(monkeypatch)
+    plain = core.create_account()
+    refused = CliRunner().invoke(app, _rekey(plain, key_file))
+    said = " ".join(refused.output.split())
+    assert refused.exit_code != 0
+    assert said.endswith(f"✗ slot {plain.slot} is not a Kimi account — its key cannot be replaced")
 
 
 def test_the_kimi_flags_go_with_kimi_only(fake_home: Path, key_file: Path) -> None:
     result = CliRunner().invoke(app, ["accounts", "add", "--key-file", str(key_file)])
-    assert result.exit_code != 0 and "go with --kimi only" in result.output
-    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--agent", "codex"])
+    assert result.exit_code != 0 and "goes with --ergo or --kimi only" in result.output
+    words = ["accounts", "add", "--kimi", "--slot", "2", "--agent", "codex"]
+    result = CliRunner().invoke(app, words)
     assert result.exit_code != 0 and "takes no --agent" in result.output
 
 
-def test_accounts_add_kimi_without_a_terminal_asks_for_a_key_file(fake_home: Path) -> None:
-    result = CliRunner().invoke(app, ["accounts", "add", "--kimi"])
+def test_without_a_terminal_the_command_asks_for_a_key_file(fake_home: Path) -> None:
+    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--slot", "2"])
     assert result.exit_code != 0 and "--key-file" in result.output
+
+
+def test_a_key_account_bound_by_its_old_words_is_still_found(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Up to 0.10.7 it read ``Kimi Code key`` where an email would be, and could be named so."""
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    for words in ("Kimi Code key", "kimi code key", "Claude Code on Kimi"):
+        assert service.resolve(words).slot == account.slot, words
 
 
 def test_app_settings_preset_account_names_a_kimi_slot_by_its_kind_with_its_mark(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
-    """App settings' preset account select names a slot on a Kimi key by that key, where an
-    email would be: ``Kimi Code`` is an agent's name (KM1); a plain slot as before."""
+    """App settings' preset account select names a slot on a Kimi key by its kind, where an
+    email would be; a plain slot as before."""
     from aisquare.cli.ui.views.app_settings import account_options
     from aisquare.models import ClaudeAccount
 
@@ -1151,7 +1217,7 @@ def test_app_settings_preset_account_names_a_kimi_slot_by_its_kind_with_its_mark
     account = kimi_slots.add(FAKE_KEY).status.account
     plain = ClaudeAccount(slot=1, config_dir=fake_home / ".claude")
     shown = {value: label.plain for label, value in account_options([plain, account], None)}
-    assert shown[str(account.slot)] == f"{account.slot} · Kimi Code key (beta)"
+    assert shown[str(account.slot)] == f"{account.slot} · Claude Code on Kimi (beta)"
     assert shown["1"] == "1 · not signed in"
 
 
@@ -1164,8 +1230,8 @@ def test_accounts_list_shows_the_provider(
     assert result.exit_code == 0, result.output
     (row,) = [line for line in result.output.splitlines() if line.startswith(str(account.slot))]
     # its kind with the beta mark, as every place a person sees it (RP3c, 0.10.5), by the name
-    # the add menu gives it: Kimi Code (beta), never Kimi (beta) (RP3c tester, seq 12455)
-    assert "Kimi Code (beta) · global" in row and "k3.1-pro" in row and "✓" in row
+    # the pickers give it, never Kimi (beta) (RP3c tester, seq 12455)
+    assert "Claude Code on Kimi (beta) · global" in row and "k3.1-pro" in row and "✓" in row
     assert "not signed in" not in row and "@" not in row
 
     result = CliRunner().invoke(app, ["--json", "accounts", "list"])
@@ -1263,7 +1329,7 @@ def test_the_provider_is_found_by_config_dir_and_by_number(
         return account_provider.in_env({home: str(config_dir)}, agent)
 
     found = in_env(account.config_dir)
-    assert found is not None and found.host == "api.kimi.ai" and found.label == "Kimi Code"
+    assert found is not None and found.host == "api.kimi.ai" and found.label == "Kimi"
     assert found.account.slot == account.slot
     assert in_env(account.config_dir, None) == found  # the one agent a provider backs
     assert account_provider.of_slot(core.AGENT, account.slot) == found

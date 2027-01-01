@@ -215,14 +215,12 @@ def test_with_no_kimi_program_it_is_offered_as_codex_is_with_where_to_get_it(
 
 
 def test_a_kimi_models_refusals_name_kimi_code_by_its_name() -> None:
-    codex = ClaudeAccount(slot=3, agent="codex", config_dir=Path("/nonexistent/codex"))
     for words in (
         kimi_routing.no_account("k3.1-pro"),
         kimi_routing.agent_refusal("Codex", "k3.1-pro"),
-        kimi_routing.account_refusal(codex, "k3.1-pro"),
     ):
         assert "Kimi Code" in words and "experimental" not in words, words
-        assert "Kimi Code CLI" not in words, words
+        assert "Kimi Code CLI" not in words and "Claude Code" not in words, words
     assert "rlx accounts add --agent kimi" in kimi_routing.no_account("k3.1-pro")
 
 

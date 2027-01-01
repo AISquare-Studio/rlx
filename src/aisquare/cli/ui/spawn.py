@@ -578,9 +578,8 @@ def account_choice(status: ClaudeAccountStatus, mark: Text | None = None) -> str
     """``2 · me@example.com``, ``3 · work · w@example.com`` for an aliased one: the slot, then
     who it is as the Accounts page and the target picker name it (Q1), never its built-in
     ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one. A
-    provider's slot names its kind as the add menu does, a beta one with its mark
-    (``4 · Kimi Code (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``;
-    ``4 · Kimi Code key (beta)``, never Kimi Code's, whose logins are listed by name).
+    provider's slot names its kind, a beta one with its mark (``4 · Claude Code on Kimi
+    (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``).
 
     With ``mark``, its agent's first, as the Accounts page's rows carry it
     (``views.accounts.agent_mark``: ``✻  2 · me@example.com``, ``>_ 5 · w@example.com``): for a

@@ -185,7 +185,7 @@ BrowserOpt = Annotated[
 
 
 def staged_kind(row: claude_provider.Provider) -> str:
-    """``Kimi Code (beta)``: a kind of account on another provider's key as its option's help
+    """``Amazon Ergo (beta)``: a kind of account on another provider's key as its option's help
     opens, by its name and its stage's mark (``types.stage_mark``), as the app's add menu
     names it."""
     return row.label + row.stage_mark
@@ -195,10 +195,9 @@ KimiOpt = Annotated[
     bool,
     typer.Option(
         "--kimi",
-        help=f"{staged_kind(claude_provider.KIMI_ROW)}: a Claude Code account backed by your "
-        "Kimi Code subscription. Asks for the Kimi Code Console key (hidden), checks it with "
-        "Kimi, and makes a slot whose Claude Code runs on Kimi. Again later: replaces that "
-        "slot's key in place.",
+        help="With --slot: replace the key of an account that runs Claude Code on a Kimi key. "
+        "Asks for the new Kimi Code Console key (hidden) and checks it with Kimi first. For a "
+        "new account use --agent kimi.",
     ),
 ]
 ErgoOpt = Annotated[
@@ -225,8 +224,8 @@ RegionOpt = Annotated[
     str | None,
     typer.Option(
         "--region",
-        help="--kimi: global (kimi.ai) or china (kimi.com), found by trying both when not "
-        "given. --ergo: the AWS Region the Bedrock key was made in (default us-west-2).",
+        help="--agent kimi, and --kimi: global (kimi.ai) or china (kimi.com); --kimi tries both "
+        "when not given. --ergo: the AWS Region the Bedrock key was made in (default us-west-2).",
         metavar="REGION",
     ),
 ]
@@ -243,7 +242,7 @@ KimiModelOpt = Annotated[
     str | None,
     typer.Option(
         "--model",
-        help="--kimi: the model the slot pins: k3.1-pro (the default, 256K context) or "
+        help="--kimi: the model the slot pins from now on: k3.1-pro (256K context) or "
         "k3.1-pro[1m] (1M context, Pro plans and up). --ergo: its inference profile, global "
         "(any commercial Region, the default) or us (US Regions only, 10% more).",
         metavar="MODEL",
@@ -259,7 +258,7 @@ KimiSlotOpt = Annotated[
 ]
 KimiNewOpt = Annotated[
     bool,
-    typer.Option("--new", help="--kimi, --ergo: add another such account beside the one there is."),
+    typer.Option("--new", help="--ergo: add another such account beside the one there is."),
 ]
 
 BROWSER_STEPS = "finish the sign-in in the browser it opens"
@@ -512,8 +511,8 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         provider = status.provider
         if provider is not None:  # a provider-backed slot: where it runs, where an email
             # would be, and its model, which the plan cell said before it said the tier (#106);
-            # the kind by the name the add menu gives it, a beta kind's mark after it, dim
-            # (0.10.5): Kimi Code (beta), never Kimi (beta)
+            # the kind by the name the pickers give it, a beta kind's mark after it, dim
+            # (0.10.5): Claude Code on Kimi (beta), never Kimi (beta)
             who = Text(provider.label)
             who.append(provider.stage_mark, style="dim")
             who.append(f" · {provider.region} · {provider.model}")
@@ -1307,7 +1306,9 @@ def default(
         if core.needs_opt_in(chosen):
             # The owner's opt-in (`set_default`): said, as `accounts enable` would say it.
             provided = claude_provider.provider_of(chosen)
-            runs_on = provided.label if provided is not None else core.agent_label(chosen.agent)
+            runs_on = (
+                provided.spec.service if provided is not None else core.agent_label(chosen.agent)
+            )
             stdout_console().print(
                 f"  · it runs on {runs_on}: as the default it is in automatic selection too",
                 markup=False,
@@ -1495,10 +1496,9 @@ def add(
     """Add an account: a fresh slot, signed in through the agent's own login.
 
     Claude Code's first session signs in; --agent codex runs codex login in the slot's own
-    CODEX_HOME. Either way the slot's hooks are connected after. --kimi makes a Claude Code
-    slot that runs on a Kimi Code subscription instead, from its Console key; --ergo one that
-    runs on Amazon Ergo on Bedrock, from a Bedrock API key: no session is opened, and --json is
-    honoured.
+    CODEX_HOME, and --agent kimi runs kimi login in its own KIMI_CODE_HOME. Either way the slot's
+    hooks are connected after. --ergo makes a Claude Code slot that runs on Amazon Ergo on
+    Bedrock instead, from a Bedrock API key: no session is opened, and --json is honoured.
     """
     key_only = {
         "--key-file": key_file is not None,
@@ -1508,9 +1508,11 @@ def add(
         "--new": new,
     }
     if kimi and ergo:
-        fail("--kimi and --ergo each add one kind of account: one or the other", error="usage")
+        fail("--kimi and --ergo are two kinds of account: one or the other", error="usage")
     if kimi:
-        _add_kimi(agent, browser, key_file=key_file, region=region, model=model, slot=slot, new=new)
+        if slot is None or new:
+            fail(_no_new_kimi_key(), error="usage")
+        _replace_kimi_key(agent, browser, key_file=key_file, region=region, model=model, slot=slot)
         return
     if ergo:
         _add_ergo(
@@ -1526,7 +1528,8 @@ def add(
         also = ""
         if "--region" in stray and regional:
             also = f" (--region also with {' or '.join(f'--agent {a}' for a in regional)})"
-        fail(f"{', '.join(stray)} go with --kimi only, or with --ergo{also}", error="usage")
+        verb = "goes" if len(stray) == 1 else "go"
+        fail(f"{', '.join(stray)} {verb} with --ergo or --kimi only{also}", error="usage")
     whose = _agent(agent)
     slots = core.kind(whose)
     if region is not None and region not in slots.regions:
@@ -1682,29 +1685,42 @@ def _read_key(
         fail("No key given. Nothing was added.", error="cancelled", exit_code=130)
 
 
-def _add_kimi(
+def _no_new_kimi_key() -> str:
+    """Why ``accounts add --kimi`` adds nothing (0.10.8): the way to a Kimi Code account, and,
+    where an account on a Kimi key is here, the way to replace its key."""
+    from aisquare.services import kimi_slots
+
+    said = (
+        "rlx adds no new account that runs Claude Code on a Kimi key: add a Kimi Code account "
+        f"with {prog.word()} accounts add --agent kimi"
+    )
+    here = [str(account.slot) for account in kimi_slots.kimi_accounts()]
+    if not here:
+        return said
+    one = len(here) == 1
+    whose = f"account {here[0]}" if one else f"one of accounts {', '.join(here)}"
+    again = f"{prog.word()} accounts add --kimi --slot {here[0] if one else '<slot>'}"
+    return f"{said}, or replace the key of {whose} with {again}"
+
+
+def _replace_kimi_key(
     agent: str | None,
     browser: bool,
     *,
     key_file: Path | None,
     region: str | None,
     model: str | None,
-    slot: str | None,
-    new: bool,
+    slot: str,
 ) -> None:
-    """``accounts add --kimi``: a Claude Code slot on Kimi Code (``services.kimi_slots``)."""
+    """``accounts add --kimi --slot N``: a new key for an account that runs Claude Code on a Kimi
+    key (``services.kimi_slots``)."""
     from aisquare.core.agent_adapters import claude_provider
     from aisquare.services import kimi_slots
 
     if agent is not None and not claude_provider.hosts(_agent(agent)):
-        fail("--kimi makes a Claude Code account: it takes no --agent", error="usage")
+        fail("--kimi is for a Claude Code account's key: it takes no --agent", error="usage")
     if browser:
         fail("--browser is for a Codex sign-in; --kimi signs in with a key", error="usage")
-    if slot is not None and new:
-        fail(
-            "--slot replaces a Kimi account's key; --new adds another: one or the other",
-            error="usage",
-        )
     try:
         kimi_slots.check_choices(region=region, model=model)
     except kimi_slots.KimiError as exc:
@@ -1714,13 +1730,13 @@ def _add_kimi(
     if not get_state().json_output:
         console.print("Checking the key with Kimi…", style="dim")
     try:
-        added = kimi_slots.add(key, region=region, model=model, slot=slot, new=new)
+        added = kimi_slots.add(key, region=region, model=model, slot=slot)
     except accounts_service.ClaudeNotInstalled as exc:
         _fail_not_installed(exc)
     except kimi_slots.KeyRejected as exc:
-        fail(f"{exc}. Nothing was added.", error="key_rejected")
+        fail(f"{exc}. Nothing was changed.", error="key_rejected")
     except kimi_slots.NoKimiCode as exc:
-        fail(f"{exc}. Nothing was added.", error="no_kimi_code")
+        fail(f"{exc}. Nothing was changed.", error="no_kimi_code")
     except accounts_service.NoSuchAccount as exc:
         fail(str(exc), error="not_found", ref=slot)
     except (kimi_slots.KimiError, OSError) as exc:
@@ -1729,10 +1745,10 @@ def _add_kimi(
 
 
 def _say_added(added: Any, *, row: claude_provider.Provider) -> None:
-    """What an add of a key account (``row``: Kimi Code's, Amazon Ergo's) says: ``--json``'s
+    """What an add or a re-key of a key account (``row``: Kimi's, Amazon Ergo's) says: ``--json``'s
     object, or the line naming the slot and where it runs, its notes, its hooks, how to open
-    it, and how to opt it into automatic selection. The kind is named as the add menu names
-    it, a beta one's mark on it (``Added Kimi Code (beta) account 4``), as the line under it
+    it, and how to opt it into automatic selection. The kind is named as the pickers name
+    it, a beta one's mark on it (``Added Amazon Ergo (beta) account 4``), as the line under it
     names it (:func:`~aisquare.core.agent_adapters.claude_kimi.opt_in_hint`)."""
     from aisquare.services import provider_slots
 

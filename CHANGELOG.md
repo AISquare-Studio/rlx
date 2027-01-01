@@ -36,6 +36,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   yes once, with *Take back* beside it, and Settings lists them all. The
   [guide](docs/opencode.md) has the rest.
 
+### Changed
+
+- **Claude Code on a Kimi key is no longer offered: Kimi Code takes its place.** *+ Add account* has
+  no entry for it, and `rlx accounts add --kimi` names `rlx accounts add --agent kimi` instead. An
+  account you have stays as it is: it runs, is picked and is resumed as before, you can replace its
+  key (*Replace key*, or `rlx accounts add --kimi --slot <slot>`) and remove it. It is now called
+  *Claude Code on Kimi*, so that you can tell it from Kimi Code.
+
 ### Fixed
 
 - **A long first prompt in one paragraph starts a Kimi Code agent.** Over 1,000 characters in at

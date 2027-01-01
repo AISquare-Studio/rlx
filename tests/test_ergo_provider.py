@@ -165,8 +165,8 @@ def test_the_table_has_kimi_first_and_ergo_beside_it_with_kimis_row_as_it_was() 
     assert list(provider.PROVIDERS) == [provider.KIMI, provider.ERGO]
     kimi = provider.PROVIDERS[provider.KIMI]
     assert (kimi.label, kimi.identity, kimi.key_file) == (
-        "Kimi Code",
-        "Kimi Code key",
+        "Claude Code on Kimi",
+        "Claude Code on Kimi",
         "kimi-code.key",
     )
     assert kimi.base_url("global") == provider.REGIONS["global"]
@@ -723,7 +723,7 @@ def test_a_session_never_moves_between_kimi_ergo_or_two_ergo_routes(
     kimi = _kimi_slot()
     agent = core.AGENT
     refused = account_provider.crossing(agent, west.slot, kimi)
-    assert refused is not None and "Amazon Ergo" in refused and "Kimi Code" in refused
+    assert refused is not None and "Amazon Ergo" in refused and "a Kimi account" in refused
     assert account_provider.crossing(agent, kimi.slot, west) is not None
     assert account_provider.crossing(agent, west.slot, east) is not None
     assert account_provider.crossing(agent, west.slot, west_too) is None
@@ -758,7 +758,7 @@ def test_a_refusal_between_two_routes_of_one_provider_names_both_routes(
             "Amazon Ergo · us-west-2 · global profile (Bedrock)",
             "Amazon Ergo · us-west-2 · us profile (Bedrock)",
         ),
-        "kimi": ("Kimi Code · China (kimi.com)", "Kimi Code · global (kimi.ai)"),
+        "kimi": ("Kimi · China (kimi.com)", "Kimi · global (kimi.ai)"),
     }
     for name, refused in said.items():
         source, target = routes[name]

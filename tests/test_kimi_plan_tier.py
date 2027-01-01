@@ -6,7 +6,7 @@ The Accounts page and ``accounts list``/``usage`` show every account's plan: Cla
 nickname, ids and avatar: rlx reads the level's name alone and keeps nothing else
 (``claude_kimi.plan_tier``). It is asked beside a usage read Kimi answered, at most once a day
 per key (``refresh_plan``), and a key that changed is asked again; until a tier is read, or when
-``/me`` names none, the cell says the brand, ``Kimi Code``.
+``/me`` names none, the cell says the brand, ``Kimi``.
 
 Every key here is a fake ``sk-kimi-test-…``; every request goes to a scripted Kimi.
 """
@@ -81,7 +81,7 @@ def test_the_plan_cell_says_the_tier_me_names_and_rlx_keeps_nothing_else_of_it(
     fake_home: Path,
 ) -> None:
     account = _kimi_slot("a")
-    assert claude_kimi.plan_label(account) == "Kimi Code"  # no tier read yet: the brand
+    assert claude_kimi.plan_label(account) == "Kimi"  # no tier read yet: the brand
     kimi = _Kimi({"sk-kimi-test-a": _usages(0.4, now=NOW)}, {"sk-kimi-test-a": ME})
 
     _read(account, kimi)
@@ -110,7 +110,7 @@ def test_me_is_asked_once_a_day_per_key_and_again_for_a_new_key(fake_home: Path)
 
     # A new key may be another membership: the old tier is not its, and /me is asked again.
     (account.config_dir / claude_provider.KEY_FILE).write_text("sk-kimi-test-b\n")
-    assert claude_kimi.plan_label(account) == "Kimi Code"
+    assert claude_kimi.plan_label(account) == "Kimi"
     _read(account, kimi, NOW + timedelta(days=1, minutes=2))
     assert kimi.asked("me") == 3 and claude_kimi.plan_label(account) == "Kimi Allegretto"
 
@@ -137,7 +137,7 @@ def test_a_me_that_names_no_tier_leaves_the_brand_and_is_asked_again_a_day_later
     _read(account, kimi)
     _read(account, kimi, NOW + timedelta(hours=2))
 
-    assert claude_kimi.plan_label(account) == "Kimi Code"
+    assert claude_kimi.plan_label(account) == "Kimi"
     assert kimi.asked("me") == 1  # recorded as none: not asked at every read
 
 
@@ -156,7 +156,7 @@ def test_a_read_kimi_did_not_answer_asks_no_me(fake_home: Path) -> None:
     account = _kimi_slot("a")
     kimi = _Kimi({"sk-kimi-test-a": KIMI_401}, {"sk-kimi-test-a": ME})
     _read(account, kimi)
-    assert kimi.asked("me") == 0 and claude_kimi.plan_label(account) == "Kimi Code"
+    assert kimi.asked("me") == 0 and claude_kimi.plan_label(account) == "Kimi"
 
 
 def test_the_cli_tables_show_the_tier_and_the_month_in_the_pages_columns(
