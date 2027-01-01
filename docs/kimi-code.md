@@ -38,9 +38,10 @@ In the TUI, choose *Kimi Code* from the ▾ beside the Accounts page's add butto
 a URL and a code: open the URL on any device where you're signed in to the Kimi account, and
 approve. The sign-in is on kimi.ai unless you add `--region china` (kimi.com).
 
-A new account stays out of automatic selection until you enable it; `--account <slot>` runs it
-before that. So does an account that you enabled in 0.10.6 or 0.10.7 and then turned Kimi Code off:
-the Accounts page and `rlx accounts` list it as *not enabled*.
+A new account stays out of automatic selection until you enable it: the Accounts page shows it as
+*not enabled*, and `rlx accounts` marks it `(auto off)` and names the command that enables it.
+`--account <slot>` runs it before that. An account that you enabled in 0.10.6 or 0.10.7, and then
+turned Kimi Code off, waits for you in the same way.
 
 **Or use the login you have.** Kimi Code keeps its login and settings in one folder:
 `KIMI_CODE_HOME` when your shell sets it, `~/.kimi-code` otherwise. With no Kimi Code account of
@@ -423,6 +424,12 @@ own files keep their line endings, and a file rlx made (`config.toml` when conne
   doesn't make it safe to type into. To run one of its commands, type it in the agent's pane
   yourself.
 - **Folder trust.** A fleet launch trusts the agent's folder for it, so Kimi Code doesn't ask.
+- **Its suggestions.** Since 2.12.0 Kimi Code suggests your next prompt, faint, in its empty input
+  box, and asks the model for one after every turn. rlx turns that off where it starts Kimi Code,
+  because nobody sits there to take it: it writes `prompt_prediction = { enabled = false }` into the
+  account's `config.toml`. To have the suggestions, change that line to `true` rather than add a
+  `[prompt_prediction]` section, which the file may not hold twice. rlx keeps your word for it, and
+  doesn't take a suggestion for something you typed.
 - **Its credentials.** Kimi Code passes its whole environment on to every Bash command, MCP
   server and hook it starts. So every session rlx starts on Kimi Code leaves out the Kimi keys
   it reads from the environment: `rlx launch` and the fleet, `rlx accounts run`, and a slot's

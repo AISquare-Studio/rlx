@@ -13,9 +13,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Accounts page, in the sidebar and in `rlx doctor`. Where the `kimi` program is missing, rlx says
   where to get it. It was an experiment that you had to turn on, and now needs no setting. A home
   where it was off gains the offer and nothing else, and rlx picks a Kimi Code account by itself
-  only once you enable it, as before. If you enabled one in an earlier rlx and then turned Kimi Code
-  off, the account shows as *not enabled*: press *Enable* on its row, or run `rlx accounts enable
-  <slot>`, to have rlx pick it by itself again. The same holds if you turned Kimi Code on with
+  only once you enable it, as before: until then its row says *not enabled*. If you enabled one in an
+  earlier rlx and then turned Kimi Code off, the account waits for you in the same way: press
+  *Enable* on its row, or run `rlx accounts enable <slot>`, to have rlx pick it by itself again. The
+  same holds if you turned Kimi Code on with
   `AISQUARE_EXPERIMENTAL_KIMI` alone. What came with the setting is
   there for everyone. The sidebar says every agent's accounts in one line, such as
   `● Accounts: ✻3 58% >_1 70%`, and in words when you hover over it. Spawn lists every agent's
@@ -58,6 +59,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   longer than 20 seconds to draw its prompt. rlx gave up then: the agent stood at an empty prompt,
   its first message was never sent, and its task never began. rlx now waits up to two minutes, as it
   does for Claude Code.
+- **Kimi Code's own suggestion no longer keeps messages out.** Since 2.12.0 Kimi Code suggests your
+  next prompt in its empty input box. rlx took that for something you had typed, so a message to the
+  agent became a board note, and the agent did not leave when it was stopped. rlx now tells the two
+  apart. It also turns the suggestions off in the agents it starts, as each one costs a request to
+  the model after every turn; the [guide](docs/kimi-code.md) says how to have them.
+- **A Kimi Code agent's turn no longer hangs when rlx is updated at that moment.** A prompt sent in
+  the instant in which the `rlx` program was being replaced could leave Kimi Code 2.9.0 in a turn
+  that never ended. This holds from the first update after this one.
+- **Every account that waits for you to enable it says so.** Only an account on another provider's
+  key was marked in `rlx accounts`, and none on the Accounts page. Now each says *not enabled* on the
+  page, and `(auto off)` with the command that enables it in `rlx accounts`.
 - **An old Kimi Code of your own is no fault of rlx's setup.** Where nothing in rlx uses Kimi Code,
   `rlx doctor` says that the installed release is too old for rlx, and no longer warns of it.
 - **A Kimi Code agent whose turn is over no longer shows as working or needing you.** An answer
