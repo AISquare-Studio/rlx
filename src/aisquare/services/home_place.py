@@ -84,20 +84,20 @@ def chosen_folder(text: str) -> Path:
     """The folder the person named, whole: ``~`` read as theirs, and a folder dropped on a
     terminal as the terminal writes it (quoted, or a backslash before each space)."""
     said = text.strip()
-    if said and not os.path.lexists(_from_home(said)):
+    if said and not os.path.lexists(_tilde_written_out(said)):
         with contextlib.suppress(ValueError):
             words = shlex.split(said)
             if len(words) == 1:
                 said = words[0]
     if not said:
         raise PlaceRefused("name a folder")
-    folder = Path(_from_home(said))
+    folder = Path(_tilde_written_out(said))
     if not folder.is_absolute():
         raise PlaceRefused(f"{said} is not a whole path: start it with / or ~")
     return folder
 
 
-def _from_home(text: str) -> str:
+def _tilde_written_out(text: str) -> str:
     return str(Path.home()) + text[1:] if text == "~" or text.startswith("~/") else text
 
 
@@ -114,7 +114,7 @@ def look_at(text: str, *, needs: int = 0) -> Target:
         raise PlaceRefused("rlx cannot keep its files in another folder on Windows yet")
     chosen = chosen_folder(text)
     folder = own_folder_in(chosen)
-    stands = _nearest_there(folder, chosen)
+    stands = _nearest_folder_there(folder, chosen)
     _refuse_by_name(folder, chosen)
     _refuse_what_is_there(folder)
     disk = disks.disk_of(stands)
@@ -134,7 +134,7 @@ def look_at(text: str, *, needs: int = 0) -> Target:
     return Target(folder, free, disk, other_disk=_on_another_disk(stands))
 
 
-def _nearest_there(folder: Path, chosen: Path) -> Path:
+def _nearest_folder_there(folder: Path, chosen: Path) -> Path:
     """The folder that is there already, in which rlx's own is made: itself, the chosen one, or
     the one that holds it. Any further up, and a disk that is not connected would be read as
     a folder to make."""
@@ -423,8 +423,8 @@ class Started:
 def start_home_in(text: str, *, sure: bool = False) -> Started:
     """A new home in the folder the person named, with ``~/.rlx`` leading to it. Only on a
     machine that has no home: :class:`PlaceRefused` where there is one, or a variable names it.
-    One that is there and could not be used is taken back (:func:`_take_back`; ``sure``: the
-    person said that what changed around it is right).
+    One that is there and could not be used is taken back (:func:`_start_on_what_is_there`;
+    ``sure``: the person said that what changed around it is right).
 
     The link is made last and in one step. Stopped before it, the run leaves a folder that
     holds only its mark, which the next run takes up, and no home."""
@@ -434,7 +434,7 @@ def start_home_in(text: str, *, sure: bool = False) -> Started:
     home = Path.home() / paths.HOME_NAME
     away = home_away.why_no_home()
     if away is not None:
-        return _take_back(text, away, sure=sure)
+        return _start_on_what_is_there(text, away, sure=sure)
     here = read_place()
     if here is not None and home.is_symlink() and _wants(text) == here.folder:
         return Started(home, here.folder, _on_another_disk(here.folder))
@@ -444,7 +444,7 @@ def start_home_in(text: str, *, sure: bool = False) -> Started:
     _bring_out_the_record(text)
     away = home_away.why_no_home()
     if away is not None:
-        return _take_back(text, away, sure=sure)
+        return _start_on_what_is_there(text, away, sure=sure)
     target = look_at(text)
     folder = target.folder
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -487,7 +487,7 @@ def _bring_out_the_record(text: str) -> None:
             return
 
 
-def _take_back(text: str, away: home_away.Away, *, sure: bool) -> Started:
+def _start_on_what_is_there(text: str, away: home_away.Away, *, sure: bool) -> Started:
     """The home that is there again, in the folder the person named: ``~/.rlx`` leads to it once
     more, and what changed around it is taken as right once the person says so. Only the home
     that was there: the same id and the same count."""
@@ -512,11 +512,11 @@ def _take_back(text: str, away: home_away.Away, *, sure: bool) -> Started:
 
 def use_what_is_there(*, sure: bool = False) -> Started:
     """The home that was, where it was: what the app's page does when it says that something has
-    changed around it, or that the link is gone (:func:`_take_back`)."""
+    changed around it, or that the link is gone (:func:`_start_on_what_is_there`)."""
     away, place = home_away.why_no_home(), read_place()
     if away is None or place is None:
         raise PlaceRefused("nothing is wrong with rlx's files")
-    return _take_back(str(place.folder.parent), away, sure=sure)
+    return _start_on_what_is_there(str(place.folder.parent), away, sure=sure)
 
 
 START_EMPTY = "start empty"

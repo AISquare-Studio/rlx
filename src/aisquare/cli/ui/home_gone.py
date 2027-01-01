@@ -26,6 +26,8 @@ from aisquare.cli.ui.theme import DEFAULT_THEME, RLX_CSS, register_themes, theme
 from aisquare.core import home_away, paths
 from aisquare.services import home_change, home_forecast, home_place
 
+LOOK_WORKER = "home-look"
+"""The worker that looks whether the files are there again."""
 LOOK_SECONDS = 2.0
 """How often the page looks for the files."""
 
@@ -69,7 +71,7 @@ class HomeGone(ModalScreen[Answer]):
         with Vertical() as box:
             box.border_title = "rlx cannot open its files"
             yield Static(Text(self._fact), id="home-fact")
-            yield Static(Text(self._goes_on()), id="home-goes-on")
+            yield Static(Text(self._what_goes_on()), id="home-goes-on")
             said = Static("", id="home-said", classes="said")
             said.display = False
             yield said
@@ -82,7 +84,7 @@ class HomeGone(ModalScreen[Answer]):
                     yield Button("Start empty…", id="home-empty")
                 yield Button("Quit", id="home-quit")
 
-    def _goes_on(self) -> str:
+    def _what_goes_on(self) -> str:
         opens = "rlx opens" if self._starting else "rlx opens again"
         return (
             f"{opens} by itself as soon as it can. Agents that run keep running. What they write "
@@ -90,23 +92,23 @@ class HomeGone(ModalScreen[Answer]):
         )
 
     def on_mount(self) -> None:
-        self._offer(None)
-        self.set_interval(LOOK_SECONDS, self.look)
-        self.look()
+        self._offer_the_older(None)
+        self.set_interval(LOOK_SECONDS, self.look_for_the_home)
+        self.look_for_the_home()
 
-    def look(self, *, asked: bool = False) -> None:
+    def look_for_the_home(self, *, asked: bool = False) -> None:
         """Look once more, in a thread: a disk that is slow to answer never holds the page."""
         if self._looking:
             return
         self._looking = True
 
-        def ask() -> None:
+        def ask_off_the_screen() -> None:
             away = self._look_for()
-            self.app.call_from_thread(self._looked, away, asked)
+            self.app.call_from_thread(self._looked_for_the_home, away, asked)
 
-        self.run_worker(ask, thread=True, name="home-look", exit_on_error=False)
+        self.run_worker(ask_off_the_screen, thread=True, name=LOOK_WORKER, exit_on_error=False)
 
-    def _looked(self, away: home_away.Away | None, asked: bool) -> None:
+    def _looked_for_the_home(self, away: home_away.Away | None, asked: bool) -> None:
         self._looking = False
         if not self.is_attached:
             return
@@ -116,33 +118,33 @@ class HomeGone(ModalScreen[Answer]):
         if away.fact != self._fact:
             self._fact = away.fact
             self.query_one("#home-fact", Static).update(Text(away.fact))
-            self.say(None)
+            self.say_on_the_page(None)
         elif asked:
-            self.say("Not yet.")
-        self._offer(away)
+            self.say_on_the_page("Not yet.")
+        self._offer_the_older(away)
 
-    def _offer(self, away: home_away.Away | None) -> None:
+    def _offer_the_older(self, away: home_away.Away | None) -> None:
         """*Use these files*: they are there, and only the person can say that they are right."""
         use = self.query_one("#home-use", Button)
         use.display = away is not None and (away.usable or away.kind == "unlinked")
 
-    def say(self, what: str | None) -> None:
+    def say_on_the_page(self, what: str | None) -> None:
         said = self.query_one("#home-said", Static)
         said.update(Text(what or ""))
         said.display = what is not None
 
     def action_look(self) -> None:
-        self.look(asked=True)
+        self.look_for_the_home(asked=True)
 
     def action_quit_rlx(self) -> None:
         self.dismiss("quit")
 
     @on(Button.Pressed, "#home-look")
-    def _again(self) -> None:
-        self.look(asked=True)
+    def _try_again(self) -> None:
+        self.look_for_the_home(asked=True)
 
     @on(Button.Pressed, "#home-quit")
-    def _quit(self) -> None:
+    def _leave_the_page(self) -> None:
         self.dismiss("quit")
 
     @on(Button.Pressed, "#home-use")
@@ -150,9 +152,9 @@ class HomeGone(ModalScreen[Answer]):
         try:
             home_place.use_what_is_there(sure=True)
         except (home_place.PlaceRefused, OSError) as exc:
-            self.say(str(exc))
+            self.say_on_the_page(str(exc))
             return
-        self.look()
+        self.look_for_the_home()
 
     @on(Button.Pressed, "#home-empty")
     def _empty(self) -> None:
@@ -165,7 +167,7 @@ class HomeGone(ModalScreen[Answer]):
 
     def _emptied(self, done: bool | None) -> None:
         if done:
-            self.look()
+            self.look_for_the_home()
 
 
 class UseOlder(ModalScreen[bool]):
@@ -250,12 +252,12 @@ class StartEmpty(ModalScreen[bool]):
         return " ".join(typed.split()).casefold() == home_place.START_EMPTY
 
     @on(Input.Changed, "#empty-words")
-    def _typed(self) -> None:
+    def _typed_the_words(self) -> None:
         self.query_one("#empty-go", Button).disabled = not self._meant()
 
     @on(Input.Submitted, "#empty-words")
     @on(Button.Pressed, "#empty-go")
-    def _go(self) -> None:
+    def _start_it_empty(self) -> None:
         if not self._meant():
             return
         try:
@@ -271,7 +273,7 @@ class StartEmpty(ModalScreen[bool]):
         self.dismiss(False)
 
     @on(Button.Pressed, "#empty-back")
-    def _back(self) -> None:
+    def _back_to_the_page(self) -> None:
         self.dismiss(False)
 
 
@@ -291,9 +293,11 @@ class HomeGoneApp(App[Answer]):
     def on_mount(self) -> None:
         register_themes(self)
         self.theme = DEFAULT_THEME
-        self.push_screen(HomeGone(self._away.fact, starting=True, look=self._look), self._done)
+        self.push_screen(
+            HomeGone(self._away.fact, starting=True, look=self._look), self._started_empty
+        )
 
-    def _done(self, answer: Any) -> None:
+    def _started_empty(self, answer: Any) -> None:
         self.exit(answer)
 
 

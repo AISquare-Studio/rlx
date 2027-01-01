@@ -39,7 +39,7 @@ class CountStopped(Exception):
     """The person did not wait for it."""
 
 
-def count(
+def count_files(
     folder: Path,
     *,
     said: Callable[[Size], None] = lambda size: None,
@@ -85,7 +85,7 @@ class Forecast:
     seconds: float
     pauses: WhatPauses
 
-    def lines(self) -> list[str]:
+    def in_words(self) -> list[str]:
         """What the person reads before they say yes."""
         said = [
             f"Copies {shown_bytes(self.size.bytes)} to {paths.shown(self.change.folder)} first, "

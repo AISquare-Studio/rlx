@@ -40,7 +40,6 @@ import shutil
 import signal
 import sqlite3
 import threading
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime
@@ -64,9 +63,6 @@ PART_MARK = "part-copy.json"
 """The first file in a copy, and the last to go: what has it may be deleted."""
 
 STORE = b"rlx.db"
-TIDY_ASKED_EVERY = 1.0
-"""How often a pass of Tidy is asked whether it is done, in seconds."""
-
 _VERSION = 1
 
 Say = Callable[[str], None]
@@ -140,14 +136,14 @@ class ChangeFailed(Exception):
         self.resumed = resumed or []
 
 
-def home() -> Path:
+def plain_home() -> Path:
     return Path.home() / paths.HOME_NAME
 
 
 # --- looking ------------------------------------------------------------------------------------
 
 
-def look(text: str, *, needs: int = 0) -> Change:
+def look_before_moving(text: str, *, needs: int = 0) -> Change:
     """What moving the home to the folder the person named would be; :class:`PlaceRefused` where
     it cannot. ``needs``: how much is copied, in bytes, as far as it is known. Changes nothing."""
     variable = paths.home_variable()
@@ -160,10 +156,10 @@ def look(text: str, *, needs: int = 0) -> Change:
     if not here.is_dir():
         raise PlaceRefused("there are no files of rlx's yet")
     source = Path(os.path.realpath(here))
-    old_first = here != home()
+    old_first = here != plain_home()
     if not swap.can_exchange(Path.home()):
         raise PlaceRefused("the disk your own folder is on cannot switch two folders in one step")
-    if os.path.abspath(home_place.chosen_folder(text)) == str(home()):
+    if os.path.abspath(home_place.chosen_folder(text)) == str(plain_home()):
         return _look_back(source, needs)
     if home_place.own_folder_in(home_place.chosen_folder(text)) == source:
         raise PlaceRefused(f"rlx's files are in {source} already")
@@ -181,8 +177,8 @@ def look(text: str, *, needs: int = 0) -> Change:
 
 
 def _look_back(source: Path, needs: int) -> Change:
-    if not os.path.islink(home()):
-        raise PlaceRefused(f"rlx's files are in {paths.shown(home())} already")
+    if not os.path.islink(plain_home()):
+        raise PlaceRefused(f"rlx's files are in {paths.shown(plain_home())} already")
     free = shutil.disk_usage(Path.home()).free
     wanted = max(home_place.LEAST_ROOM, needs + needs // 20)
     if free < wanted:
@@ -190,7 +186,7 @@ def _look_back(source: Path, needs: int) -> Change:
             f"there is not enough room: {home_place.shown_bytes(free)} free, and rlx needs "
             f"{home_place.shown_bytes(wanted)}"
         )
-    return Change("back", source, home(), free, False, None, _name_after(source))
+    return Change("back", source, plain_home(), free, False, None, _name_after(source))
 
 
 # --- the move -----------------------------------------------------------------------------------
@@ -208,34 +204,37 @@ def change_home(
     and resume it. Raises :class:`PlaceRefused` and :class:`ChangeFailed` with the home as it was,
     :class:`ChangeStopped` when the person stopped the copy."""
     finish_what_broke_off(say)
-    found = look(text, needs=needs)
+    found = look_before_moving(text, needs=needs)
     if found.old_home_first:
-        say(f"bringing {paths.shown(found.source)} to {paths.shown(home())} first")
+        say(f"bringing {paths.shown(found.source)} to {paths.shown(plain_home())} first")
         try:
             home_migration.move_home(say=say, pause=True)
         except (home_migration.MigrationRefused, home_migration.MigrationFailed) as exc:
             raise ChangeFailed(exc.reason, list(exc.resumed)) from exc
     try:
-        with home_migration._one_at_a_time(str(home()), named=False):
+        with home_migration._one_at_a_time(str(plain_home()), named=False):
             _tidy_up_after_a_crash(say)
-            found = look(text, needs=needs)
+            found = look_before_moving(text, needs=needs)
             _delete_parts(found.folder)
             with _NoTidy() as tidy:
-                return _Move(found, say=say, progress=progress, stop=stop, tidy=tidy).run()
+                return _Move(
+                    found, say=say, progress=progress, stop=stop, tidy=tidy
+                ).move_the_home()
     except home_migration.MigrationRefused as exc:
         raise ChangeFailed(exc.reason, list(exc.resumed)) from exc
 
 
 class _NoTidy:
-    """Tidy's own lock, held while the home moves: a pass asks only at its start whether one does,
-    and may last an hour. Taken at once where it is free; else waited for before anything is
-    paused (:meth:`wait`)."""
+    """Tidy's own lock, held while the home moves, as a pass asks only at its start whether one
+    does. It is one for the whole machine, and a pass may hold it for an hour, so it is never
+    waited for: a pass over this home ends with the home's watcher, which the move stops, and the
+    lock is asked for again then (:meth:`take_tidys_lock`)."""
 
     def __init__(self) -> None:
         self._fd: int | None = None
 
     def __enter__(self) -> _NoTidy:
-        self._take()
+        self.take_tidys_lock()
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -245,33 +244,22 @@ class _NoTidy:
             os.close(self._fd)
             self._fd = None
 
-    def _take(self) -> bool:
+    def take_tidys_lock(self) -> None:
         from aisquare.services import tidy
 
         lock = tidy.pass_lock()
         if lock is None or self._fd is not None:
-            return True
+            return
         try:
             fd = open_lock_file(lock, mode=0o600)
         except OSError:
-            return True  # a pass could not take it either
+            return  # a pass could not take it either
         try:
             acquire(fd, wait_s=0)
         except (TimeoutError, OSError):
             os.close(fd)
-            return False
-        self._fd = fd
-        return True
-
-    def wait(self, say: Say, stop: Callable[[], bool]) -> None:
-        said = False
-        while not self._take():
-            if stop():
-                raise ChangeStopped
-            if not said:
-                say("waiting until Tidy is done; nothing is paused yet")
-                said = True
-            time.sleep(TIDY_ASKED_EVERY)
+        else:
+            self._fd = fd
 
 
 class _Move:
@@ -288,8 +276,8 @@ class _Move:
     ) -> None:
         self._tidy = tidy
         self._found, self._say = found, _never_in_the_way(say)
-        mark = read_mark(home())
-        here = home()
+        mark = read_mark(plain_home())
+        here = plain_home()
         new_id = uuid4().hex
         beside = found.folder.parent
         self._mark = replace(
@@ -314,7 +302,7 @@ class _Move:
         self._progress, self._stop = progress, stop
         self._part = Path(self.steps.part)
 
-    def run(self) -> Changed:
+    def move_the_home(self) -> Changed:
         found, steps = self._found, self.steps
         _save_steps(steps)
         copy: home_copy.Copy | None = None
@@ -338,21 +326,20 @@ class _Move:
             )
             self._say("copying; everything goes on running")
             copy.first_round()
-            self._tidy.wait(self._say, self._stop)
             return self._switch_over(copy)
         except BaseException as exc:
             if copy is not None:
                 copy.close()
             if _switched(steps):
                 raise
-            left = _take_back(steps)
+            left = _undo_the_move(steps)
             if began and not self._part.parent.is_dir():
                 left = self._part  # its disk was pulled out
-            if isinstance(exc, (home_copy.CopyStopped, ChangeStopped, KeyboardInterrupt)):
+            if isinstance(exc, (home_copy.CopyStopped, KeyboardInterrupt)):
                 raise ChangeStopped from exc
             if not isinstance(exc, (ChangeFailed, home_copy.CopyFailed, OSError, sqlite3.Error)):
                 raise
-            failed = exc if isinstance(exc, ChangeFailed) else ChangeFailed(_why(exc))
+            failed = exc if isinstance(exc, ChangeFailed) else ChangeFailed(_why_it_failed(exc))
             if left is not None:
                 failed.reason += f". Part of a copy is left in {left}: the next try deletes it"
                 failed.args = (failed.reason,)
@@ -363,19 +350,19 @@ class _Move:
     def _switch_over(self, copy: home_copy.Copy) -> Changed:
         """Pause, switch, resume. From the first pause on, whatever happens, what was paused is
         resumed on the home as it stands."""
-        here = home()
+        here = plain_home()
         with _held_off():
             self._stage("pausing")
             paused = home_migration.pause_the_home(here, say=self._say)
             failed: ChangeFailed | None = None
             try:
-                self._switch(copy)
+                self._switch_homes(copy)
             except ChangeFailed as exc:
                 failed = exc
             except Exception as exc:  # whatever it is, what was paused comes back
-                failed = ChangeFailed(_why(exc))
+                failed = ChangeFailed(_why_it_failed(exc))
             switched = _switched(self.steps)
-            changed = self._after(copy) if switched else None
+            changed = self._after_the_switch(copy) if switched else None
             self._stage("switched" if switched else "copying")
             notes, resumed = home_migration.resume_the_home(paused, here, say=self._say)
             if changed is None:
@@ -394,13 +381,14 @@ class _Move:
         self.steps.stage = stage
         _save_steps(self.steps)
 
-    def _switch(self, copy: home_copy.Copy) -> None:
+    def _switch_homes(self, copy: home_copy.Copy) -> None:
+        self._tidy.take_tidys_lock()
         still = home_migration.what_still_runs()
         if still is not None:
             raise ChangeFailed(still)
         self._stage(home_away.SWITCHING)
         self._say("switching: this is the part in which nothing runs")
-        here = home()
+        here = plain_home()
         with _store_held(here / os.fsdecode(STORE)) as store:
             copy.second_round(held=frozenset({STORE}) if store is not None else frozenset())
             if store is not None:
@@ -421,7 +409,7 @@ class _Move:
 
     def _exchange(self) -> None:
         """``~/.rlx`` from the old folder to the new one, in one step."""
-        here, steps, part = home(), self.steps, self._part
+        here, steps, part = plain_home(), self.steps, self._part
         if steps.way == "back":
             swap.exchange(here, part)  # the part's name is the link now
             return
@@ -441,11 +429,11 @@ class _Move:
         link.symlink_to(folder, target_is_directory=True)
         os.replace(link, here)
 
-    def _after(self, copy: home_copy.Copy) -> Changed:
+    def _after_the_switch(self, copy: home_copy.Copy) -> Changed:
         """What the switched home needs before anything runs on it."""
         found, steps = self._found, self.steps
-        before = _settle(steps, _highest_account())
-        changed = Changed(Path(os.path.realpath(home())), before, found.other_disk, copy.left)
+        before = _settle_the_homes(steps, _highest_account())
+        changed = Changed(Path(os.path.realpath(plain_home())), before, found.other_disk, copy.left)
         copy.now_at(before, changed.folder)
         try:
             own = frozenset({STORE, os.fsencode(paths.MARK)})
@@ -454,7 +442,7 @@ class _Move:
         except (home_copy.CopyFailed, OSError, sqlite3.Error) as exc:
             changed.notes.append(
                 f"whether anything was written to {paths.shown(changed.before)} at the last moment "
-                f"could not be looked at ({_why(exc)})"
+                f"could not be looked at ({_why_it_failed(exc)})"
             )
         changed.notes += follow_the_folder(found.source, changed.folder)
         return changed
@@ -473,7 +461,7 @@ def _never_in_the_way(say: Say) -> Say:
 def _known_as() -> str:
     """The home as project ids have spelled it until now: ``~/.rlx``, or the folder that a link
     the person made themselves led to."""
-    here = home()
+    here = plain_home()
     if os.path.islink(here):
         return os.path.realpath(here)
     return str(Path(os.path.realpath(here.parent)) / here.name)
@@ -481,12 +469,12 @@ def _known_as() -> str:
 
 def _name_after(source: Path) -> Path:
     """The name the folder the files are in now gets: beside where it is."""
-    if os.path.islink(home()):
-        return _free_name(source.with_name(f"{home_place.FOLDER}-before"))
-    return _free_name(home().with_name(f"{paths.HOME_NAME}-before"))
+    if os.path.islink(plain_home()):
+        return _free_place_beside(source.with_name(f"{home_place.FOLDER}-before"))
+    return _free_place_beside(plain_home().with_name(f"{paths.HOME_NAME}-before"))
 
 
-def _free_name(path: Path) -> Path:
+def _free_place_beside(path: Path) -> Path:
     """``path`` with today's date, and a number from the second one of a day on."""
     name = path.with_name(f"{path.name}-{date.today().isoformat()}")
     for number in range(2, 1000):
@@ -498,12 +486,12 @@ def _free_name(path: Path) -> Path:
 
 def _by_its_one_name(source: Path) -> Callable[[str], str]:
     """A link's text in the copy: one that names the old folder itself names ``~/.rlx``."""
-    old, here = str(source), str(home())
+    old, here = str(source), str(plain_home())
 
-    def rewrite(text: str) -> str:
+    def to_the_one_name(text: str) -> str:
         return here + text[len(old) :] if text == old or text.startswith(f"{old}/") else text
 
-    return rewrite if old != here else lambda text: text
+    return to_the_one_name if old != here else lambda text: text
 
 
 def _only_what_a_start_left(folder: Path) -> None:
@@ -515,7 +503,7 @@ def _only_what_a_start_left(folder: Path) -> None:
     folder.rmdir()
 
 
-def _why(exc: BaseException) -> str:
+def _why_it_failed(exc: BaseException) -> str:
     if isinstance(exc, OSError):
         return f"{exc.filename or ''}: {exc.strerror or exc}".strip(": ")
     return str(exc) or type(exc).__name__
@@ -611,7 +599,7 @@ def close_if_open(store: Path) -> None:
             held.execute("COMMIT")
 
 
-def open_again(store: Path) -> None:
+def open_the_store_again(store: Path) -> None:
     """Take those triggers away, where there are any: the folder is the home, or is again."""
     if not is_closed(store):
         return
@@ -631,7 +619,7 @@ def open_again(store: Path) -> None:
 
 
 def _write_part_mark(part: Path, steps: Steps) -> None:
-    body = {"version": _VERSION, "home": str(home()), "computer": disks.computer_id()}
+    body = {"version": _VERSION, "home": str(plain_home()), "computer": disks.computer_id()}
     body |= {"id": steps.id, "count": steps.count}
     write_replacing(part / PART_MARK, json.dumps(body) + "\n", keep_mode=False, owner_only=True)
 
@@ -642,9 +630,9 @@ def _is_part_of_a_copy(folder: Path) -> bool:
     if folder.is_symlink() or not folder.is_dir():
         return False
     found = paths.read_small_object(folder / PART_MARK)
-    if found is None or os.path.realpath(folder) == os.path.realpath(home()):
+    if found is None or os.path.realpath(folder) == os.path.realpath(plain_home()):
         return False
-    return (found.get("home"), found.get("computer")) == (str(home()), disks.computer_id())
+    return (found.get("home"), found.get("computer")) == (str(plain_home()), disks.computer_id())
 
 
 def _delete_part(folder: Path) -> None:
@@ -711,7 +699,7 @@ def _forget_steps(steps: Steps) -> None:
 
 def _switched(steps: Steps) -> bool:
     """Whether ``~/.rlx`` is the new home: asked of itself, never of the steps file."""
-    here = home()
+    here = plain_home()
     if steps.way == "back":
         if os.path.islink(here):
             return False
@@ -721,11 +709,11 @@ def _switched(steps: Steps) -> bool:
     return mark is not None and (mark.id, mark.count) == (steps.id, steps.count)
 
 
-def _settle(steps: Steps, highest: int = 0) -> Path:
+def _settle_the_homes(steps: Steps, highest: int = 0) -> Path:
     """The notes of a home that was switched: the small file says where it is, the old folder has
     its name and its mark. Each is done once, however often this runs. Where the old folder
     is."""
-    (home() / PART_MARK).unlink(missing_ok=True)
+    (plain_home() / PART_MARK).unlink(missing_ok=True)
     place = read_place()
     if steps.way == "back":
         paths.place_record_path().unlink(missing_ok=True)
@@ -745,25 +733,25 @@ def _settle(steps: Steps, highest: int = 0) -> Path:
         mark = mark or Mark(steps.id, steps.count - 1)
         with contextlib.suppress(OSError):
             write_mark(left, replace(mark, left=datetime.now(UTC).date().isoformat()))
-    now = read_mark(home())
+    now = read_mark(plain_home())
     if now is not None and str(left) not in now.older:
-        write_mark(home(), replace(now, older=(*now.older, str(left))))
+        write_mark(plain_home(), replace(now, older=(*now.older, str(left))))
     with contextlib.suppress(sqlite3.Error):
         close_if_open(left / os.fsdecode(STORE))
     return left
 
 
-def _take_back(steps: Steps) -> Path | None:
+def _undo_the_move(steps: Steps) -> Path | None:
     """Nothing of a move that was not made: the copy goes, under either of its names, and what was
     prepared for the switch. What could not be deleted, if anything: its disk is gone."""
-    here, before = home(), Path(steps.before)
+    here, before = plain_home(), Path(steps.before)
     links = [before] if steps.way == "out" else [_new_link(steps)]
     for link in links:
         if link.is_symlink():
             link.unlink()
     if steps.stage != "copying":
         with contextlib.suppress(sqlite3.Error):
-            open_again(here / os.fsdecode(STORE))
+            open_the_store_again(here / os.fsdecode(STORE))
     left = None
     for copy in (Path(steps.part), Path(steps.folder)):
         try:
@@ -778,7 +766,7 @@ def _take_back(steps: Steps) -> Path | None:
 
 
 def _new_link(steps: Steps) -> Path:
-    here = home()
+    here = plain_home()
     return here.with_name(f"{here.name}-new-{steps.id[:8]}")
 
 
@@ -798,7 +786,7 @@ def remove_tree(folder: Path) -> None:
 def left_by_a_crash() -> Steps | None:
     """The steps of a move that broke off; ``None`` while one runs."""
     steps = read_steps()
-    if steps is None or paths.home_of()[0] != home() or is_locked(Path(steps.lock)):
+    if steps is None or paths.home_of()[0] != plain_home() or is_locked(Path(steps.lock)):
         return None
     return steps
 
@@ -818,15 +806,15 @@ def _tidy_up_after_a_crash(say: Say) -> bool:
         return False  # with the disk away nobody can say which home is whole
     if not _switched(steps):
         say("taking away the part of a copy an earlier run left")
-        _take_back(steps)
+        _undo_the_move(steps)
         return True
     say("finishing the move an earlier run made")
-    before = _settle(steps, _highest_account())
+    before = _settle_the_homes(steps, _highest_account())
     if steps.listing and Path(steps.listing).is_file() and before.is_dir():
         with contextlib.suppress(home_copy.CopyFailed, OSError, sqlite3.Error):
             copy = home_copy.Copy(
                 before,
-                Path(os.path.realpath(home())),
+                Path(os.path.realpath(plain_home())),
                 Path(steps.listing),
                 rewrite=_by_its_one_name(Path(steps.source)),
             )
@@ -838,7 +826,7 @@ def _tidy_up_after_a_crash(say: Say) -> bool:
                     say(line)
             finally:
                 copy.close()
-    follow_the_folder(Path(steps.source), Path(os.path.realpath(home())))
+    follow_the_folder(Path(steps.source), Path(os.path.realpath(plain_home())))
     _forget_steps(steps)
     return True
 
@@ -856,15 +844,15 @@ def mend() -> None:
     """A home in use whose store is closed is opened: after a move that broke off, or for a folder
     that a move left behind and the person took back by hand, which is the home from here on. Asked
     at the start of a command where ``home_away.needs_mending`` says so."""
-    here, steps = home(), read_steps()
+    here, steps = plain_home(), read_steps()
     if steps is not None:
         if left_by_a_crash() is not None and not _switched(steps):
-            open_again(here / os.fsdecode(STORE))
+            open_the_store_again(here / os.fsdecode(STORE))
         return
     mark = read_mark(here)
     if mark is None or mark.left is None:
         return
-    open_again(here / os.fsdecode(STORE))
+    open_the_store_again(here / os.fsdecode(STORE))
     home_migration._forget_pause(here)  # what ran on the day it was left has gone on since
     place = read_place() if not here.is_symlink() else None
     count = max(mark.count, 0 if place is None else place.count) + 1
@@ -878,20 +866,20 @@ def finish_what_broke_off(say: Say = lambda line: None) -> bool:
     resume, whose record is in the home, whichever folder that is. ``False``: there was none."""
     if left_by_a_crash() is None:
         return False
-    with home_migration._one_at_a_time(str(home()), named=False):
+    with home_migration._one_at_a_time(str(plain_home()), named=False):
         return _tidy_up_after_a_crash(say)
 
 
 def use_older(folder: Path) -> Path:
     """The folder the home left on a known day is the home again, in place of one whose disk is
     gone: the person asked for it by that day. What is on the disk is left alone."""
-    here, place, away = home(), read_place(), home_away.why_no_home()
+    here, place, away = plain_home(), read_place(), home_away.why_no_home()
     if away is None or away.kind == "moving":
         raise PlaceRefused("rlx's files are there again" if away is None else away.said)
     mark = read_mark(folder)
     if mark is None or folder.is_symlink() or folder.parent != here.parent:
         raise PlaceRefused(f"{folder} does not hold an older copy of rlx's files")
-    open_again(folder / os.fsdecode(STORE))
+    open_the_store_again(folder / os.fsdecode(STORE))
     home_migration._forget_pause(folder)
     above = 0 if place is None else place.highest + 1
     count = max(mark.count, 0 if place is None else place.count) + 1
@@ -924,7 +912,7 @@ def follow_the_folder(old: Path, new: Path) -> list[str]:
             if not one.ok
         ]
     except Exception as exc:
-        notes.append(f"the hooks were not written again ({_why(exc)})")
+        notes.append(f"the hooks were not written again ({_why_it_failed(exc)})")
     with contextlib.suppress(Exception):
         _follow_conversations(old, new)
     return notes
@@ -941,7 +929,7 @@ def _follow_conversations(old: Path, new: Path) -> None:
     captain and of *Your week* run in the home: their folders get a second name."""
     from aisquare.core.claude_sharing import memory_key
 
-    here = home()
+    here = plain_home()
     inside = [
         folder.relative_to(here)
         for folder in (here, paths.your_week_dir(), paths.captain_dir())

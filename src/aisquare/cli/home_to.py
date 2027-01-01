@@ -13,6 +13,7 @@ import os
 import signal
 import time
 from collections.abc import Callable, Iterator
+from typing import Self
 
 import typer
 
@@ -25,7 +26,7 @@ from aisquare.services import home_change, home_copy, home_forecast, home_place
 from aisquare.services.home_place import PlaceRefused, shown_bytes
 
 
-def _line(text: str) -> None:
+def _say_line(text: str) -> None:
     stdout_console().print(text, markup=False, highlight=False)
 
 
@@ -44,23 +45,25 @@ def move_to(
     with _reopened(reopen):
         try:
             if not dry_run:
-                home_change.finish_what_broke_off(_says(json_output))
-            home_change.look(folder)
+                home_change.finish_what_broke_off(_says_unless_json(json_output))
+            home_change.look_before_moving(folder)
             if tidy_first and not dry_run:
-                _tidy(json_output)
-            size = _counted(json_output)
-            forecast = home_forecast.forecast(home_change.look(folder, needs=size.bytes), size)
+                _free_first(json_output)
+            size = _count_what_goes(json_output)
+            forecast = home_forecast.forecast(
+                home_change.look_before_moving(folder, needs=size.bytes), size
+            )
         except PlaceRefused as exc:
             fail(f"rlx's files were not moved: {exc.reason}", error="home_move_refused")
         except KeyboardInterrupt:
             fail("stopped: nothing changed", error="home_move_stopped")
         if dry_run and json_output:
-            _json(_planned(forecast))
+            _print_json(_plan_in_json(forecast))
             return
         if not json_output and not (yes and reopen):
-            _line(f"rlx moves its files out of {paths.shown(forecast.change.source)}.")
-            for line in forecast.lines():
-                _line(f"  {line}")
+            _say_line(f"rlx moves its files out of {paths.shown(forecast.change.source)}.")
+            for line in forecast.in_words():
+                _say_line(f"  {line}")
         if dry_run:
             return
         if forecast.pauses.blocked:
@@ -76,38 +79,38 @@ def move_to(
                     error="home_move_unconfirmed",
                 )
             if not typer.confirm("Move them?", default=False):
-                _line("nothing changed")
+                _say_line("nothing changed")
                 return
-        _make(folder, forecast, json_output)
+        _make_the_move(folder, forecast, json_output)
 
 
-def _make(folder: str, forecast: home_forecast.Forecast, json_output: bool) -> None:
+def _make_the_move(folder: str, forecast: home_forecast.Forecast, json_output: bool) -> None:
     size = forecast.size
     with _ends_gently() as stopped, _Shown(size, quiet=json_output) as shown:
         try:
             changed = home_change.change_home(
                 folder,
                 needs=size.bytes,
-                say=shown.say,
-                progress=shown.progress,
+                say=shown.say_the_step,
+                progress=shown.show_how_far,
                 stop=stopped,
             )
         except home_change.ChangeStopped:
-            shown.end()
+            shown.stop_showing()
             fail("stopped: nothing changed", error="home_move_stopped")
         except PlaceRefused as exc:
-            shown.end()
+            shown.stop_showing()
             fail(f"rlx's files were not moved: {exc.reason}", error="home_move_refused")
         except home_change.ChangeFailed as exc:
-            shown.end()
+            shown.stop_showing()
             for line in exc.resumed if not json_output else ():
-                _line(line)
+                _say_line(line)
             fail(
                 f"rlx's files were not moved, and are as they were: {exc.reason}",
                 error="home_move_failed",
             )
     if json_output:
-        _json(
+        _print_json(
             {
                 "moved": True,
                 "folder": str(changed.folder),
@@ -119,20 +122,20 @@ def _make(folder: str, forecast: home_forecast.Forecast, json_output: bool) -> N
             }
         )
         return
-    _line(f"✓ rlx keeps its files in {paths.shown(changed.folder)}.")
+    _say_line(f"✓ rlx keeps its files in {paths.shown(changed.folder)}.")
     for line in (*changed.notes, *changed.resumed):
-        _line(f"  {line}")
+        _say_line(f"  {line}")
     if changed.left_out.count:
-        _line(f"  {changed.left_out.count} files of the cache could not be read and stay behind.")
-    _line(
-        f"  {paths.shown(changed.before)} has them as they were. Delete it in App settings once "
-        "all is well."
-    )
+        _say_line(
+            f"  {changed.left_out.count} files of the cache could not be read and stay behind."
+        )
+    _say_line(f"  {paths.shown(changed.before)} has them as they were.")
+    _say_line("  Delete it in App settings once all is well.")
     if changed.other_disk:
-        _line("  Quit rlx and stop its agents before you take that disk out.")
+        _say_line("  Quit rlx and stop its agents before you take that disk out.")
 
 
-def _planned(forecast: home_forecast.Forecast) -> dict[str, object]:
+def _plan_in_json(forecast: home_forecast.Forecast) -> dict[str, object]:
     return {
         "dry_run": True,
         "from": str(forecast.change.source),
@@ -147,77 +150,92 @@ def _planned(forecast: home_forecast.Forecast) -> dict[str, object]:
     }
 
 
-def _json(payload: dict[str, object]) -> None:
+def _print_json(payload: dict[str, object]) -> None:
     import json
 
     typer.echo(json.dumps(payload, separators=(",", ":")))
 
 
-def _says(json_output: bool) -> Callable[[str], None]:
-    return (lambda line: None) if json_output else _line
+def _says_unless_json(json_output: bool) -> Callable[[str], None]:
+    return (lambda line: None) if json_output else _say_line
 
 
-def _tidy(json_output: bool) -> None:
+def _free_first(json_output: bool) -> None:
     """What Tidy frees by its own rules, before there is anything to copy."""
     from aisquare.services import tidy
 
-    with _status("freeing what nobody uses any more…", quiet=json_output):
+    with _Status("freeing what nobody uses any more…", quiet=json_output):
         report = tidy.apply(tidy.plan(size_kept=False))
-    _says(json_output)(f"freed {shown_bytes(report.bytes)} first")
+    _says_unless_json(json_output)(f"freed {shown_bytes(report.bytes)} first")
 
 
-def _counted(json_output: bool) -> home_forecast.Size:
-    with _status("counting your files…", quiet=json_output) as update:
-        return home_forecast.count(
+def _count_what_goes(json_output: bool) -> home_forecast.Size:
+    with _Status("counting your files…", quiet=json_output) as status:
+        return home_forecast.count_files(
             paths.aisquare_home().resolve(),
-            said=lambda size: update(f"counting your files… {shown_bytes(size.bytes)} so far"),
+            said=lambda size: status.show_now(
+                f"counting your files… {shown_bytes(size.bytes)} so far"
+            ),
         )
 
 
-@contextlib.contextmanager
-def _status(text: str, *, quiet: bool) -> Iterator[Callable[[str], None]]:
-    """A line that says what goes on, at a terminal."""
-    console = stderr_console()
-    if quiet or not console.is_terminal:
-        yield lambda _text: None
-        return
-    with console.status(text) as status:
-        yield lambda said: status.update(said)
+class _Status:
+    """One line at a terminal that says what goes on, and the lines that stay, above it."""
 
+    def __init__(self, text: str, *, quiet: bool) -> None:
+        console = stderr_console()
+        self._quiet, self._console = quiet, console
+        live = not quiet and console.is_terminal
+        self._live = console.status(text) if live else None
 
-class _Shown:
-    """How far the move is: one line that changes while it copies, then a line for each step."""
-
-    def __init__(self, size: home_forecast.Size, *, quiet: bool) -> None:
-        self._size, self._quiet = size, quiet
-        self._began = time.monotonic()
-        self._line = contextlib.ExitStack()
-        self._update: Callable[[str], None] = lambda text: None
-
-    def __enter__(self) -> _Shown:
-        self._update = self._line.enter_context(_status("copying…", quiet=self._quiet))
+    def __enter__(self) -> Self:
+        if self._live is not None:
+            self._live.start()
         return self
 
     def __exit__(self, *_: object) -> None:
-        self.end()
+        self.stop_showing()
 
-    def end(self) -> None:
-        """Before anything is printed that stays."""
-        self._line.close()
-        self._update = lambda text: None
+    def stop_showing(self) -> None:
+        if self._live is not None:
+            self._live.stop()
+            self._live = None
 
-    def say(self, text: str) -> None:
-        if not self._quiet:
-            _line(text)
-        self._update(f"{text}…")
+    def show_now(self, text: str) -> None:
+        if self._live is not None:
+            self._live.update(text)
 
-    def progress(self, done: home_copy.Progress) -> None:
+    def say_for_good(self, text: str) -> None:
+        if self._live is not None:
+            self._console.print(text, markup=False, highlight=False)
+        elif not self._quiet:
+            _say_line(text)
+
+
+class _Shown(_Status):
+    """How far the move is: one line that changes while it copies, then a line for each step."""
+
+    def __init__(self, size: home_forecast.Size, *, quiet: bool) -> None:
+        super().__init__("copying…", quiet=quiet)
+        self._size = size
+        self._began = time.monotonic()
+        self._copying = True
+
+    def say_the_step(self, text: str) -> None:
+        self._copying = text.startswith("copying")
+        self.say_for_good(text)
+        if not self._copying:
+            self.show_now("please wait: this part is short, and is not stopped halfway")
+
+    def show_how_far(self, done: home_copy.Progress) -> None:
+        if not self._copying:
+            return
         whole, took = max(self._size.bytes, 1), time.monotonic() - self._began
         part = min(done.bytes / whole, 1.0)
         left = ""
         if part > 0.02 and took > 3:
             left = f", {home_forecast.how_long(took / part - took)} left"
-        self._update(
+        self.show_now(
             f"copied {shown_bytes(done.bytes)} of {shown_bytes(whole)}{left}. Ctrl-C stops it, "
             "and nothing has changed by then"
         )
@@ -258,7 +276,7 @@ def _open_again() -> None:
     try:
         selfcli.exec_self(["ui"])
     except OSError as exc:
-        _line(f"rlx could not be opened again ({exc}). Type `{prog.word()}` to open it.")
+        _say_line(f"rlx could not be opened again ({exc}). Type `{prog.word()}` to open it.")
 
 
 def has_a_home() -> bool:
@@ -276,6 +294,6 @@ def target_is_home(folder: str) -> bool:
         wanted = home_place.own_folder_in(chosen)
     except PlaceRefused:
         return False
-    if os.path.abspath(chosen) == str(home_change.home()):
+    if os.path.abspath(chosen) == str(home_change.plain_home()):
         return not os.path.islink(chosen)
     return str(wanted) == str(paths.home_of()[0].resolve())

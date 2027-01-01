@@ -861,7 +861,7 @@ def _check_home_filesystem() -> DoctorCheck:
     shape = _config_file_kind()
     kind = filesystem_of(there)
     # A home in a folder of the person's choice is said with that folder.
-    home = f"{there}, kept in {os.path.realpath(there)}," if there.is_symlink() else str(there)
+    home = f"{there} (kept in {os.path.realpath(there)})" if there.is_symlink() else str(there)
     if kind is None:
         return _ok("filesystem", f"{home} — filesystem not determined; config: {shape}")
     if kind in _TRANSLATED_FILESYSTEMS:

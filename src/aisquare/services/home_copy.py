@@ -199,15 +199,15 @@ class Copy:
 
     def first_round(self) -> None:
         """Copy everything but the databases, while the source is worked in."""
-        self._pass(databases=False)
+        self._one_round(databases=False)
 
     def second_round(self, *, held: frozenset[bytes] = frozenset()) -> None:
         """Bring the copy up to date, the databases among it, once nothing works in the source.
         ``held``: databases the caller copies itself (the store, whose lock it holds)."""
-        self._pass(databases=True, held=held)
+        self._one_round(databases=True, held=held)
         for path, kind in self._listing.not_since(self._round):
             if kind != "beside":
-                self._remove(path, kind)
+                self._remove_copied(path, kind)
             self._listing.forget(path)
 
     def now_at(self, source: Path, target: Path) -> None:
@@ -232,7 +232,7 @@ class Copy:
         or new. What is under ``first`` comes first. ``but``: databases that are not asked about.
         A database counts by its log too, where a write may be all there is of it."""
         changed = set()
-        for path, info in self._walk(skip_loose=True):
+        for path, info in self._walk_the_home(skip_loose=True):
             kind, was = self._kind(path, info), self._listing.get(path)
             if kind in (None, "folder") or (was is not None and was == (kind, _seen(info))):
                 continue
@@ -251,7 +251,7 @@ class Copy:
         (:attr:`kept`). What was brought over, by name."""
         brought = []
         for path in paths:
-            info = self._look(path)
+            info = self._look_at_one(path)
             if info is None or stat.S_ISDIR(info.st_mode):
                 continue
             there = os.path.join(self._to, path)
@@ -297,26 +297,26 @@ class Copy:
 
     # --- one pass --------------------------------------------------------------------------
 
-    def _pass(self, *, databases: bool, held: frozenset[bytes] = frozenset()) -> None:
+    def _one_round(self, *, databases: bool, held: frozenset[bytes] = frozenset()) -> None:
         self._round += 1
         self._linked.clear()
         self._listing.begin()
         since = 0
         try:
-            for path, info in self._walk():
+            for path, info in self._walk_the_home():
                 if self._stop():
                     raise CopyStopped
-                self._one(path, info, databases=databases, held=held)
+                self._copy_one(path, info, databases=databases, held=held)
                 since += 1
                 if since >= 2000:
                     self._listing.commit()
                     self._listing.begin()
                     since = 0
-                self._say()
+                self._say_how_far()
         finally:
             self._listing.commit()
         self._both_are_there()
-        self._say(now=True)
+        self._say_how_far(now=True)
 
     def _both_are_there(self) -> None:
         """A disk that was pulled out looks like a folder with nothing in it: never taken for
@@ -327,9 +327,9 @@ class Copy:
         except OSError as exc:
             raise CopyFailed("a disk is not connected any more") from exc
         if (top.st_dev, top.st_ino) != self._top:
-            raise CopyFailed(f"{self._named(b'')} is another folder now")
+            raise CopyFailed(f"{self._name_said(b'')} is another folder now")
 
-    def _walk(self, *, skip_loose: bool = False) -> Iterator[tuple[bytes, os.stat_result]]:
+    def _walk_the_home(self, *, skip_loose: bool = False) -> Iterator[tuple[bytes, os.stat_result]]:
         """Every path of the source but its top, a folder before what is in it."""
         waiting = [b""]
         while waiting:
@@ -346,7 +346,7 @@ class Copy:
                 path = os.path.join(folder, name) if folder else name
                 if skip_loose and path == self._loose:
                     continue
-                info = self._look(path)
+                info = self._look_at_one(path)
                 if info is None:
                     continue
                 yield path, info
@@ -354,13 +354,13 @@ class Copy:
                     inside.append(path)
             waiting.extend(reversed(inside))
 
-    def _look(self, path: bytes) -> os.stat_result | None:
+    def _look_at_one(self, path: bytes) -> os.stat_result | None:
         try:
             return os.lstat(os.path.join(self._from, path))
         except (FileNotFoundError, NotADirectoryError):
             return None
 
-    def _one(
+    def _copy_one(
         self, path: bytes, info: os.stat_result, *, databases: bool, held: frozenset[bytes]
     ) -> None:
         seen, kind = _seen(info), self._kind(path, info)
@@ -370,7 +370,7 @@ class Copy:
         waits = kind == "beside" or (kind == "database" and (not databases or path in held))
         if waits:
             if was is not None and was[0] != kind:
-                self._remove(path, was[0])
+                self._remove_copied(path, was[0])
             self._listing.put(path, kind, seen, self._round)
             return
         if was is not None and was == (kind, seen) and kind != "database":
@@ -382,7 +382,7 @@ class Copy:
             self._listing.put(path, kind, seen, self._round)
             return
         if was is not None:
-            self._remove(path, was[0])
+            self._remove_copied(path, was[0])
         there = os.path.join(self._to, path)
         try:
             if kind == "folder":
@@ -393,22 +393,22 @@ class Copy:
                 self._listing.put_made(path, _as_made(there))
             elif kind == "database":
                 self._database(path, info)
-                seen = _seen(self._look(path) or info)
+                seen = _seen(self._look_at_one(path) or info)
             else:
                 self._file(path, info)
         except FileNotFoundError as exc:
             self._both_are_there()
             if os.path.lexists(os.path.join(self._from, path)):
                 self._cannot(path, exc)
-            self._remove(path, kind)  # gone while it was copied
+            self._remove_copied(path, kind)  # gone while it was copied
             return
         except OSError as exc:
             if exc.errno == errno.EEXIST:
                 raise CopyFailed(
-                    f"two names in {self._named(path)} are one name on that disk"
+                    f"two names in {self._name_said(path)} are one name on that disk"
                 ) from exc
             self._cannot(path, exc)
-            self._remove(path, kind)
+            self._remove_copied(path, kind)
             return
         self._listing.put(path, kind, seen, self._round)
 
@@ -448,10 +448,10 @@ class Copy:
         if exc.errno == errno.ENOSPC:
             raise CopyFailed("the disk is full") from exc
         raise CopyFailed(
-            f"{self._named(path)} could not be copied ({exc.strerror or exc})"
+            f"{self._name_said(path)} could not be copied ({exc.strerror or exc})"
         ) from exc
 
-    def _named(self, path: bytes) -> str:
+    def _name_said(self, path: bytes) -> str:
         return shown(Path(os.fsdecode(os.path.join(self._from, path))))
 
     # --- one thing -------------------------------------------------------------------------
@@ -468,9 +468,9 @@ class Copy:
         here = os.path.join(self._from, path)
         copy_bytes(here, there, info, stop=self._stop, copied=self._add)
         if not self._in_loose(path) and not same_bytes(here, there):
-            now = self._look(path)
+            now = self._look_at_one(path)
             if now is not None and _seen(now) == _seen(info):
-                raise CopyFailed(f"{self._named(path)} is not the same on that disk")
+                raise CopyFailed(f"{self._name_said(path)} is not the same on that disk")
         os.chmod(there, stat.S_IMODE(info.st_mode))
         os.utime(there, ns=(info.st_atime_ns, info.st_mtime_ns))
         self._files += 1
@@ -492,7 +492,7 @@ class Copy:
         self._files += 1
         self._bytes += info.st_size
 
-    def _remove(self, path: bytes, kind: str) -> None:
+    def _remove_copied(self, path: bytes, kind: str) -> None:
         """Nothing at ``path`` in the copy, where a ``kind`` was put: a database with its log."""
         there = os.path.join(self._to, path)
         for ending in (b"", *(BESIDE_A_DATABASE if kind == "database" else ())):
@@ -506,9 +506,9 @@ class Copy:
 
     def _add(self, count: int) -> None:
         self._bytes += count
-        self._say()
+        self._say_how_far()
 
-    def _say(self, *, now: bool = False) -> None:
+    def _say_how_far(self, *, now: bool = False) -> None:
         at = time.monotonic()
         if now or at - self._said_at >= SAID_EVERY:
             self._said_at = at

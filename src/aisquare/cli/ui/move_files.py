@@ -54,7 +54,7 @@ class Wanted(NamedTuple):
     folder: str
     tidy_first: bool
 
-    def command(self) -> tuple[str, ...]:
+    def as_hand_over(self) -> tuple[str, ...]:
         """What the app hands the terminal to."""
         words = ("move-home", "--to", self.folder, "--yes", "--reopen")
         return (*words, "--tidy") if self.tidy_first else words
@@ -109,21 +109,23 @@ class MoveFiles(ModalScreen[Wanted | None]):
 
     def _count_files(self) -> None:
         def so_far(size: Size) -> None:
-            self._show(self._size_said, f"Counting them… {shown_bytes(size.bytes)} so far")
+            self._show_the_size(self._size_said, f"Counting them… {shown_bytes(size.bytes)} so far")
 
         try:
-            size = home_forecast.count(
+            size = home_forecast.count_files(
                 paths.aisquare_home().resolve(), said=so_far, stop=lambda: self._gone
             )
         except CountStopped:
             return
-        self._show(self._counted, size)
+        self._show_the_size(self._counted_the_files, size)
 
     def _what_tidy_frees(self) -> None:
         if tidy.DELETES:
-            self._show(self._tidy_frees, home_forecast.freed_first(tidy.plan(size_kept=False)))
+            self._show_the_size(
+                self._tidy_frees, home_forecast.freed_first(tidy.plan(size_kept=False))
+            )
 
-    def _show(self, paint: object, what: object) -> None:
+    def _show_the_size(self, paint: object, what: object) -> None:
         """Paint from a worker's thread, unless the dialog is gone."""
         if not self._gone and self.app.is_running:
             self.app.call_from_thread(paint, what)  # type: ignore[arg-type]
@@ -132,13 +134,13 @@ class MoveFiles(ModalScreen[Wanted | None]):
         if self.is_attached:
             self.query_one("#move-size", Static).update(Text(line))
 
-    def _counted(self, size: Size) -> None:
+    def _counted_the_files(self, size: Size) -> None:
         if not self.is_attached:
             return
         self._counted_size = size
         self._size_said(f"{shown_bytes(size.bytes)} in {size.files:,} files and folders.")
         if self._asked is not None:
-            self._look()
+            self._look_at_the_folder()
 
     def _tidy_frees(self, size: int) -> None:
         self._frees = size
@@ -160,30 +162,30 @@ class MoveFiles(ModalScreen[Wanted | None]):
     # --- the folder ---------------------------------------------------------------------------
 
     @on(Input.Changed, "#move-to")
-    def _typed(self) -> None:
+    def _typed_a_folder(self) -> None:
         self._asked = self._forecast = None
         self._say(None)
         self.query_one("#move-takes").display = False
         self.query_one("#move-tidy").display = False
-        self._button("Next")
+        self._move_button("Next")
 
     @on(Input.Submitted, "#move-to")
-    def _entered(self) -> None:
+    def _entered_a_folder(self) -> None:
         if self._forecast is None:
-            self._ask()
+            self._ask_to_move()
 
     @on(Button.Pressed, "#move-next")
-    def _next(self, event: Button.Pressed) -> None:
+    def _after_the_folder(self, event: Button.Pressed) -> None:
         event.stop()
         if self._forecast is None:
-            self._ask()
+            self._ask_to_move()
             return
         first = self.query_one("#move-tidy", Checkbox)
         self.dismiss(
             Wanted(str(self._asked), bool(first.display and not first.disabled and first.value))
         )
 
-    def _ask(self) -> None:
+    def _ask_to_move(self) -> None:
         text = self.query_one("#move-to", Input).value
         try:  # what its name alone says is answered at once
             home_place.chosen_folder(text)
@@ -191,49 +193,55 @@ class MoveFiles(ModalScreen[Wanted | None]):
             self._say(f"{exc.reason[0].upper()}{exc.reason[1:]}.")
             return
         self._asked = text
-        self._button("Looking at it…", waits=True)
-        self._look()
+        self._move_button("Looking at it…", waits=True)
+        self._look_at_the_folder()
 
-    def _look(self) -> None:
+    def _look_at_the_folder(self) -> None:
         text, size = self._asked, self._counted_size
 
         def looked() -> Forecast | str:
             try:
-                found = home_change.look(text or "", needs=size.bytes if size else 0)
+                found = home_change.look_before_moving(text or "", needs=size.bytes if size else 0)
                 return home_forecast.forecast(found, size or Size())
             except (PlaceRefused, OSError) as exc:
                 return str(exc)
 
-        def work() -> None:
-            self._show(self._looked, (text, size, looked()))
+        def look_off_the_screen() -> None:
+            self._show_the_size(self._looked_at_the_folder, (text, size, looked()))
 
-        self.run_worker(work, name=CHECK_WORKER, thread=True, exclusive=False, exit_on_error=False)
+        self.run_worker(
+            look_off_the_screen,
+            name=CHECK_WORKER,
+            thread=True,
+            exclusive=False,
+            exit_on_error=False,
+        )
 
-    def _looked(self, answer: tuple[str | None, Size | None, Forecast | str]) -> None:
+    def _looked_at_the_folder(self, answer: tuple[str | None, Size | None, Forecast | str]) -> None:
         text, size, found = answer
         if not self.is_attached or text != self._asked or text is None:
             return
         if isinstance(found, str):
             self._asked = None
             self._say(f"{found[0].upper()}{found[1:]}.")
-            self._button("Next")
+            self._move_button("Next")
             return
         if size is None:
-            self._button("Counting them…", waits=True)  # asked again once they are
+            self._move_button("Counting them…", waits=True)  # asked again once they are
             return
         if found.pauses.blocked:
             self._asked = None
             self._say(f"Not now: {found.pauses.blocked[0]}.")
-            self._button("Next")
+            self._move_button("Next")
             return
         self._forecast = found
-        self.query_one("#move-lines", Static).update(Text("\n".join(found.lines())))
+        self.query_one("#move-lines", Static).update(Text("\n".join(found.in_words())))
         self.query_one("#move-takes").display = True
         self._offer_tidy()
-        self._button("Close rlx and move")
+        self._move_button("Close rlx and move")
         self.query_one("#move-next", Button).focus()
 
-    def _button(self, label: str, *, waits: bool = False) -> None:
+    def _move_button(self, label: str, *, waits: bool = False) -> None:
         button = self.query_one("#move-next", Button)
         button.label, button.disabled = label, waits
         button.refresh(layout=True)
@@ -244,7 +252,7 @@ class MoveFiles(ModalScreen[Wanted | None]):
         said.display = what is not None
 
     @on(Button.Pressed, "#move-cancel")
-    def _cancelled(self, event: Button.Pressed) -> None:
+    def _moves_nothing(self, event: Button.Pressed) -> None:
         event.stop()
         self.dismiss(None)
 
@@ -285,7 +293,7 @@ class DeleteOlder(ModalScreen[bool]):
 
     def _count_it(self) -> None:
         try:
-            size = home_forecast.count(self._older.folder, stop=lambda: self._gone)
+            size = home_forecast.count_files(self._older.folder, stop=lambda: self._gone)
         except CountStopped:
             return
         if not self._gone and self.app.is_running:
@@ -301,7 +309,7 @@ class DeleteOlder(ModalScreen[bool]):
         self.dismiss(True)
 
     @on(Button.Pressed, "#older-keep")
-    def _keep(self, event: Button.Pressed) -> None:
+    def _keep_the_older(self, event: Button.Pressed) -> None:
         event.stop()
         self.dismiss(False)
 

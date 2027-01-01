@@ -52,7 +52,7 @@ class Standing:
     older: tuple[Older, ...]
 
 
-def standing() -> Standing:
+def where_the_files_stand() -> Standing:
     """Read now: one or two small files and a look at the disk's free room."""
     here = paths.aisquare_home()
     folder = Path(os.path.realpath(here))
@@ -71,8 +71,8 @@ class FilesPlace(Vertical):
     """The row, and one more while an older copy is there."""
 
     DEFAULT_CSS = """
-    FilesPlace { height: auto; }
-    FilesPlace > SettingRow { margin-bottom: 1; }
+    FilesPlace { height: auto; margin-bottom: 1; }
+    FilesPlace > SettingRow { margin-bottom: 0; }
     FilesPlace > #files-older-row { margin-top: 1; }
     """
 
@@ -103,7 +103,11 @@ class FilesPlace(Vertical):
 
     def read_files_place(self) -> None:
         self.run_worker(
-            standing, name=READ_WORKER, group=READ_WORKER, thread=True, exit_on_error=False
+            where_the_files_stand,
+            name=READ_WORKER,
+            group=READ_WORKER,
+            thread=True,
+            exit_on_error=False,
         )
 
     def _paint_files(self, stands: Standing) -> None:
@@ -133,7 +137,7 @@ class FilesPlace(Vertical):
 
     def _move_answered(self, wanted: Wanted | None) -> None:
         if wanted is not None:
-            self.post_message(DoctorView.HandOff(wanted.command()))
+            self.post_message(DoctorView.HandOff(wanted.as_hand_over()))
 
     # --- the older copy ------------------------------------------------------------------------
 
@@ -155,7 +159,7 @@ class FilesPlace(Vertical):
         if self._stands is not None:
             self._paint_files(self._stands)
 
-        def delete() -> str | None:
+        def delete_it_all() -> str | None:
             worker = get_current_worker()
             try:
                 home_forecast.delete_older(one.folder, stop=lambda: worker.is_cancelled)
@@ -164,7 +168,7 @@ class FilesPlace(Vertical):
             return None
 
         self.run_worker(
-            delete, name=DELETE_WORKER, group=DELETE_WORKER, thread=True, exit_on_error=False
+            delete_it_all, name=DELETE_WORKER, group=DELETE_WORKER, thread=True, exit_on_error=False
         )
 
     @on(Worker.StateChanged)

@@ -34,8 +34,16 @@ from aisquare.core import (
 )
 from aisquare.core.store import store_session
 from aisquare.core.workspace import project_id_for
-from aisquare.models import ProjectInfo
-from aisquare.services import home_change, home_copy, home_migration, home_place, lifecycle, tidy
+from aisquare.models import CheckStatus, ProjectInfo
+from aisquare.services import (
+    diagnostics,
+    home_change,
+    home_copy,
+    home_migration,
+    home_place,
+    lifecycle,
+    tidy,
+)
 from aisquare.services.home_change import ChangeFailed, ChangeStopped
 from aisquare.services.home_migration import PausedAgent, WhatPauses
 from aisquare.services.home_place import PlaceRefused
@@ -351,25 +359,36 @@ def test_a_switch_that_fails_resumes_everything_on_the_home_as_it_was(
     whole(fleet.home)
 
 
-def test_a_pass_of_tidy_is_waited_for_before_anything_is_paused(
+def test_a_pass_of_tidy_never_holds_a_move_up(
     fleet: Fleet, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """One lock for the whole machine, held for up to an hour: by the home's own watcher, which
+    the pause ends, or by another home's, which is no matter."""
     lock = tmp_path / "tidy.lock"
     monkeypatch.setattr(tidy, "pass_lock", lambda: lock)
-    monkeypatch.setattr(home_change, "TIDY_ASKED_EVERY", 0.01)
     fd = locking.open_lock_file(lock)
     locking.acquire(fd, wait_s=0)
-    seen: list[bool] = []
+    pause, held = home_migration._pause_everything, []
 
-    def until(line: str) -> None:
-        if "until Tidy is done" in line:
-            seen.append(fleet.runs)
-            locking.unlock(fd)
-            os.close(fd)
+    def and_its_watcher(*args: Any) -> None:
+        pause(*args)
+        os.close(fd)
 
-    home_change.change_home(str(fleet.disk("one")), say=until)
-    assert seen == [True]
-    assert locking.is_locked(lock) is not True, "and let go"
+    def round_two(copy: home_copy.Copy, **options: Any) -> None:
+        held.append(locking.is_locked(lock))
+        second(copy, **options)
+
+    second = home_copy.Copy.second_round
+    monkeypatch.setattr(home_migration, "_pause_everything", and_its_watcher)
+    monkeypatch.setattr(home_copy.Copy, "second_round", round_two)
+    fleet.move(fleet.disk("one"))
+    assert held == [True], "no other pass begins while it switches"
+    assert locking.is_locked(lock) is not True, "and it is let go"
+    other = locking.open_lock_file(lock)
+    locking.acquire(other, wait_s=0)
+    monkeypatch.setattr(home_migration, "_pause_everything", pause)
+    fleet.move("~/.rlx")
+    os.close(other)
     whole(fleet.home)
 
 
@@ -516,7 +535,7 @@ def test_hooks_are_silent_only_while_it_switches(
 def test_a_file_written_in_both_folders_keeps_the_home_s_own_and_is_named(
     fleet: Fleet, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = home_change._settle
+    real = home_change._settle_the_homes
 
     def and_both_write(steps: home_change.Steps, highest: int = 0) -> Path:
         before = real(steps, highest)
@@ -525,7 +544,7 @@ def test_a_file_written_in_both_folders_keeps_the_home_s_own_and_is_named(
             path.write_text(json.dumps({"token": token}), encoding="utf-8")
         return before
 
-    monkeypatch.setattr(home_change, "_settle", and_both_write)
+    monkeypatch.setattr(home_change, "_settle_the_homes", and_both_write)
     changed = fleet.move(fleet.disk("one"))
     assert login(fleet.home) == "3" and login(changed.before) == "2"
     assert changed.brought_over == []
@@ -540,24 +559,24 @@ def test_what_it_will_not_do_it_says_before_anything(
 ) -> None:
     one = fleet.disk("one")
     with pytest.raises(PlaceRefused, match="already"):
-        home_change.look("~/.rlx")
+        home_change.look_before_moving("~/.rlx")
     with pytest.raises(PlaceRefused, match="not enough room"):
-        home_change.look(str(one), needs=10**18)
+        home_change.look_before_moving(str(one), needs=10**18)
     fleet.move(one)
     with pytest.raises(PlaceRefused, match="already"):
-        home_change.look(str(one))
+        home_change.look_before_moving(str(one))
     with pytest.raises(PlaceRefused, match="not enough room"):
-        home_change.look("~/.rlx", needs=10**18)
+        home_change.look_before_moving("~/.rlx", needs=10**18)
     (fleet.disk("two") / "rlx-home").mkdir()
     (fleet.disk("two") / "rlx-home" / "rlx.db").write_text("x", encoding="utf-8")
     with pytest.raises(PlaceRefused, match="files of another rlx"):
-        home_change.look(str(fleet.disk("two")))
+        home_change.look_before_moving(str(fleet.disk("two")))
     monkeypatch.setattr(swap, "can_exchange", lambda folder: False)
     with pytest.raises(PlaceRefused, match="in one step"):
-        home_change.look(str(fleet.disk("three")))
+        home_change.look_before_moving(str(fleet.disk("three")))
     monkeypatch.setenv(paths.RLX_HOME_ENV, str(fleet.disk("four")))
     with pytest.raises(PlaceRefused, match="RLX_HOME says where"):
-        home_change.look(str(fleet.disk("three")))
+        home_change.look_before_moving(str(fleet.disk("three")))
 
 
 def test_a_second_move_at_once_is_refused(fleet: Fleet, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -676,6 +695,37 @@ def test_a_part_left_on_a_disk_that_was_pulled_out_goes_with_the_next_try(
     whole(fleet.home)
 
 
+def test_doctor_says_the_folder_the_files_are_kept_in(fleet: Fleet) -> None:
+    def said() -> str:
+        return diagnostics._check_home_filesystem().detail
+
+    assert "kept in" not in said()
+    moved = fleet.move(fleet.disk("one"))
+    assert f"{fleet.home} (kept in {moved.folder})" in said()
+    assert diagnostics._check_home_layout() is None, "a home on a disk is nothing to warn of"
+    fleet.move("~/.rlx")
+    assert "kept in" not in said()
+
+
+def test_doctor_names_a_copy_that_broke_off_and_its_advice_takes_it_away(fleet: Fleet) -> None:
+    disk = fleet.disk("one")
+    assert _run_until(
+        fleet, lambda: fleet.move(disk), 1, after=True, at=("first_round", home_copy.Copy)
+    )
+    row = diagnostics._check_home_layout()
+    assert row is not None and row.status is CheckStatus.warn
+    assert str(disk.resolve() / "rlx-home") in row.detail and "where they were" in row.detail
+    assert row.fix is not None and "move-home" in row.fix
+    assert list(disk.iterdir()), "control: part of a copy is there"
+
+    fleet.runs = False
+    result = CliRunner().invoke(app, ["move-home"])
+
+    assert result.exit_code == 0, result.output
+    assert list(disk.iterdir()) == [] and diagnostics._check_home_layout() is None
+    whole(fleet.home)
+
+
 def test_nothing_is_finished_or_undone_while_the_disk_is_away(fleet: Fleet) -> None:
     _run_until(fleet, lambda: fleet.move(fleet.disk("one")), 1, after=True, at="_exchange")
     fleet.disk("one").rename(fleet.root / "unplugged")
@@ -785,10 +835,17 @@ STEPS = [
 
 
 def _run_until(
-    fleet: Fleet, act: Callable[[], object], number: int, *, after: bool, at: str | None = None
+    fleet: Fleet,
+    act: Callable[[], object],
+    number: int,
+    *,
+    after: bool,
+    at: str | tuple[str, type] | None = None,
 ) -> bool:
     """Run ``act`` in a process of its own that ends before (or right ``after``) its step
-    ``number`` (of those ``at`` the one method). Whether it got that far."""
+    ``number`` (of those ``at`` the one method, the move's own or the class given with it).
+    Whether it got that far."""
+    only = (at, home_change._Move) if isinstance(at, str) else at
     pid = os.fork()
     if pid == 0:
         try:
@@ -807,7 +864,7 @@ def _run_until(
 
                 return step
 
-            for where, name in STEPS if at is None else [(home_change._Move, at)]:
+            for where, name in STEPS if only is None else [(only[1], only[0])]:
                 setattr(where, name, stepped(getattr(where, name)))
             act()
         except BaseException as exc:

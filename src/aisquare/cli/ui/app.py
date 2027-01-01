@@ -1151,6 +1151,14 @@ class RemoteNews(Message):
         self.done = done
 
 
+class HomeHasLeft(Message):
+    """The files of an open app are gone, or in another folder: ``fact`` says which."""
+
+    def __init__(self, fact: str) -> None:
+        super().__init__()
+        self.fact = fact
+
+
 class QuitAsked(Message):
     """Another asq asked this one to quit, to start in its place (``cli.ui.instance_gate``):
     posted from the registration's beat thread (``core.instances``)."""
@@ -3180,7 +3188,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         self._start_fleet_read(asked, then)
 
-    def _home_has_left(self, fact: str) -> None:
+    @on(HomeHasLeft)
+    def _home_has_left(self, event: HomeHasLeft) -> None:
         """The home's disk was pulled out, or the home is in another folder now: the page that
         waits for it covers everything, and the app opens again once it is there, as what it
         shows and holds open is of the home that was."""
@@ -3188,7 +3197,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
         if self.hand_off is not None or any(isinstance(s, HomeGone) for s in self.screen_stack):
             return
-        self.push_screen(HomeGone(fact), self._home_answered)
+        self.push_screen(HomeGone(event.fact), self._home_answered)
 
     def _home_answered(self, answer: str | None) -> None:
         if answer == "quit":
@@ -3312,7 +3321,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         a tick and the read just before it read the same time, and the tie lost the read
         after a wait (738d5594). ``None`` (the first frame, which no call asked for) asks."""
         if read.home_left is not None:
-            self._home_has_left(read.home_left)
+            self.post_message(HomeHasLeft(read.home_left))
             return
         sidebar = self.sidebar
         self.capturing = read.capturing
@@ -7269,6 +7278,7 @@ def _waited_reads() -> dict[str, str]:
         attach,
         board,
         fresh,
+        home_gone,
         move_files,
         one_model_block,
         persona_dialogs,
@@ -7298,6 +7308,7 @@ def _waited_reads() -> dict[str, str]:
     )
 
     return {
+        home_gone.LOOK_WORKER: "the look for rlx's files",
         settings_files.READ_WORKER: "where rlx's files are",
         move_files.COUNT_WORKER: "how much rlx's files take",
         move_files.TIDY_WORKER: "what rlx could free first",

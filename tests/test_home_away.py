@@ -117,7 +117,7 @@ def test_a_hook_is_silent_and_writes_nothing(kept: Kept) -> None:
 def test_an_old_home_beside_it_is_never_used_instead(kept: Kept) -> None:
     """0.10.7 falls back to it: a board of weeks ago, in the place of today's."""
     (kept.person / ".aisquare").mkdir()
-    (kept.person / ".aisquare" / "context.db").write_text("old", encoding="utf-8")
+    (kept.person / ".aisquare" / paths.OLD_STORE).write_text("old", encoding="utf-8")
     kept.pull()
 
     assert paths.home_of() == (kept.link, paths.NEW)
