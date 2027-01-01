@@ -101,6 +101,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   message and wake from it until somebody answered: a manager slept through a night of results. Every
   window that rlx starts now has it switched off, as the captain's had. In a session you start in a
   terminal of your own, Claude Code asks it as before.
+- **An agent that cannot be woken is told of after 15 minutes.** rlx holds a wake back while a draft
+  or a dialog is in the agent's window, and nobody heard of it. Now *Needs you* says that your
+  manager can't be woken and what is in the way, and rings once. Of any other agent its manager is
+  told, and you only where no manager can take it. It goes once the agent has read its messages.
+  Agents that were already running when you updated are covered too. Your rlx has to be open, or its
+  service running.
+- **`rlx watch` no longer tells a manager that it is itself gone or silent.** Such a line went to
+  that manager alone, the one agent that could not read it. It goes to Bossman, where one runs, or
+  to you.
 
 ## [0.10.7] - 2026-12-30
 

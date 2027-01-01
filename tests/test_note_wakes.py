@@ -315,6 +315,23 @@ def test_a_manager_is_woken_its_own_way_alone(
     assert fleet_service.nudge_manager(project.id, reason="note") is True
 
 
+@pytest.mark.parametrize("kind", ["note", "result"])
+def test_a_managers_held_wake_is_not_dropped_by_the_note_it_is_for(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, kind: str
+) -> None:
+    """A note by its name, while a draft was in its box: its wake was held, and the look for other
+    agents' notes took the mark away again. Nothing woke it once the box was empty."""
+    manager = guards._waiting(tmux, project, news=False)
+    coder = guards._waiting(tmux, project, "coder")
+    tmux.screens[manager.pane_id] = guards._box(guards.DRAFT)
+
+    _post(project, "done, please look", to=manager.label, kind=kind, by=coder.session_id)
+    assert guards._deferred(manager) is not None and tmux.typed == []
+
+    tmux.screens[manager.pane_id] = guards._box()
+    assert fleet_service.retry_deferred_nudges() == 1 and _pasted(tmux, manager) == 1
+
+
 def test_its_own_note_wakes_nobody(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -618,6 +635,26 @@ def test_nothing_is_typed_before_its_first_message_came(
 
     assert THE_NOTE in _prompt(agent, project), "its first message brings it"
     assert fleet_service.retry_deferred_nudges() == 0 and guards._deferred(agent) is None
+
+
+def test_nor_while_its_first_message_is_still_to_be_sent_again(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, awake: dict[str, FleetAgent]
+) -> None:
+    """No turn took it, and the row says so: the note's wake began a turn without its brief."""
+    agent = fleet_service.spawn(project, "coder", worktree=False, prompt="fix the parser").agent
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = guards._box()
+    awake[agent.pane_id] = agent
+    _post(project, THE_NOTE, to=agent.label)
+    assert fleet_service._first_prompt_unsent(agent, "no turn began")
+    before = list(tmux.typed)
+
+    assert fleet_service.retry_deferred_nudges() == 0 and tmux.typed == before
+    with store_session() as store:
+        row = store.get_fleet_agent(agent.id)
+    assert row is not None and row.first_prompt == "unsent"
+    assert THE_NOTE in _prompt(agent, project)
 
 
 def test_what_a_wake_leaves_goes_with_the_session(

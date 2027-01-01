@@ -187,6 +187,7 @@ from aisquare.services import (
     delivery,
     explainability_ops,
     handoff,
+    held_wakes,
     install_route,
     manager_seat,
     managers,
@@ -14160,6 +14161,8 @@ class _Listing:
     box (``net_back.row_net``: ``FleetAgentStatus.net`` and its ``detail``)."""
     asked: Mapping[str, str] = field(default_factory=dict)
     """The question each agent stands at, by row id, as stored (``services.questions``, QM1)."""
+    held: Mapping[str, str] = field(default_factory=dict)
+    """The wake that is held back from each agent for long, by row id (``services.held_wakes``)."""
 
 
 NOT_RESTARTED_WINDOW = timedelta(hours=1)
@@ -14297,6 +14300,7 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         *_wrapping_up(store, agents, {**by_id, **sessions}),
         net=_net_now(store) if failed_turns else None,
         asked=questions.marks(store),
+        held=held_wakes.marks(store),
     )
 
 
@@ -14525,6 +14529,8 @@ def _statuses(
     statuses = _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+    # First, as an agent's question is for no manager that cannot be woken for it.
+    statuses = held_wakes.with_the_person(statuses, listing.held)
     return questions.with_their_managers(statuses, listing.asked, now)
 
 
@@ -15519,6 +15525,8 @@ def _at_a_dialog(
     )
     if adapter is not None and not _answered_in_its_pane(shown):
         key = _KEY_SAID.get(adapter.dismiss_key, adapter.dismiss_key)
+        if shown == claude_screen.RATING_SAID:
+            key = claude_screen.RATING_DISMISS_KEY
         close = "Close" if pasted else "close"
         return f"{came}{close} it with {key} in its pane{attach} and {again}"
     answer = "Answer" if pasted else "answer"
@@ -26972,6 +26980,7 @@ def retry_deferred_nudges(*, scheduled_only: bool = False) -> int:
     if not scheduled_only:  # the service's pass; asq's frame looks by itself (TA1)
         teach_auto_mode.close_waiting()
         questions.look()
+        held_wakes.look()
     return send_deferred_nudges(targets) + (tend_managers() if tend else 0)
 
 

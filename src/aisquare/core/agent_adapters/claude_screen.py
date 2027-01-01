@@ -1656,7 +1656,7 @@ def modal_showing(lines: Sequence[str]) -> str | None:
         while top > 0 and EFFORT_ROW.search(rows[top - 1]):
             top -= 1
         above = "\n".join(rows[max(0, top - 2) : top])
-        return "the session-rating prompt" if RATING.search(above) else None
+        return RATING_SAID if RATING.search(above) else None
     if _boxed(lines):
         return None
     if teach_auto_mode(lines):
@@ -1675,7 +1675,7 @@ def modal_showing(lines: Sequence[str]) -> str | None:
         return None
     region = dialog_region(rows)
     if region and RATING.search("\n".join(region)):
-        return "the session-rating prompt"
+        return RATING_SAID
     if region and MODAL_FOOTER.search(region[-1]):
         return "a dialog waiting for Enter or Esc"
     if any(PANEL_EDGE.match(row) for row in strip_escapes(lines)):
@@ -1685,6 +1685,10 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     return None
 
 
+RATING_SAID = "the session-rating prompt"
+""":func:`modal_showing`'s words for Claude Code's session survey (:data:`RATING`)."""
+RATING_DISMISS_KEY = "0"
+"""What closes that one unanswered, as it says itself (``0: Dismiss``)."""
 TEACH_AUTO_MODE_SAID = "the 'Teach auto mode' dialog"
 """:func:`modal_showing`'s words for :data:`TEACH_AUTO_MODE`, both its steps."""
 UNKNOWN_DIALOG_SAID = "a dialog rlx doesn't know"

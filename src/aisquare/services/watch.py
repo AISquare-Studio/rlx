@@ -48,7 +48,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from aisquare.core import atomic, locking, selfcli
 from aisquare.core import program as prog
@@ -434,6 +434,9 @@ class Watcher:
             undelivered: set[str] = set()
             for project_id, to, found in _lines(by_project, undelivered, notes):
                 try:
+                    if to == THE_PERSON:
+                        _tell_the_person(project_id, found)
+                        continue
                     path = _write_detail(project_id, found, now)
                     report.files[project_id] = path
                     if _deliver(project_id, found, path, to) and project_id not in report.nudged:
@@ -822,7 +825,8 @@ def _lines(
 ) -> Iterator[tuple[str, managers.Address | None, list[WatchItem]]]:
     """Each line one tick writes: its project, whom it is for, and its items. One a project,
     for its manager (``None``); in a project with several (MM1), one for each manager that has
-    news, and one for what is no one manager's. A project whose managers could not be read
+    news, and one for what is no one manager's; what is about a manager itself goes to another
+    (:func:`_instead_of_itself`). A project whose managers could not be read
     goes to ``undelivered``: new again at the next tick."""
     for project_id, found in by_project.items():
         lines: dict[object, tuple[managers.Address | None, list[WatchItem]]] = {}
@@ -830,7 +834,9 @@ def _lines(
             with store_session() as store:
                 several = len(store.manager_boards(project_id)) > 1
                 for item in found:
-                    to = _whose(store, item) if several else None
+                    to = _instead_of_itself(store, item)
+                    if to is None and several:
+                        to = _whose(store, item)
                     lines.setdefault(repr(to), (to, []))[1].append(item)
         except Exception as exc:
             undelivered |= {item.id for item in found}
@@ -838,6 +844,40 @@ def _lines(
             continue
         for to, items in lines.values():
             yield project_id, to, items
+
+
+THE_PERSON: Final = managers.Address("")
+"""Whom a line of :func:`_lines` is for that no agent can read."""
+
+
+def _instead_of_itself(store: ContextStore, item: WatchItem) -> managers.Address | None:
+    """Who is told of ``item`` instead, where it is about the one agent its line would go to, a
+    manager or Bossman: one that is lost, stopped or cannot be woken reads no line, and nobody
+    else heard of it (NW2). Bossman for a manager, where he runs, else the person. ``None`` for
+    any other item."""
+    label = str(item.detail.get("agent") or "")
+    row = store.fleet_agent_by_label(item.project_id, label, live_only=False) if label else None
+    if row is not None and row.is_bossman:
+        return THE_PERSON
+    if row is None or not row.is_manager or row.ended_at is not None:
+        return None  # of a manager that ended, the next one in its seat reads it
+    for_him = store.fleet_agent_by_label(item.project_id, BOSSMAN, live_only=True)
+    if for_him is not None and for_him.is_bossman:
+        return managers.Address(BOSSMAN, PROJECT_BOARD)
+    return THE_PERSON
+
+
+def _tell_the_person(project_id: str, items: Sequence[WatchItem]) -> None:
+    """One human-only line for each of ``items`` (:data:`THE_PERSON`) that no need shows already."""
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services import team as team_service
+
+    with store_session() as store:
+        seated = store.fleet_managers(project_id)
+    board = fleet_service.board_of_row(seated[-1]) if seated else project_id
+    for item in items:
+        if not item.id.startswith("needs:"):
+            team_service.hook_notice(board, f"watch: {item.summary}")
 
 
 def _whose(store: ContextStore, item: WatchItem) -> managers.Address:
@@ -857,8 +897,6 @@ def _whose(store: ContextStore, item: WatchItem) -> managers.Address:
         row = max(named, key=lambda row: row.created_at, default=None)
     if row is not None and row.manager is not None:
         return managers.for_one(row.manager)
-    if row is not None and row.is_bossman:
-        return managers.Address(BOSSMAN, PROJECT_BOARD)  # its person's to see to, no manager's
     return managers.no_ones(store, item.project_id)
 
 

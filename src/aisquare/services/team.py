@@ -2118,6 +2118,10 @@ def _note_waiting(store: ContextStore, row: FleetAgent) -> TeamEvent | None:
 _NOTES_LOOKED_AT = 200
 
 
+FIRST_MESSAGE_OPEN = ("pending", "unsent")
+"""``FleetAgent.first_prompt`` while its agent has not taken its first message."""
+
+
 def wake_for_notes(row: FleetAgent) -> bool:
     """Wake the agent ``row``, where it waits at its prompt, for the notes to it alone that it has
     not read (:func:`_note_waiting`), by the fleet's one wake line; its prompt hands them over.
@@ -2126,7 +2130,10 @@ def wake_for_notes(row: FleetAgent) -> bool:
     Asked when a note is written, when a turn ended that held one back, and by what sends held
     nudges (``fleet.send_deferred_nudges``) for one that a draft, a dialog, a pause of the fleet or
     a wake just sent was in the way of. One in a turn is left alone: that turn's end hands them
-    over. One at a question keeps the wake that was held for it, and gets none."""
+    over. One at a question keeps the wake that was held for it, and gets none. A manager and
+    Bossman are woken their own way, and the wake held for one is that way's to send."""
+    if row.is_manager or row.is_bossman:
+        return False
     try:
         from aisquare.services import fleet  # lazy: it imports this module
 
@@ -2138,9 +2145,9 @@ def wake_for_notes(row: FleetAgent) -> bool:
                 if store.get_meta(mark):
                     store.set_meta(mark, "")
                 return False
-            if fleet_paused(store, row) or row.first_prompt == "pending":
-                # Both pass. A first message on its way brings the note itself, and the prompt of
-                # a wake typed before it would be taken for it.
+            if fleet_paused(store, row) or row.first_prompt in FIRST_MESSAGE_OPEN:
+                # Both pass. A first message on its way, or still to be sent again, brings the note
+                # itself, and the prompt of a wake typed before it would be taken for it.
                 if me.state == "waiting":
                     fleet._hold(store, me, _now())
                 return False
