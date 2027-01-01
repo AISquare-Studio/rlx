@@ -110,6 +110,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   woken once more when the hour turns, which it was not.
   Agents that were already running when you updated are covered too. Your rlx has to be open, or its
   service running.
+- **A manager whose turn failed is woken for what came meanwhile.** After an API error, such as an
+  overloaded one, a manager waited for the next news, and what its agents had reported during that
+  turn lay unread. Any other agent is woken for its notes then, and now a manager is for its news.
 - **`rlx watch` no longer tells a manager that it is itself gone or silent.** Such a line went to
   that manager alone, the one agent that could not read it. It goes to Bossman, where one runs, or
   to you.

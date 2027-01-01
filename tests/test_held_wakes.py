@@ -340,6 +340,51 @@ def test_bossmans_is_the_persons_too(held: Held) -> None:
     assert held.need(BOSSMAN) is None
 
 
+@pytest.mark.parametrize("label", ["manager", "docs", BOSSMAN])
+def test_a_turn_that_ends_on_an_error_leaves_a_managers_wake_too(held: Held, label: str) -> None:
+    """News came during it, and no Stop ran to hand it over: a manager slept on, as no later look
+    asked again. Nothing is typed from the hook, and one that failed with no news is left alone."""
+    if label == BOSSMAN:
+        held.pair.start(BOSSMAN)
+        held.pair.read_all()
+    row = held.pair.now()[label]
+    _board_session(row, "working")
+    team_service.hook_stop_failure(
+        row.session_id or "", error="overloaded", message=None, details=None
+    )
+    assert fleet_service.retry_deferred_nudges() == 0 and held.pair.nudged() == []
+
+    _board_session(row, "working")
+    held.note(label)
+    assert held.pair.nudged() == []
+    team_service.hook_stop_failure(
+        row.session_id or "", error="overloaded", message=None, details=None
+    )
+    assert held.pair.nudged() == []
+    if label == BOSSMAN:
+        fleet_service.tend_managers()  # his own look, every so often
+    else:
+        assert fleet_service.retry_deferred_nudges() == 1
+    assert held.pair.nudged() == [label]
+
+
+def test_so_it_is_where_one_manager_runs(
+    tmux: FakeTmux, claude_on_path: object, project: ProjectInfo
+) -> None:
+    """No tick asks again there what each manager has not read."""
+    manager = guards._waiting(tmux, project, news=False)
+    coder = guards._waiting(tmux, project, "coder")
+    _board_session(manager, "working")
+    team_service.add_note("done", kind="result", session_ref=coder.session_id, cwd=project.root)
+    team_service.hook_stop_failure(
+        manager.session_id or "", error="overloaded", message=None, details=None
+    )
+    assert tmux.typed == []
+
+    assert fleet_service.retry_deferred_nudges() == 1
+    assert [key for pane, _, key in tmux.typed if pane == manager.pane_id][-1] == "Enter"
+
+
 def test_two_that_look_at_once_tell_once(held: Held, monkeypatch: pytest.MonkeyPatch) -> None:
     held.holds("coder-1")
     held.look()

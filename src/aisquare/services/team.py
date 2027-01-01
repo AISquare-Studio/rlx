@@ -2204,14 +2204,22 @@ def wake_for_notes(row: FleetAgent) -> bool:
 
 
 def _hold_for_notes(store: ContextStore, session_id: str) -> None:
-    """Hold a wake for the agent whose turn just ended on an error, with a note to it alone unread:
-    no Stop ran to hand it over. For what sends held nudges, never typed from the hook, as rlx may
-    be about to start this agent again (``one_model.turn_failed``). After a failure of the
-    network's, rlx's own continue brings it."""
+    """Hold a wake for the agent whose turn just ended on an error, with a note to it alone unread,
+    or a manager with news (:func:`pending_wake`): no Stop ran to hand it over. For what sends held
+    nudges, never typed from the hook, as rlx may be about to start this agent again
+    (``one_model.turn_failed``). After a failure of the network's, rlx's own continue brings it.
+    Bossman's look finds what he has not read by itself (``bossman.wake_bossmen``)."""
     from aisquare.services import fleet  # lazy: it imports this module
 
     row, me = store.fleet_agent_for_session(session_id), store.get_session(session_id)
-    if row is not None and me is not None and _note_waiting(store, row) is not None:
+    if row is None or me is None:
+        return
+    if row.is_manager:
+        news = pending_wake(store, me)
+        waits = news.held or news.now is not None
+    else:
+        waits = _note_waiting(store, row) is not None
+    if waits:
         fleet._hold(store, me, _now())
 
 
