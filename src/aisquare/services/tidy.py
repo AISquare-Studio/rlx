@@ -54,7 +54,7 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    before that session and its agent have been over for :data:`RESUMABLE`; a process that names
    the folder keeps it. A number that follows from no session, or from two, is never judged.
    The first periodic pass that would free any of either kind frees none, and lists them
-   (:func:`_announce`): the largest of both had stayed until then, and said nothing.
+   (:func:`_list_a_day_ahead`): the largest of both had stayed until then, and said nothing.
    Whether the session is over is asked once more right before each delete, after the walks that
    come first, and with the projects there are then (:func:`_guarded`): in a folder of a million
    files they take minutes, in which an agent can come back.
@@ -541,7 +541,7 @@ class Plan:
     (DK1): its name says nothing to a person."""
     listed: list[Item] = field(default_factory=list)
     """What the first periodic pass that may free a kind of scratch folder would free of it, and
-    only lists (:func:`_announce`)."""
+    only lists (:func:`_list_a_day_ahead`)."""
     copies: dict[Path, int] = field(default_factory=dict)
     """How many plain copies of a source tree go with a session's whole folder
     (:class:`_Copies`): most of what it takes, and said where it is named."""
@@ -1295,7 +1295,7 @@ def _listing_stage(stamp: dict[str, Any], at: datetime) -> _Stage:
     return "wait" if at < begins else "free"
 
 
-def _announce(at: datetime, made: Plan) -> str | None:
+def _list_a_day_ahead(at: datetime, made: Plan) -> str | None:
     """Write what the first pass would free of sessions' scratch folders (:attr:`Plan.listed`) to
     :func:`first_list_path`, largest first, each with its size, whose it is and the rule, and
     say it once: one plain note on the board most of it counts to, which wakes no one. Returns
@@ -2658,7 +2658,7 @@ def periodic_pass(
                 _NUMBERED.reset(token)
             unlisted = None
             try:
-                begins = _announce(at, made)
+                begins = _list_a_day_ahead(at, made)
             except OSError as exc:  # a full disk: none of them goes, and the rest does (#1080)
                 begins, unlisted = None, f"{type(exc).__name__}: {exc}"
             if begins is not None:
