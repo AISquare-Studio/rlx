@@ -28,7 +28,7 @@ from tests.kimi_waiting import WAITING, WAITING_TEST, waiting_reason
 
 #: The Kimi Code CLI releases the beta is held to: 2.9.0, the one its hooks, flags and dialogs
 #: were read on (#110). CI runs the suite on each.
-KIMI_VERSIONS = ("2.9.0",)
+KIMI_VERSIONS = ("2.9.0", "2.12.0")
 OPT_IN = frozenset({"test_kimi_native_kickoff_load.py"})
 """Native modules CI never runs: each also skips unless a variable of its own is set (the
 #117 live 10-launch check under load, ``AISQUARE_TEST_KIMI_LOAD``), so ``--no-skips`` would
