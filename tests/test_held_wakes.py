@@ -475,7 +475,11 @@ def test_a_pause_of_the_fleet_does_not_have_the_same_draft_told_again(held: Held
     with held.monkeypatch.context() as paused:
         paused.setattr(team_service, "fleet_paused", lambda *_: True)
         assert held.look(after=18) == 0
-    assert held.look(after=19) == 0 and held.look(after=30) == 0 and len(held.told()) == 1
+    managers_suite._read_up(held.pair.now()["manager"])
+    for later in (19, 30, 36):
+        held.look(after=later)
+    assert len(held.told()) == 1, "and the person has it by now"
+    assert held.need("coder-1") == needs.WAITING
 
 
 def test_bossmans_is_the_persons_too(held: Held) -> None:
