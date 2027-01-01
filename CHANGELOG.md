@@ -54,6 +54,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that reached rlx after the turn had failed, for example on a used-up quota, or after you stopped
   it with Esc, put the agent back to *working* for good, and an approval request could leave *needs
   you* on an agent that only waited for its next prompt. (#1040)
+- **A company proxy's refusal is no longer taken for Kimi's.** When something between you and Kimi
+  answered a 403 of its own, `rlx doctor --live` said that Kimi had accepted the key. It now says
+  that nothing is known of the key, and quotes only words that are Kimi's. (#1041)
 - **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
   the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
   was so for Kimi and Ergo accounts only. `--force` removes it all the same.

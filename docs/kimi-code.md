@@ -640,7 +640,10 @@ and is refused them in Never Ask (`--auto`), the mode it starts in, where nobody
 - deleting a whole repository: `gh repo delete`, `gh api -X DELETE repos/<owner>/<repo>`, or
   GraphQL's `deleteRepository`;
 - merging branches on the remote through the API: a POST to `repos/<owner>/<repo>/merges`
-  or `…/merge-upstream`, or GraphQL's `mergeBranch`.
+  or `…/merge-upstream`, or GraphQL's `mergeBranch`;
+- a command it can't read whole: a word that is `git` or `gh`, or a path that ends in one, with
+  a `$VARIABLE` after it. rlx can't tell what the variable holds, so it asks about a harmless
+  command too, such as `cp -r ~/.config/gh "$BACKUP"`. Written out, without the variable, it runs.
 
 `git push`'s long options count however far they're abbreviated, as git takes them (`--del`,
 `--mirr`), and `git-push` counts as `git push`. The API forms count through `curl`, `wget`,

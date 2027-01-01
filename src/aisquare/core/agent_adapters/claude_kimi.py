@@ -168,9 +168,10 @@ verify your membership benefits at this time", which it asks to retry."""
 
 
 def kimi_error(body: Any) -> tuple[str | None, str | None] | None:
-    """Kimi's own error in ``body``: its ``error.type`` (lowered) and ``error.message`` as sent,
-    either ``None`` when absent; ``None`` for a body that is no Kimi error at all, an HTML page or
-    the edge's ``cloudflare_error`` JSON."""
+    """The error in ``body``: its ``error.type`` (lowered) and ``error.message`` as sent, either
+    ``None`` when absent; ``None`` for a body that is no Kimi error at all, an HTML page or the
+    edge's ``cloudflare_error`` JSON. Only a type says an error is Kimi's own: any proxy answers
+    ``{"message": "Forbidden"}``, and may give that a ``type`` of its own beside it (#1041)."""
     try:
         payload = json.loads(body)
     except (TypeError, ValueError):
@@ -179,7 +180,8 @@ def kimi_error(body: Any) -> tuple[str | None, str | None] | None:
         return None
     error = payload.get("error")
     source = error if isinstance(error, dict) else payload
-    kind, message = source.get("type"), source.get("message")
+    kind = error.get("type") if isinstance(error, dict) else None
+    message = source.get("message")
     if not isinstance(message, str) and isinstance(error, str):
         message = error  # {"error": "…"}: the words alone
     return (
@@ -215,9 +217,11 @@ def key_refused(status: int, body: Any) -> bool:
 def turned_away(status: int, body: Any) -> bool:
     """Whether a Kimi answer ``status``/``body`` is Kimi's own 403 that is neither a refused key
     (:func:`key_refused`) nor a plan without Kimi Code (:func:`plan_refused`): Kimi's other
-    permission errors, which come after it took the key. Never the edge's 403 (Cloudflare's
-    JSON, an HTML page), which says nothing of the key."""
-    if status != 403 or kimi_error(body) is None:
+    permission errors, which come after it took the key, each with its ``error.type``. Never the
+    edge's 403 (Cloudflare's JSON, an HTML page) nor a company proxy's JSON without one, which
+    say nothing of the key: Kimi may never have seen it (#1041)."""
+    found = kimi_error(body) if status == 403 else None
+    if found is None or not found[0]:
         return False
     return not plan_refused(status, body) and not key_refused(status, body)
 
@@ -337,7 +341,7 @@ class KimiAnswer:
         not on the plan, membership it could not verify just then); ``not_there`` (404: nothing
         kept at that path for this key); ``rate_limited`` (429); and ``unreadable`` for
         everything else, nothing said of the key: no answer (no network, a timeout, TLS), an
-        edge's 403, a 5xx."""
+        edge's or a proxy's 403, a 5xx."""
         status = self.status
         if status is None:
             return "unreadable"
@@ -354,6 +358,13 @@ class KimiAnswer:
         if status == 429:
             return "rate_limited"
         return "unreadable"
+
+    def words(self, key: str | None = None) -> str | None:
+        """Kimi's own words in it (:func:`kimi_words`, ``key`` redacted): none for a 403 that is
+        not known to be Kimi's, whose words are a proxy's (#1041)."""
+        if self.status == 403 and self.reading == "unreadable":
+            return None
+        return kimi_words(self.body, key)
 
 
 def ask(base_url: str, path: str, key: str, *, fetch: UsageFetch) -> KimiAnswer:
@@ -532,7 +543,7 @@ def usage_from(
             f"could not reach Kimi's usage endpoint ({type(answer.error).__name__})",
             now,
         )
-    words = quoted(kimi_words(answer.body, key))
+    words = quoted(answer.words(key)) if status != 200 else ""
     if reading == "refused":
         return _unread(refused, f"{refused_words} (HTTP {status}){words}", now)
     if reading == "plan_refused":
@@ -550,7 +561,7 @@ def usage_from(
             fetched_at=now,
         )
     if status != 200:
-        # An edge's 403 (no word of Kimi's on the key), a 5xx: no reading now, the next read
+        # An edge's or a proxy's 403 (no word of Kimi's), a 5xx: no reading now, the next read
         # asks again. Kimi's words, when it gave some, say why.
         return _unread(
             UsageCause.http_error, f"HTTP {status} from Kimi's usage endpoint{words}", now
@@ -1281,7 +1292,7 @@ def checks(
         )
         return found
     found.append(Check("endpoint", True, f"{provider.api_base} answered HTTP {status}"))
-    words = quoted(kimi_words(body, key))
+    words = quoted(answer.words(key))
     if answer.reading == "refused":
         found.append(
             Check(
@@ -1303,7 +1314,7 @@ def checks(
         found.append(Check("account", False, f"{TURNED_AWAY} (HTTP {status}){words}"))
         return found
     if status != 200:
-        # An edge's 403, a 5xx: nothing said of the key, which the next --live asks again.
+        # An edge's or a proxy's 403, a 5xx: nothing said of the key. The next --live asks again.
         found.append(
             Check("key", False, f"HTTP {status} from {url}, nothing said of the key{words}")
         )

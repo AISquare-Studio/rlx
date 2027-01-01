@@ -131,10 +131,10 @@ def check_key(
     the key itself (a 401, or a 403 that is Kimi's own authentication error), in Kimi's words
     with the fix they call for (:func:`refusal_fix`); :class:`NoKimiCode` as soon as one takes
     the key and says the plan has no Kimi Code (``claude_kimi.plan_refused``);
-    :class:`KimiUnreachable` when none could say: no answer, an edge's 403, a 5xx, or Kimi's
-    other 403s, which take the key and answer nothing (``claude_kimi.turned_away``: membership
-    it could not verify just then, which Kimi asks to retry). The key is
-    sent and never said: no message here quotes it, Kimi's words redacted of it
+    :class:`KimiUnreachable` when none could say: no answer, an edge's or a proxy's 403, a 5xx,
+    or Kimi's other 403s, which take the key and answer nothing (``claude_kimi.turned_away``:
+    membership it could not verify just then, which Kimi asks to retry). The key is sent and
+    never said: no message here quotes it, Kimi's words redacted of it
     (``claude_kimi.kimi_words``)."""
     get = fetch or accounts_service.http_get
     regions = (
@@ -151,7 +151,7 @@ def check_key(
         reading = answer.reading
         if reading == "answered":
             return name
-        words = claude_kimi.kimi_words(answer.body, key)
+        words = answer.words(key)
         if reading == "plan_refused":
             raise NoKimiCode(
                 f"{claude_kimi.PLAN_REFUSED} ({answer.host}){claude_kimi.quoted(words)} — "

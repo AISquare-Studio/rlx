@@ -690,5 +690,7 @@ def test_the_plain_kimi_home_is_joined_with_windows_separators_on_windows(
     monkeypatch.setenv("USERPROFILE", profile)  # ntpath's home, as it is Node's os.homedir()
     whole = profile + "\\.kimi-code"
 
+    # Cast: ``plain_home`` only joins it. A call a pure path has not, such as ``expanduser()``,
+    # would fail here with an AttributeError, not with the two paths apart (#1042).
     assert str(accounts.plain_home(cast(Path, PureWindowsPath(profile)), {})) == whole
     assert _kimi_code_home({}, ntpath) == whole

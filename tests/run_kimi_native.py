@@ -7,7 +7,7 @@ KB2) with ``AISQUARE_TEST_KIMI=1``, and fails unless a test of each ran that was
 and none failed. ``--any-version`` runs on whatever ``kimi`` is installed,
 said in the log. ``--no-skips`` fails when any test skipped but a step of the end-to-end
 scenario that waits for a pull request in review (:func:`waiting_skips`: ``WAITING`` of
-``tests/test_kimi_native_e2e``, each by its own test case and its own words), which it names in
+``tests/kimi_waiting``, each by its own test case and its own words), which it names in
 the log. It checks the version again after the run (:func:`kept`): a Kimi Code that updated
 itself meanwhile fails the run, by both versions. The suite's model is a loopback stub with a
 fake key: no account, no login, no spend.
@@ -23,6 +23,8 @@ import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+
+from tests.kimi_waiting import WAITING, WAITING_TEST, waiting_reason
 
 #: The Kimi Code CLI releases the beta is held to: 2.9.0, the one its hooks, flags and dialogs
 #: were read on (#110). CI runs the suite on each.
@@ -44,11 +46,8 @@ E2E = "tests.test_kimi_native_e2e"
 
 def waiting_skips() -> dict[str, str]:
     """The skips ``--no-skips`` takes, by the test case that may skip so, each with the reason it
-    must give: the scenario's step that waits for each pull request of its ``WAITING``, as the
-    scenario's ``waiting_reason`` words it (``waits for #855: …``). No other test, number or
-    words."""
-    from tests.test_kimi_native_e2e import WAITING, WAITING_TEST, waiting_reason
-
+    must give: the scenario's step that waits for each pull request of ``WAITING``, as
+    ``waiting_reason`` words it (``waits for #119: …``). No other test, number or words."""
     return {f"{WAITING_TEST}[{pull}]": waiting_reason(pull) for pull in WAITING}
 
 

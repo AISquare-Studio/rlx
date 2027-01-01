@@ -4,13 +4,20 @@ request in review, by its own test case and in its own words (#122, the tester's
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 from tests import run_kimi_native
+from tests import test_kimi_native_e2e as scenario
+from tests.kimi_waiting import WAITING, WAITING_TEST, waiting_reason
 from tests.run_kimi_native import E2E, kept, unnamed_skips, waiting_skips
-from tests.test_kimi_native_e2e import WAITING, WAITING_TEST, waiting_reason
 
 WAITS = f"{WAITING_TEST}[#119]"
 SAID = waiting_reason("#119")
@@ -28,6 +35,31 @@ def test_the_skips_taken_are_the_waiting_steps_each_in_its_own_words() -> None:
         f"{WAITING_TEST}[{pull}]": f"waits for {pull}: {WAITING[pull].step}" for pull in WAITING
     }
     assert set(WAITING) == {"#119"}
+    assert callable(getattr(scenario, WAITING_TEST)), "the scenario has the test of that name"
+
+
+def test_the_runner_reads_them_without_the_scenario() -> None:
+    """#1042: an import error of the scenario, read for one constant once its tests had passed,
+    turned the job red."""
+    code = (
+        "import sys; from tests import run_kimi_native as r; assert r.waiting_skips(); "
+        "assert not {'tests.test_kimi_native_e2e', 'tests.conftest', 'aisquare'} & set(sys.modules)"
+    )
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, "-c", code], cwd=root, check=True, timeout=60)
+
+
+@pytest.mark.parametrize("ends", [pytest.skip, pytest.exit])
+def test_a_skip_inside_a_step_is_a_skip_and_a_failure_names_the_step(
+    ends: Callable[[str], None],
+) -> None:
+    run = cast(scenario.Run, SimpleNamespace(panes=lambda: "the panes"))
+    own = (pytest.skip.Exception, pytest.exit.Exception)
+    with pytest.raises(own, match="not here"), scenario.step(run, "claim"):
+        ends("not here")
+    failed = pytest.raises(AssertionError, match=r"step 3 of \d+ failed, claim")
+    with failed, scenario.step(run, "claim"):
+        pytest.fail("it broke")
 
 
 def test_a_waiting_step_is_taken_and_nothing_else_is() -> None:

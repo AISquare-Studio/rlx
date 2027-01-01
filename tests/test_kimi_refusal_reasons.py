@@ -339,6 +339,43 @@ def test_kimis_other_permission_403s_took_the_key_and_answered_nothing_never_a_r
         assert not claude_kimi.turned_away(*other), other
 
 
+PROXY_403S: dict[str, dict[str, Any]] = {
+    "message": {"message": "Forbidden"},
+    "empty": {},
+    "untyped": {"error": {"message": "nope"}},
+    "words": {"error": "Forbidden"},
+    "problem-json": {"type": "about:blank", "title": "Forbidden", "message": "Forbidden"},
+    "their-auth": {"type": "authentication_error", "message": "Sign in to the proxy"},
+}
+"""403s with plain JSON that something between rlx and Kimi answers, a company's proxy say."""
+
+
+@pytest.mark.parametrize("payload", PROXY_403S.values(), ids=PROXY_403S.keys())
+def test_a_403_without_kimis_own_error_type_says_nothing_of_the_key(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]
+) -> None:
+    """#1041: the doctor said "key ✓ accepted" and "Kimi took the key and would not answer" of a
+    403 Kimi may never have seen. It is an edge's: HTTP 403, and no words called Kimi's."""
+    answer = (403, json.dumps(payload).encode())
+    assert claude_kimi.KimiAnswer("u", *answer).reading == "unreadable"
+
+    slot = _kimi_slot("proxied", auto=True)
+    kimi = _serve(monkeypatch, Kimi({"usages": answer, "models": answer}))
+    reading = service.usage(slot, fetch=kimi)
+    assert reading.cause is UsageCause.http_error
+    assert reading.reason == "HTTP 403 from Kimi's usage endpoint"
+    (row,) = diagnostics._provider_slot_checks(live=True)
+    assert "nothing said of the key" in row.detail, row.detail
+    with pytest.raises(kimi_slots.KimiUnreachable) as caught:
+        kimi_slots.check_key(KEY, "global", fetch=kimi)
+    for text in (row.detail, str(caught.value)):
+        assert "HTTP 403" in text, text
+        for wrong in ("accepted", "Kimi said", "took the key", "Forbidden", "proxy"):
+            assert wrong not in text, (wrong, text)
+    # Nothing is held against the slot: the next read asks again.
+    assert [a.slot for a in service.auto_pickable([slot])] == [slot.slot]
+
+
 @pytest.mark.parametrize("kind", ["permission_error", "permission_denied_error"])
 @pytest.mark.parametrize(
     "message", [UNVERIFIED, NO_MODEL, NO_CONTEXT], ids=["membership-unverified", "model", "context"]
