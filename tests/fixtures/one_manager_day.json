@@ -712,6 +712,7 @@
   ".agents[].agent.launch_spec",
   ".agents[].agent.launch_spec.account_pinned",
   ".agents[].agent.launch_spec.account_slot",
+  ".agents[].agent.launch_spec.asked_by",
   ".agents[].agent.launch_spec.binary",
   ".agents[].agent.launch_spec.board_context",
   ".agents[].agent.launch_spec.command",
