@@ -2126,7 +2126,10 @@ def wake_for_notes(row: FleetAgent) -> bool:
     Asked when a note is written, when a turn ended that held one back, and by what sends held
     nudges (``fleet.send_deferred_nudges``) for one that a draft, a dialog, a pause of the fleet or
     a wake just sent was in the way of. One in a turn is left alone: that turn's end hands them
-    over. One at a question keeps the wake that was held for it, and gets none."""
+    over. One at a question keeps the wake that was held for it, and gets none. A manager and
+    Bossman are woken their own way, and the wake held for one is that way's to send."""
+    if row.is_manager or row.is_bossman:
+        return False
     try:
         from aisquare.services import fleet  # lazy: it imports this module
 

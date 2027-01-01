@@ -315,6 +315,23 @@ def test_a_manager_is_woken_its_own_way_alone(
     assert fleet_service.nudge_manager(project.id, reason="note") is True
 
 
+@pytest.mark.parametrize("kind", ["note", "result"])
+def test_a_managers_held_wake_is_not_dropped_by_the_note_it_is_for(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, kind: str
+) -> None:
+    """A note by its name, while a draft was in its box: its wake was held, and the look for other
+    agents' notes took the mark away again. Nothing woke it once the box was empty."""
+    manager = guards._waiting(tmux, project, news=False)
+    coder = guards._waiting(tmux, project, "coder")
+    tmux.screens[manager.pane_id] = guards._box(guards.DRAFT)
+
+    _post(project, "done, please look", to=manager.label, kind=kind, by=coder.session_id)
+    assert guards._deferred(manager) is not None and tmux.typed == []
+
+    tmux.screens[manager.pane_id] = guards._box()
+    assert fleet_service.retry_deferred_nudges() == 1 and _pasted(tmux, manager) == 1
+
+
 def test_its_own_note_wakes_nobody(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
