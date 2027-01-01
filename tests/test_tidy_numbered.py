@@ -32,6 +32,7 @@ from aisquare.services import agent_tmp, tidy
 from aisquare.services import fleet as fleet_service
 from tests import test_tidy as by_id
 from tests.test_tidy import BOARD, BY_ID, HOUR, aged, numbered, planned, row, rules, tag
+from tests.test_tidy_in_its_own_home import ended_agents_temp
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="as test_tidy: rlx tidy deletes nothing on native Windows"
@@ -391,24 +392,27 @@ def test_the_first_pass_lists_what_would_go_and_why_and_frees_it_a_day_later(
     planned(tmp_path)
     now = datetime.now(UTC)
     first = tidy.periodic_pass(now)
-    assert first is not None and first.freed == {tidy.SESSION_DIR: 1} and not old.exists()
-    assert folder.is_dir() and _cache(recent).is_dir(), "listed, not freed"
+    assert first is not None and first.freed == {}
+    assert old.is_dir() and folder.is_dir() and _cache(recent).is_dir(), "listed, not freed"
     said = tidy.first_list_path().read_text(encoding="utf-8")
     assert re.search(r"reviewer-ended-\w{8}, over since ", said)
     assert tidy.LISTED_WHY[tidy.SESSION_DIR] in said and tidy.LISTED_WHY[tidy.SESSION_CACHE] in said
-    assert folder.parts[-1] in said and recent.parts[-1] in said
+    assert old.name in said and folder.parts[-1] in said and recent.parts[-1] in said
     [line] = [e for e in _lines() if "scratch folders" in (e.text or "")]
     assert line.kind == "note" and line.to_role is None, "a plain line: it wakes no one"
     assert "tidy-first-list.txt" in str(line.text)
 
     for hours in (1, 12, 23):
         assert tidy.periodic_pass(now + hours * HOUR) is not None
-        assert folder.is_dir() and _cache(recent).is_dir(), f"{hours} h after the list"
+        assert old.is_dir() and folder.is_dir(), f"{hours} h after the list"
+        assert _cache(recent).is_dir(), f"{hours} h after the list"
     assert len([e for e in _lines() if "scratch folders" in (e.text or "")]) == 1, "said once"
 
     day = tidy.periodic_pass(now + 24 * HOUR)
-    assert day is not None and day.freed == {tidy.SESSION_DIR: 1, tidy.SESSION_CACHE: 1}
-    assert not folder.exists() and recent.is_dir() and not _cache(recent).exists()
+    assert day is not None and day.freed == {tidy.SESSION_DIR: 2, tidy.SESSION_CACHE: 1}
+    assert (
+        not old.exists() and not folder.exists() and recent.is_dir() and not _cache(recent).exists()
+    )
 
 
 @pytest.mark.usefixtures("passes")
@@ -423,13 +427,12 @@ def test_what_cannot_be_listed_stays_and_every_other_rule_frees_on(
     with monkeypatch.context() as full:
         full.setattr(tidy, "first_list_path", lambda: tidy.stamp_path() / "under" / "a-file")
         for hours in (0, 30):
-            other = BY_ID(ended=OLD)
-            aged(other, OLD)
+            other = ended_agents_temp()
             done = tidy.periodic_pass(now + hours * HOUR)
-            assert done is not None and done.freed == {tidy.SESSION_DIR: 1}, hours
+            assert done is not None and done.freed == {tidy.AGENT_TMPDIR: 1}, hours
             assert folder.is_dir() and not other.exists()
             stamp = tidy.read_stamp()
-            assert not stamp.get("failed") and "numbered_from" not in stamp and stamp["unlisted"]
+            assert not stamp.get("failed") and tidy.LISTED_FROM not in stamp and stamp["unlisted"]
             assert tidy.disk_use(budget_s=30, now=now + hours * HOUR).would_free > 0, "said"
     assert _said() == []
     assert tidy.periodic_pass(now + 32 * HOUR) is not None and folder.is_dir()
@@ -458,7 +461,7 @@ def test_the_day_begins_once_the_board_took_the_line(monkeypatch: pytest.MonkeyP
     now = datetime.now(UTC)
     with monkeypatch.context() as shut:
         shut.setattr(tidy, "_say", lambda board, text: False)
-        assert tidy.periodic_pass(now) is not None and "numbered_from" not in tidy.read_stamp()
+        assert tidy.periodic_pass(now) is not None and tidy.LISTED_FROM not in tidy.read_stamp()
     assert tidy.periodic_pass(now + 25 * HOUR) is not None and folder.is_dir(), "nobody was told"
     assert len(_said()) == 1
     assert tidy.periodic_pass(now + 50 * HOUR) is not None and not folder.exists()
@@ -469,7 +472,7 @@ def test_with_teams_off_there_is_no_board_to_wait_for(monkeypatch: pytest.Monkey
     folder = _over()
     now = datetime.now(UTC)
     monkeypatch.setattr(orchestrator, "team_enabled", lambda: False)
-    assert tidy.periodic_pass(now) is not None and "numbered_from" in tidy.read_stamp()
+    assert tidy.periodic_pass(now) is not None and tidy.LISTED_FROM in tidy.read_stamp()
     assert tidy.periodic_pass(now + 25 * HOUR) is not None and not folder.exists()
 
 
@@ -494,12 +497,12 @@ def test_a_pass_that_fails_after_the_list_keeps_its_day(monkeypatch: pytest.Monk
     folder = _over()
     now = datetime.now(UTC)
     assert tidy.periodic_pass(now) is not None
-    begins = tidy.read_stamp()["numbered_from"]
+    begins = tidy.read_stamp()[tidy.LISTED_FROM]
     with monkeypatch.context() as broken:
         broken.setattr(tidy, "apply", lambda *a, **k: 1 / 0)
         with pytest.raises(ZeroDivisionError):
             tidy.periodic_pass(now + HOUR)
-    assert tidy.read_stamp()["numbered_from"] == begins
+    assert tidy.read_stamp()[tidy.LISTED_FROM] == begins
     assert tidy.periodic_pass(now + 25 * HOUR) is not None and not folder.exists()
 
 
@@ -507,7 +510,7 @@ def test_a_pass_that_fails_after_the_list_keeps_its_day(monkeypatch: pytest.Monk
 def test_no_day_is_lost_where_there_was_nothing_to_list(tmp_path: Path) -> None:
     """The first there is to free is the first that is listed, however late it comes."""
     now = datetime.now(UTC)
-    assert tidy.periodic_pass(now) is not None and "numbered_from" not in tidy.read_stamp()
+    assert tidy.periodic_pass(now) is not None and tidy.LISTED_FROM not in tidy.read_stamp()
     folder = _over()
     assert tidy.periodic_pass(now + 2 * HOUR) is not None and folder.is_dir()
     assert tidy.first_list_path().is_file()
@@ -515,9 +518,9 @@ def test_no_day_is_lost_where_there_was_nothing_to_list(tmp_path: Path) -> None:
 
 def test_a_clock_set_back_lists_again_rather_than_wait_for_years() -> None:
     now = datetime.now(UTC)
-    far = {"numbered_from": (now + 400 * DAY).isoformat()}
+    far = {tidy.LISTED_FROM: (now + 400 * DAY).isoformat()}
     assert tidy._listing_stage(far, now) == "list" == tidy._listing_stage({}, now)
-    soon = {"numbered_from": (now + HOUR).isoformat()}
+    soon = {tidy.LISTED_FROM: (now + HOUR).isoformat()}
     assert tidy._listing_stage(soon, now) == "wait"
     assert tidy._listing_stage(soon, now + HOUR) == "free"
 
@@ -558,7 +561,7 @@ def test_a_folder_with_nothing_to_free_is_looked_at_once_a_day(
 
     monkeypatch.setattr(tidy, "_one_session", one)
     now = datetime.now(UTC)
-    tidy._write_stamp({"numbered_from": (now - DAY).isoformat()})
+    tidy._write_stamp({tidy.LISTED_FROM: (now - DAY).isoformat()})
     kept = []
     for hours in range(0, 26):
         done = tidy.periodic_pass(now + hours * HOUR)
