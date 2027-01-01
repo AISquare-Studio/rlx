@@ -183,6 +183,38 @@ def test_one_that_is_at_a_look_ends_it_first_and_a_second_start_opens_no_other(
 
 
 @live
+def test_another_homes_watcher_in_the_session_is_none_that_takes_over(old: Old) -> None:
+    """Two homes share rlx's tmux server: neither watcher was ever replaced, and nobody was told."""
+    old.server.spawn_window(watch.DETACHED_SESSION, name="watch", cwd=ROOT, command=["sleep", "60"])
+    old.server.spawn_window(watch.DETACHED_SESSION, name="watch", cwd=ROOT, command=["true"])
+    pid = old.starts()
+
+    assert watch.renew() is None
+
+    _until(lambda: watch.watch_status().release == __version__, "the new watcher")
+    _until(lambda: not _runs(pid) and old.windows() == 3, "the old one's end")
+    assert len(old.opened) == 1
+
+
+@live
+def test_one_that_another_start_replaced_meanwhile_is_no_persons(
+    old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app's start and the service's come together after an update: between its two questions
+    the other had done it, and the app said that the old one runs in a terminal."""
+    pid = old.starts(theirs=True)
+    asked = fleet_service.server().windows_or_raise
+
+    def replaced(server: TmuxServer, session: str) -> object:
+        watch.pid_path().write_text(str(os.getpid()), encoding="utf-8")
+        return asked(session)
+
+    monkeypatch.setattr(type(fleet_service.server()), "windows_or_raise", replaced)
+
+    assert watch.renew() is None and old.opened == [] and _runs(pid)
+
+
+@live
 def test_where_the_new_one_does_not_start_the_old_one_goes_on(
     old: Old, monkeypatch: pytest.MonkeyPatch
 ) -> None:

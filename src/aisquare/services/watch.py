@@ -986,18 +986,31 @@ def _take_over(fd: int, old: int) -> None:
         _sleep(0.2)
 
 
-def _close_the_old_window() -> None:
-    """Close the window of the watcher before this one: rlx's tmux keeps one whose program ended."""
+def _window_of(pid: int) -> str | None:
+    """The pane in which the detached watcher ``pid`` runs: asked while it does, as tmux names no
+    process for a window whose program ended."""
+    from aisquare.services import fleet as fleet_service
+
+    with contextlib.suppress(Exception):
+        server = fleet_service.server(fleet_service.settings())
+        for each in server.windows_or_raise(DETACHED_SESSION):
+            if not each.dead and server.pane_pid(each.pane_id) == pid:
+                return each.pane_id
+    return None
+
+
+def _close_the_old_window(pane_id: str) -> None:
+    """Close the window of the watcher before this one, which rlx's tmux keeps after its end."""
     from aisquare.services import fleet as fleet_service
 
     with contextlib.suppress(Exception):
         server = fleet_service.server(fleet_service.settings())
         for _ in range(50):  # up to 5 s: it let go of the lock just before it ends
-            over = [each for each in server.windows_or_raise(DETACHED_SESSION) if each.dead]
-            for each in over:
-                server.kill_window(each.pane_id)
-            if over:
+            facts = server.pane_facts(pane_id)
+            if facts is None:
                 return
+            if facts.dead:
+                return server.kill_window(pane_id)
             _sleep(0.1)
 
 
@@ -1013,6 +1026,7 @@ def run(
     stop (:func:`renew`). Raises :class:`AlreadyWatching`."""
     watch_dir().mkdir(parents=True, exist_ok=True)
     fd = locking.open_lock_file(lock_path())
+    before = _window_of(after) if after is not None else None
     try:
         if after is None:
             locking.acquire(fd, wait_s=0)
@@ -1038,8 +1052,8 @@ def run(
         pid_path().write_text(str(os.getpid()), encoding="utf-8")
         with contextlib.suppress(ValueError):  # not the main thread (tests)
             signal.signal(signal.SIGTERM, stopping)
-        if after is not None:
-            _close_the_old_window()
+        if before is not None:
+            _close_the_old_window(before)
         watcher = Watcher()
         every = interval or watcher.settings.interval_seconds
         while not stop:
@@ -1163,9 +1177,12 @@ def _renew() -> str | None:
     server = fleet_service.server(config)
     standing = [each for each in server.windows_or_raise(DETACHED_SESSION) if not each.dead]
     if found.pid not in [server.pane_pid(each.pane_id) for each in standing]:
+        if running_pid() != found.pid:
+            return None  # another start has replaced it since
         return f"{runs}, in a terminal of your own: stop it there and start it again"
-    if len(standing) > 1:
-        return None  # one that another start opened takes over already
+    takes_over = f"watch-{found.pid}"  # by its name: the session has other homes' watchers too
+    if takes_over in [each.name for each in standing]:
+        return None  # another start opened it
     if login_session.remote_session() is True:
         return f"{runs}. Over SSH rlx leaves it as it is: open rlx at the Mac, which restarts it"
     failed = f"{runs}, as a new one did not start: restart it from the Doctor"
@@ -1173,7 +1190,7 @@ def _renew() -> str | None:
         window = fleet_service.open_window(
             server,
             DETACHED_SESSION,
-            name="watch",
+            name=takes_over,
             cwd=Path.home(),
             command=selfcli.argv_for(["watch", "--take-over", str(found.pid)]),
             config=config,
