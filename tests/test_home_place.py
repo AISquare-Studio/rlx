@@ -117,6 +117,8 @@ def test_what_cannot_hold_a_home_is_refused_in_one_sentence(
     assert _why(ssd / "foreign") == (
         f"{foreign} holds the files of another rlx: choose another folder"
     )
+    if sys.platform == "win32":
+        pytest.skip("a link and POSIX modes")
     if os.geteuid() != 0:
         closed.chmod(0o500)
         try:

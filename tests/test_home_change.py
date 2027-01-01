@@ -848,6 +848,8 @@ def _run_until(
     """Run ``act`` in a process of its own that ends before (or right ``after``) its step
     ``number`` (of those ``at`` the one method, the move's own or the class given with it).
     Whether it got that far."""
+    if sys.platform == "win32":
+        pytest.skip("a link and POSIX modes")
     only = (at, home_change._Move) if isinstance(at, str) else at
     pid = os.fork()
     if pid == 0:

@@ -109,6 +109,12 @@ def computer_id() -> str | None:
     return hashlib.sha256(f"rlx home {said}".encode()).hexdigest()[:32]
 
 
+def room_taken(info: os.stat_result) -> int:
+    """How much of its disk a file takes, in bytes: its length where the system does not say."""
+    blocks = getattr(info, "st_blocks", None)
+    return info.st_size if blocks is None else int(blocks) * 512
+
+
 # --- macOS --------------------------------------------------------------------------------------
 
 _MNT_LOCAL = 0x00001000
@@ -159,6 +165,8 @@ _ATTR_VOL_UUID = 0x00040000
 
 
 def _mac_disk_of(folder: Path) -> Disk | None:
+    if sys.platform == "win32":
+        return None
     libc = ctypes.CDLL(None, use_errno=True)
     # An Intel Mac keeps the older, shorter structure under the plain name.
     ask = getattr(libc, "statfs$INODE64", None) if os.uname().machine == "x86_64" else None
@@ -242,6 +250,8 @@ def _linux_disk_of(folder: Path) -> Disk | None:
 
 
 def _linux_volume_id(top: Path) -> str | None:
+    if sys.platform == "win32":
+        return None
     mount = _linux_mount_of(top)
     if mount is None or not mount[2].startswith("/dev/"):
         return None

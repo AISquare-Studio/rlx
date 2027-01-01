@@ -34,6 +34,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from aisquare.core import disks
 from aisquare.core.paths import shown
 
 CHUNK = 4 << 20
@@ -542,7 +543,7 @@ def copy_bytes(
 ) -> None:
     """The content of ``here`` in a new file ``there``. Empty stretches of a file that has any are
     left empty, so that it takes no more room than it did."""
-    hollow = info.st_blocks * 512 < info.st_size
+    hollow = disks.room_taken(info) < info.st_size
     source = os.open(here, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
         target = os.open(there, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

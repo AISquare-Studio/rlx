@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from aisquare.core import home_away, paths
+from aisquare.core import disks, home_away, paths
 from aisquare.core.home_mark import read_mark
 from aisquare.services import home_change, home_copy, home_delete, home_place, tidy
 from aisquare.services.home_change import Change
@@ -67,7 +67,7 @@ def count_files(
                 if (info.st_dev, info.st_ino) in twice:
                     continue
                 twice.add((info.st_dev, info.st_ino))
-            total += info.st_blocks * 512
+            total += disks.room_taken(info)
             files += 1
         if time.monotonic() - told >= SAID_EVERY:
             told = time.monotonic()

@@ -19,6 +19,7 @@ def exchange(one: Path, other: Path) -> None:
     changed."""
     a, b = os.fsencode(one), os.fsencode(other)
     libc = ctypes.CDLL(None, use_errno=True)
+    failed: int
     try:
         if sys.platform == "darwin":
             failed = libc.renamex_np(a, b, ctypes.c_uint(0x02))

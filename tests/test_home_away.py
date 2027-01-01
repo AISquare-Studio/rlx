@@ -205,6 +205,8 @@ def test_a_link_somebody_took_away_is_made_again_when_asked(kept: Kept) -> None:
 def test_not_allowed_is_not_away(kept: Kept) -> None:
     """macOS asks before a program reads a removable disk. Told "connect the disk", a person
     would look for a fault that is not there."""
+    if sys.platform == "win32":
+        pytest.skip("a link and POSIX modes")
     if os.geteuid() == 0:
         pytest.skip("root looks into any folder")
     kept.disk.chmod(0)

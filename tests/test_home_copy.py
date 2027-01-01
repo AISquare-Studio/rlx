@@ -174,6 +174,8 @@ def test_a_file_that_does_not_come_out_the_same_ends_the_copy(
 def test_what_cannot_be_read_is_left_in_the_cache_and_ends_it_elsewhere(
     source: Path, start: Callable[..., Copy]
 ) -> None:
+    if sys.platform == "win32":
+        pytest.skip("a link and POSIX modes")
     if os.geteuid() == 0:
         pytest.skip("root reads everything")
     (source / "cache" / "theirs").write_text("x", encoding="utf-8")
@@ -190,6 +192,8 @@ def test_what_cannot_be_read_is_left_in_the_cache_and_ends_it_elsewhere(
 
 
 def test_a_socket_is_left_out(source: Path, start: Callable[..., Copy]) -> None:
+    if sys.platform == "win32":
+        pytest.skip("a link and POSIX modes")
     at = os.open(".", os.O_RDONLY)
     os.chdir(source)  # a socket's own name is short
     try:
@@ -320,6 +324,8 @@ def test_what_was_written_after_the_last_look_is_found_logins_first(
 
 
 def test_a_hollow_file_stays_hollow(source: Path, start: Callable[..., Copy]) -> None:
+    if sys.platform == "win32":
+        pytest.skip("a link and POSIX modes")
     with open(source / "cache" / "image", "wb") as image:
         image.truncate(64 << 20)
         image.seek(32 << 20)
