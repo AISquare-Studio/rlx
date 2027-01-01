@@ -34,10 +34,7 @@ CHANGE_BUTTON, DELETE_BUTTON = "files-change", "files-delete-older"
 WHERE, OLDER_LINE, OLDER_ROW = "files-where", "files-older", "files-older-row"
 
 LABEL = "Where rlx's files are"
-ABOUT = (
-    "Boards, memory, conversations, sign-ins and temporary files. They may live on another disk; "
-    "~/.rlx leads there."
-)
+ABOUT = "Boards, memory, sign-ins and the rest. They can be on another disk."
 OLDER_LABEL = "An older copy of them"
 OLDER_ABOUT = "A move leaves the files where they were, until you delete them here."
 
