@@ -5755,17 +5755,35 @@ UNCHECKED_DETAIL = "unchecked: "
 """The ``detail`` of an ``attention`` row that no dialog is behind, before what its agent says."""
 
 
-def _no_dialog_detail(session: TeamSession) -> str | None:
+def its_notice(session: TeamSession) -> TeamEvent | None:
+    """The line of the newest notice that made ``session`` read ``attention``."""
     with contextlib.suppress(Exception), store_session() as store:
         last = store.filtered_events(
             session.project_id, session_id=session.id, kind="attention", limit=1
         )
-        found = _team().without_a_dialog(last[-1]) if last else None
-        if found is not None:
-            about, said = found
-            is_new = about == _team().NEW_SETTINGS
-            return f"{NEW_SETTINGS_DETAIL if is_new else UNCHECKED_DETAIL}{said}"
+        return last[-1] if last else None
     return None
+
+
+def _no_dialog_detail(notice: TeamEvent | None) -> str | None:
+    found = _team().without_a_dialog(notice)
+    if found is None:
+        return None
+    about, said = found
+    is_new = about == _team().NEW_SETTINGS
+    return f"{NEW_SETTINGS_DETAIL if is_new else UNCHECKED_DETAIL}{said}"
+
+
+def question_was_drawn(
+    notice: TeamEvent | None, session: TeamSession, last: datetime | None, now: datetime
+) -> bool:
+    """Whether the question that ``notice``, ``session``'s newest, told of was drawn in its window
+    for sure, which last printed at ``last`` and is at rest: with the input box there now, an Esc
+    closed it, and Claude Code tells rlx of none. :data:`ACTIVITY_WINDOW` after the notice, as that
+    may come a moment before the question."""
+    if last is None or now - max(last, session.last_seen_at) <= ACTIVITY_WINDOW:
+        return False
+    return notice is not None and (notice.meta or {}).get("about") == _team().IN_ITS_WINDOW
 
 
 def exit_code_of(status: FleetAgentStatus) -> int | None:
@@ -6749,7 +6767,13 @@ def _status(
     if state == "exited":
         detail = _with_its_reason(placement, detail)
     elif state == "attention" and detail is None and session is not None:
-        detail = _no_dialog_detail(session)
+        notice = its_notice(session)
+        detail = _no_dialog_detail(notice)
+        printed = pane.last_output if pane is not None else None
+        if question_was_drawn(notice, session, printed, now) and _idle_at_its_box(
+            placement, pane, rows
+        ):
+            state = "waiting"  # before a look says so on the board (``questions.look``)
     if detail != _AT_TEACH_AUTO_MODE:
         teach_auto_mode.left_it(placement.agent)
     elif teach_auto_mode.still_closing(placement.agent, pane.last_output if pane else None, now):

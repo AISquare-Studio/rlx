@@ -3423,7 +3423,7 @@ def unheard(event: TeamEvent) -> str | None:
                 me = store.get_session(row.session_id or "")
                 if project is None or me is None:
                     return said
-                say = project_service.fleet_command("tell", project, row.label, '"…"')
+                say = f'{project_service.fleet_command("tell", project, row.label)} "…"'
                 when = "now" if me.state == "waiting" else "once its turn is over"
                 return f"{said}. Only if it cannot wait: `{say}` reaches it {when}"
     return None
@@ -5733,6 +5733,9 @@ needs them, with nothing on its screen to answer."""
 UNCHECKED = "unchecked"
 """And for an agent whose commands rlx no longer checks, which it cannot reach either."""
 NO_DIALOG = (NEW_SETTINGS, UNCHECKED)
+IN_ITS_WINDOW = "permission_prompt"
+"""Claude Code's for a question that it has drawn in its window. Its other notices may come while
+the window shows the plain input box."""
 
 
 def is_idle_notice(notification_type: str | None, message: str | None) -> bool:
@@ -5815,7 +5818,9 @@ def hook_notification(
                 "attention",
                 message or "needs your attention",
                 session_id=session.id,
-                meta={"about": notification_type} if notification_type in NO_DIALOG else None,
+                meta={"about": notification_type}
+                if notification_type in (*NO_DIALOG, IN_ITS_WINDOW)
+                else None,
             )
 
 

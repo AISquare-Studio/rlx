@@ -122,6 +122,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   manager can't be woken and what is in the way, and rings once. Of any other agent its manager is
   told, and you where no manager can take it, or it is still so 15 minutes later. It goes once the
   agent has read its messages.
+- **Esc at a Claude Code agent's question ends it within seconds.** Claude Code tells rlx nothing of
+  it: the agent went on as *needs you*, with a second bell, until its next prompt. Now rlx sees that
+  the input box is back in its window.
 - **A manager is woken for news that found it busy.** In a project with one manager, rlx asked once,
   as the news was written, whether it can be woken. Where its turn had just been ended with Esc, or
   tmux did not answer, it slept until the next news. Now rlx asks again every few seconds, as it does

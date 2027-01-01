@@ -21,11 +21,12 @@ from aisquare.core.agent_adapters.types import AgentEvent
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError
 from aisquare.models import FleetAgent, ProjectInfo
-from aisquare.services import agent_events, held_wakes, needs
+from aisquare.services import agent_events, held_wakes, needs, questions
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests import test_delivery_guards as guards
 from tests import test_note_wakes as notes
+from tests import test_questions as question_suite
 from tests.test_fleet_service import FakeTmux
 
 tmux = guards.tmux
@@ -339,6 +340,40 @@ def test_a_post_alone_wakes_it_after_an_esc_where_nothing_else_asks(
     night.later = timedelta(minutes=wakes_at)
     night.news("the last result")
     assert night.wakes() == 1
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["a-look-read-it", "no-look-did"])
+@pytest.mark.parametrize("night", ["claude"], indirect=True)
+def test_a_question_closed_with_esc_has_the_three_minutes_too(
+    read: bool, night: Night, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The look at the questions takes it for closed, and the board says that the manager waits."""
+    monkeypatch.setattr(questions, "_utc", night.now)
+
+    def look() -> None:
+        monkeypatch.setattr(questions, "_next_look", 0.0)
+        questions.look()
+
+    night.is_at("working")
+    me = night.manager
+    team_service.hook_notification(
+        me.session_id or "", me.cwd, "Claude needs you", notification_type="permission_prompt"
+    )
+    night.shows(question_suite._asks())
+    night.news()
+    if read:
+        look()
+    night.shows(night.idle)
+    night.esc()
+    woken = None
+    for quarter in range(1, 6 * 4):
+        look()
+        night.passes(quarter / 4)
+        if night.wakes():
+            woken = quarter / 4
+            break
+
+    assert woken is not None and 3 <= woken <= 4, woken
 
 
 def test_an_esc_after_a_new_turn_has_its_own_three_minutes(night: Night) -> None:
