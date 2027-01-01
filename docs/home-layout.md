@@ -33,6 +33,8 @@ layout, until you move it ([Moving a home from before 0.10.2](#moving-a-home-fro
   tmp/<key>/                each agent's own TMPDIR, removed when the agent ends
 ```
 
+`place.json` at the top says which home it is, once the home has been in a folder of your choice.
+
 Some folders are the same in both layouts and not listed above: `briefs/`, `reports/`,
 `captain/`, `personas/`, `explainability/`, `launchers/`, `handoffs/`, `screenshots/`, `share/`
 (Your week's: when rlx may point it out, and what an agent of yours made for it). The plain
@@ -124,6 +126,31 @@ The old layout keeps everything at the top of the home:
 | Remote | `remote.json`, `remote-audit.log`, `remote-dist/`, `remote-needs.json`, `remote-push.json`, `ngrok-authtoken`, `remote-ngrok-v*.yml` | `remote/remote.json`, `remote/audit.log`, `remote/dist/`, `remote/needs.json`, `remote/push.json`, `remote/ngrok-authtoken`, `remote/remote-ngrok-v*.yml` |
 
 Everything else has the same name in both.
+
+## A home on another disk
+
+rlx's home can grow to many gigabytes, so it can live in a folder of your choice, on another
+disk too. `~/.rlx` then is a link that leads there. Every path rlx and your agents use stays
+spelled `~/.rlx/…`, and no setting holds the place.
+
+On a machine rlx has never set up, the installer asks once: *Where should rlx keep its files?*
+Enter keeps `~/.rlx`. In a script, name the folder: `… | sh -s -- --home /Volumes/SSD`. Without a
+terminal, with `--yes`, and where `RLX_HOME` or `AISQUARE_HOME` is set, nothing is asked. Installed
+another way (uv, pipx, Homebrew), run `rlx move-home --to /Volumes/SSD` before the first start.
+
+rlx always makes a folder of its own, `rlx-home`, in the one you name. It tries the disk first,
+and says in one sentence why a folder will not do:
+
+- the disk cannot keep files private, or lacks links, sockets or locks: exFAT and FAT disks. Use
+  one formatted as APFS on a Mac, as ext4 on Linux;
+- there is less than 1 GB free;
+- the folder is on another computer, in a git repository, or copied by a cloud service (iCloud,
+  Dropbox, OneDrive, Google Drive);
+- an `rlx-home` folder there has something in it already.
+
+Whoever holds the disk can read the sign-ins on it, so encrypt it. The small file
+`~/.rlx-place.json` says which folder the link leads to and which home was there. On Windows rlx
+cannot do this yet.
 
 ## Moving a home from before 0.10.2
 

@@ -1470,6 +1470,13 @@ def truncation_marker_path() -> Path:
 # ``aisquare_home()`` with a name of its own.
 
 
+def place_record_path() -> Path:
+    """The small file beside ``~/.rlx`` that says which folder it leads to, while the home is in
+    a folder of the person's choice (``services.home_place``). Outside the home: it is read
+    when the home's disk is away."""
+    return Path.home() / f"{HOME_NAME}-place.json"
+
+
 def shown(path: Path) -> str:
     """``path`` as a person reads it: ``~/…`` under their home directory, else whole."""
     try:

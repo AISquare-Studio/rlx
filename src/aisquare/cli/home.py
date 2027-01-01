@@ -23,7 +23,7 @@ from aisquare.core import paths
 from aisquare.core import program as prog
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
-from aisquare.services import home_migration
+from aisquare.services import home_migration, home_place
 
 PAUSE_QUESTION = "Pause them, move the home, and resume them after?"
 """The one question a terminal is asked before what runs is paused."""
@@ -76,6 +76,15 @@ def migrate_home(
             "--yes", "-y", help="Pause what runs without asking; required off a terminal."
         ),
     ] = False,
+    to: Annotated[
+        str | None,
+        typer.Option(
+            "--to",
+            metavar="FOLDER",
+            help="On a machine with no home yet: keep rlx's files in FOLDER, with ~/.rlx "
+            "leading there.",
+        ),
+    ] = None,
     progress: Annotated[
         bool,
         typer.Option("--progress", hidden=True, help="Say each step on stderr under --json."),
@@ -90,6 +99,9 @@ def migrate_home(
     Keychain logins are deleted.
     """
     json_output = get_state().json_output
+    if to is not None:
+        _start_in(to)
+        return
     if rollback:
         try:
             undone = home_migration.roll_back_move()
@@ -195,6 +207,28 @@ def migrate_home(
             _say_home("nothing changed")
             return
     _move(drop_cache=drop_cache, say=say)
+
+
+def _start_in(folder: str) -> None:
+    """``--to``: a new home in the person's folder, which the installer asks for."""
+    try:
+        started = home_place.start_home_in(folder)
+    except home_place.PlaceRefused as exc:
+        fail(exc.reason, error="home_place_refused")
+    except OSError as exc:
+        fail(f"rlx could not write in {folder} ({exc.strerror})", error="home_place_refused")
+    if get_state().json_output:
+        _echo_home_json(
+            {
+                "home": str(started.home),
+                "folder": str(started.folder),
+                "other_disk": started.other_disk,
+            }
+        )
+        return
+    _say_home(f"rlx keeps its files in {started.folder}. {paths.shown(started.home)} leads there.")
+    if started.other_disk:
+        _say_home(home_place.WHO_CAN_READ)
 
 
 def _say_pauses(what: home_migration.WhatPauses) -> None:

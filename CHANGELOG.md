@@ -27,6 +27,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   yes once, with *Take back* beside it, and Settings lists them all. The
   [guide](docs/opencode.md) has the rest.
 
+- **You choose where rlx keeps its files.** They can grow to many gigabytes, so they can live on
+  another disk. The installer asks once, on a machine rlx has never set up: Enter keeps `~/.rlx`,
+  and `--home FOLDER` names the folder in a script. `~/.rlx` then leads to the folder `rlx-home`
+  that rlx makes there. rlx tries the disk first and says in one sentence when it will not do: a
+  disk formatted as exFAT or FAT cannot keep your sign-ins private. The
+  [guide](docs/home-layout.md#a-home-on-another-disk) has the rest.
+
 ### Changed
 
 - **rlx no longer asks you to move its home.** A home from before 0.10.2 (`~/.aisquare`) works
