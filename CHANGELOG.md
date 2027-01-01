@@ -123,11 +123,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A manager is woken for news that found it busy.** In a project with one manager, rlx asked once,
   as the news was written, whether it can be woken. Where its turn had just been ended with Esc, or
   tmux did not answer, it slept until the next news. Now rlx asks again every few seconds, as it does
-  where several managers run.
+  where several managers run. After an Esc of yours it waits three minutes first, so that you can
+  read what the manager did.
 - **A note from you always wakes an agent that was woken as often as the hour allows** (`[fleet]
-  max_continuations_per_hour`), and one from its manager does up to twice that. Any other waits for
-  the agent's next prompt or the next note of a later hour, so that two that thank one another still
-  come to rest, and `rlx note` tells the sender so.
+  max_continuations_per_hour`), and so do its manager's, up to twice that number of them in three
+  hours. Any other waits for the agent's next prompt or the next note of a later hour, so that two
+  that thank one another still come to rest. `rlx note` tells the sender so, and `rlx fleet tell`
+  where it files a message as a note.
   What this list says of waking covers agents that were already running when you updated too; the
   session-rating question goes with their next start. Your rlx has to be open, or its service
   running.

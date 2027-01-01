@@ -15,12 +15,14 @@ from typing import NamedTuple
 
 import pytest
 
+from aisquare.core import agent_adapters
 from aisquare.core import store as store_module
+from aisquare.core.agent_adapters.types import AgentEvent
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError
 from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.services import agent_events, held_wakes, needs
 from aisquare.services import fleet as fleet_service
-from aisquare.services import held_wakes, needs
 from aisquare.services import team as team_service
 from tests import test_delivery_guards as guards
 from tests import test_note_wakes as notes
@@ -36,7 +38,7 @@ kimi_on_path = notes.kimi_on_path
 awake = notes.awake
 
 THE_RESULT = "the last result of the night"
-PASSES = (0, 1, 2, 14, 16, 17, 29, 31, 32, 33, 61, 120, 240, 480)
+PASSES = (0, 1, 2, 4, 14, 16, 17, 29, 31, 32, 33, 61, 120, 240, 480)
 """Minutes after the news at which the service passes: more often in truth."""
 
 
@@ -56,6 +58,8 @@ class Night:
         self.manager, self.idle, self.in_the_way = manager, idle, in_the_way
         self.coder = guards._waiting(tmux, project, "coder")
         self.later = timedelta()
+        self.draws = False
+        """Its window prints something all the time: a status line with a clock, say."""
         for module, name in (
             (team_service, "_now"),
             (fleet_service, "_now"),
@@ -79,11 +83,14 @@ class Night:
         with store_session() as store:
             store.touch_session(self.manager.session_id or "", state=state)
 
-    def hook(self, event: str) -> None:
-        """What the agents of Codex and Kimi Code say of an Esc; Claude Code says nothing."""
-        if self.manager.agent in ("codex", "kimi"):
-            assert event == "interrupt"
-            self.is_at("waiting")
+    def esc(self) -> None:
+        """The person ends its turn: the window draws that, and Codex and Kimi Code say so in a
+        hook; Claude Code says nothing."""
+        self.quiet_since(seconds=0)
+        adapter = agent_adapters.recorded_adapter(self.manager.agent)
+        if adapter is not None and adapter.id in ("codex", "kimi"):
+            event = AgentEvent(kind="interrupt", session_id=self.manager.session_id)
+            agent_events._dispatch(adapter, event, self.project.root, self.manager.session_id)
 
     def news(self, text: str = THE_RESULT) -> None:
         team_service.add_note(
@@ -99,6 +106,8 @@ class Night:
         self.later = timedelta(minutes=minutes)
         self.monkeypatch.setattr(fleet_service, "_tended_at", None)
         self.monkeypatch.setattr(held_wakes, "_next_look", 0.0)
+        if self.draws:
+            self.quiet_since(seconds=0)
         fleet_service.retry_deferred_nudges()
 
     def wakes(self) -> int:
@@ -177,14 +186,14 @@ def _esc_in_its_turn(night: Night) -> None:
     """No Stop ran: the board says that it works."""
     night.is_at("working")
     night.news()
-    night.hook("interrupt")
+    night.esc()
 
 
 def _esc_at_a_question(night: Night) -> None:
     night.is_at("attention")
     night.news()
+    night.esc()
     night.quiet_since(seconds=-1)
-    night.hook("interrupt")
 
 
 def _tmux_did_not_answer_once(night: Night) -> None:
@@ -203,46 +212,91 @@ def _at_its_limit_of_the_hour(night: Night) -> None:
     assert team_service.hook_stop(night.manager.session_id or "", night.project.root) is None
 
 
-def _its_window_had_just_printed(night: Night) -> None:
-    """After half an hour its hooks are no word any more: its window alone says that it works."""
+def _rests_for(night: Night, minutes: float) -> None:
+    """Its last hook is so long ago."""
     with store_session() as store:
-        then = (night.now() - timedelta(minutes=40)).isoformat()
+        then = (night.now() - timedelta(minutes=minutes)).isoformat()
         store._conn.execute(  # type: ignore[attr-defined]
             "UPDATE team_session SET last_seen_at = ? WHERE id = ?",
             (then, night.manager.session_id),
         )
         store._conn.commit()  # type: ignore[attr-defined]
+
+
+def _its_window_had_just_printed(night: Night) -> None:
+    """After half an hour its hooks are no word any more: its window alone says that it works."""
+    _rests_for(night, 40)
     night.quiet_since(seconds=1)
     night.news()
+
+
+def _its_window_draws_a_clock(night: Night) -> None:
+    _rests_for(night, 40)
+    night.draws = True
+    night.quiet_since(seconds=0)
+    night.news()
+
+
+def _esc_in_a_window_with_a_clock(night: Night) -> None:
+    night.draws = True
+    _esc_in_its_turn(night)
 
 
 class Moment(NamedTuple):
     happens: Callable[[Night], None]
     by: int
     """The pass that wakes it, at the latest."""
+    after: int = 0
+    """And at the earliest: a person who pressed Esc has three minutes to read."""
 
 
 MOMENTS = {
-    "its turn was ended with Esc": Moment(_esc_in_its_turn, 1),
-    "it was at a question, closed with Esc": Moment(_esc_at_a_question, 32),
+    "its turn was ended with Esc": Moment(_esc_in_its_turn, 4, after=4),
+    "it was at a question, closed with Esc": Moment(_esc_at_a_question, 32, after=4),
     "tmux did not answer once": Moment(_tmux_did_not_answer_once, 1),
     "the limit of the hour": Moment(_at_its_limit_of_the_hour, 1),
     "its window had just printed": Moment(_its_window_had_just_printed, 1),
+    "its window draws a clock": Moment(_its_window_draws_a_clock, 1),
+    "Esc, and its window draws a clock": Moment(_esc_in_a_window_with_a_clock, 31, after=4),
 }
 
 
 @pytest.mark.parametrize("moment", list(MOMENTS))
 def test_it_is_woken_though_its_news_found_it_busy(moment: str, night: Night) -> None:
     """Only a later post asked again, and after the last result none comes."""
-    happens, by = MOMENTS[moment]
+    happens, by, after = MOMENTS[moment]
     happens(night)
 
     woken, told = night.walk()
 
-    assert woken is not None and woken <= by, (woken, told)
+    assert woken is not None and after <= woken <= by, (woken, told)
     assert night.wakes() == 1 and not night.unread()
-    if woken > 15:
+    if woken > 15 and happens is _esc_at_a_question:
         assert told is not None and told <= 1, "its question stood in the listing all the while"
+
+
+def test_news_that_comes_after_an_esc_waits_for_the_three_minutes_too(night: Night) -> None:
+    night.is_at("working")
+    night.esc()
+    night.news()
+    for minute in (0, 1, 2):
+        night.passes(minute)
+        assert night.wakes() == 0, minute
+
+    night.passes(4)
+    assert night.wakes() == 1
+
+
+def test_a_draft_in_a_window_that_draws_a_clock_is_the_persons_too(night: Night) -> None:
+    """It read as at work for as long as it drew: not woken, and nobody was told."""
+    _rests_for(night, 40)
+    night.shows(night.in_the_way)
+    night.draws = True
+    night.news()
+
+    woken, told = night.walk()
+
+    assert woken is None and told is not None and told <= 16 and night.tmux.typed == []
 
 
 def test_more_news_than_a_prompt_shows_is_read_to_its_end_past_the_limit(night: Night) -> None:
@@ -291,7 +345,10 @@ def _thank_one_another(
     first = 60 - datetime.now(tz=UTC).minute
     night.later = timedelta(minutes=first)
     team_service.add_note("thank you", to_role="coder-1", cwd=night.project.root)
+    last = 0
     for minute in range(0, 8 * 60, every):
+        if minute - last > 30 and minute % 15:
+            continue  # both at rest for half an hour: a look each quarter will do
         night.passes(first + minute)
         for label, other in (("coder-1", "manager"), ("manager", "coder-1")):
             me = pair[label].session_id or ""
@@ -300,6 +357,7 @@ def _thank_one_another(
             if session is None or session.state != "working":
                 continue
             turns[label][minute // 60] += 1
+            last = minute
             team_service.add_note(
                 f"thank you, {minute}", to_role=other, session_ref=me, cwd=night.project.root
             )
@@ -310,17 +368,21 @@ def _thank_one_another(
 @pytest.mark.parametrize("night", ["claude"], indirect=True)
 @pytest.mark.parametrize(
     ("every", "hours"),
-    [(3, [10, 0, 0, 0, 0, 0, 0, 0]), (6, [10, 0, 0, 0, 0, 0, 0, 0])],
-    ids=["in-half-an-hour", "as-the-hour-ends"],
+    [
+        (1, [60, 1, 0, 0, 0, 0, 0, 0]),
+        (2, [30, 30, 1, 0, 0, 0, 0, 0]),
+    ],
+    ids=["a-turn-a-minute", "every-two"],
 )
 def test_a_manager_and_its_agent_that_thank_one_another_come_to_rest(
     every: int, hours: list[int], night: Night, awake: dict[str, FleetAgent]
 ) -> None:
     """Each wake is a turn, and each turn a note to the other. A manager's wakes have no limit, and
-    its note wakes its agent past the first one: they went on all night. Up to twice the limit now.
+    its note wakes its agent past the first one: they went on all night. Up to 60 notes of its own
+    in three hours now: by the hour, neither of these paces was ever stopped.
     The manager reads that its note waits as it writes it. A line of its own 15 minutes later was
     a turn, in the next hour by then, and began the round anew."""
-    night.monkeypatch.setattr(team_service, "continuation_cap", lambda: 5)
+    assert team_service.continuation_cap() == 30
 
     turns = _thank_one_another(night, awake, every=every)
 

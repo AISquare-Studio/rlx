@@ -99,11 +99,7 @@ def with_the_person(
 def _as_shown(status: FleetAgentStatus, mark: Mark | None) -> FleetAgentStatus:
     if mark is None or not mark.persons or status.session is None:
         return status
-    # A window that printed something reads as at work for a moment, and the need rang anew.
-    printed = status.state == "working" and status.session.state == "waiting"
-    if not (_waits(status) or (printed and status.turn_failed is None)):
-        return status
-    if _prompted_since(status.session, mark.since):
+    if not _waits(status) or _prompted_since(status.session, mark.since):
         return status
     return status.model_copy(
         update={"state": "attention", "detail": f"{CANT_BE_WOKEN}: {mark.why}"}
@@ -111,8 +107,11 @@ def _as_shown(status: FleetAgentStatus, mark: Mark | None) -> FleetAgentStatus:
 
 
 def _waits(status: FleetAgentStatus) -> bool:
-    """Whether ``status``'s agent waits at its prompt, and for nothing that a need tells of."""
-    return status.state == "waiting" and status.turn_failed is None
+    """Whether ``status``'s agent waits at its prompt, and for nothing that a need tells of. By its
+    own word too: a window that draws something reads as at work, for as long as it does."""
+    says = status.session.state if status.session is not None else None
+    at_rest = status.state == "waiting" or (status.state == "working" and says == "waiting")
+    return at_rest and status.turn_failed is None
 
 
 def _prompted_since(session: TeamSession, since: str) -> bool:
@@ -324,7 +323,7 @@ def _tell(project: ProjectInfo, one: _Held, there: str) -> None:
         then = f"{see}. If only your person can clear it, ask them"
     elif there == NO_ANSWER:
         say = fleet_command("tell", project, agent.label, '"…"')
-        then = f"`{say}` reaches it now"
+        then = f"Only if it cannot wait: `{say}` reaches it now"
     else:
         then = f"And {there}. {see}"
     team_service.add_note(

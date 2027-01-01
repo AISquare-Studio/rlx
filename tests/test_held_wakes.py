@@ -345,7 +345,8 @@ def test_one_past_the_hours_limit_is_told_to_its_manager_alone(held: Held) -> No
     assert held.look(after=16) == 1
     (told,) = held.told()
     assert told.text.startswith("coder-2 can't be woken: it has had all its wakes of this hour.")
-    assert "fleet tell" in told.text and told.text.endswith("` reaches it now")
+    assert ". Only if it cannot wait: `" in told.text and "fleet tell" in told.text
+    assert told.text.endswith("` reaches it now")
     assert "fleet peek" not in told.text
     for later in (32, 90, 130, 150, 480, 500):
         managers_suite._read_up(held.pair.now()["docs"])
