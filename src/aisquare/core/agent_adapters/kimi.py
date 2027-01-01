@@ -480,6 +480,7 @@ class KimiAdapter:
         hooks_before_launch=True,
         approves_for_me=True,
         resumes_at_its_prompt=True,
+        launches_trusted=True,
         orders_its_turns=True,
         command_prefixes=("/", "!"),
         tool_shell_env="KIMI_CODE_SESSION_ID",

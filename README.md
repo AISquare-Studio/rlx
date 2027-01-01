@@ -63,8 +63,8 @@ A new install opens rlx on Welcome, which asks for the first git repo to work on
    another folder.
 2. **Coding agent:** Claude Code, Codex or Kimi Code. Connect it: Welcome links its
    install page if it is missing, and offers the sign-in if it is signed out.
-3. **Manager:** picking the repo starts its manager, and its pane opens. Answer the
-   agent's one-time question about trusting the folder there. The manager starts
+3. **Manager:** picking the repo starts its manager, and its pane opens. Claude Code
+   and Codex ask once whether you trust the folder: answer it there. The manager starts
    coders, testers and reviewers itself when there is work, each a real session.
    **Type your goal to the manager in plain words.**
 

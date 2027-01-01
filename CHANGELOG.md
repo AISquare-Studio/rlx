@@ -59,6 +59,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that reached rlx after the turn had failed, for example on a used-up quota, or after you stopped
   it with Esc, put the agent back to *working* for good, and an approval request could leave *needs
   you* on an agent that only waited for its next prompt. (#1040)
+- **Welcome no longer announces a question that Kimi Code does not ask.** It said that Kimi Code
+  asks whether you trust the folder, and after the start it told you to answer that. rlx tells Kimi
+  Code so itself, as it starts one.
 - **A company proxy's refusal is no longer taken for Kimi's.** When something between you and Kimi
   answered a 403 of its own, `rlx doctor --live` said that Kimi had accepted the key. It now says
   that nothing is known of the key, and quotes only words that are Kimi's. (#1041)

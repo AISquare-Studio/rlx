@@ -432,6 +432,10 @@ class AgentCapabilities:
     :attr:`starts_at_its_prompt`, and a resumed replacement's prompt (a restart's) is typed
     once that start has come: typed two seconds after its process ran, as a new one is,
     the keys reached it while it was still replaying the conversation, and were lost."""
+    launches_trusted: bool = False
+    """Every launch of ours tells the agent its folder is trusted, so it asks nothing of it
+    (Kimi Code's ``KIMI_CODE_TRUST_WORKSPACE``): Welcome names no trust question and waits on
+    none. Claude Code and Codex ask, once a folder."""
     orders_its_turns: bool = False
     """The agent's hooks number its turns in order (``turn_id`` an integer, 0 first: Kimi Code's,
     which its ``PermissionRequest``, ``PermissionResult``, ``Stop`` and ``Interrupt`` all carry)

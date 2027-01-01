@@ -334,7 +334,8 @@ def _install_text(text: Text, claude: ClaudeState, platform: str) -> None:
         return
     if none_installed(claude):
         every = list(adapters())
-        names = " or ".join(staged_label(adapter) for adapter in every)
+        *most, last = (staged_label(adapter) for adapter in every)
+        names = f"{', '.join(most)} or {last}"
         if platform == "win32":
             text.append(
                 f"No coding agent is installed. The fleet runs inside WSL2; install {names}"
@@ -1446,7 +1447,8 @@ class WelcomeView(VerticalScroll):
             # The manager's pane, where its trust question is answered (M4/L3); the wait on
             # the answer keeps the sharing question off it meanwhile.
             self._open_owed = manager
-            self._wait_for_trust(manager)
+            if self._asks_to_trust():
+                self._wait_for_trust(manager)
             self._open_if_listed()
 
     def _wait_for_trust(self, manager: FleetAgent) -> None:
@@ -1856,8 +1858,9 @@ class WelcomeView(VerticalScroll):
         else:
             lead = f"Starts {self._repo_name()}'s manager and opens its pane here."
         text.append("\n" if text.plain else "")
-        text.append(f"{lead} ")
-        text.append(f"{self._trust_question()}: answer it there.", style="dim")
+        text.append(lead)
+        if self._asks_to_trust():
+            text.append(f" {self._trust_question()}: answer it there.", style="dim")
         return text
 
     def _repo_name(self) -> str:
@@ -1957,6 +1960,13 @@ class WelcomeView(VerticalScroll):
     def _agent_name(self) -> str:
         """The agent step 3 starts, as its sentences name it."""
         return "your coding agent" if self.claude is None else self.claude.label
+
+    def _asks_to_trust(self) -> bool:
+        """Whether the agent asks about its folder in the manager's pane: not one that every
+        launch of ours tells the folder is trusted (Kimi Code)."""
+        if self.claude is None:
+            return True
+        return not get_adapter(self.claude.agent).capabilities.launches_trusted
 
     def _trust_question(self) -> str:
         """What the manager's pane asks first: the folder, and (Codex) its hooks."""
