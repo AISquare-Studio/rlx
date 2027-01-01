@@ -22,6 +22,14 @@ Measured on 2.9.0 under tmux 3.8 in a fleet window (120x40, the fleet's own tmux
   ``Minimum``, its cursor on ``Install update now (<v>)`` or ``Retry update``, then ``Skip for
   this run (10s)``), where an Enter installs.
 
+- **Its suggestion** (2.12.0, on unless its ``config.toml`` says otherwise: :data:`kimi.
+  CONFIG_DEFAULTS`): after a turn it asks its model what the person might type next and draws it
+  in the EMPTY box, after the cursor's cell, in a colour of its own (``│ > ▮run the tests now``).
+  Only Tab or the right arrow takes it: typing and a paste replace it, an Enter sends nothing. As
+  plain text it reads as a draft, so every reader of plain rows gets them without it
+  (:func:`plain_rows`). Measured on 2.12.0 in its dark and light themes
+  (``tests/fixtures/agent_screens/kimi_suggestion.json``).
+
 A command menu (a draft's leading ``/``) is drawn under the box, the box still there: a draft,
 never a dialog. The fullscreen view, a real model's footer and its quota screens are not
 measured here.
@@ -32,7 +40,9 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from aisquare.core.agent_adapters.types import AgentScreen, ScreenPrompt
+from aisquare.core import sgr
+from aisquare.core.agent_adapters import types
+from aisquare.core.agent_adapters.types import AgentScreen, PaneText, ScreenPrompt
 
 TRUST_QUESTION = "Trust this project?"
 """The folder-trust question's title (2.9.0): asked where ``KIMI_CODE_TRUST_WORKSPACE`` is not
@@ -130,6 +140,75 @@ def in_plan_mode(rows: Sequence[str]) -> bool:
     return _PLAN.fullmatch(re.split(r" {2,}", first)[0]) is not None
 
 
+_EMPTY_START = re.compile(r"\s*│ >  ")
+"""Its box's first row up to its suggestion: the mark, a blank, and the cursor's cell, a blank
+too, for an empty box (reversed, or plain in a window without the focus)."""
+
+
+def _suggestion(rows: Sequence[str]) -> tuple[int, int, int] | None:
+    """Where Kimi Code's own suggestion stands on ``rows`` (as captured): its row, and where its
+    text starts and ends in that row's plain text; ``None`` for none.
+
+    Only in an empty box, one row inside, after the cursor's cell, a blank: text in ONE colour of
+    its own, neither bold nor reversed nor on a ground, and nothing after it but the ``…`` of one
+    longer than the box, which is drawn in no colour. What a person typed is drawn in no colour,
+    whatever the cursor stands on, and a command in it in bold (each recorded, in both themes): a
+    draft is never taken for a suggestion. Its colour is not asked for by value, which a theme of
+    the person's own changes; dim is nothing to go by, as a window without the focus is dim all
+    over, a draft too."""
+    shown = [types.plain_rows([row])[:1] for row in rows]
+    box = _input_box([row[0] if row else "" for row in shown])
+    if box is None or box[1] - box[0] != 2:
+        return None
+    at = box[0] + 1
+    plain, styles = "", list[dict[str, str]]()
+    for text, style in sgr.runs(sgr.each_alone(rows[: at + 1])[at]):
+        drawn = types.without_escapes(text)
+        plain += drawn
+        styles += [style] * len(drawn)
+    start = _EMPTY_START.match(plain)
+    if start is None:
+        return None
+    first = len(start.group(0))
+    style = styles[first] if first < len(plain) else {}
+    if "38" not in style or style.keys() & {"1", "7", "48"}:
+        return None
+    last = first
+    while last < len(plain) and styles[last] == style:
+        last += 1
+    last += plain[last:].startswith("…")
+    if plain[last:].strip().strip("│").strip():
+        return None
+    return at, first, last
+
+
+def plain_rows(rows: Sequence[str]) -> list[str]:
+    """``rows`` as captured as the plain rows its readers take (``AgentScreen.plain_on_screen``):
+    their escapes stripped, and its own suggestion in an empty box blanked
+    (:func:`_suggestion`), which leaves that box as it is drawn with none."""
+    plain = types.plain_rows(rows)
+    if (found := _suggestion(rows)) is not None:
+        row, first, last = found
+        plain[row] = plain[row][:first] + " " * (last - first) + plain[row][last:]
+    return plain
+
+
+SUGGESTED = 'Kimi Code suggests: "{}", not typed'
+
+
+def shown_rows(rows: Sequence[str]) -> PaneText:
+    """``rows`` as captured as one who cannot see their colours must read them
+    (``AgentScreen.shown_on_screen``): their escapes stripped, and its own suggestion written out
+    as what it is (``│ > (Kimi Code suggests: "run the tests now", not typed)``), never as words
+    that someone typed and did not send. One row per row."""
+    plain = [types.without_escapes(row).rstrip() for row in rows]
+    if (found := _suggestion(rows)) is not None:
+        row, first, last = found
+        said = SUGGESTED.format(plain[row][first:last].strip())
+        plain[row] = f"{plain[row][: first - 1]}({said}){plain[row][last:]}"
+    return PaneText(plain)
+
+
 def composer_text(rows: Sequence[str]) -> str | None:
     """What sits in Kimi Code's input box on ``rows``, its visible screen, as typed
     (``AgentScreen.composer_on_screen``): the rows inside its prompt's box, the ``>`` of the
@@ -148,11 +227,6 @@ def composer_text(rows: Sequence[str]) -> str | None:
     return " ".join(" ".join(body).split())
 
 
-_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
-"""Every escape a captured row can carry (CSI, OSC, the two-byte ones), as Codex's reader drops
-them: :func:`input_text` is handed the rows as captured."""
-
-
 def input_text(lines: Sequence[str]) -> str | None:
     """:func:`composer_text` off the rows as captured, escapes kept (``AgentScreen.
     input_on_screen``, TL1): what the dialog guard (``services.captain.screen.typing_refused``)
@@ -160,7 +234,7 @@ def input_text(lines: Sequence[str]) -> str | None:
     text, or read empty, is no dialog. Its empty box with no turn running reads ready
     (:func:`idle_on_screen`); a box holding the text just pasted reads as no prompt of its own,
     and without this the guard would look for a menu there instead."""
-    return composer_text([_ESCAPES.sub("", line) for line in lines])
+    return composer_text(plain_rows(lines))
 
 
 def working_on_screen(rows: Sequence[str]) -> bool:
@@ -296,6 +370,8 @@ SCREEN = AgentScreen(
     composer_on_screen=composer_text,
     paste_chip=PASTE_CHIP,
     input_on_screen=input_text,
+    plain_on_screen=plain_rows,
+    shown_on_screen=shown_rows,
 )
 """Kimi Code's screen reader (``KimiAdapter.screen``). Ready for a typed line is its empty
 prompt with no turn running (``AgentScreen.ready``'s default), and what a line must not go

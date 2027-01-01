@@ -377,14 +377,14 @@ def with_defaults(
     text: str, defaults: Mapping[str, Any], *, mark: bool = False
 ) -> tuple[str, tuple[str, ...]]:
     """``text`` (a TOML file of Kimi Code's) with each top-level key of ``defaults`` it does
-    not set, each put before its first table so it stays top-level, and the keys it already
-    set (the operator's choice, left as it is). Where ``mark``, each line put in is marked
-    rlx's (:data:`LAUNCH_MARK`) and put first in the file, where :func:`without_defaults`
-    takes it out and leaves the file as it was, byte for byte. Its line ends are kept
-    (``\\r\\n``). ``ValueError`` for a file that is no TOML."""
+    not set, however it spells it (:func:`spellings`), each put before its first table so it stays
+    top-level, and the keys it already set (the operator's choice, left as it is). Where
+    ``mark``, each line put in is marked rlx's (:data:`LAUNCH_MARK`) and put first in the file,
+    where :func:`without_defaults` takes it out and leaves the file as it was, byte for byte. Its
+    line ends are kept (``\\r\\n``). ``ValueError`` for a file that is no TOML."""
     data = _loads(text)
-    missing = {key: value for key, value in defaults.items() if key not in data}
-    kept = tuple(key for key in defaults if key in data)
+    kept = tuple(key for key in defaults if spellings(data, field(key)))
+    missing = {key: value for key, value in defaults.items() if key not in kept}
     if not missing:
         return text, kept
     crlf = "\r\n" in text
@@ -399,7 +399,7 @@ def with_defaults(
     head = "".join(lines[:at])
     if head and not head.endswith("\n"):
         head += "\n"
-    added = "".join(_dumps({key: value}) for key, value in missing.items())
+    added = "".join(f"{spelled(key, value)}\n" for key, value in missing.items())
     tail = "".join(lines[at:])
     body = head + added + ("\n" + tail if tail else "")
     if crlf:
@@ -440,7 +440,12 @@ def settings(text: str) -> dict[str, Any]:
 
 
 def spelled(key: str, value: Any) -> str:
-    """``key = value`` as a TOML file spells it (``default_permission_mode = "auto"``)."""
+    """``key = value`` as a TOML file spells it, on one line (``default_permission_mode =
+    "auto"``): a table inline (``prompt_prediction = { enabled = false }``), so that it stands
+    before the file's first table, and is found and taken out, as any other setting is."""
+    if isinstance(value, Mapping):
+        inside = ", ".join(spelled(name, item) for name, item in value.items())
+        return f"{spelled(key, 0).removesuffix('0')}{{ {inside} }}"
     return _dumps({key: value}).strip()
 
 

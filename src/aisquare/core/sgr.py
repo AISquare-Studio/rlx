@@ -65,6 +65,24 @@ def _done_by(line: str) -> tuple[bool, tuple[tuple[str, str], ...]]:
     return fresh, tuple(left.items())
 
 
+def runs(row: str) -> list[tuple[str, dict[str, str]]]:
+    """``row``'s text in runs of one style each, with what is in force there by the code that
+    begins it (``"1"`` bold, ``"7"`` reversed, ``"38"`` a colour of its own, ``"48"`` a ground):
+    ``{}`` for plain text. The row begins plain: give it one of :func:`each_alone`'s."""
+    out: list[tuple[str, dict[str, str]]] = []
+    held: dict[str, str] = {}
+    at = 0
+    for match in _SGR.finditer(row):
+        if match.start() > at:
+            out.append((row[at : match.start()], held))
+        fresh, left = _done_by(match.group(0))
+        held = {k: how for k, how in {**({} if fresh else held), **dict(left)}.items() if how}
+        at = match.start() + len(match.group(0))
+    if at < len(row):
+        out.append((row[at:], held))
+    return out
+
+
 def each_alone(rows: Iterable[str]) -> list[str]:
     """``rows`` of one capture, each beginning with the colours it takes over from those before
     it. A row that takes over none is as it was."""

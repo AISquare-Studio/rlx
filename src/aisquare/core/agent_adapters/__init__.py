@@ -237,7 +237,7 @@ none of its hooks, Codex's 0.8.2: an upgrade or move back to it leaves them and 
 option of `aisquare launch`'s, Codex's `-a`, is named in launch's refusal of a value that is
 none of launch's), `switch_options`.
 
-Its screen is read through one optional reader, `screen`, an `AgentScreen` (`types.py`): twenty-two parts, each optional, and three readings derived from them where the agent declares nothing more of its own, `AgentScreen.ready` (a typed line lands as a prompt: `ready_on_screen`, else its empty prompt with no turn running on it), `AgentScreen.drawn` (its prompt drawn, busy or not: `prompt_on_screen`, else its empty prompt) and `AgentScreen.modal` (what a line must not go into: `modal_on_screen`, else `dialog_on_screen`'s words, else `screen_prompt`'s question). An adapter with no screen (`screen = None`) reads as `types.NO_SCREEN`, never at its prompt and never ready (`types.screen_of`): the third agent of the suite runs so. Remote reads its empty prompt by `idle_on_screen` and `idle_prompt_mark` alone (`AgentScreen.reads_empty_prompt`, `at_empty_prompt`), never by `ready_on_screen`. The parts: `idle_prompt_mark` (what the last line of the screen starts with at an empty prompt,
+Its screen is read through one optional reader, `screen`, an `AgentScreen` (`types.py`): twenty-three parts, each optional, and three readings derived from them where the agent declares nothing more of its own, `AgentScreen.ready` (a typed line lands as a prompt: `ready_on_screen`, else its empty prompt with no turn running on it), `AgentScreen.drawn` (its prompt drawn, busy or not: `prompt_on_screen`, else its empty prompt) and `AgentScreen.modal` (what a line must not go into: `modal_on_screen`, else `dialog_on_screen`'s words, else `screen_prompt`'s question). An adapter with no screen (`screen = None`) reads as `types.NO_SCREEN`, never at its prompt and never ready (`types.screen_of`): the third agent of the suite runs so. Remote reads its empty prompt by `idle_on_screen` and `idle_prompt_mark` alone (`AgentScreen.reads_empty_prompt`, `at_empty_prompt`), never by `ready_on_screen`. The parts: `idle_prompt_mark` (what the last line of the screen starts with at an empty prompt,
 Codex's `? for shortcuts`: where a pane its hooks say nothing fresh about is typed into,
 and what a pane whose hooks say waiting, or one `fleet stop` would `/exit`, must show too),
 `idle_on_screen` (the agent's own reading of that empty prompt, for a layout without the
@@ -326,7 +326,14 @@ peek` prints and the captain's `read_pane` hands its model, `services.captain.sc
 pane_as_text`, GS1. Claude Code's `claude_screen.shown_rows`, its suggested next prompt, dim or
 in its hint colour in its input box, as `(Claude Code suggests: "…", not typed)`, and a hint
 there as `(Claude Code's hint: "…", not typed)`, which stripped of their escapes agents read as
-the owner's unsent words; `None`, Codex's and Kimi Code's, strips the escapes alone),
+the owner's unsent words; Kimi Code's `kimi_screen.shown_rows`, its suggestion as `(Kimi Code
+suggests: "…", not typed)`; `None`, Codex's, strips the escapes alone),
+`plain_on_screen` (the rows as captured, escapes kept, as the plain rows the readers here take,
+what the agent suggests in its own empty input left out: text that only its colour tells from a
+draft. Kimi Code's `kimi_screen.plain_rows`, whose suggested next prompt, on by default since its
+2.12.0, read as a person's half-typed line and kept every message out; `None` strips the escapes
+alone. A caller goes through `AgentScreen.plain`, for rows it captured, or `AgentScreen.rows_now`,
+which captures the escapes only for an agent that declares this part),
 `unsafe_on_screen` (why no text may be typed into its own input on this screen, in plain words,
 or `None` where it may, GS1: Claude Code's `claude_screen.box_unsafe`, its box in its shell
 mode, `!` where its prompt mark stands, where typed words run as a shell command, a mark no

@@ -706,6 +706,23 @@ class RunningSession:
     """When its window was started: its transcript may hold older turns."""
 
 
+_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+"""Every escape a captured row can carry: CSI, OSC and the two-byte ones."""
+
+
+def without_escapes(text: str) -> str:
+    """``text`` off a captured row, every escape in it taken out."""
+    return _ESCAPES.sub("", text)
+
+
+def plain_rows(rows: Sequence[str]) -> list[str]:
+    """``rows`` as captured without their escapes, the blank ones at the end dropped."""
+    plain = [without_escapes(row).rstrip() for row in rows]
+    while plain and not plain[-1]:
+        plain.pop()
+    return plain
+
+
 @dataclass(frozen=True)
 class AgentScreen:
     """How the agent's screen is read (its visible rows, as ``capture-pane -p`` gives them):
@@ -912,11 +929,33 @@ class AgentScreen:
     pane of 11 rows or fewer, a draft's own words read as one. ``None``: nothing named is
     doubted."""
 
+    plain_on_screen: Callable[[Sequence[str]], list[str]] | None = None
+    """The rows as captured (escapes kept) as the plain rows its readers above take
+    (:meth:`plain`), what the agent suggests in its own empty input left out: text that only its
+    colour tells from a draft, so that a reader of plain rows alone took it for one. Kimi Code's
+    ``kimi_screen.plain_rows``: since 2.12.0 it suggests the next prompt there after a turn, and
+    the agent read as holding a person's half-typed line, which kept every message out.
+    ``None``: the rows with their escapes stripped, nothing left out (Claude Code's readers of its
+    box take the rows as captured)."""
     mode_now: Callable[[Sequence[str], RunningSession], str | None] | None = None
     """Why a restart would not bring the session back in the permission mode it is in now, in
     plain words: it is in a plan mode, or a person changed its mode in its window; ``None`` where
     it would, or nothing says. Read off this screen and the session's own records (UM1:
     ``services.one_model``). ``None`` for an agent that has no modes to lose."""
+
+    def plain(self, rows: Sequence[str]) -> list[str]:
+        """``rows`` as captured as the plain rows each reader of plain rows here takes:
+        :attr:`plain_on_screen`, else their escapes stripped (:func:`plain_rows`)."""
+        read = self.plain_on_screen
+        return plain_rows(rows) if read is None else read(rows)
+
+    def rows_now(
+        self, text: Callable[[], Sequence[str]], captured: Callable[[], Sequence[str]]
+    ) -> list[str]:
+        """The rows on its screen now as :meth:`plain` gives them: off ``text``, which reads them
+        as plain text, or, where it tells its own suggestion by its colour
+        (:attr:`plain_on_screen`), off ``captured``, which keeps their escapes."""
+        return list(text()) if self.plain_on_screen is None else self.plain(captured())
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else

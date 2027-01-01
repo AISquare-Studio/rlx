@@ -184,10 +184,18 @@ LAUNCH_ENV: Mapping[str, str] = MappingProxyType(
     }
 )
 #: What a launch sets in its home's files where the operator set nothing: the feedback
-#: survey (``config.toml``) and the cache-expired dialog (``tui.toml``) are no work's, and
-#: no variable keeps them out. Each line is marked rlx's, and a disconnect takes it back out
-#: (``kimi_config.KimiHooksFile.take_back``).
-CONFIG_DEFAULTS: Mapping[str, Any] = MappingProxyType({"disable_feedback_survey": True})
+#: survey, its suggestion of the next prompt (``config.toml``) and the cache-expired dialog
+#: (``tui.toml``) are no work's, and no variable keeps them out. Each line is marked rlx's, and a
+#: disconnect takes it back out (``kimi_config.KimiHooksFile.take_back``). The suggestion, on by
+#: default since 2.12.0, is a call to the model after every turn, and nobody sits at an agent's
+#: window to take it; who sets it to ``true`` keeps it, and its box is read right either way
+#: (``kimi_screen.plain_rows``). 2.9.0 knows no such setting and passes over it.
+CONFIG_DEFAULTS: Mapping[str, Any] = MappingProxyType(
+    {
+        "disable_feedback_survey": True,
+        "prompt_prediction": MappingProxyType({"enabled": False}),
+    }
+)
 TUI_DEFAULTS: Mapping[str, Any] = MappingProxyType({"cache_expiry_hint": False})
 #: The legacy ``kimi-cli`` migration's marker: no migration prompt in a home rlx launches.
 #: One rlx made is removed again by a disconnect (``kimi_config.KimiHooksFile.take_back``).
@@ -864,7 +872,7 @@ class KimiAdapter:
         home's files where the operator set none (:meth:`settings_layer`)."""
         return LaunchPart(
             env=dict(LAUNCH_ENV),
-            settings={CONFIG: dict(CONFIG_DEFAULTS), TUI: dict(TUI_DEFAULTS)},
+            settings={CONFIG: _as_dicts(CONFIG_DEFAULTS), TUI: _as_dicts(TUI_DEFAULTS)},
         )
 
     def settings_layer(
@@ -1009,6 +1017,14 @@ class KimiAdapter:
 
     def headless_answer(self, stdout: str, out: Path) -> object | None:
         return None
+
+
+def _as_dicts(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """``settings`` with each mapping in it a ``dict`` of its own: what JSON can write."""
+    return {
+        key: _as_dicts(value) if isinstance(value, Mapping) else value
+        for key, value in settings.items()
+    }
 
 
 def _lean_hook(command: str) -> str:

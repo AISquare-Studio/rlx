@@ -13316,8 +13316,7 @@ def _at_input_box(
         if pressed and not notes_up:
             (notes if done is None else done).append(f"pressed Enter past {SECURITY_NOTES}")
             pressed, pressed_on = 0, None  # said once: the notes are not drawn again
-        # The agent's screen reads rows as `capture-pane -p` gives them, escapes stripped.
-        plain = pane_screen.strip_escapes(lines)
+        plain = screen.plain(lines)  # as the agent's own readers take them
         if patient:
             patient = _undrawn(plain)
             deadline = min(began + START_TIMEOUT, _monotonic() + PROMPT_TIMEOUT)
@@ -13898,7 +13897,7 @@ def _started_on_its_screen(pane: PlacedPane, adapter: AgentAdapter) -> bool:
     (:func:`_dialog_on_its_screen`) and its state still decide. ``False`` for a screen tmux will
     not give; never raises."""
     try:
-        rows = pane_screen.strip_escapes(pane.captured())
+        rows = screen_of(adapter).plain(pane.captured())
     except TmuxError:
         return False
     return screen_of(adapter).drawn(rows)
@@ -15828,7 +15827,7 @@ def _at_its_prompt(
     if adapter is None or not reads:
         return True
     try:
-        screen = pane.screen()
+        screen = screen_of(adapter).rows_now(pane.screen, pane.captured)
     except TmuxError:
         return False
     return screen_of(adapter).at_empty_prompt(screen)
@@ -18130,7 +18129,7 @@ def _exit_withheld(pane: PlacedPane, agent: FleetAgent) -> str | None:
     if adapter is None or not screen_of(adapter).reads_empty_prompt:
         return None
     try:
-        screen = pane.screen()
+        screen = screen_of(adapter).rows_now(pane.screen, pane.captured)
     except TmuxError:
         return None
     if screen_of(adapter).at_empty_prompt(screen):
@@ -18289,7 +18288,8 @@ def _dismissed(pane: PlacedPane, agent: FleetAgent, withheld: str) -> tuple[str 
     while True:
         _sleep(_POLL_INTERVAL)
         try:
-            if screen_of(adapter).at_empty_prompt(pane.screen()):
+            rows = screen_of(adapter).rows_now(pane.screen, pane.captured)
+            if screen_of(adapter).at_empty_prompt(rows):
                 return pressed, None
         except TmuxError:
             break

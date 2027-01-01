@@ -539,9 +539,10 @@ that reads its own (:func:`_box_reader`)."""
 
 def _box_reader(agent: str | None) -> _BoxReader:
     """The reader of ``agent``'s input box: its own where its screen declares one
-    (``AgentScreen.composer_on_screen``: Kimi Code's, #117), read off its rows with the escapes
-    stripped, as each reader of its screen is, its dialogs its screen's (``AgentScreen.
-    modal``) and its paste its chip; else Claude Code's (:data:`_CLAUDE_BOX`), as before."""
+    (``AgentScreen.composer_on_screen``: Kimi Code's, #117), read off its plain rows
+    (``AgentScreen.plain``), as each reader of its screen is, its dialogs its screen's
+    (``AgentScreen.modal``) and its paste its chip; else Claude Code's (:data:`_CLAUDE_BOX`),
+    as before."""
     adapter = recorded_adapter(agent)
     own = adapter.screen if adapter is not None else None
     if own is None or own.composer_on_screen is None:
@@ -549,10 +550,10 @@ def _box_reader(agent: str | None) -> _BoxReader:
     found, reads = own, own.composer_on_screen
 
     def composer(lines: Sequence[str]) -> str | None:
-        return reads(screen.strip_escapes(lines))
+        return reads(found.plain(lines))
 
     def modal(lines: Sequence[str]) -> str | None:
-        return found.modal(screen.strip_escapes(lines))
+        return found.modal(found.plain(lines))
 
     return _BoxReader(composer, modal, own.paste_chip)
 
