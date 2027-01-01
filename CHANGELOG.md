@@ -33,6 +33,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   most ten lines, it stayed unsent in the agent's input box, and every later message to that agent
   became a board note. rlx now knows how Kimi Code shows such a text, sends it, and still never
   sends a long text that you pasted there yourself. (#1044)
+- **A Kimi Code agent whose turn is over no longer shows as working or needing you.** An answer
+  that reached rlx after the turn had failed, for example on a used-up quota, or after you stopped
+  it with Esc, put the agent back to *working* for good, and an approval request could leave *needs
+  you* on an agent that only waited for its next prompt. (#1040)
 - **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
   the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
   was so for Kimi and Ergo accounts only. `--force` removes it all the same.

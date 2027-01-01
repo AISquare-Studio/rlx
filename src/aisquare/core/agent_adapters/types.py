@@ -436,8 +436,10 @@ class AgentCapabilities:
     """The agent's hooks number its turns in order (``turn_id`` an integer, 0 first: Kimi Code's,
     which its ``PermissionRequest``, ``PermissionResult``, ``Stop`` and ``Interrupt`` all carry)
     and run as processes it does not wait for, so they can land out of order. A turn's end (its
-    ``stop`` or ``interrupt``) is recorded before it writes ``waiting``, and a ``tool_done`` or
-    an ``attention`` of a turn already over changes no state (``services.agent_events``): a
+    ``stop`` or ``interrupt``, or a failure or interrupt that does not say whose turn it ended,
+    by :meth:`AgentTranscript.ended_turn`) is recorded before it writes ``waiting``, and a
+    ``tool_done`` or an ``attention`` of a turn already over changes no state
+    (``services.agent_events``): a
     ``PermissionResult`` that landed after its own turn's end, an approval refused with Esc,
     left the row ``working`` while the agent waited at its prompt (#117). Only the session's
     own agent's turns are ordered, by hooks that say they are its (:attr:`AgentEvent.own_turn`):
@@ -1726,6 +1728,15 @@ class TranscriptFact:
     detail: str = ""
 
 
+class EndedTurn(NamedTuple):
+    """A turn that is over (:meth:`AgentTranscript.ended_turn`)."""
+
+    turn: str
+    """Its id, as the agent's hooks name it."""
+    how: str
+    """``completed``, ``failed``, ``cancelled``, or the agent's own word."""
+
+
 class AgentTranscript(Protocol):
     """One agent's session transcript (the path its hooks report, ``TeamSession.
     transcript_path``), read for Remote: the needs-you scan's facts
@@ -1926,6 +1937,14 @@ class AgentTranscript(Protocol):
         background command's end). A file shorter than ``offset`` (rewritten) counts as
         begun, and so does a line too long to read. What ``[accounts] before_limit`` asks
         between the turn end it looked at and its move. ``OSError`` when it cannot be read."""
+        ...
+
+    def ended_turn(self, file: Path) -> EndedTurn | None:
+        """The newest turn of the session's own agent where it is over, and how it ended;
+        ``None`` while one runs, where none is found, or the file cannot be read. What says which
+        turn a hook that does not name it ended (Kimi Code's ``StopFailure``, and its
+        ``Interrupt``, which does not say whose the turn is; ``services.agent_events``). ``None``
+        always for an agent whose hooks are waited for or say it themselves."""
         ...
 
     def turns(

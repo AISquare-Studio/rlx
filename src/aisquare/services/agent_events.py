@@ -54,7 +54,11 @@ def handle(
     session_id = session_key(adapter, config_dir, event.session_id) if event.session_id else None
     if adapter.capabilities.requires_hook_trust:
         agents.observe_hooks(adapter.id, config_dir, definition)
-    if session_id and event.kind in _TURN_ENDS:
+    if session_id and event.kind in _ENDS_UNNAMED and not event.own_turn:
+        _end_turn(
+            adapter, session_id, _with_its_turn(adapter, event)
+        )  # as the next, off its journal
+    elif session_id and event.kind in _TURN_ENDS:
         # Before anything this end writes (`waiting`, `limited`): a `tool_done` of this turn
         # landing after it then finds it over (`orders_its_turns`). And before the redelivery
         # check: a subagent's `Stop` of the same number, landed first, answers the session's
@@ -292,12 +296,19 @@ def _dispatch(
     elif event.kind in {"attention", "notification"}:
         if session_id and _turn_over(adapter, session_id, event):
             return None  # its turn ended before this landed: no dialog is up for it
+
+        def over(store: ContextStore) -> bool:
+            # Asked again in the transaction that writes `attention`, as `tool_done` asks: an end
+            # recorded since the look above, its `waiting` written, stands (#1040).
+            return session_id is not None and _turn_over(adapter, session_id, event, store=store)
+
         hooks.needs_attention(
             cwd,
             session_id=session_id,
             message=event.message,
             notification_type=event.notification_type,
             transcript_path=usage,
+            over=over if adapter.capabilities.orders_its_turns else None,
         )
     elif event.kind == "interrupt" and session_id:
         with store_session() as store:
@@ -333,6 +344,15 @@ def _dispatch(
 
 #: The hooks that end a turn, whose number an agent that orders its turns records.
 _TURN_ENDS = frozenset({"stop", "interrupt"})
+_ENDS_UNNAMED = {"turn_failed": "failed", "interrupt": "cancelled"}
+"""Those that do not say which turn of which agent they ended, and how the session's transcript
+says it ended (``EndedTurn.how``): Kimi Code's ``StopFailure`` names neither, its ``Interrupt`` no
+agent (:func:`_with_its_turn`). A hook that says so itself (opencode's) is not asked about."""
+_sleep = time.sleep
+_END_LOOKS, _END_LOOK_EVERY = 10, 0.1
+"""How often, and how many seconds apart, :func:`_with_its_turn` looks for the turn's end: Kimi
+Code writes its journal and starts its hook side by side. A subagent's end is never there, so its
+hook takes the whole second; Kimi Code waits for neither hook (2.9.0 and 2.12.0)."""
 _TURN_ENDED = "turn-ended:"
 """Store meta ``turn-ended:<session id>``: the highest turn number of the session's own agent
 that has ended (``capabilities.orders_its_turns``). Kept across a resume: Kimi Code 2.9.0
@@ -354,8 +374,8 @@ hook at all: Kimi Code 2.9.0 fires ``UserPromptSubmit`` for a prompt of the huma
 takes a Stop hook's block, a background task's end and a scheduled run each as a turn of its
 own (``kimi_transcript``). Those last are read off the session's transcript when a subagent's
 hook finds the turn closed (:data:`_OWN_TURN_ENDED_AT`). An ``Interrupt`` (it names no agent)
-and a ``StopFailure`` close no turn, so a subagent's late answer after either still sets
-``working``, as before."""
+and a ``StopFailure``, which names nothing, close the turn the session's transcript says they
+ended (:func:`_with_its_turn`), and none where it says nothing."""
 
 _OWN_TURN_ENDED_AT = "own-turn-ended-at:"
 """Store meta ``own-turn-ended-at:<session id>``: where the session's own transcript stood when
@@ -445,6 +465,30 @@ def _where_it_ended(event: AgentEvent) -> str:
     except OSError:
         return ""
     return json.dumps({"transcript": event.transcript_path, "offset": offset})
+
+
+def _with_its_turn(adapter: AgentAdapter, event: AgentEvent) -> AgentEvent:
+    """``event``, a turn's end that does not say whose turn it was (:data:`_ENDS_UNNAMED`), as the
+    end of the session's own agent's turn where the session's transcript says that one ended so
+    (``AgentTranscript.ended_turn``), for an agent that ``orders_its_turns``. Unrecorded, a turn
+    that failed on a quota went back from ``limited`` to ``working`` when the answer to an earlier
+    approval landed after it, with no hook to come that ends it (#1040). Unchanged where the
+    session's own turn runs on (a subagent's end), and where nothing can be read."""
+    reader = adapter.transcript_reader
+    if not adapter.capabilities.orders_its_turns or reader is None or not event.transcript_path:
+        return event
+    with suppress(Exception):
+        for look in range(_END_LOOKS):
+            if look:
+                _sleep(_END_LOOK_EVERY)
+            ended = reader.ended_turn(Path(event.transcript_path))
+            if (
+                ended is not None
+                and ended.how == _ENDS_UNNAMED[event.kind]
+                and event.turn_id in (None, ended.turn)
+            ):
+                return replace(event, turn_id=ended.turn, own_turn=True)
+    return event
 
 
 def _ordered_turn(adapter: AgentAdapter, event: AgentEvent) -> int | None:

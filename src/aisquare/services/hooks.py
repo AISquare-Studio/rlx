@@ -656,14 +656,15 @@ def needs_attention(
     message: str | None = None,
     notification_type: str | None = None,
     transcript_path: str | None = None,
+    over: Callable[[ContextStore], bool] | None = None,
 ) -> None:
     """Route a Claude Code notification by its TYPE: a bell, a feed line, or nothing (#153).
 
     The idle notice is also the other safe point ``[accounts] before_limit`` acts at, after
-    a turn end (:func:`check_before_limit`)."""
+    a turn end (:func:`check_before_limit`). ``over`` is ``team.hook_notification``'s."""
     if session_id is not None:
         team_service.hook_notification(
-            session_id, cwd, message, notification_type=notification_type
+            session_id, cwd, message, notification_type=notification_type, over=over
         )
         if team_service.is_idle_notice(notification_type, message):
             check_one_model(session_id)
