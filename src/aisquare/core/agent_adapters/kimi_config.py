@@ -378,13 +378,16 @@ def with_defaults(
 ) -> tuple[str, tuple[str, ...]]:
     """``text`` (a TOML file of Kimi Code's) with each top-level key of ``defaults`` it does
     not set, however it spells it (:func:`spellings`), each put before its first table so it stays
-    top-level, and the keys it already set (the operator's choice, left as it is). Where
+    top-level, and the keys the operator set (left as they are; a line of rlx's own from a launch
+    before, which still reads so, is none of theirs). Where
     ``mark``, each line put in is marked rlx's (:data:`LAUNCH_MARK`) and put first in the file,
     where :func:`without_defaults` takes it out and leaves the file as it was, byte for byte. Its
     line ends are kept (``\\r\\n``). ``ValueError`` for a file that is no TOML."""
     data = _loads(text)
-    kept = tuple(key for key in defaults if spellings(data, field(key)))
-    missing = {key: value for key, value in defaults.items() if key not in kept}
+    there = [key for key in defaults if spellings(data, field(key))]
+    ours = _launch_lines(text.splitlines(), defaults).values()
+    kept = tuple(key for key in there if key not in ours)
+    missing = {key: value for key, value in defaults.items() if key not in there}
     if not missing:
         return text, kept
     crlf = "\r\n" in text
@@ -414,6 +417,14 @@ def _marked(key: str, value: Any) -> str:
     return f"{spelled(key, value)}  # {LAUNCH_MARK}\n"
 
 
+def _launch_lines(lines: Sequence[str], defaults: Mapping[str, Any]) -> dict[int, str]:
+    """Each of ``lines`` that a launch wrote and that still reads as it wrote it, marked and
+    before the first table: its number, and the key of ``defaults`` it sets."""
+    end = next((n for n, line in enumerate(lines) if _ANY_HEADER.match(line)), len(lines))
+    ours = {_marked(key, value).strip(): key for key, value in defaults.items()}
+    return {n: ours[line.strip()] for n, line in enumerate(lines[:end]) if line.strip() in ours}
+
+
 def without_defaults(text: str, defaults: Mapping[str, Any]) -> str:
     """``text`` (a TOML file of Kimi Code's) without each of ``defaults``' lines that a launch
     wrote (:func:`with_defaults`) and that still reads as it wrote it, marked and before the
@@ -421,12 +432,10 @@ def without_defaults(text: str, defaults: Mapping[str, Any]) -> str:
     for a file that is no TOML, or one whose settings that would change otherwise."""
     data = _loads(text)
     lines = text.splitlines(keepends=True)  # each line's own end kept: the rest is byte for byte
-    end = next((n for n, line in enumerate(lines) if _ANY_HEADER.match(line)), len(lines))
-    ours = {_marked(key, value).strip(): key for key, value in defaults.items()}
-    dropped = {n for n, line in enumerate(lines[:end]) if line.strip() in ours}
+    dropped = _launch_lines(lines, defaults)
     if not dropped:
         return text
-    taken = {ours[lines[n].strip()] for n in dropped}
+    taken = set(dropped.values())
     body = "".join(line for n, line in enumerate(lines) if n not in dropped)
     if _loads(body) != {key: value for key, value in data.items() if key not in taken}:
         raise ValueError("its launch settings cannot be taken out alone")

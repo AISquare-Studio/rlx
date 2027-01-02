@@ -22,7 +22,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from aisquare.core import agents
+from aisquare.core import agents, claude_accounts
 from aisquare.core.agent_adapters import adapters, get_adapter, kimi, kimi_config, kimi_screen
 from aisquare.core.agent_adapters.types import plain_rows, screen_of
 from aisquare.core.sgr import runs
@@ -289,14 +289,19 @@ def _config(home: Path) -> dict[str, Any]:
     return tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
 
 
+@pytest.fixture
+def home(fake_home: Path) -> Path:
+    """The home of a Kimi Code account that rlx made."""
+    return claude_accounts.create_account("kimi").config_dir
+
+
 @pytest.mark.parametrize("theirs", [None, THEIRS, THEIRS.replace("\n", "\r\n"), "[x]\ny = 1\n"])
 def test_a_launch_switches_the_suggestion_off_and_a_disconnect_gives_the_file_back(
-    tmp_path: Path, theirs: str | None
+    home: Path, theirs: str | None
 ) -> None:
     """One line before the person's own first table, marked as rlx's, the rest as it was; a second
-    launch adds none; a disconnect takes it out, byte for byte."""
-    home = tmp_path / "k"
-    home.mkdir()
+    launch adds none, and names no line of rlx's own as the person's; a disconnect takes it out,
+    byte for byte."""
     file = home / "config.toml"
     if theirs is not None:
         file.write_bytes(theirs.encode())
@@ -304,8 +309,9 @@ def test_a_launch_switches_the_suggestion_off_and_a_disconnect_gives_the_file_ba
     before = {**_config(home)}
     _launch(home)
     once = file.read_bytes()
-    _launch(home)
+    again = _launch(home)
 
+    assert again.notes == (), "its own lines from the launch before are nobody's choice"
     assert file.read_bytes() == once
     off = {"disable_feedback_survey": True, "prompt_prediction": {"enabled": False}}
     assert _config(home) == {**before, **off}
@@ -326,11 +332,9 @@ def test_a_launch_switches_the_suggestion_off_and_a_disconnect_gives_the_file_ba
         "[promptPrediction]\nenabled = true\n",
     ],
 )
-def test_a_persons_own_word_for_the_suggestion_stays(tmp_path: Path, theirs: str) -> None:
+def test_a_persons_own_word_for_the_suggestion_stays(home: Path, theirs: str) -> None:
     """However they spell it, as Kimi Code reads each: nothing is put beside it, which would be
     the same setting twice, no valid file any more; and the launch says what it left."""
-    home = tmp_path / "k"
-    home.mkdir()
     file = home / "config.toml"
     file.write_text(theirs, encoding="utf-8")
     part = _launch(home)
@@ -342,14 +346,24 @@ def test_a_persons_own_word_for_the_suggestion_stays(tmp_path: Path, theirs: str
     assert kimi_config.without_defaults(file.read_text(encoding="utf-8"), defaults) == theirs
 
 
-def test_a_line_of_rlxs_that_a_person_changed_is_theirs(tmp_path: Path) -> None:
-    home = tmp_path / "k"
-    home.mkdir()
+def test_the_persons_own_kimi_code_keeps_its_suggestions(tmp_path: Path) -> None:
+    """With no Kimi Code account of rlx's, rlx runs on ``~/.kimi-code``, the home of every
+    ``kimi`` they start themselves (the review of KM1): no launch writes into its
+    ``config.toml``, where each line would change what they see there."""
+    own = tmp_path / ".kimi-code"
+    own.mkdir()
+    (own / "config.toml").write_text(THEIRS, encoding="utf-8")
+    assert _launch(own).notes == ()
+    assert (own / "config.toml").read_text(encoding="utf-8") == THEIRS
+
+
+def test_a_line_of_rlxs_that_a_person_changed_is_theirs(home: Path) -> None:
     _launch(home)
     file = home / "config.toml"
     changed = file.read_text(encoding="utf-8").replace("enabled = false", "enabled = true")
     file.write_text(changed, encoding="utf-8")
-    _launch(home)
+    [note] = _launch(home).notes
+    assert "prompt_prediction is left as" in note, "theirs is named, rlx's own lines are not"
     assert file.read_text(encoding="utf-8") == changed
     kept = kimi_config.without_defaults(changed, kimi.CONFIG_DEFAULTS)
     assert tomllib.loads(kept) == {"prompt_prediction": {"enabled": True}}

@@ -36,7 +36,7 @@ from typing import Any, TypeVar
 
 import pytest
 
-from aisquare.core import agents, selfcli
+from aisquare.core import agents, claude_accounts, selfcli
 from aisquare.core.agent_adapters import kimi, kimi_asks, kimi_config
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
@@ -1187,10 +1187,12 @@ def test_kimis_own_suggestion_is_asked_for_by_nobody_and_taken_for_no_draft(
 ) -> None:
     """Since 2.12.0 Kimi Code asks its model after each turn what the person might type next, and
     draws it in its empty box (tester-108's walk of KM1: a tell refused, a note that woke nobody,
-    a second call to the model a turn). In an account as rlx's launch leaves it, no such call is
-    made. Where the person wants it, by their own word in ``config.toml``, it is drawn, and rlx
-    reads an empty box: a tell lands alone, ``fleet peek`` says what the words are, and a stop
-    ends it by its own ``/exit``. 2.9.0 makes none either way, and passes over the setting."""
+    a second call to the model a turn). In the person's own home,
+    where rlx writes no word on it, it is drawn, and rlx reads an empty box: a tell lands alone,
+    ``fleet peek`` says what the words are, and a stop ends it by its own ``/exit``. In an account
+    rlx made, no such call is made. 2.9.0 makes none either way, and passes over the setting."""
+    from tests.test_kimi_cli_accounts import _sign_in
+
     stub.RequestHandlerClass = KimiService
     stub.suggests = SUGGESTION  # type: ignore[attr-defined]
     suggests = tuple(map(int, _installed().split(".")[:2])) >= (2, 12)
@@ -1207,9 +1209,11 @@ def test_kimis_own_suggestion_is_asked_for_by_nobody_and_taken_for_no_draft(
         )
         kit.until(lambda: kit.state(sid) == "waiting", 120, f"idle after {words}", row.pane_id)
 
-    def started() -> tuple[FleetAgent, str]:
+    def started(account: str | None = None) -> tuple[FleetAgent, str]:
         before = len(kit.turns())
-        row = fleet.spawn(kit.project, "coder", agent=AGENT, prompt="first words").agent
+        row = fleet.spawn(
+            kit.project, "coder", agent=AGENT, prompt="first words", account=account
+        ).agent
 
         def its_session() -> str | None:  # by its own id: the one stopped before has its label
             with store_session() as handle:
@@ -1237,19 +1241,6 @@ def test_kimis_own_suggestion_is_asked_for_by_nobody_and_taken_for_no_draft(
         )
 
     with kimi_kit(stub, monkeypatch) as kit:
-        file = kit.home / "config.toml"
-        row, sid = started()
-        written = file.read_text(encoding="utf-8")
-        assert tomllib.loads(written)["prompt_prediction"] == {"enabled": False}
-        told(row, sid, "say hello")
-        time.sleep(3)  # it asks right after a turn
-        assert asked() == 0
-        assert SUGGESTION not in kit.screen(row.pane_id)
-        stopped(row, sid)
-
-        theirs = written.replace("enabled = false", "enabled = true")
-        assert theirs != written
-        file.write_text(theirs, encoding="utf-8")
         row, sid = started()
         for words in ("do the first part", "do the second part"):
             if suggests:
@@ -1268,7 +1259,23 @@ def test_kimis_own_suggestion_is_asked_for_by_nobody_and_taken_for_no_draft(
             assert asked() == 0
         typed = [turn.said for turn in kit.turns() if ASKS_FOR_ONE not in turn.said]
         assert not [said for said in typed if SUGGESTION in said], typed
-        assert file.read_text(encoding="utf-8") == theirs
+        own = tomllib.loads((kit.home / "config.toml").read_text(encoding="utf-8"))
+        assert not {"prompt_prediction", "disable_feedback_survey"} & set(own)
+        stopped(row, sid)
+
+        made = claude_accounts.create_account(AGENT)
+        _sign_in(made.config_dir, base_url=f"{stub.url}/coding/v1")
+        config = made.config_dir / "config.toml"
+        login = config.read_text(encoding="utf-8")
+        config.write_text(model_config(stub) + "\n" + login, encoding="utf-8")
+        before = asked()
+        row, sid = started(str(made.slot))
+        written = tomllib.loads(config.read_text(encoding="utf-8"))
+        assert written["prompt_prediction"] == {"enabled": False}
+        told(row, sid, "say hello")
+        time.sleep(3)  # it asks right after a turn
+        assert asked() == before
+        assert SUGGESTION not in kit.screen(row.pane_id)
         stopped(row, sid)
 
 

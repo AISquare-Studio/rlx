@@ -144,9 +144,10 @@ def test_connect_and_disconnect_keep_the_operators_file(tmp_path: Path) -> None:
 
 
 def _launch(home: Path, tmp_path: Path) -> None:
-    """A fleet launch's settings written into ``home``, as a spawn writes them."""
-    part = KIMI.fleet_settings(home, [])
-    KIMI.settings_layer(part.settings, tmp_path / "unused", home=home, env={}, cwd=tmp_path)
+    """A fleet launch's settings written into ``home``, as a spawn writes them in an account's
+    that rlx made."""
+    settings = {"config.toml": kimi.CONFIG_DEFAULTS, "tui.toml": kimi.TUI_DEFAULTS}
+    KIMI.settings_layer(settings, tmp_path / "unused", home=home, env={}, cwd=tmp_path)
 
 
 def test_a_hook_whose_rlx_is_away_for_a_moment_is_no_hooks_no(tmp_path: Path) -> None:

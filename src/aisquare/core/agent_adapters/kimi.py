@@ -188,7 +188,8 @@ LAUNCH_ENV: Mapping[str, str] = MappingProxyType(
 #: (``tui.toml``) are no work's, and no variable keeps them out. Each line is marked rlx's, and a
 #: disconnect takes it back out (``kimi_config.KimiHooksFile.take_back``). The suggestion, on by
 #: default since 2.12.0, is a call to the model after every turn, and nobody sits at an agent's
-#: window to take it; who sets it to ``true`` keeps it, and its box is read right either way
+#: window to take it; who sets it to ``true`` keeps it, as does a home that is the person's own
+#: (:meth:`KimiAdapter.fleet_settings`), and its box is read right either way
 #: (``kimi_screen.plain_rows``). 2.9.0 knows no such setting and passes over it.
 CONFIG_DEFAULTS: Mapping[str, Any] = MappingProxyType(
     {
@@ -872,11 +873,17 @@ class KimiAdapter:
 
     def fleet_settings(self, home: Path, args: Sequence[str]) -> LaunchPart:
         """:data:`LAUNCH_ENV`, and :data:`CONFIG_DEFAULTS` and :data:`TUI_DEFAULTS` in its
-        home's files where the operator set none (:meth:`settings_layer`)."""
-        return LaunchPart(
-            env=dict(LAUNCH_ENV),
-            settings={CONFIG: _as_dicts(CONFIG_DEFAULTS), TUI: _as_dicts(TUI_DEFAULTS)},
-        )
+        home's files where the operator set none (:meth:`settings_layer`). Those of
+        ``config.toml`` only in a home rlx made: the person's own (``~/.kimi-code``) is the one
+        they start ``kimi`` in themselves, and there its box is read right with a suggestion in
+        it. The cache-expired dialog is kept out of either: it opens over a line sent after a
+        long rest, which is how a tell arrives."""
+        from aisquare.core import claude_accounts
+
+        settings = {TUI: _as_dicts(TUI_DEFAULTS)}
+        if claude_accounts.managed_slot(home, self.id) is not None:
+            settings = {CONFIG: _as_dicts(CONFIG_DEFAULTS), **settings}
+        return LaunchPart(env=dict(LAUNCH_ENV), settings=settings)
 
     def settings_layer(
         self,
