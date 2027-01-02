@@ -36,18 +36,16 @@ curl -fsSL https://aisquare.studio/rlx/install.sh | sh
 
 ## Install
 
-On macOS, Linux and WSL2, the line above installs only what your machine is
-missing: uv, a Python of its own, rlx, tmux, gh, git and Claude Code, and Node for
-browser tools if you want them. It registers the git repo you run it from and
-wires your agent's hooks so every session gets its memory. On a new install it
-ends in rlx, which asks for the first repo to work on. Running it again is a
-no-op when everything is current; over an older install it upgrades rlx in place
-and keeps your projects, accounts and agents as they are, with nothing to remove
-first. On a machine rlx has never set up it asks where to keep its files: Enter keeps
-`~/.rlx`, or name a folder, on another disk too ([more](docs/home-layout.md#a-home-on-another-disk)).
-For Codex too, end the line with `| sh -s -- --agent both` instead of
-`| sh` (`| sh -s -- --agent codex` for Codex alone). To read it first, it is
-`install.sh` at the root of this repository.
+On macOS, Linux and WSL2, the line above installs only what your machine is missing: uv, a Python
+of its own, rlx, tmux, gh, git and Claude Code, and Node for browser tools if you want them. It
+registers the git repo you run it from and wires your agent's hooks so every session gets its
+memory. On a new install it asks where to keep its files (Enter keeps `~/.rlx`, or name a folder,
+on [another disk](https://github.com/AISquare-Studio/rlx/blob/main/docs/home-layout.md#a-home-on-another-disk) too) and ends in rlx, which asks for the first repo
+to work on. Running it again is a no-op when everything is current; over an older install it
+upgrades rlx in place and keeps your projects, accounts and agents as they are, with nothing to
+remove first. For Codex too, end the line with `| sh -s -- --agent both` instead of `| sh`
+(`| sh -s -- --agent codex` for Codex alone). To read it first, it is `install.sh` at the root of
+this repository.
 
 That installs the latest release. To pin a release, run the `install.sh` attached to it
 on [Releases](https://github.com/AISquare-Studio/rlx/releases) (recent releases carry one): `curl -fsSL https://github.com/AISquare-Studio/rlx/releases/download/vX.Y.Z/install.sh | sh`.

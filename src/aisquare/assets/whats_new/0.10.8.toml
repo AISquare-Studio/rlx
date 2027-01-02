@@ -16,3 +16,8 @@ place = "accounts"
 [[highlight]]
 name = "Claude Code on a Kimi key"
 text = "An account you have goes on working. A new one runs Kimi Code instead."
+
+[[highlight]]
+name = "Your files, where you want them"
+text = "Keep rlx's files on another disk. App settings moves them, and back."
+place = "preferences"
