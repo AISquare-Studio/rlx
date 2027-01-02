@@ -7693,10 +7693,11 @@ class SqliteStore:
         return [str(row["project_id"]) for row in rows]
 
     def projects_to_tend(self) -> list[str]:
-        """The projects the net under several managers visits (``fleet.tend_managers``), by id:
-        those with more than one open manager board, one whose last manager wraps up, one where
-        a manager's end was cut off (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may have left
-        it the only one, and one whose Bossman runs (``services.bossman``)."""
+        """The projects in which the net (``fleet.tend_managers``) has more to do than to wake a
+        manager, as it does wherever one runs, by id: those with more than one open manager
+        board, one whose last manager wraps up, one where a manager's end was cut off
+        (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may have left it the only one, and one
+        whose Bossman runs (``services.bossman``)."""
         ends = (
             "SELECT fleet_agent.project_id FROM team_meta JOIN fleet_agent "
             "ON fleet_agent.session_id = substr(team_meta.key, ?) "
@@ -8564,6 +8565,7 @@ _SESSION_META_KINDS: tuple[str, ...] = (
     "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
     "net-wait", "checking", "prompts", "told", "wrap-up", "wrap-up-tried", "wrap-up-held",
     "wrap-up-worker", "wrap-up-ends", "wrap-up-quits", "stop-now", "names_told",
+    "nudge_deferred", "wake_counted", "esc",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
@@ -8572,7 +8574,9 @@ the row moved on (:data:`FLEET_HELD`), its turn that failed on the network (NR1,
 ``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), its newest prompts, back
 to a person's (:data:`PROMPTS`), what other agents told it that has not come yet (:data:`TOLD`),
 what a manager's end keeps of it and of its agents (``services.wrap_up``), and which names of the
-roles it was last told (NT1, ``team._names_told``)."""
+roles it was last told (NT1, ``team._names_told``), a wake held back for it
+(``fleet.NUDGE_DEFERRED``), its last one that was counted (``team._first_to_count``) and when a
+person last ended its turn with Esc (``team.ESC``)."""
 
 PROMPTS = "prompts:"
 """The ``team_meta`` key ``prompts:<session id>``: the session's newest prompts since one that a

@@ -464,7 +464,7 @@ def _type(srv: TmuxServer, agent: FleetAgent, text: str) -> None:
 
 def _pane_text(agent: FleetAgent, srv: TmuxServer) -> list[str]:
     """The captain's live screen, escapes stripped, blank tail dropped — what the owner sees."""
-    return screen.strip_escapes(srv.capture(agent.pane_id).lines)
+    return screen.plain(agent, srv.capture(agent.pane_id).lines)
 
 
 def _refuse_dialog(agent: FleetAgent, pane: list[str], showing: str) -> NoReply:

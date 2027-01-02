@@ -195,8 +195,9 @@ def on_top(store: ContextStore, project_id: str) -> list[FleetAgent]:
 
 
 def unread_by_bossman(store: ContextStore, project_id: str) -> tuple[FleetAgent, TeamEvent] | None:
-    """``project_id``'s Bossman and the oldest post addressed to it that it has not read; ``None``
-    where there is none, or it does not run."""
+    """``project_id``'s Bossman and the oldest post addressed to it that it has not read, or line of
+    ``rlx watch``'s about a manager that cannot read it itself; ``None`` where there is none, or it
+    does not run."""
     row = _bossmans_row(store, project_id)
     session = store.get_session(row.session_id) if row is not None and row.session_id else None
     if row is None or session is None or session.ended_at is not None:
@@ -206,7 +207,7 @@ def unread_by_bossman(store: ContextStore, project_id: str) -> tuple[FleetAgent,
         session.project_id,
         session.cursor,
         exclude_session=session.id,
-        include_kinds=team_service.NOTE_KINDS,
+        include_kinds={*team_service.NOTE_KINDS, "watch"},
         relevant=Relevance(names=named, decisions=False),
         limit=1,
     )

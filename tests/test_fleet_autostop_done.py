@@ -954,3 +954,56 @@ def test_the_one_predicate_power_saver_shares(tmux: FakeTmux, project: ProjectIn
         "its pane's process could not be found"
     )
     assert delivery  # the module the first message goes through, imported for its flag
+
+
+# --- two that stop it at once ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("second", ["its task is in review", None], ids=["auto-stop", "a pause"])
+@pytest.mark.parametrize("when", ["before it ends", "once it has ended"])
+def test_a_second_stop_at_the_same_moment_leaves_the_park_alone(
+    when: str,
+    second: str | None,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The look after its turn's end and the watcher's both found it finished, and the second,
+    refused, took the first one's word away: it read as paused, and nothing woke it."""
+    coder, task = _coder_in_review(project, tmux)
+    _resumable(coder, tmp_path)
+    real, refused = fleet_service.stop, []
+
+    def again() -> None:
+        with pytest.raises(fleet_service.FleetError) as said:
+            fleet_service.pause_agent(project, coder.label, agent_id=coder.id, finished=second)
+        refused.append(str(said.value))
+
+    def stop(*args: object, **kwargs: object) -> object:
+        monkeypatch.setattr(fleet_service, "stop", real)
+        if when == "before it ends":
+            again()
+        receipt = real(*args, **kwargs)  # type: ignore[arg-type]
+        if when == "once it has ended":
+            # It had read the row before that ended.
+            with monkeypatch.context() as late:
+                late.setattr(fleet_service, "_live_agent", lambda *_a, **_k: coder)
+                late.setattr(fleet_service, "stop", lambda *_a, **_k: _gone())
+                again()
+        return receipt
+
+    def _gone() -> None:
+        raise fleet_service.NoSuchAgent("it has ended")
+
+    monkeypatch.setattr(fleet_service, "stop", stop)
+    row = _park(project, coder)
+    assert len(refused) == 1
+    assert row.paused_at is not None and _parked(row)
+    (status,) = (
+        one for one in fleet_service.list_agents(project, live_only=False) if one.agent.id == row.id
+    )
+    assert f"#{task.number} in review" in str(status.detail)
+    fleet_service.tell(project, coder.label, TOLD)
+    assert _head(project, coder.label).id != coder.id, "a tell wakes it"

@@ -79,7 +79,7 @@ def test_an_agent_behind_its_own_switch_is_offered_only_while_it_is_on(
         "rlx config set experimental.fourth true, or AISQUARE_EXPERIMENTAL_FOURTH=1"
     )
 
-    _configured(monkeypatch, fourth=True, kimi=False)
+    _configured(monkeypatch, fourth=True, opencode=False)
     assert switched.id in {adapter.id for adapter in adapters()}
     assert requested_adapter(switched.id) is switched
     monkeypatch.setenv(SWITCH.env, "0")
@@ -89,9 +89,10 @@ def test_an_agent_behind_its_own_switch_is_offered_only_while_it_is_on(
 def test_one_agents_switch_never_answers_for_anothers(
     switched: Switched, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv(experimental.KIMI_ENV, raising=False)
-    _configured(monkeypatch, fourth=True, kimi=False)
-    asked = [(experimental.agent_enabled(SWITCH), experimental.kimi_enabled()) for _ in range(3)]
+    monkeypatch.delenv(experimental.OPENCODE.env, raising=False)
+    _configured(monkeypatch, fourth=True, opencode=False)
+    both = (SWITCH, experimental.OPENCODE)
+    asked = [tuple(experimental.agent_enabled(each) for each in both) for _ in range(3)]
     assert asked == [(True, False)] * 3, "each answer is kept under its own key"
 
 

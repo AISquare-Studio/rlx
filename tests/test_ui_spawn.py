@@ -2397,17 +2397,20 @@ def test_a_teammate_on_an_agent_that_is_switched_off_is_no_hand_off_and_the_form
     teammates: list[FleetAgentStatus],
     enabled: bool,
 ) -> None:
-    """A Kimi Code teammate still running while ``experimental.kimi`` is off is listed, marked
-    as off. Picked, its agent is no option of the Agent field, which raised out of the dialog:
-    the field goes back to ``(none)``, the form stays the plain spawn, and the note says Kimi
-    Code is off and where to turn it on, in rlx's own words (no command to type). The next
-    teammate picked is a hand-off as ever, and the note goes. With the switch on, the Kimi
-    Code teammate is one too."""
+    """An opencode teammate still running while ``experimental.opencode`` is off is listed,
+    marked as off. Picked, its agent is no option of the Agent field, which raised out of the
+    dialog: the field goes back to ``(none)``, the form stays the plain spawn, and the note says
+    opencode is off and where to turn it on, in rlx's own words (no command to type). The next
+    teammate picked is a hand-off as ever, and the note goes. With the switch on, the opencode
+    teammate is one too."""
     from aisquare.core import program
 
-    monkeypatch.setenv("AISQUARE_EXPERIMENTAL_KIMI", "1" if enabled else "0")
+    monkeypatch.setenv(experimental.OPENCODE.env, "1" if enabled else "0")
     teammates.extend(
-        [teammate(git_project, label="kimi-1", agent="kimi", slot=None), teammate(git_project)]
+        [
+            teammate(git_project, label="open-1", agent="opencode", slot=None),
+            teammate(git_project),
+        ]
     )
 
     async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
@@ -2434,29 +2437,29 @@ def test_a_teammate_on_an_agent_that_is_switched_off_is_no_hand_off_and_the_form
     program.enter_app()
     try:
         row, chosen, agent, said, how, button, *after = drive(git_project, scenario)
-        off = experimental.kimi_off()
+        off = experimental.agent_off(experimental.OPENCODE)
     finally:
         program.leave_app()
     assert after == [teammates[1].agent.id, None, "Fork"]
     if enabled:
-        assert row == "kimi-1 · working · coder · no task · this shell's"
+        assert row == "open-1 · working · coder · no task · this shell's"
         assert (chosen, agent, said, how, button) == (
             teammates[0].agent.id,
-            "kimi",
+            "opencode",
             None,
             True,
             "Fork",
         )
         sent = {**NO_CHANGE, "agent_id": teammates[0].agent.id}
-        assert hand_offs.calls == [(git_project.id, "kimi-1", sent)] and spawns.calls == []
+        assert hand_offs.calls == [(git_project.id, "open-1", sent)] and spawns.calls == []
         return
     assert (
-        row == "kimi-1 · working · coder · no task · this shell's · Kimi Code is off (experimental)"
+        row == "open-1 · working · coder · no task · this shell's · opencode is off (experimental)"
     )
     assert (chosen, agent, how, button) == (spawn_module.NO_SOURCE, "", False, "Spawn")
     assert said == off, "the one refusal the switch gives everywhere"
-    assert said.startswith("native Kimi Code is experimental and off; turn it on with ")
-    assert said.endswith("[experimental] kimi = true in config.toml")
+    assert said.startswith("native opencode is experimental and off; turn it on ")
+    assert said.endswith(experimental.OPENCODE.in_config)
     # Back on (none) after the second refusal, so the press is the plain spawn, nobody's fork.
     assert hand_offs.calls == [] and [call[:2] for call in spawns.calls] == [
         (git_project.id, "coder")
@@ -2682,32 +2685,22 @@ def test_the_account_field_offers_every_agents_accounts_and_a_pick_brings_its_ag
     assert kwargs == {**UNTOUCHED, "agent": "claude-code", "account": "2"}
 
 
-@pytest.mark.parametrize("enabled", [False, True], ids=["flag off", "flag on"])
-def test_kimi_agents_and_accounts_follow_the_experimental_flag(
-    git_project: ProjectInfo, monkeypatch: pytest.MonkeyPatch, enabled: bool
+def test_kimi_codes_accounts_are_listed_and_the_one_picked_brings_its_agent(
+    git_project: ProjectInfo,
 ) -> None:
-    monkeypatch.setenv("AISQUARE_EXPERIMENTAL_KIMI", "1" if enabled else "0")
     slots = (*MIXED, (8, "kimi"))
 
     async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
         agents = [value for _prompt, value in select(dialog, "agent")._options]
         accounts = {value: str(prompt) for prompt, value in select(dialog, "account")._options}
-        if enabled:  # its account picked from a role that is Claude Code's
-            select(dialog, "account").value = "8"
-            await settle(pilot)
+        select(dialog, "account").value = "8"  # from a role that is Claude Code's
+        await settle(pilot)
         return [agents, accounts, select(dialog, "agent").value]
 
     agents, accounts, agent = drive(git_project, scenario, accounts=lambda: agents_overview(*slots))
-    assert ("kimi" in agents) is enabled
-    assert ("8" in accounts) is enabled
-    assert "kimi:8" not in accounts
-    if enabled:
-        assert accounts["8"] == "⬢  8 · slot8@example.com"
-        assert agent == "kimi", "the account picked brought its agent"
-    else:
-        # Every agent's accounts came with native Kimi Code: off, the role's agent's alone,
-        # unmarked, as 0.10.5 lists them (KM1).
-        assert accounts == {"": "(this shell's)", "2": "2 · slot2@example.com"}, accounts
+    assert "kimi" in agents
+    assert "kimi:8" not in accounts and accounts["8"] == "⬢  8 · slot8@example.com"
+    assert agent == "kimi", "the account picked brought its agent"
 
 
 def test_the_agent_select_keeps_every_agents_accounts_and_the_spawn_names_both(
@@ -2728,7 +2721,7 @@ def test_the_agent_select_keeps_every_agents_accounts_and_the_spawn_names_both(
         return seen
 
     seen = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
-    assert seen[0] == ["(role's: Claude Code)", "Claude Code", "Codex", "Kimi Code (experimental)"]
+    assert seen[0] == ["(role's: Claude Code)", "Claude Code", "Codex", "Kimi Code"]
     assert seen[1:3] == [["", "2", "5"], "claude"]
     assert seen[3:] == [["", "2", "5"], "codex"]  # Agent picked: its binary; accounts stay
     [(_, role, kwargs)] = spawns.calls

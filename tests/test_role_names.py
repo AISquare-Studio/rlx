@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app as cli
 from aisquare.cli.launch import ROLES as LAUNCH_ROLES
 from aisquare.core import config as config_mod
-from aisquare.core import paths, role_names
+from aisquare.core import harness, paths, role_names
 from aisquare.core.config import UiSettings, load_config
 from aisquare.core.harness import ROLE_PROFILES
 from aisquare.core.ids import new_agent_id, new_task_id
@@ -45,7 +45,7 @@ from aisquare.core.role_names import (
     refused,
 )
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.models import FleetAgent, ManagerBoard, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
@@ -533,6 +533,62 @@ def test_the_worst_board_and_the_longest_names_still_fit(
     longest = {one: letter * LONGEST for one, letter in zip(ROLES, "абвгде", strict=True)}
     settings_service.set_names(OWN, longest)
     assert len(_start(monkeypatch, work, "manager").encode("utf-8")) < LIMIT
+
+
+def test_with_its_home_far_down_a_full_start_still_fits(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """A manager's start names its state file's path three times. What rlx does by itself is the
+    first thing such a start goes without, and then what the line on a question says again; any
+    other start says both."""
+    roomy = _start(monkeypatch, work, "manager")
+    assert all(words in roomy for words in harness.GIVES_WAY)
+    down = 130 - len(str(work.parent))
+    monkeypatch.setenv("AISQUARE_HOME", str(work.parent / ("h" * max(down, 1)) / "home"))
+    _board(work, text=HUGE, sessions=30, tasks=40, entry=HUGE * 3, entries=8)
+    longest = {one: letter * LONGEST for one, letter in zip(ROLES, "абвгде", strict=True)}
+    settings_service.set_names(OWN, longest)
+    full = _start(monkeypatch, work, "manager")
+    assert len(full.encode("utf-8")) < LIMIT
+    assert not any(words in full for words in harness.GIVES_WAY) and "fleet reap" in full
+
+
+def test_a_full_start_keeps_a_brief_that_quotes_the_question(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """Only the cycle's own line on the question gives way, never what the person wrote."""
+    brief = f"The dialogs. First {harness.TEACH_AUTO_MODE}, then the folder's trust. " + "b " * 1500
+    project, now = team_project(work), datetime.now(tz=UTC)
+    _board(work, text=HUGE, sessions=30, tasks=40, entry=HUGE * 3, entries=8)
+    with store_session() as store:
+        store.upsert_fleet_agent(
+            FleetAgent(
+                id=new_agent_id(),
+                project_id=project.id,
+                label="manager",
+                role="manager",
+                pane_id="%900",
+                session_id=ME,
+                cwd=work,
+                created_at=now,
+            )
+        )
+        both = [
+            ManagerBoard(
+                project_id=project.id,
+                name=name,
+                board_id=project.id,
+                work="the dialogs",
+                brief=brief,
+                added_by="user",
+                added_at=now,
+            )
+            for name in ("manager", "manager-docs")
+        ]
+        store.open_manager_boards(*both)
+    full = _start(monkeypatch, work, "manager")
+    assert "one of 2 managers" in full and "First " + harness.TEACH_AUTO_MODE in full
+    assert full.count(harness.TEACH_AUTO_MODE) == 1 and harness.ASKS_IN_ITS_WINDOW not in full
 
 
 def _prompt(work: Path) -> str:

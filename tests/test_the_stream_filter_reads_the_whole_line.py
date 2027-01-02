@@ -44,8 +44,9 @@ NOW = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microseco
 """Noon, local: today's lines (minutes before it) and a past day's (days before it) never
 straddle a local midnight, wherever the tests run."""
 PAST = NOW - timedelta(days=3)
-PAST_DAY = f"{PAST:%b} {PAST.day}"
-"""A past day as the Stream writes it (``Nov 27``), before its line's time."""
+PAST_DAY = f"{PAST:%b} {PAST.day}" if PAST.year == NOW.year else f"{PAST:%Y-%m-%d}"
+"""A past day as the Stream writes it, before its line's time: ``Nov 27``, and with its year
+(``2026-12-29``) in the first days of the next one."""
 PROJECT_ID = "prj_stream"
 SIZE = (160, 40)
 

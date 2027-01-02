@@ -233,6 +233,7 @@ from aisquare.cli.ui.views.accounts import (
     SignInLanded,
     UsageRead,
     WelcomeRequested,
+    enable_step,
     marks_shown,
     next_step,
 )
@@ -316,12 +317,15 @@ from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import (
     diagnostics,
     first_run_mark,
+    held_wakes,
     install_route,
     net_back,
     one_model,
     project_groups,
+    questions,
     revive,
     service_host,
+    teach_auto_mode,
 )
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fresh as fresh_service
@@ -504,6 +508,8 @@ does (``service_host.start_when_meant``, SV2): once per start, quietly."""
 ServiceStart = Callable[[], service_host.AtStart]
 """What asq's start asks to start rlx's service when it is meant to run: ``service_host.
 start_when_meant`` in production, never in an app a test builds unless the test passes one."""
+WATCHER_WORKER = "shell-watcher-renewal"
+"""The thread worker asq's start replaces a watcher of an older release on (``watch.renew``)."""
 STOPPING_TOAST_CAP = 600.0
 """Seconds a stop made with no dialog keeps its ``stopping …`` toast at most: it is taken
 down when the stop answers (``FleetApp._stopped_at_once``); this only bounds a toast whose
@@ -1026,6 +1032,9 @@ def _read_fleet(
                 fleet_service.tend_managers()
             if one_model.tick_due():  # agents that wait already, for the one model (UM1)
                 one_model.switch_waiting()
+            teach_auto_mode.close_waiting()  # Claude Code's one question rlx answers (TA1)
+            questions.look()  # and those their managers are told of (QM1)
+            held_wakes.look()  # a wake that something held back for long (NW2)
     return _FleetRead(
         capturing,
         projects,
@@ -1461,16 +1470,10 @@ class HelpScreen(ModalScreen[None]):
             text.append("              (App settings ▸ Display can hide it)\n")
         text.append(f"\nThe line under {icons.SETTINGS_NAME}", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
-        # The line's own words (Q8), as the sidebar draws them: its own function's. Native
-        # Kimi Code off, the line is 0.10.5's, a line an agent, and so is this (KM1).
-        one_line = experimental.kimi_enabled()
-        if one_line:
-            one, by_agent, counts = (line.plain for line in _legend_lines())
-            text.append(f"  {one}\n", style="bold cyan")
-            text.append("     one agent's usable accounts and the room LEFT across them:\n")
-        else:
-            text.append("  ● Claude: 3 accounts · 58% left\n", style="bold cyan")
-            text.append("     the usable Claude accounts and the room LEFT across them; the dot:\n")
+        # The line's own words (Q8), as the sidebar draws them: its own function's.
+        one, by_agent, counts = (line.plain for line in _legend_lines())
+        text.append(f"  {one}\n", style="bold cyan")
+        text.append("     one agent's usable accounts and the room LEFT across them:\n")
         text.append("     each account 100 - max(session % used, week % used), averaged —\n")
         text.append("     ")
         # The line's own dots, so the legend paints exactly what the line does.
@@ -1491,12 +1494,6 @@ class HelpScreen(ModalScreen[None]):
         text.append("●", style=RED)
         text.append(" and ⚠ — accounts that need a login (signed out, token expired or refused);\n")
         text.append("     the dot is red when every enabled account needs one\n")
-        if not one_line:
-            text.append("  ● Codex: 1 account · 70% left\n", style="bold cyan")
-            text.append("     another agent's accounts (Codex's), read the same way, on a line\n")
-            text.append("     of their own under the first\n")
-            text.append("\nEsc closes this", style="dim")
-            return text
         text.append(f"  {by_agent}\n", style="bold cyan")
         text.append("     more than one agent's accounts: each agent's count and its own room\n")
         text.append("     left under its mark, never one figure for two agents' quotas; the\n")
@@ -2100,6 +2097,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         star: bool = False,
         whats_new: bool = False,
         bring_back: Callable[..., object] | None = None,
+        renew_the_watcher: Callable[[], str | None] | None = None,
     ) -> None:
         super().__init__()
         register_themes(self)  # rlx, offered and restored like every built-in theme
@@ -2176,6 +2174,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """Asked once, at the start, off the UI thread: bring back the agents a *Quit rlx and
         stop agents* stopped (``quit_choices.bring_back_waiting``, QR1). ``None`` in an app
         a test builds without one."""
+        self._renew_the_watcher = renew_the_watcher
+        """Asked once, at the start: put a watcher of this release in the place of one that an
+        older rlx left running (:meth:`_start_the_service`). ``None`` in an app a test builds."""
         self._release_asked_at = 0.0
         """When the release check was last asked (``time.monotonic``): the housekeeping tick
         asks again once ``updates.ASK_EVERY_SECONDS`` have passed (:meth:`_housekeeping`)."""
@@ -3511,6 +3512,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._show_agents_named(marks_shown(overview.accounts))
             for view in self.query(AccountsView):
                 view.show(overview)
+            if len(self.screen_stack) > 1:  # the page's add menu, which covers the page
+                from aisquare.cli.ui.account_menus import AddAccountMenu
+
+                if isinstance(self.screen, AddAccountMenu):
+                    self.screen.show_frame(overview)
         # The read owed first: an AccountsChanged that landed while this read was in flight
         # asked for the frame AFTER the change, and the headroom it is due waits for that
         # frame — spent on this one, the ⚠ lagged a sign-out by a minute (review of #261, N1).
@@ -3588,10 +3594,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         result = event.worker.result
         if event.state is WorkerState.SUCCESS and isinstance(result, list) and result:
             (agent, summary, every_needs_login, _enabled), *others = result
-            if others and experimental.kimi_enabled():
+            if others:
                 # One line counts every agent's accounts: its dot is red only when every
-                # enabled account of every agent needs a login (N2, over them all). Off
-                # (KM1), a line an agent, each dot over its own as in 0.10.5.
+                # enabled account of every agent needs a login (N2, over them all).
                 enabled = sum(count for *_, count in result)
                 needs = sum(read.needs_login for _, read, _, _ in result)
                 every_needs_login = bool(enabled) and needs >= enabled
@@ -3990,6 +3995,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         if event.worker.name == SERVICE_START_WORKER:
             self._service_started(event)
+            return
+        if event.worker.name == WATCHER_WORKER:
+            self._watcher_renewed(event)
             return
         if event.worker.name != _DOCTOR_WORKER:
             return
@@ -5778,9 +5786,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     async def on_sign_in_landed(self, event: SignInLanded) -> None:
         """A sign-in landed: back to where it was started from, used once — or, from
-        nowhere in particular, the one step after it on the Accounts page (#286)."""
+        nowhere in particular, the one step after it on the Accounts page (#286). An account
+        that waits to be enabled has that step first, unless the picker or the Spawn dialog
+        names it: *Start manager* and Welcome's start name none."""
         back, self.after_sign_in = self.after_sign_in, None
-        if back is None:
+        if event.held is not None and (back is None or back.kind == "welcome"):
+            self.after_sign_in = back
+            self.query_one("#accounts", AccountsView).show_next_step(enable_step(event))
+        elif back is None:
             self._say_next_step()
         elif back.kind == "welcome":
             await self.action_welcome()
@@ -5793,8 +5806,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._reopen_spawn(back, event.ref)
 
     def on_sign_in_abandoned(self, event: SignInAbandoned) -> None:
-        """No login landed: nothing is reopened, and the one toast says so."""
-        back, self.after_sign_in = self.after_sign_in, None
+        """No login landed: nothing is reopened, and the one toast says so. Welcome still is,
+        where the account of an earlier sign-in waits to be enabled: that leads there."""
+        back = self.after_sign_in
+        waits = self.query_one("#accounts", AccountsView).offers_enable
+        if waits and back is not None and back.kind == "welcome":
+            return
+        self.after_sign_in = None
         if back is not None:
             where = {"welcome": "Welcome", "picker": "the picker", "spawn": "the Spawn dialog"}
             self.notify(f"no sign-in landed — {where[back.kind]} was not reopened", timeout=6)
@@ -6197,11 +6215,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
 
     def _start_the_service(self) -> None:
-        """asq's start (SV2): rlx's service started, off the UI thread, when it is meant to run
-        and none does, as the next login would start it, so the menu bar icon shows now; through
-        the OS where its login item is set up, which loads one launchd has not loaded yet. Once
-        per start, quietly: no toast, no bell, no need (rlx healing itself is no need). One that
-        will not start is the Doctor's service row's to say, with its start button."""
+        """asq's start: a watcher of an older release replaced (``watch.renew``), and the one line
+        where it is left as it is (:meth:`_watcher_renewed`). And (SV2) rlx's service started, off
+        the UI thread, when it is meant to run and none does, as the next login would start it, so
+        the menu bar icon shows now; through the OS where its login item is set up, which loads one
+        launchd has not loaded yet. Once per start, quietly: no toast, no bell, no need (rlx healing
+        itself is no need). One that will not start is the Doctor's service row's to say, with its
+        start button."""
+        if self._renew_the_watcher is not None:
+            self.run_worker(
+                self._renew_the_watcher,
+                name=WATCHER_WORKER,
+                group=WATCHER_WORKER,
+                thread=True,
+                exit_on_error=False,
+            )
         if self._service_start is None:
             return
         self.run_worker(
@@ -6211,6 +6239,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             thread=True,
             exit_on_error=False,
         )
+
+    def _watcher_renewed(self, event: Worker.StateChanged) -> None:
+        """What a person has to do about a watcher that the start left as it was: one toast."""
+        if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, str):
+            self.notify(event.worker.result, severity="warning", timeout=12, markup=False)
 
     def _service_started(self, event: Worker.StateChanged) -> None:
         """The start's outcome, said nowhere but the Doctor: read there again after a start that
@@ -7222,6 +7255,7 @@ def _writing_workers() -> dict[str, str]:
         your_week.KEEP_WORKER: "your card's choices",
         your_week.PLACE_WORKER: "the place you chose",
         SERVICE_START_WORKER: "the start of rlx's service",
+        WATCHER_WORKER: "the watcher's restart",
         settings_tray.SERVICE_START_WORKER: "the start of rlx's service",
         doctor.FIX_WORKER: "a fix",
         doctor.ASK_WORKER: "a question to the manager",
@@ -7518,6 +7552,13 @@ def run_ui(**options: Any) -> None:
         selfcli.exec_self(hand_off)
 
 
+def renew_the_watcher() -> str | None:
+    """``watch.renew_at_the_apps_start``, its module loaded off the UI thread."""
+    from aisquare.services import watch
+
+    return watch.renew_at_the_apps_start()
+
+
 def _run_registered(
     registration: instances.Registration | None, options: dict[str, Any]
 ) -> tuple[str, ...] | None:
@@ -7548,6 +7589,7 @@ def _run_registered(
             "service_start": service_host.start_when_meant,
             # The agents a "Quit rlx and stop agents" stopped come back (QR1).
             "bring_back": quit_choices.bring_back_waiting,
+            "renew_the_watcher": renew_the_watcher,
             **options,
         }
     )

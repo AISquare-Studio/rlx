@@ -7,7 +7,7 @@ kimi_kickoff.json``): a kickoff pasted and entered as it starts is gone, its box
 session made; one pasted at its prompt sits in its box (a row a line, or its chip for a long
 one) until its Enter takes it.
 
-Now the spawn waits (bounded, ``PROMPT_TIMEOUT``) for its empty prompt (KB3's reader,
+Now the spawn waits (bounded, ``START_TIMEOUT``) for its empty prompt (KB3's reader,
 ``kimi_screen``: ``AgentScreen.ready``, no dialog over it), pastes, reads the box for the text,
 presses Enter, and reads the box again: an Enter that left it there is pressed ONCE more, and
 a kickoff still there after that is said plainly, unsent (``AgentScreen.composer_on_screen``).
@@ -29,6 +29,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from aisquare.cli import launch
 from aisquare.core import claude_sharing
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.agent_adapters.kimi_screen import SCREEN, composer_text
@@ -37,6 +38,7 @@ from aisquare.core.tmux import Capture, PaneFacts
 from aisquare.models import FleetAgent
 from aisquare.services import delivery
 from aisquare.services import fleet as fleet_service
+from tests.test_kimi_screen import UPGRADE
 
 FIXTURES = Path(__file__).parent / "fixtures" / "agent_screens"
 KICKOFF_SCREENS = json.loads((FIXTURES / "kimi_kickoff.json").read_text(encoding="utf-8"))
@@ -55,6 +57,7 @@ def _screen(what: str) -> dict[str, Any]:
 IDLE = _screen("its empty prompt, fresh")
 SHORT = _screen("a short kickoff pasted")
 LONG = _screen("a long kickoff pasted")
+PARAGRAPH = _screen("a one-paragraph kickoff pasted")
 
 
 class Clock:
@@ -71,14 +74,22 @@ class Clock:
 class KimiPane:
     """Kimi Code 2.9.0's pane as measured: until its prompt is drawn (``ready_at`` on the
     test's clock) its screen is blank and every key is lost; then a paste sits in its box
-    (:data:`SHORT`'s rows, or :data:`LONG`'s chip) and an Enter takes it, but the first
-    ``swallow`` Enters, which are lost (a key dropped under load)."""
+    (:data:`SHORT`'s rows, or the chip of :data:`LONG` or :data:`PARAGRAPH`) and an Enter takes
+    it, but the first ``swallow`` Enters, which are lost (a key dropped under load)."""
 
     def __init__(
-        self, clock: Clock, *, ready_at: float, swallow: int = 0, ack_after: float = 0.0
+        self,
+        clock: Clock,
+        *,
+        ready_at: float,
+        swallow: int = 0,
+        ack_after: float = 0.0,
+        runs_at: float = 0.0,
+        undrawn: tuple[str, ...] = ("", "", ""),
     ) -> None:
         self.clock, self.ready_at, self.swallow = clock, ready_at, swallow
         self.ack_after = ack_after
+        self.runs_at, self.undrawn = runs_at, undrawn
         self.box = ""
         self.sent: list[str] = []
         self.sent_at: float | None = None
@@ -91,10 +102,10 @@ class KimiPane:
 
     def rows(self) -> list[str]:
         if not self.ready:
-            return [""] * 3
+            return list(self.undrawn)
         if not self.box:
             return list(IDLE["rows"])
-        for shown in (SHORT, LONG):
+        for shown in (SHORT, LONG, PARAGRAPH):
             if self.box == shown["pasted"]:
                 return list(shown["rows"])
         raise AssertionError(f"no measured screen holds {self.box!r}")
@@ -103,7 +114,7 @@ class KimiPane:
         return PaneFacts(
             pane_id="%1", width=120, height=40, cursor_x=0, cursor_y=0, cursor_visible=True,
             alternate_on=False, history_size=0, dead=False, dead_status=None, in_mode=False,
-            current_command="kimi", title="",
+            current_command="kimi" if self.clock.now >= self.runs_at else "python3.13", title="",
         )  # fmt: skip
 
     # --- the TmuxServer calls the fleet makes ---------------------------------------------
@@ -177,13 +188,16 @@ def _type(
 # --- the kickoff waits for its prompt, then lands --------------------------------------------
 
 
-@pytest.mark.parametrize("kickoff", [SHORT, LONG], ids=["a few lines", "its chip"])
+@pytest.mark.parametrize(
+    "kickoff", [SHORT, LONG, PARAGRAPH], ids=["a few lines", "its chip", "one long paragraph"]
+)
 def test_a_kickoff_waits_for_kimis_prompt_then_lands(
     monkeypatch: pytest.MonkeyPatch, clock: Clock, kickoff: dict[str, Any]
 ) -> None:
     """Its prompt drawn 7 s after its process runs (a start under load, past the 2 s the spawn
     gave it): nothing is typed before; then the kickoff is pasted, read in its box (a row a
-    line, or its chip), and its one Enter starts the turn."""
+    line, or its chip, which counts lines or, for one long paragraph, characters: #1044), and
+    its one Enter starts the turn."""
     pane = KimiPane(clock, ready_at=7.0)
     typed, notes, done = _type(monkeypatch, pane, kickoff["pasted"])
     assert typed == ("yes", True), notes
@@ -195,16 +209,93 @@ def test_a_kickoff_waits_for_kimis_prompt_then_lands(
 def test_the_wait_for_its_prompt_is_bounded_and_says_so(
     monkeypatch: pytest.MonkeyPatch, clock: Clock
 ) -> None:
-    """A Kimi Code that never draws its prompt holds the spawn for ``PROMPT_TIMEOUT`` at most,
-    and the receipt says the kickoff was typed past it, as Claude Code's does."""
+    """A Kimi Code that never draws anything holds the spawn for ``START_TIMEOUT`` at most, as
+    Claude Code's start does, and the receipt says the kickoff was typed past it."""
     pane = KimiPane(clock, ready_at=math.inf)
     typed, notes, _ = _type(monkeypatch, pane, SHORT["pasted"])
-    assert clock.now <= fleet_service.PROMPT_TIMEOUT + 15, clock.now
+    assert clock.now <= fleet_service.START_TIMEOUT + 15, clock.now
     assert (
-        f"Kimi Code did not draw its input box within {fleet_service.PROMPT_TIMEOUT:.0f} s "
+        f"Kimi Code did not draw its input box within {fleet_service.START_TIMEOUT:.0f} s "
         "— prompt typed anyway"
     ) in notes
     assert typed[0] == "yes" and pane.sent == []
+
+
+LAUNCHER = (
+    "agent temp: …/tmp/cmkxmb would be 51 bytes",
+    "Launching kimi as coder on the",
+    "w board…",
+)
+"""What ``rlx launch`` leaves on the screen until the agent draws over it, wrapped as a narrow pane
+does."""
+
+
+@pytest.mark.parametrize("runs_at", [0.0, 45.0], ids=["running, nothing drawn", "not running yet"])
+@pytest.mark.parametrize("undrawn", [("", "", ""), LAUNCHER], ids=["blank", "the launcher's words"])
+def test_a_kickoff_waits_for_a_start_of_a_minute(
+    monkeypatch: pytest.MonkeyPatch, clock: Clock, runs_at: float, undrawn: tuple[str, ...]
+) -> None:
+    """KM1: past 20 s the kickoff was given up, or typed into a pane with no TUI yet, and lost: a
+    busy machine's agent stood at its empty prompt and its task never began."""
+    pane = KimiPane(clock, ready_at=60.0, runs_at=runs_at, undrawn=undrawn)
+    typed, notes, done = _type(monkeypatch, pane, PARAGRAPH["pasted"])
+    assert typed == ("yes", True), notes
+    assert pane.sent == [PARAGRAPH["pasted"]] and min(pane.pasted_at) >= 60.0
+    assert (pane.enters, notes, done) == (1, [], [])
+
+
+def test_a_slow_start_at_its_upgrade_question_gets_the_wait_of_a_quick_one(
+    monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    """The wait for the person's answer begins as Kimi Code is up: counted from the spawn, one that
+    came up after 20 s had a single look, and its note said it had stood there for 20 s."""
+
+    class Asks(KimiPane):
+        answered_at = 60.0
+
+        def rows(self) -> list[str]:
+            asking = self.clock.now >= self.runs_at and self.clock.now < self.answered_at
+            return list(UPGRADE["rows"]) if asking else super().rows()
+
+    pane = Asks(clock, ready_at=60.0, runs_at=45.0)
+    typed, notes, _ = _type(monkeypatch, pane, PARAGRAPH["pasted"])
+    assert typed == ("yes", True), notes
+    assert pane.sent == [PARAGRAPH["pasted"]] and min(pane.pasted_at) >= 60.0
+
+    monkeypatch.setattr("aisquare.services.project.fleet_command", lambda *_: "attach")
+    clock.now = 0.0
+    left = Asks(clock, ready_at=math.inf, runs_at=45.0)
+    left.answered_at = math.inf
+    typed, notes, _ = _type(monkeypatch, left, PARAGRAPH["pasted"])
+    assert typed == ("no", None) and left.pasted_at == [] and left.enters == 0
+    waited = clock.now - 45.0
+    assert fleet_service.PROMPT_TIMEOUT <= waited <= fleet_service.PROMPT_TIMEOUT + 5, waited
+    assert "was still at a dialog of its own after 20 s" in " ".join(notes)
+
+
+def test_a_kimi_code_whose_box_rlx_cannot_read_costs_the_short_wait_alone(
+    monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    """A later release may draw its box another way: it has drawn something, so the spawn is not
+    held for two minutes each time, only for the ``PROMPT_TIMEOUT`` it always was."""
+    other = ("Welcome to Kimi Code 9", "[ type here ]", "")
+    pane = KimiPane(clock, ready_at=math.inf, undrawn=other)
+    typed, notes, _ = _type(monkeypatch, pane, SHORT["pasted"])
+    assert clock.now <= fleet_service.PROMPT_TIMEOUT + 15, clock.now
+    assert any("did not draw its input box within 20 s" in note for note in notes), notes
+    assert typed[0] == "yes"
+
+
+def test_the_launchers_last_words_are_the_ones_the_wait_knows() -> None:
+    """``_undrawn`` reads what ``rlx launch`` prints last: both of its endings."""
+    source = Path(launch.__file__).read_text(encoding="utf-8")
+    assert 'f"Launching {resolution.binary}{whose} as "' in source
+    for end in ("on the w board…", "with no board row (context.db unreadable)…"):
+        assert end.rsplit(" ", 1)[1] in source
+        assert fleet_service._undrawn(["note", f"Launching kimi as coder {end}", "", ""])
+    assert fleet_service._undrawn(["", ""])
+    assert not fleet_service._undrawn([f"Launching kimi as coder {end}", "Welcome to Kimi Code"])
+    assert not fleet_service._undrawn(list(IDLE["rows"]))
 
 
 def test_a_kickoff_its_box_let_go_of_waits_for_its_slow_acknowledgement(
@@ -319,6 +410,29 @@ def test_its_box_reads_what_was_measured_in_it(shot: dict[str, Any]) -> None:
     assert composer_text(shot["rows"]) == shot["box"]
     if "pasted" in shot:
         assert delivery.holds(composer_text(shot["rows"]), shot["pasted"], chip=SCREEN.paste_chip)
+
+
+#: What each text is drawn as, measured on 2.9.0 and 2.12.0 (1 January 2027), and two more forms.
+_CHIPS = {
+    "over 1,000 characters": ("x" * 1001, "[paste #1 1001 chars]"),
+    "ten lines": ("\n".join(["y" * 120] * 10), "[paste #2 1209 chars]"),
+    "eleven lines": ("\n".join(f"line {at}" for at in range(11)), "[paste #1 +11 lines]"),
+    "a last line break": ("line\n" * 10, "[paste #1 +11 lines]"),
+    "a tab is four, a moon two": ("\t" * 100 + "é🌕x" * 300, "[paste #1 1600 chars]"),
+    "each half of a CRLF": ("\r\n".join(["y" * 210] * 5), "[paste #1 1058 chars]"),
+}
+
+
+@pytest.mark.parametrize(("text", "chip"), _CHIPS.values(), ids=_CHIPS)
+def test_its_chip_is_the_paste_only_where_it_counts_what_rlx_pasted(text: str, chip: str) -> None:
+    """A chip in the box after rlx's paste is rlx's text where its count is the text's. A person's
+    own long paste counts something else, and with words beside it a chip is a draft: neither is
+    ever sent for rlx's."""
+    assert delivery.holds(chip, text, chip=SCREEN.paste_chip)
+    for other in (text + "\nz", text[:-9], "a tell"):
+        assert not delivery.holds(chip, other, chip=SCREEN.paste_chip), other[-20:]
+    assert not delivery.holds(f"{chip} and more", text, chip=SCREEN.paste_chip)
+    assert not delivery.holds("[paste #1]", text, chip=SCREEN.paste_chip), "it draws no such chip"
 
 
 def test_its_box_reads_kb3s_screens_and_no_dialog() -> None:

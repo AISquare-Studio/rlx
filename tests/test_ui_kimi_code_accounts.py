@@ -1,7 +1,7 @@
 """Kimi Code the agent on the Accounts page (#112 part 2, KB3 of #111): its slots (#853) read in
-#106's columns as every other account's, and *+ Add account* ▾ offers *Kimi Code (native,
-experimental)* beside *Kimi (Claude Code on a Kimi key)*, which signs a new slot in with Kimi
-Code's own device-code sign-in.
+#106's columns as every other account's, and *+ Add account* ▾ offers *Kimi Code*, which signs a
+new slot in with Kimi Code's own device-code sign-in. A Claude Code account on a Kimi key reads
+apart from them, and none is offered (0.10.8).
 """
 
 from __future__ import annotations
@@ -16,10 +16,12 @@ from textual.containers import Vertical
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
-from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, kind_line
+from aisquare.cli.ui.account_menus import ERGO
 from aisquare.cli.ui.views import accounts as accounts_view
+from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
 from aisquare.core import kimi_accounts as kimi
+from aisquare.core import program
 from aisquare.core.agent_adapters import claude_kimi, claude_provider
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import (
@@ -63,15 +65,12 @@ WITH_KIMI_CODE = {**INSTALLS, KIMI_CODE: KIMI_INSTALLED}
 Kimi Code (decision 103)."""
 
 MENU = """\
-✓ ✻  Claude Code                             2.1.266 · /opt/bin/claude · the default
-  >_ Codex                                   0.162.1 · /opt/bin/codex
-  ⬢  Kimi Code (native, experimental)        2.9.0 · /opt/bin/kimi
-  ✻  Kimi (Claude Code on a Kimi key, beta)  a Kimi Code Console key
-  ✻  Amazon Ergo (beta)                      Claude Code on an Amazon Bedrock API key"""
-"""The add button's ▾ where Kimi Code is installed: the agent's own entry, *(native,
-experimental)* in one parenthesis as its mark, beside the one that runs Claude Code on a Kimi
-key, which then reads :data:`claude_provider.MENU_NAME` with its *beta* inside that name's own
-parenthesis, never a second one (the test of #993); Amazon Ergo's last, beta too (0.10.5)."""
+✓ ✻  Claude Code         2.1.266 · /opt/bin/claude · the default
+  >_ Codex               0.162.1 · /opt/bin/codex
+  ⬢  Kimi Code           2.9.0 · /opt/bin/kimi
+  ✻  Amazon Ergo (beta)  Claude Code on an Amazon Bedrock API key"""
+"""The add button's ▾ where Kimi Code is installed: its own entry, with no mark, and none that adds
+a Claude Code account on a Kimi key; Amazon Ergo's last, beta (0.10.5)."""
 
 
 @pytest.fixture
@@ -120,7 +119,7 @@ def _with(*statuses: ClaudeAccountStatus) -> AccountsOverview:
 def test_a_kimi_code_slot_reads_in_every_column_as_the_others_whole_and_narrow(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its row is #106's: its mark ⬢, the name ``/me`` gave, ``experimental`` under it as a beta
+    """Its row is #106's: its mark ⬢, the name ``/me`` gave, nothing under it where a beta
     kind's slot says ``beta`` (RP3c's style), its five-hour window and its month with their
     resets under them, its week a dim dash as a Kimi key slot's is, and its plan in
     the same words as that slot's (``Kimi Ultra``). Its action is *Log in again* (Kimi Code
@@ -134,7 +133,7 @@ def test_a_kimi_code_slot_reads_in_every_column_as_the_others_whole_and_narrow(
     assert table == EVERY_AGENT_TABLE + (
         f"\n↑ ↓ {slot}  ⬢  owner@kimi.example    ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  "
         "Kimi Ultra Log in again Disable Remove\n"
-        "          experimental          ↻ 2h 05m                    ↻ 18d 16h"
+        "                                ↻ 2h 05m                    ↻ 18d 16h"
     )
     # Its fullest window, the month's 35%, leaves 65 as the Kimi key slot's does: (60 + 29 + 58
     # + 65 + 65) / 5. The month counts both Kimi accounts.
@@ -147,7 +146,7 @@ def test_a_kimi_code_slot_reads_in_every_column_as_the_others_whole_and_narrow(
     narrow, narrow_fleet, _ = _snapshot(overview, width=120)
     assert narrow == EVERY_AGENT_NARROW + (
         "\n↑ ↓ ⬢  owner@kimi.example    ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra ⋯\n"
-        "       experimental          ↻ 2h 05m                    ↻ 18d 16h"
+        "                             ↻ 2h 05m                    ↻ 18d 16h"
     )
     assert narrow_fleet == fleet
 
@@ -177,12 +176,63 @@ def test_a_kimi_code_slot_not_opted_in_offers_enable_as_a_held_out_kimi_slot_doe
     assert drive(go, overview=_with(native)) == ("Enable", "warning")
 
 
+@pytest.mark.parametrize("connected", [True, False])
+@pytest.mark.usefixtures("readings")
+def test_enable_on_the_persons_own_kimi_code_takes_it_into_the_automatic_pick(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, connected: bool
+) -> None:
+    """The way in for who signed in to Kimi Code by themselves: pressed, *Enable* said that a file
+    in ``~/.kimi-code`` was missing, and the row stayed *not enabled* (tester-108's walk). Without
+    rlx's hooks there no agent starts in it, and the notice says so, with the command."""
+    monkeypatch.delenv(kimi.HOME_VAR, raising=False)
+    own = fake_home / ".kimi-code"
+    _sign_in(own, "theirs")
+    core.take_on_plain_home(KIMI_CODE)
+    if connected:
+        assert agent_core.install_hooks(KIMI_CODE, own)
+    account = core.default_account(agent=KIMI_CODE)
+    monkeypatch.setitem(READINGS, (KIMI_CODE, account.slot), KIMI_FOUR)
+    status = ClaudeAccountStatus(
+        account=account,
+        label=core.label(account),
+        identity=ClaudeIdentity(email="theirs@kimi.example"),
+        signed_in=True,
+        hooks_installed=connected,
+    )
+    before = sorted(path.name for path in own.rglob("*"))
+    assert not account.managed and not core.auto_selectable(account)
+
+    async def go(pilot: Pilot[None]) -> str:
+        await pilot.resize_terminal(80, 24)
+        view = await open_accounts(pilot)
+        await settle(fleet_app(pilot))
+        [toggle] = [
+            button
+            for button in view.query(Button)
+            if (button.id or "").startswith("account-toggle-") and str(button.label) == "Enable"
+        ]
+        toggle.press()
+        await settle(fleet_app(pilot))
+        await pilot.pause()
+        page = view.query_one("#accounts-body").region
+        seen = page.contains_region(view.query_one("#accounts-notice").region)
+        assert connected or seen, "a warning is in view, however small the window"
+        return notice(view)
+
+    said = drive(go, overview=_with(status))
+    assert core.auto_selectable(account), said
+    assert said.startswith(f"✓ slot {account.slot} enabled"), said
+    command = program.words("agents", "connect", KIMI_CODE, "--config-dir", str(own))
+    assert (f"rlx's hooks are not in {own}" in said, command in said) == (not connected,) * 2, said
+    assert sorted(path.name for path in own.rglob("*")) == before
+
+
 def test_kimi_code_native_opens_its_device_sign_in_in_a_new_kimi_code_slot(
     fake_home: Path,
     windows: list[dict[str, Any]],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """*Kimi Code (native, experimental)* makes a Kimi Code slot, its region marker the global one
+    """*Kimi Code* makes a Kimi Code slot, its region marker the global one
     unless told (``prepare_slot``), and opens ``kimi login`` (its device code) in the sign-in
     pane, which says whose sign-in runs there and never its command (R13). When a login lands,
     the page asks ``/me`` who it is (the real ``refresh_profile``, on a fake Kimi API) before it
@@ -241,30 +291,22 @@ def test_kimi_code_native_opens_its_device_sign_in_in_a_new_kimi_code_slot(
     assert "CLAUDE_CONFIG_DIR" not in window["env"]  # a Kimi Code window carries its own home
     assert "Kimi Code's sign-in runs in this pane" in seen["header"]
     assert "Claude Code's login" not in seen["header"] and "kimi login" not in seen["header"]
-    assert seen["screen"] != "KimiAddScreen"  # the key box is the other entry's
+    assert seen["screen"] != "KimiKeyScreen"  # that box is for a Claude Code slot's key
     assert steps == ["me", f"wire {account.slot} {KIMI_CODE}"]
     assert not seen["box"]
     assert seen["notice"].startswith(f"✓ account {account.slot}: {ME['email']}"), seen["notice"]
     assert kimi.PENDING_IDENTITY not in seen["notice"]
 
 
-def test_the_two_kimi_entries_are_named_apart_by_their_adapters() -> None:
-    """The names come from the adapters, never from a word the page keeps for one agent: the
-    key entry's is ``claude_provider.MENU_NAME``, with its provider row's mark, and an agent
-    whose label is that provider's reads ``(native, experimental)`` after it as its mark, one
-    parenthesis (``native_mark``), dim where a beta kind's ``(beta)`` is (RP3c's style)."""
+def test_kimi_code_and_an_account_on_a_kimi_key_are_told_apart_by_name() -> None:
+    """The agent by its adapter's label, a Claude Code slot on a Kimi key by its provider row's:
+    neither name holds the other, and the menu has the agent alone."""
     kinds = {entry.kind: entry for entry in accounts_view.account_kinds(_with())}
-    assert kinds[KIMI_CODE].name == claude_provider.LABEL  # the add button's own words
-    assert kinds[KIMI_CODE].shown == f"{claude_provider.LABEL} (native, experimental)"
-    assert accounts_view.native_mark(core.AGENT) == " (native)"  # a stable agent's
-    assert kinds[KIMI_KEY].name == claude_provider.MENU_NAME
-    # MENU_NAME ends in its own parenthesis: the stage goes in it, never a second one beside
-    # it (the merge-in point of the test of #993), dim as a mark is.
-    assert kinds[KIMI_KEY].shown == "Kimi (Claude Code on a Kimi key, beta)"
-    assert kinds[KIMI_KEY].parts == ("Kimi (Claude Code on a Kimi key", ", beta", ")")
-    assert [entry.shown for entry in kinds.values() if ") (" in entry.shown] == []
-    line = kind_line(kinds[KIMI_KEY], name_width=40)
-    assert [line.plain[span.start : span.end] for span in line.spans if span.style == "dim"][
-        -2:
-    ] == [", beta", "a Kimi Code Console key"]
-    assert [entry.kind for entry in kinds.values()][-2:] == [KIMI_KEY, ERGO]
+    assert (kinds[KIMI_CODE].name, kinds[KIMI_CODE].shown) == ("Kimi Code", "Kimi Code")
+    assert list(kinds)[-2:] == [KIMI_CODE, ERGO]
+    key = claude_provider.KIMI_ROW
+    assert (key.label, key.shown) == ("Claude Code on Kimi", "Claude Code on Kimi (beta)")
+    assert "Kimi Code" not in key.shown and "Kimi Code" not in key.service
+    assert (key.short, key.service) == ("Kimi", "Kimi")
+    plan = claude_kimi.plan_label(ClaudeAccount(slot=8, config_dir=Path("/nonexistent/8")))
+    assert plan == "Kimi", "its plan, its tier not read"

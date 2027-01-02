@@ -45,6 +45,7 @@ from aisquare.models import (
     TeamTask,
 )
 from aisquare.services import fleet as fleet_service
+from aisquare.services import teach_auto_mode
 from aisquare.services import team as team_service
 from aisquare.services.project_groups import arrange
 from tests.ui_workers import settle_page
@@ -153,11 +154,14 @@ def fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[Project
 
 def first_look(panes: Panes) -> None:
     """The first read of a reader just started: it looks once at the screen of each quiet agent,
-    for a dialog no hook tells of (RA9), and not again until its pane prints. The reads after it
-    are the ticks the budget is for."""
+    for a dialog no hook tells of (RA9), and not again until its pane prints. And it asks once more
+    when each pane last printed, as it does every 20 seconds (TA1, ``services.teach_auto_mode``),
+    which captures nothing that was just read. The reads after it are the ticks the budget is
+    for."""
+    teach_auto_mode._next_look = 0.0
     panes.calls.clear()
     app_mod._read_fleet(False, viewed=())
-    assert len(panes.calls) <= 1 + WITH_AGENTS * AGENTS_EACH, "one look at each, at the most"
+    assert len(panes.calls) <= 2 + WITH_AGENTS * AGENTS_EACH, "one look at each, at the most"
 
 
 @contextmanager

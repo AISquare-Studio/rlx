@@ -2493,7 +2493,10 @@ def remote_one_press_exit(
         said = f"{label}'s screen does not say whether {name} is at its empty prompt"
     else:
         try:
-            screen = server.screen_text(agent.pane_id)
+            screen = screen_of(adapter).rows_now(
+                lambda: server.screen_text(agent.pane_id),
+                lambda: server.capture(agent.pane_id).lines,
+            )
         except TmuxError as exc:
             log.debug("remote: %s's screen could not be read: %s", label, exc)
             said = (

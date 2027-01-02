@@ -6,8 +6,10 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import sqlite3
+import subprocess
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -18,8 +20,9 @@ import pytest
 from aisquare.core import paths
 from aisquare.core.agent_adapters import opencode_copy, opencode_launch
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent
-from aisquare.services import fleet, team
+from aisquare.models import FleetAgent, FleetAgentStatus
+from aisquare.services import fleet, needs, team
+from tests.live_tmux_servers import KILL
 from tests.opencode_model import Model
 from tests.test_opencode_native import Kit, opencode_kit
 
@@ -274,3 +277,54 @@ def test_an_agent_that_really_ends_gives_its_task_back_at_once(
             left = store.get_task(task.id)
         assert left is not None
         assert (left.status, left.claimed_by) == ("todo", None)
+
+
+def _server(kit: Kit, row: FleetAgent) -> int:
+    """The process id of the server that the window of ``row`` started for itself."""
+    window = kit.srv.run("display-message", "-p", "-t", row.pane_id, "#{pane_pid}").strip()
+    asked = ["ps", "-A", "-ww", "-o", "pid=,ppid=,command="]  # Linux's cuts a line at COLUMNS
+    shown = subprocess.run(asked, capture_output=True, text=True, errors="replace", check=True)
+    lines = [line.split(None, 2) for line in shown.stdout.splitlines()]
+    parents = {pid: parent for pid, parent, *_ in lines}
+
+    def under(pid: str | None) -> bool:
+        return pid == window or (pid in parents and under(parents[pid]))
+
+    # rlx's own tools are a `serve --stdio` too. opencode's program is an `.exe` on Linux as well.
+    serves = re.compile(r"opencode(\.exe)? serve --stdio")
+    (server,) = (pid for pid, _, *words in lines if serves.search(str(words)) and under(pid))
+    return int(server)
+
+
+@pytest.mark.parametrize("busy", [False, True], ids=["at rest", "in mid-turn"])
+def test_an_agent_whose_server_is_gone_reads_as_crashed_and_a_restart_goes_on(
+    busy: bool, model: Model, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """opencode's window lives on without its server and starts no other (2.7.0), so rlx's plugin
+    ends it. Should a later opencode start one again, and this fail for it: the window goes on with
+    a new server that is there in time (``test_opencode_window``)."""
+    with opencode_kit(model, monkeypatch) as kit:
+        row = kit.spawn("the first message")
+        kit.answered("the first message", row)
+        session = kit.native_id(row)
+        if busy:
+            fleet.tell(kit.project, row.label, "SLOW 60 a long one")
+            kit.reaches("working", row)
+        os.kill(_server(kit, row), KILL)
+
+        def gone() -> FleetAgentStatus | None:
+            shown = fleet.list_agents(kit.project)
+            return next((s for s in shown if s.agent.id == row.id and s.state == "exited"), None)
+
+        ended = kit.until(gone, "the end of its window", row)
+        assert (ended.agent.exit_status, needs.agent_need(ended)) == (1, needs.CRASHED)
+        assert "opencode's own server is gone" in kit.screen(row)
+
+        again = fleet.restart(kit.project, row.label)
+        assert again.resumed, again.notes
+        row = again.started
+        assert kit.native_id(row) == session
+        fleet.tell(kit.project, row.label, "told after it")
+        last = kit.answered("told after it", row)
+        assert any("the first message" in said for said in last.said)
+        fleet.stop(kit.project, row.label)

@@ -8,6 +8,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Kimi Code is there without a switch.** [Kimi Code](https://www.kimi.com/code/), Kimi's own
+  coding agent, runs beside Claude Code and Codex like them: in Spawn, in *+ Add account*, on the
+  Accounts page, in the sidebar and in `rlx doctor`. Where the `kimi` program is missing, rlx says
+  where to get it. It was an experiment that you had to turn on, and now needs no setting. A home
+  where it was off gains the offer and nothing else, and rlx picks a Kimi Code account by itself
+  only once you enable it, as before: until then its row says *not enabled*. If you enabled one in an
+  earlier rlx and then turned Kimi Code off, the account waits for you in the same way: press
+  *Enable* on its row, or run `rlx accounts enable <slot>`, to have rlx pick it by itself again. The
+  same holds if you turned Kimi Code on with
+  `AISQUARE_EXPERIMENTAL_KIMI` alone. What came with the setting is
+  there for everyone. The sidebar says every agent's accounts in one line, such as
+  `● Accounts: ✻3 58% >_1 70%`, and in words when you hover over it. Spawn lists every agent's
+  accounts, each with its agent's mark, and the one you pick brings its agent. The
+  [guide](docs/kimi-code.md) has the rest.
 - **opencode agents (experimental, off until you turn it on).** rlx runs
   [opencode](https://opencode.ai) agents beside Claude Code and Codex. Install opencode, 2.7.0 or
   newer, turn it on in Settings ▸ App settings ▸ Experimental or with `rlx config set
@@ -15,7 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   add in rlx, never on your own opencode: *Add account* on the Accounts page, or `rlx accounts add
   --agent opencode`, signs in with an OpenCode account or a provider's key, which opencode keeps
   and rlx never sees. Where opencode is not installed yet, *Add account* says so, and where to get
-  it. rlx picks such an account by itself only once you enable it.
+  it. rlx picks such an account by itself only once you enable it, which the page offers next.
   The Accounts page shows how much of an OpenCode Go limit is used, or what a key's sessions cost.
   Doctor says which opencode is installed, whether it is new enough, and whether this machine's
   settings keep rlx out of it. rlx starts nothing on an older opencode, and names the command that
@@ -49,12 +63,57 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   as something to mend. `rlx move-home` still moves it when you want that. If a move stopped before
   it resumed your agents, the row says **Resume your agents**. An update to this release is still
   run by the one you have: up to 0.10.7 it says that it moves an old home, and moves it.
+- **Claude Code on a Kimi key is no longer offered: Kimi Code takes its place.** *+ Add account* has
+  no entry for it, and `rlx accounts add --kimi` names `rlx accounts add --agent kimi` instead. An
+  account you have stays as it is: it runs, is picked and is resumed as before, you can replace its
+  key (*Replace key*, or `rlx accounts add --kimi --slot <slot>`) and remove it. It is now called
+  *Claude Code on Kimi*, so that you can tell it from Kimi Code.
 
 ### Fixed
 
+- **A long first prompt in one paragraph starts a Kimi Code agent.** Over 1,000 characters in at
+  most ten lines, it stayed unsent in the agent's input box, and every later message to that agent
+  became a board note. rlx now knows how Kimi Code shows such a text, sends it, and still never
+  sends a long text that you pasted there yourself. (#1044)
+- **A Kimi Code agent that starts slowly still gets its task.** On a busy machine Kimi Code can take
+  longer than 20 seconds to draw its prompt. rlx gave up then: the agent stood at an empty prompt,
+  its first message was never sent, and its task never began. rlx now waits up to two minutes, as it
+  does for Claude Code.
+- **Kimi Code's own suggestion no longer keeps messages out.** Since 2.12.0 Kimi Code suggests your
+  next prompt in its empty input box. rlx took that for something you had typed, so a message to the
+  agent became a board note, and the agent did not leave when it was stopped. rlx now tells the two
+  apart. In the Kimi Code accounts you add in rlx it also turns the suggestions off, as each one costs
+  a request to the model after every turn; the [guide](docs/kimi-code.md) says how to have them. Your
+  own `~/.kimi-code` keeps them.
+- **A Kimi Code agent's turn no longer hangs when rlx is updated at that moment.** A prompt sent in
+  the instant in which the `rlx` program was being replaced could leave Kimi Code 2.9.0 in a turn
+  that never ended. This holds from the first update after this one.
+- **Your own Kimi Code login can be enabled.** For a login that you made with `kimi login`, *Enable*
+  and `rlx accounts enable` ended in an error, and rlx never picked it by itself. rlx now keeps your
+  choice in its own folder and writes nothing into `~/.kimi-code` for it. Where rlx's hooks are not
+  in that folder yet, *Enable* says so and names the command, as no agent starts there without them.
+- **Every account that waits for you to enable it says so.** Only an account on another provider's
+  key was marked in `rlx accounts`, and none on the Accounts page. Now each says *not enabled* on the
+  page, and `(auto off)` with the command that enables it in `rlx accounts`.
+- **An old Kimi Code of your own is no fault of rlx's setup.** Where nothing in rlx uses Kimi Code,
+  `rlx doctor` says that the installed release is too old for rlx, and no longer warns of it.
+- **A Kimi Code agent whose turn is over no longer shows as working or needing you.** An answer
+  that reached rlx after the turn had failed, for example on a used-up quota, or after you stopped
+  it with Esc, put the agent back to *working* for good, and an approval request could leave *needs
+  you* on an agent that only waited for its next prompt. (#1040)
+- **Welcome no longer announces a question that Kimi Code does not ask.** It said that Kimi Code
+  asks whether you trust the folder, and after the start it told you to answer that. rlx tells Kimi
+  Code so itself, as it starts one.
+- **A company proxy's refusal is no longer taken for Kimi's.** When something between you and Kimi
+  answered a 403 of its own, `rlx doctor --live` said that Kimi had accepted the key. It now says
+  that nothing is known of the key, and quotes only words that are Kimi's. (#1041)
 - **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
   the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
   was so for Kimi and Ergo accounts only. `--force` removes it all the same.
+- **On Linux, an agent's crash is no longer missed.** tmux there now and then loses how a program
+  ended. rlx then showed a crashed agent as *exited*, and nothing told you. Now it asks tmux again:
+  the agent reads *crashed* and *Needs you* says so, and one that something else ended is started
+  again where rlx does that, as on a Mac.
 - **rlx left idle no longer writes files for nothing.** Every rlx process replaced a small file
   every five seconds only to say it still ran, and its service another to say how it was. On a Mac
   each of those wears on the file-event service (`fseventsd`), which after enough of them stops
@@ -83,13 +142,96 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stays. A number that fits no session, or two, stays. The first time, Tidy frees nothing: it writes
   a list of what would go and why, says so on the board, and starts a day later. `rlx tidy
   --dry-run` shows the same list at any time.
+- **Tidy frees the largest scratch folders too.** Where the captain or a Bossman had ever run, it
+  freed no ended session's folder at all, though its dry run said it would. Folders of more than
+  200,000 files, and those with copies of a project in them whose `.git` is an empty file, as a
+  session that reviews a pull request makes, stayed for good, and nothing said so. All of them now
+  go by the rules above: whole, once the session is over and nothing in them has changed for seven
+  days, or not at all. What stays for longer is named with why, and a clone made with Mercurial,
+  Jujutsu or Subversion stays like one of git. The list that Tidy writes before its first delete
+  names the older folders as well, and they wait for the same day. An agent that comes back while
+  Tidy looks through its folder keeps it. A large delete rests in between, so that other programs on
+  your Mac keep hearing of changed files, and one that is cut off goes on with the next pass.
 - **A merged task's agents leave the list by themselves.** Its coder, reviewer and tester used to
   stay as *done* until you asked your manager to clear them. Now the manager closes a merged task
   with `rlx task done <id> --merged`, and those that have finished go at once, one that still runs
-  when it has. In doubt an agent stays, and the board says why: another of its tasks is open, or
-  was closed without `--merged`, or it was given something to do since. A worktree with work found
+  when it has, a restart in between or not. One that died goes too, before the merge or after it,
+  but for one that died as it was started: that one stays, with its reason. In doubt an agent stays,
+  and the board says why: another of its tasks is open, or was closed without `--merged`, or it was
+  given something to do since. Of a dead one that stays it says nothing. A worktree with work found
   nowhere else stays too, and is named. In the list a finished agent says what it waits for,
   *done · #12 in review*, or that its task is closed.
+- **A note to one agent now reaches it and wakes it.** `rlx note "…" --to coder-2` to an agent that
+  sat waiting at its prompt lay on the board until somebody wrote to that agent, so two agents could
+  wait for each other for good. A reviewer's next prompt passed over such a note, and it was never
+  read. Now a waiting agent is woken and reads it at once, and a working one reads it when its turn
+  ends. rlx still types nothing over a draft, a question or a running turn: it tries again later,
+  while its window or its service runs. A note to a role, such as `--to coder` with several coders
+  running, wakes none of those that wait, as before. Two agents that keep answering each other come
+  to rest after 30 such turns in an hour (`rlx config set fleet.max_continuations_per_hour`).
+  `rlx config set fleet.deliver_notes_at_turn_end false` turns the waking off too.
+- **No agent waits for you any more at "Teach auto mode about your environment?".** Claude Code asks
+  that by itself at the end of a turn, and an agent stood there, its messages unread, until you
+  closed it. rlx now starts Claude Code with that offer switched off. Where it still comes up, as in
+  an agent that was already running, rlx closes it within a minute with Esc: nothing is read,
+  scanned or saved. The board says it in one line, nothing rings, and the messages that waited reach
+  the agent. rlx answers no other question for you, and presses nothing where you are typing or have
+  text in the box. `rlx fleet dismiss <agent>` closes the same question by hand, and managers and
+  Bossman may use it for their agents. In an agent that rlx started, `/auto-mode-setup` is not there
+  meanwhile. `rlx config set fleet.close_teach_auto_mode false` leaves all of it to you.
+- **An agent's question goes to its manager first, and rings you only when you are needed.** An agent
+  that asks in its window whether it may run something rang your bell, also where its manager could
+  have told it to leave that alone. rlx now tells the manager, who can say no and how to go on
+  instead; meanwhile the agent's row says "asks its manager" and nothing rings. A yes stays yours, in
+  the window. You are called at once where no manager can answer, or for an agent you asked for
+  yourself, whoever has started it again since, and after 10 minutes in any case; once you were
+  called, the question stays yours until it is gone. This holds for Claude Code and Codex agents, and
+  for the panel "Run anyway?" with which Claude Code asks about a command that auto mode blocked: it
+  stood there with nothing telling you. A manager's own question goes to Bossman where he runs. The
+  board says each no in one line. `rlx config set fleet.manager_answers_minutes` sets the minutes;
+  `0` brings every question to you at once, as before.
+- **Claude Code's "How is Claude doing this session?" holds up no agent any more.** rlx types into no
+  window in which a question stands, so that one, drawn above an agent's input box, kept every
+  message and wake from it until somebody answered: a manager slept through a night of results. Every
+  window that rlx starts now has it switched off, as the captain's had. In a session you start in a
+  terminal of your own, Claude Code asks it as before.
+- **An agent that cannot be woken is told of after 15 minutes.** rlx holds a wake back while a draft
+  or a dialog is in the agent's window, and nobody heard of it. Now *Needs you* says that your
+  manager can't be woken and what is in the way, and rings once. Of any other agent its manager is
+  told, and you where no manager can take it, or it is still so 15 minutes later. It goes once the
+  agent has read its messages.
+- **Esc at a Claude Code agent's question ends it within seconds.** Claude Code tells rlx nothing of
+  it: the agent went on as *needs you*, with a second bell, until its next prompt. Now rlx sees that
+  the input box is back in its window.
+- **A manager is woken for news that found it busy.** In a project with one manager, rlx asked once,
+  as the news was written, whether it can be woken. Where its turn had just been ended with Esc, or
+  tmux did not answer, it slept until the next news. Now rlx asks again every few seconds, as it does
+  where several managers run. After an Esc of yours it waits three minutes first, so that you can
+  read what the manager did.
+- **A note from you always wakes an agent that was woken as often as the hour allows** (`[fleet]
+  max_continuations_per_hour`), and so do its manager's, up to twice that number of them in three
+  hours. Any other waits for the agent's next prompt or the next note of a later hour, so that two
+  that thank one another still come to rest. `rlx note` tells the sender so, and `rlx fleet tell`
+  where it files a message as a note.
+  What this list says of waking covers agents that were already running when you updated too; the
+  session-rating question goes with their next start. Your rlx has to be open, or its service
+  running.
+- **A manager whose turn failed is woken for what came meanwhile.** After an API error, such as an
+  overloaded one, a manager waited for the next news, and what its agents had reported during that
+  turn lay unread. Any other agent is woken for its notes then, and now a manager is for its news.
+- **An update reaches the watcher too.** `rlx watch --detach` went on with the code it was started
+  with, however many updates came after it, until somebody restarted it. Now the first start of the
+  app, or of rlx's service, puts one of the new release in its place. The new one starts first, so
+  where it fails the old one goes on, and rlx says so. A watcher you run in a terminal of your own is
+  left alone, and so is every one while you are at the Mac over SSH: rlx says once what to do.
+- **The watcher comes back with your agents.** *Restart agents*, and *Quit rlx and stop agents*,
+  ended the one that `rlx watch --detach` had started, and nothing brought it back: no watch line,
+  and no automatic pass of Tidy, until somebody noticed. Now it starts again after the agents.
+  And `rlx watch --detach` says why when the new watcher ends as it starts; it said
+  `✓ watching (pid -1)`.
+- **`rlx watch` no longer tells a manager that it is itself gone or silent.** Such a line went to
+  that manager alone, the one agent that could not read it. It goes to Bossman, where one runs, or
+  to you.
 
 ## [0.10.7] - 2026-12-30
 

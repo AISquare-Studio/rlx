@@ -443,7 +443,7 @@ def test_what_the_last_pass_declined_is_not_what_tidy_would_free(
     (tmp_path / "system-temp").mkdir(exist_ok=True)  # the sandbox's, where the pass's lock is
     tree = tmp_path / "proj" / tidy.WORKTREES_DIR / "coder-2"
     tree.mkdir(parents=True)
-    declined = tidy.Plan()
+    declined = tidy.Plan(roots=tidy.Roots(trees=frozenset({tree.parent.resolve()})))
     declined.add(
         [tidy.Item(tidy.ENDED_WORKTREE, tree, 5 * GB, None)],
         lambda: "skipped: the agent is paused or back since the plan",
@@ -474,6 +474,7 @@ def test_the_look_stops_at_its_budget_and_says_at_least(
         *, now: datetime | None = None, size_kept: bool = True, into: tidy.Plan | None = None
     ) -> tidy.Plan:
         assert into is not None
+        into.roots = tidy.Roots(trees=frozenset({tmp_path.resolve()}))
         into.add([tidy.Item(tidy.SESSION_CACHE, tmp_path / "found", 3 * GB, None)], lambda: None)
         for _ in range(300):  # 3 s, unless the budget ends it: a look with none never hangs
             time.sleep(0.01)

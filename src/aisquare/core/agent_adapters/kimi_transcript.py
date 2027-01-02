@@ -92,6 +92,7 @@ from aisquare.core.agent_adapters.types import (
     AnswerKey,
     AnswerKind,
     CallAsk,
+    EndedTurn,
     HoldsOpen,
     TranscriptFact,
     TurnsScan,
@@ -508,6 +509,9 @@ class KimiTranscript:
     def activity_since(self, file: Path, offset: int) -> bool:
         return _turn_begun(file, offset)
 
+    def ended_turn(self, file: Path) -> EndedTurn | None:
+        return _ended_turn(file)
+
     def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
         """A person, unless the journal says that its schedule wrote the prompt (``cron_job``,
         ``cron_missed``: read from 2.9.0's code, not measured, so nothing else is held against
@@ -881,6 +885,24 @@ def _turn_begun(file: Path, offset: int) -> bool:
         if record.get("type") in _BEGINS or event(record).get("type") == "step.begin":
             return True
     return False
+
+
+def _ended_turn(file: Path, *, budget: int = 4_194_304) -> EndedTurn | None:
+    """The main agent's newest turn off the end of its journal, where its ``turn.ended`` is
+    there and nothing opened one since (:data:`_BEGINS`, a step of the agent's)."""
+    with suppress(OSError):
+        for _offset, raw in lines_backwards(file, file.stat().st_size, budget=budget):
+            record = parse(raw)
+            if record is None or not _main(record):
+                continue
+            if record.get("type") in _BEGINS or event(record).get("type") == "step.begin":
+                return None
+            if record.get("type") == ENDED:
+                turn = record.get("turnId")
+                if not isinstance(turn, int) or isinstance(turn, bool):
+                    return None
+                return EndedTurn(str(turn), _string(record.get("reason")))
+    return None
 
 
 # --- who steered: the facts ``aisquare outcomes`` reads ------------------------------------------

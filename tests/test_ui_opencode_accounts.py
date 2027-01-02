@@ -7,6 +7,7 @@ made-up sign-ins (:mod:`tests.opencode_account`); no request leaves the machine.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from collections.abc import Mapping
@@ -21,9 +22,17 @@ from typer.testing import CliRunner
 
 from aisquare.cli import accounts as accounts_cli
 from aisquare.cli.app import app
+from aisquare.cli.ui.account_menus import AddAccountMenu
+from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
-from aisquare.cli.ui.sidebar import AgentHeadroom, status_line_text
-from aisquare.cli.ui.views.accounts import AccountsView, OwnHome, account_cells
+from aisquare.cli.ui.sidebar import AgentHeadroom, status_line_tooltip
+from aisquare.cli.ui.views.accounts import (
+    AccountsView,
+    OwnHome,
+    SignInLanded,
+    account_cells,
+    enable_step,
+)
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
 from aisquare.core import experimental
@@ -146,6 +155,252 @@ def test_adding_opencode_asks_how_it_signs_in_and_opens_that_sign_in(
     assert button == "+ Add opencode account"
 
 
+async def _signed_in(pilot: Pilot[None], view: AccountsView) -> ClaudeAccount:
+    """A new opencode account, its sign-in landed."""
+    await add_account_of(pilot, AGENT)
+    await _ways(pilot)
+    await pilot.press("enter")
+    await settle(fleet_app(pilot))
+    (slot,) = _slots()
+    sign_in(slot.config_dir, "opencode", account())
+    view._poll_login()
+    await settle(fleet_app(pilot))
+    return slot
+
+
+def _step(ref: int | str) -> str:
+    return f"Next: enable slot {ref},\nor rlx never picks it by itself"
+
+
+@RUNS_HERE
+@pytest.mark.parametrize("by", ["the step", "the row"])
+@pytest.mark.parametrize("back", [None, "welcome"])
+def test_a_new_account_is_to_be_enabled_before_anything_else(
+    machine: list[dict[str, Any]], back: str | None, by: str
+) -> None:
+    """Else *Start manager*, or Welcome by itself, passes it by: a person who has only opencode
+    was sent there and told to install Claude Code."""
+
+    async def go(pilot: Pilot[None]) -> tuple[Any, ...]:
+        fleet = fleet_app(pilot)
+        fleet._accounts = accounts_service.overview
+        view = await open_accounts(pilot)
+        fleet.after_sign_in = ReturnTo("welcome") if back else None
+        slot = await _signed_in(pilot, view)
+        first, on = view.next_step_shown(), fleet.content.current
+        enable, welcome = (
+            view.query_one(f"#accounts-next-{name}", Button) for name in ("enable", "welcome")
+        )
+        assert enable.display and not welcome.display
+        assert not core.auto_selectable(slot), "it is the person's to enable"
+        if by == "the step":
+            await press(pilot, "#accounts-next-enable")
+        else:
+            view.act_on_row(row(view, slot.slot), "toggle")
+        await settle(fleet)
+        assert core.auto_selectable(slot)
+        return first, on, notice(view), view.next_step_shown(), fleet.content.current
+
+    first, on, said, then, there = drive(go, overview=accounts_service.overview())
+    assert (first, on) == (_step(_slots()[0].slot), "accounts")
+    assert said.endswith("enabled — it runs on opencode, and is now in automatic selection")
+    if back is None:
+        assert (then, there) == ("Next: add a project (+ at the top-left)", "accounts")
+    else:
+        assert (then, there) == (None, "welcome"), "where the sign-in was asked for"
+
+
+@RUNS_HERE
+@pytest.mark.parametrize("way", ["the step", "another terminal", "removed"])
+def test_the_step_and_the_way_back_stand_until_the_account_is_enabled_or_gone(
+    machine: list[dict[str, Any]], way: str
+) -> None:
+    """What the page says of another account meanwhile took the step away and kept the way back:
+    Enable led nowhere, and the next account added there led to Welcome."""
+
+    async def go(pilot: Pilot[None]) -> tuple[Any, ...]:
+        fleet = fleet_app(pilot)
+        fleet._accounts = accounts_service.overview
+        view = await open_accounts(pilot)
+        fleet.after_sign_in = ReturnTo("welcome")
+        slot = await _signed_in(pilot, view)
+        view.arrange_accounts(lambda: None, done="✓ slot 9 moved")
+        await settle(fleet)
+        said, step = notice(view), view.next_step_shown()
+        assert fleet.after_sign_in == ReturnTo("welcome")
+        if way == "the step":
+            await press(pilot, "#accounts-next-enable")
+        elif way == "another terminal":
+            accounts_service.set_disabled(str(slot.slot), False)
+            fleet.refresh_accounts()
+        else:
+            view.remove_claude_account(slot.slot)
+        await settle(fleet)
+        there = fleet.content.current
+        return said, step, slot.slot, view.next_step_shown(), there, fleet.after_sign_in
+
+    said, step, slot, then, there, back = drive(go, overview=accounts_service.overview())
+    assert (said, step) == ("✓ slot 9 moved", _step(slot))
+    assert (then, back) == (None, None)
+    assert there == ("accounts" if way == "removed" else "welcome")
+
+
+@RUNS_HERE
+@pytest.mark.parametrize("another", ["landed", "cancelled"])
+def test_another_accounts_sign_in_takes_neither_the_step_nor_its_way_back(
+    machine: list[dict[str, Any]], another: str
+) -> None:
+    async def go(pilot: Pilot[None]) -> tuple[Any, ...]:
+        fleet = fleet_app(pilot)
+        fleet._accounts = accounts_service.overview
+        view = await open_accounts(pilot)
+        fleet.after_sign_in = ReturnTo("welcome") if another == "cancelled" else None
+        slot = await _signed_in(pilot, view)
+        if another == "landed":  # one that needs no enabling
+            view.post_message(SignInLanded(9))
+        else:
+            await add_account_of(pilot, AGENT)
+            await pilot.press("enter")
+            await settle(fleet)
+            assert view.login is not None
+            view._cancel_login()
+        await settle(fleet)
+        step = view.next_step_shown()
+        await press(pilot, "#accounts-next-enable")
+        await settle(fleet)
+        assert core.auto_selectable(slot)
+        return step, slot.slot, view.next_step_shown(), fleet.content.current
+
+    step, slot, then, there = drive(go, overview=accounts_service.overview())
+    assert step == _step(slot)
+    if another == "landed":
+        assert (then, there) == ("Next: add a project (+ at the top-left)", "accounts")
+    else:
+        assert (then, there) == (None, "welcome")
+
+
+@RUNS_HERE
+@pytest.mark.parametrize("size", [(80, 24), (120, 40)], ids=lambda s: f"{s[0]}x{s[1]}")
+def test_the_button_that_enables_it_is_on_the_screen_and_has_not_the_keyboard(
+    machine: list[dict[str, Any]], size: tuple[int, int]
+) -> None:
+    """Whole, in a small window too, with the new account's row there, and whatever line comes
+    above it later, unless the person scrolled. An Enter more than the sign-in took presses
+    nothing."""
+
+    async def run() -> None:
+        fleet = FleetApp(
+            refresh_seconds=3600, doctor=lambda: [], accounts=accounts_service.overview
+        )
+        async with fleet.run_test(size=size) as pilot:
+            await settle(fleet)
+            view = await open_accounts(pilot)
+            slot = await _signed_in(pilot, view)
+            fleet.refresh_accounts()
+            await settle(fleet)
+            assert row(view, slot.slot).is_mounted
+            enable, words = (
+                view.query_one("#accounts-next-enable"),
+                view.query_one("#accounts-next"),
+            )
+            body = view.query_one("#accounts-body")
+            page = body.content_region
+
+            def in_view() -> bool:
+                return all(page.contains_region(each.region) for each in (enable, words))
+
+            assert in_view(), (page, enable.region, words.region)
+            for ref in (f"{AGENT}:12", str(slot.slot)):  # a number that another agent's has too
+                view.show_next_step(enable_step(SignInLanded(slot.slot, ref, held=slot)))
+                await settle(fleet)
+                assert view.next_step_shown() == _step(ref) and in_view(), (page, enable.region)
+            tall = body.virtual_size.height
+            view.arrange_accounts(lambda: None, done="✓ slot 9 moved\n" * 20)
+            await settle(fleet)
+            assert body.virtual_size.height > max(tall, page.height) and in_view()
+            body.scroll_home(animate=False)
+            view.arrange_accounts(lambda: None, done="✓ slot 9 moved\n" * 21)
+            await settle(fleet)
+            assert body.scroll_y == 0, "where the person went"
+            body.scroll_end(animate=False)
+            await settle(fleet)
+            await pilot.press("enter")
+            await settle(fleet)
+            assert not core.auto_selectable(slot)
+            await pilot.click(enable)
+            await settle(fleet)
+            assert core.auto_selectable(slot)
+
+    asyncio.run(run())
+
+
+@RUNS_HERE
+def test_one_that_the_spawn_dialog_names_needs_no_enabling(
+    monkeypatch: pytest.MonkeyPatch, machine: list[dict[str, Any]]
+) -> None:
+    async def go(pilot: Pilot[None]) -> tuple[list[str], str | None]:
+        fleet, reopened = fleet_app(pilot), list[str]()
+        monkeypatch.setattr(fleet, "_reopen_spawn", lambda back, slot: reopened.append(slot))
+        view = await open_accounts(pilot)
+        fleet.after_sign_in = ReturnTo("spawn", "prj_alpha")
+        await _signed_in(pilot, view)
+        return reopened, view.next_step_shown()
+
+    reopened, step = drive(go, overview=accounts_service.overview())
+    assert (reopened, step) == ([str(_slots()[0].slot)], None)
+
+
+def test_one_installed_while_the_page_is_open_is_said_to_be(
+    monkeypatch: pytest.MonkeyPatch, machine: list[dict[str, Any]]
+) -> None:
+    """In the open menu, which adds it then, and in what the page said of it."""
+    monkeypatch.setattr(agent_core, "_outside_wsl", lambda: False)
+    there = accounts_service.overview()
+    missing = there.model_copy(
+        update={"installs": {**there.installs, AGENT: ClaudeInstall(installed=False)}}
+    )
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], list[str], str | None, bool]:
+        fleet = fleet_app(pilot)
+        view = await open_accounts(pilot)
+        await add_account_of(pilot, AGENT)
+        said = [notice(view)]
+        fleet.refresh_accounts()  # a frame that has it missing still
+        await settle(fleet)
+        said.append(notice(view))
+        fleet._accounts = lambda: there
+        fleet.refresh_accounts()
+        await settle(fleet)
+        said.append(notice(view))
+        fleet._accounts = lambda: missing
+        fleet.refresh_accounts()
+        await settle(fleet)
+        await press(pilot, "#accounts-add-kinds")
+        # Open, not only there: its opening puts the cursor on the default entry.
+        await settle_until(
+            fleet, lambda: isinstance(fleet.screen, AddAccountMenu) and fleet.screen.is_mounted
+        )
+        menu = fleet.screen.query_one("#accounts-add-options", OptionList)
+        kinds = [option.id for option in menu.options]
+        menu.highlighted = kinds.index(AGENT)
+        texts = [str(menu.get_option(AGENT).prompt)]
+        fleet._accounts = lambda: there
+        fleet.refresh_accounts()
+        await settle(fleet)
+        texts.append(str(menu.get_option(AGENT).prompt))
+        cursor = menu.highlighted_option
+        await pilot.press("enter")
+        await settle(fleet)
+        asks = bool(fleet.screen.query("#account-sign-in-options"))
+        return said, texts, cursor.id if cursor is not None else None, asks
+
+    said, listed, cursor, asks = drive(go, overview=missing)
+    assert said[0].startswith("opencode is not installed — install it from") and said[1] == said[0]
+    assert said[2] == "opencode is installed now: add the account"
+    assert "not installed" in listed[0] and "2.7.0 · /opt/bin/opencode" in listed[1]
+    assert (cursor, asks) == (AGENT, True)
+
+
 @pytest.mark.parametrize("why", [None, "opencode 1.17.20 is too old: rlx drives 2.7.0"])
 def test_adding_one_that_rlx_does_not_start_says_why(
     monkeypatch: pytest.MonkeyPatch, machine: list[dict[str, Any]], why: str | None
@@ -186,15 +441,13 @@ def test_turned_on_and_not_installed_it_is_listed_with_where_to_get_it(
     elsewhere: bool,
 ) -> None:
     monkeypatch.setattr(agent_core, "_outside_wsl", lambda: elsewhere)
-    monkeypatch.setenv(experimental.KIMI.env, "1")
     with monkeypatch.context() as bare:
         bare.setenv("PATH", str(tmp_path))
         overview = accounts_service.overview()
         assert AGENT not in core.offered_agents(), "for a hand-over and the rest it is not here"
         terminal = CliRunner().invoke(app, ["accounts", "list"]).output
     assert overview.installs[AGENT] == ClaudeInstall(installed=False)
-    assert "kimi" not in overview.installs, "a switch with no box in Settings lists nothing"
-    assert "--agent codex | opencode (experimental)" in " ".join(terminal.split())
+    assert "--agent codex | kimi | opencode (experimental)" in " ".join(terminal.split())
 
     async def go(pilot: Pilot[None]) -> tuple[dict[str | None, str], str]:
         view = await open_accounts(pilot)
@@ -423,9 +676,9 @@ def test_accounts_add_signs_in_with_the_account_or_a_providers_key(
 def test_the_sidebar_writes_opencode_as_it_writes_itself() -> None:
     room = HeadroomSummary(level="good", percent_left=70.0, usable=1)
     more = [AgentHeadroom(AGENT, room), AgentHeadroom("codex", room)]
-    text = status_line_text(room, name="claude", more=more, one_line=False).plain
-    named = [line.split(" ", 1)[1].split(":")[0] for line in text.splitlines()]
-    assert named == ["Claude", "opencode", "Codex"]
+    tip = status_line_tooltip(room, name="claude", more=more)
+    at = [tip.index(f"{name}: 1 account") for name in ("Claude Code", "opencode", "Codex")]
+    assert at == sorted(at), tip
 
 
 def test_the_help_has_opencode_and_its_provider_only_while_it_is_on(
@@ -436,7 +689,7 @@ def test_the_help_has_opencode_and_its_provider_only_while_it_is_on(
         return rendered.plain(shown.replace("│", " "))
 
     assert "--provider" in said()
-    assert "claude-code (the default) or codex or opencode" in said()
+    assert "claude-code (the default), codex, kimi or opencode" in said()
     monkeypatch.setenv(experimental.OPENCODE.env, "0")
     assert "--provider" not in said() and "opencode" not in said()
 

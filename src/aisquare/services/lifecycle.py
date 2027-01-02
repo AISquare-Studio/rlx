@@ -1912,10 +1912,25 @@ SERVICE_BACK_WAIT_SECONDS = 30.0
 """How long :func:`service_back_after_refusal` waits, past the stop's own wait."""
 
 
+def _the_service_renews_it(version: str) -> bool:
+    """Whether the rlx service runs on ``version`` and looks after the watcher an older release
+    started: from an SSH login on a Mac, as which it was started just now too, it leaves that."""
+    from aisquare.core import login_session
+    from aisquare.services import service_host
+
+    try:
+        service = service_host.running_service()
+        here = login_session.remote_session() is not True
+        return here and service is not None and install_route.same_version(service.version, version)
+    except Exception:
+        return False
+
+
 def _watcher_left(watch: ModuleType, version: str | None) -> str | None:
     """That the fleet's watcher, started before the upgrade, keeps the release it started with,
     and how to restart it; ``None`` when none runs or it runs ``version`` already, as one the
-    home's move started again does. Never raises."""
+    home's move started again does, and where the service that runs now on ``version`` puts one of
+    its own in its place (``watch.renew``). Never raises."""
     if version is None:
         return None
     try:
@@ -1926,11 +1941,21 @@ def _watcher_left(watch: ModuleType, version: str | None) -> str | None:
     if old is None:
         return None
     # The release now installed runs the command, and a move back may be to one without it.
-    return f"the fleet watcher (pid {found.pid}) still runs {old}" + prog.shell_advice(
-        f"; restart it on {release_name(version)}: `{prog.words('watch', '--stop')}`, then "
-        f"`{prog.words('watch', '--detach')}`"
-        if lacks_watch_restart(version)
-        else f"; restart it on {release_name(version)}: `{prog.words('watch', '--restart')}`"
+    renews = not install_route.is_newer(FIRST_RENEWS, version)
+    by_itself = renews and watch.a_start_replaces(found, version)
+    if by_itself and _the_service_renews_it(version):
+        return None
+    return (
+        f"the fleet watcher (pid {found.pid}) still runs {old}"
+        + ("; the next start of rlx or its service restarts it" if by_itself else "")
+        + prog.shell_advice(
+            (", or do it now: " if by_itself else f"; restart it on {release_name(version)}: ")
+            + (
+                f"`{prog.words('watch', '--stop')}`, then `{prog.words('watch', '--detach')}`"
+                if lacks_watch_restart(version)
+                else f"`{prog.words('watch', '--restart')}`"
+            )
+        )
     )
 
 
@@ -2442,6 +2467,8 @@ FIRST_ACCOUNT_RANK = "0.10.0"
 FIRST_SERVICE = "0.10.2.dev0"
 #: The first release with ``rlx watch --restart`` (FU1).
 FIRST_WATCH_RESTART = "0.10.6.dev0"
+#: The first release whose start restarts a watcher that an older one left running.
+FIRST_RENEWS = "0.10.8.dev0"
 #: The first release with rlx's app entry (AE1): a move back to one before it takes it away.
 FIRST_APP_ENTRY = "0.10.3.dev0"
 
@@ -3662,8 +3689,8 @@ def hooks_looked_for() -> str:
 
     An agent whose experimental switch is off is looked for all the same (the hooks it was
     connected with while it was on go too: ``agent_adapters.every_agent``), but named only where
-    one of its folders is here (:func:`_agent_homes`): with native Kimi Code off on a machine
-    that never had it, the question reads as 0.10.5's (m2 of the review of #993)."""
+    one of its folders is here (:func:`_agent_homes`), so a machine that never had it is not
+    asked about it (m2 of the review of #993)."""
     places: list[str] = []
     for agent in hook_agents():
         adapter = get_adapter(agent)

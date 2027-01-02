@@ -43,7 +43,7 @@ from aisquare.core.store import SqliteStore, store_session
 from aisquare.core.tmux import TmuxError
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
-from aisquare.services import hooks, needs
+from aisquare.services import hooks, needs, teach_auto_mode
 from aisquare.services.captain import screen as pane_screen
 from tests import captain_screens as shots
 from tests import test_fleet_service as fleet_suite
@@ -62,6 +62,15 @@ clock = fleet_suite.clock
 claude_on_path = fleet_suite.claude_on_path
 repo = fleet_suite.repo
 project = fleet_suite.project
+
+
+@pytest.fixture(autouse=True)
+def _the_persons_to_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """How a question reads that is left to the person: rlx's own closing of Claude Code's
+    auto-mode one, which reads as no need meanwhile, is switched off here
+    (``tests/test_teach_auto_mode.py`` has it)."""
+    monkeypatch.setattr(teach_auto_mode, "closing_is_on", lambda: False)
+
 
 TEACH = claude_screen.TEACH_AUTO_MODE_SAID
 UNKNOWN = claude_screen.UNKNOWN_DIALOG_SAID

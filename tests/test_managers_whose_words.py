@@ -173,7 +173,7 @@ def _may(row: FleetAgent) -> bool:
 
 
 def _recorded(row: FleetAgent) -> str | None:
-    """What ``row``'s newest turn is recorded as, for the weekly report."""
+    """What ``row``'s newest turn is recorded as."""
     with store_session() as store:
         return store.turn_metrics(session_id=row.session_id, limit=1)[0].origin
 
@@ -220,11 +220,14 @@ def _stopped_and_started(pair: Pair, label: str, tmp_path: Path) -> None:
 def test_the_line_rlx_starts_a_manager_with_is_no_persons(
     again: Callable[[Pair, str, Path], None], pair: Pair, tmp_path: Path
 ) -> None:
-    """A person ran the command, and is said to have in the report as ever. They wrote nothing."""
+    """A person ran the command, and is said to have in the report as ever. They wrote nothing:
+    the line is recorded as rlx's for an agent that it starts again (``prompt_origin.RESTART``)."""
     again(pair, "docs", tmp_path)
     docs = _at_rest(pair.now()["docs"], pair.tmux)
     _submits(docs, _first_line(docs))
-    assert _recorded(docs) == "human:spawn"
+    recorded = _recorded(docs)
+    assert recorded == "human:restart"
+    assert prompt_origin.authored(recorded) == "human:spawn", "as the report counts it"
     assert not _may(docs)
     code, said = _as(
         pair, "docs", "fleet", "spawn", "manager", "--label", "api", "--work", "the API"

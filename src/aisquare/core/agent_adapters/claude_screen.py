@@ -70,7 +70,7 @@ from collections.abc import Sequence
 from itertools import pairwise
 from typing import NamedTuple
 
-from aisquare.core.agent_adapters.types import PaneText, ScreenPrompt
+from aisquare.core.agent_adapters.types import AskedQuestion, PaneText, ScreenPrompt
 
 PANE_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 """Every escape a captured pane row can carry — CSI with any parameters (colon ones
@@ -299,8 +299,34 @@ TEACH_AUTO_MODE_ASKS = re.compile(
 )
 """What its first step says, one row or more: its title, or, the title out of a short pane, the
 sentence under it."""
+TEACH_AUTO_MODE_WORDS = "Teach auto mode"
+"""The words of its title that tmux itself is asked to find on the screen as the key is pressed
+(``PlacedPane.press_if_still``): one row's, however narrow the pane."""
+_CHOICE = rf"(?:{PROMPT_MARK} )?"
+TEACH_AUTO_MODE_WHOLE = re.compile(
+    TEACH_AUTO_MODE.pattern
+    + rf" Auto mode .+ {_CHOICE}1\. Yes {_CHOICE}2\. Not now {_CHOICE}3\. Don.t show again"
+    + r" .*\besc to cancel",
+    re.IGNORECASE,
+)
+""":data:`TEACH_AUTO_MODE`'s first step, all its rows as one: title, sentence, its three answers
+and its keys, and nothing after them (:func:`teach_auto_mode_stands`)."""
+TEACH_AUTO_MODE_FORM = re.compile(
+    TEACH_AUTO_MODE.pattern
+    + rf" Claude Code reads .+ {_CHOICE}Also scan shell history .+ {_CHOICE}Continue"
+    + r"(?: .*\besc to cancel)?",
+    re.IGNORECASE,
+)
+"""Its form, read the same way. A short pane cuts its keys off."""
 TITLE_ROWS = 4
 """How many rows :data:`TEACH_AUTO_MODE`'s title may wrap onto, in a pane 20 columns wide."""
+COUNTDOWN = re.compile(r"(?<=automatically block this request) in \d+:\d\d\b")
+"""What Claude Code counts down on a question of auto mode's (2.1.358: ``Claude Code will
+automatically block this request in 1:59, to avoid holding up an unattended session``), which it
+draws anew every second: no part of what the question asks (:func:`prompt_showing`)."""
+RUN_ANYWAY = re.compile(r"^╭ (Run anyway\?.*)$")
+RUN_ANYWAY_KEYS = re.compile(r"^╰ ctrl\+x y\b.*\bctrl\+x o\b")
+"""The first and the last row of the panel :func:`run_anyway` reads."""
 MARKED_CHOICE = re.compile(r"^\s+" + PROMPT_MARK + r"\s*(?=\S)")
 """The marked option of a list Claude Code asks with, numbered or not, up to where its words
 start: the mark indented, as every row of a dialog of its own is (:func:`question_above`)."""
@@ -1496,7 +1522,7 @@ def prompt_showing(lines: Sequence[str]) -> ScreenPrompt | None:
     region = dialog_region(rows)
     if not region:
         return None
-    whole = " ".join(" ".join(region).replace(PROMPT_MARK, " ").split())
+    whole = COUNTDOWN.sub("", " ".join(" ".join(region).replace(PROMPT_MARK, " ").split()))
     cut = _folder_line_at(region)
     footer = any(MODAL_FOOTER.search(row) for row in region[-2:])
     if cut is not None or (footer and any(TRUST.search(row) for row in region)):
@@ -1528,6 +1554,69 @@ def prompt_showing(lines: Sequence[str]) -> ScreenPrompt | None:
     if YES_NO.search(region[-1]):
         return ScreenPrompt("yn", region[-1].strip(), "y", "n", whole)
     return None
+
+
+def run_anyway(lines: Sequence[str]) -> ScreenPrompt | None:
+    """Claude Code's panel "Run anyway? Auto mode blocked it: …" right above its input box, or
+    ``None`` (2.1.358). It stands there once a turn has ended on a call that auto mode blocked,
+    until someone answers it, however long that takes, and no hook tells of it.
+
+    It is no dialog (:func:`modal_showing`): the box under it takes text as ever, and a message
+    sent there is its least answer, as the agent goes on with that and the blocked call does not
+    run. So it has no key for a no, and none for a yes, which is the person's. The panel's rows
+    start in the screen's first column, where a reply, and what it quotes, never does; its first
+    may have left a short screen, its last stands right above the box's own rule. The box's lower
+    end is not asked for: a long message pushes it off the screen."""
+    rows = [row.rstrip() for row in strip_escapes(lines)]
+    keys = next(
+        (at for at in range(len(rows) - 1, -1, -1) if RUN_ANYWAY_KEYS.match(rows[at])), None
+    )
+    if keys is None:
+        return None
+    under = [row for row in rows[keys + 1 :] if row.strip()][:2]
+    if len(under) < 2 or not RULE.match(under[0]) or not under[1].startswith(PROMPT_MARK):
+        return None
+    top = keys
+    while top > 0 and rows[top - 1].startswith("│"):
+        top -= 1
+    if top == keys:
+        return None
+    titled = RUN_ANYWAY.match(rows[top - 1]) if top > 0 else None
+    shown = [*([titled.group(1)] if titled is not None else []), *rows[top:keys]]
+    whole = " ".join(" ".join(row.replace("│", " ") for row in shown).split())
+    return ScreenPrompt("dialog", titled.group(1) if titled else "Run anyway?", None, None, whole)
+
+
+_INNER_RULE = re.compile(r"\s*╌{8,}\s*")
+"""The line above and below a permission question's command."""
+_DRAWN = re.compile(r"[\s╌─━▔│]*")
+"""A row that holds nothing but the drawing."""
+
+
+def question_asked(lines: Sequence[str]) -> AskedQuestion | None:
+    """The question on a pane's screen that a no answers (:class:`AskedQuestion`, QM1): a permission
+    chooser, or the panel "Run anyway?" (:func:`run_anyway`), whose no is the next message.
+
+    The chooser is found as ever, by its last rows (:func:`prompt_showing`), and then read from the
+    last rule down: those rows alone lose the beginning of a long command."""
+    panel = run_anyway(lines)
+    if panel is not None:
+        rows = (panel.question, panel.whole.removeprefix(panel.question).strip())
+        return AskedQuestion(rows, panel.whole, panel.whole, None)
+    prompt = prompt_showing(lines)
+    if prompt is None or prompt.shape != "chooser" or prompt.no_key is None:
+        return None
+    if picker_opened(lines):
+        return None
+    region = [row.rstrip() for row in dialog_region(lines)]
+    shown = tuple(row for row in region if not _DRAWN.fullmatch(row))
+    said = " ".join(" ".join(shown).replace(PROMPT_MARK, " ").split())
+    around = [at for at, row in enumerate(region) if _INNER_RULE.fullmatch(row)]
+    wants = prompt.question
+    if len(around) >= 2:
+        title = next((row for row in region[: around[0]] if row.strip()), "")
+        wants = " ".join([f"{title}:", *region[around[0] + 1 : around[1]]])
+    return AskedQuestion(shown, " ".join(wants.split()), COUNTDOWN.sub("", said), prompt.no_key)
 
 
 def modal_showing(lines: Sequence[str]) -> str | None:
@@ -1567,7 +1656,7 @@ def modal_showing(lines: Sequence[str]) -> str | None:
         while top > 0 and EFFORT_ROW.search(rows[top - 1]):
             top -= 1
         above = "\n".join(rows[max(0, top - 2) : top])
-        return "the session-rating prompt" if RATING.search(above) else None
+        return RATING_SAID if RATING.search(above) else None
     if _boxed(lines):
         return None
     if teach_auto_mode(lines):
@@ -1586,7 +1675,7 @@ def modal_showing(lines: Sequence[str]) -> str | None:
         return None
     region = dialog_region(rows)
     if region and RATING.search("\n".join(region)):
-        return "the session-rating prompt"
+        return RATING_SAID
     if region and MODAL_FOOTER.search(region[-1]):
         return "a dialog waiting for Enter or Esc"
     if any(PANEL_EDGE.match(row) for row in strip_escapes(lines)):
@@ -1596,6 +1685,10 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     return None
 
 
+RATING_SAID = "the session-rating prompt"
+""":func:`modal_showing`'s words for Claude Code's session survey (:data:`RATING`)."""
+RATING_DISMISS_KEY = "0"
+"""What closes that one unanswered, as it says itself (``0: Dismiss``)."""
 TEACH_AUTO_MODE_SAID = "the 'Teach auto mode' dialog"
 """:func:`modal_showing`'s words for :data:`TEACH_AUTO_MODE`, both its steps."""
 UNKNOWN_DIALOG_SAID = "a dialog rlx doesn't know"
@@ -1735,6 +1828,32 @@ def teach_auto_mode(lines: Sequence[str]) -> bool:
         None,
     )
     return titled is not None and any(CONTINUE_ACTION.match(row) for row in rows[titled + 1 :])
+
+
+def teach_auto_mode_stands(lines: Sequence[str]) -> bool:
+    """Whether :data:`TEACH_AUTO_MODE` is what the pane asks now, whole and where Claude Code draws
+    it, so that Esc closes it and nothing else (``services.teach_auto_mode``). ``lines`` as
+    captured, with their escapes.
+
+    Stricter than :func:`teach_auto_mode` and :func:`modal_showing`, which say where a line must
+    not be typed and may be wrong on the safe side: a permission prompt for a command that quotes
+    the form reads as the form there, and an Esc would refuse the permission. Here the form
+    stands under a panel's edge in the screen's first column, every row below it indented, its
+    words from its title to its keys and none after them; the question stands right above an input
+    box that holds nothing (:func:`question_above`), its words likewise. In other words, or cut
+    off at the top, it is not this one, and is the person's."""
+    asked = question_above(lines)
+    if asked is not None:
+        whole = TEACH_AUTO_MODE_WHOLE.fullmatch(" ".join(" ".join(asked).split()))
+        return whole is not None and composer_text(lines) == ""
+    if _boxed(lines):
+        return False
+    rows = [row.rstrip() for row in strip_escapes(lines)]
+    edge = next((at for at in range(len(rows) - 1, -1, -1) if _at_margin(rows[at])), None)
+    if edge is None or not PANEL_EDGE.match(rows[edge]):
+        return False
+    form = " ".join(" ".join(rows[edge + 1 :]).split())
+    return TEACH_AUTO_MODE_FORM.fullmatch(form) is not None
 
 
 def boxed_chooser(rows: Sequence[str]) -> bool:

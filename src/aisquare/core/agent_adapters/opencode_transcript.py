@@ -70,6 +70,7 @@ from aisquare.core.agent_adapters.types import (
     AnswerKey,
     AnswerKind,
     CallAsk,
+    EndedTurn,
     HoldsOpen,
     PriceTable,
     PromptRecord,
@@ -268,6 +269,9 @@ class OpencodeTranscript:
 
     def activity_since(self, file: Path, offset: int) -> bool:
         return _turn_begun(file, offset)
+
+    def ended_turn(self, file: Path) -> EndedTurn | None:
+        return None  # its plugin numbers its own turns and says how each ended
 
     def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
         """As the message's own records say, which one id holds together: ``queued`` right after

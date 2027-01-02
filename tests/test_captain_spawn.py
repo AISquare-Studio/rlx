@@ -220,8 +220,8 @@ def test_the_captains_window_turns_claude_codes_rating_survey_off(
 ) -> None:
     """T1e: runner2's docker pass saw Claude Code 2.1.283 draw its session-rating survey in
     the captain's pane mid-conversation; send rightly refused to type into it, so every voice
-    line was refused, and from the phone the owner cannot answer it. Off at spawn, for the
-    captain alone (screen.py's refusal stays the backstop)."""
+    line was refused, and from the phone the owner cannot answer it. Off at spawn, as in every
+    window since a manager's wakes were held by it (screen.py's refusal stays the backstop)."""
     brain.start()
     env = tmux.spawned[-1]["env"]
     assert isinstance(env, dict)
@@ -229,7 +229,7 @@ def test_the_captains_window_turns_claude_codes_rating_survey_off(
     fleet_service.spawn(project, "coder", worktree=False)
     coder_env = tmux.spawned[-1]["env"]
     assert isinstance(coder_env, dict)
-    assert "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY" not in coder_env, "other roles unchanged"
+    assert coder_env["CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY"] == "1", "as any other role's"
 
 
 @pytest.mark.needs_captain

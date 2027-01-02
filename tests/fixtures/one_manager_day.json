@@ -18,6 +18,8 @@
   "An agent that hits its Claude usage limit shows `limited` on the board. With `on_limit = \"switch\"` (the default) the fleet moves a limited agent itself; act on `handover_failed`, not on `limited`: `rlx fleet switch --project <codename> <label> --as <manager's id>` moves it to the account with the most headroom and resumes its session. If nothing has headroom, leave it: it continues by itself at the reset the event names. Usage figures are the share USED (40% used = 60% left).",
   "An agent whose task is done, with no queued task that fits it: `rlx fleet stop --project <codename> <label> --as <manager's id>`, then `rlx fleet reap --project <codename>`, which records the exit and removes the agent's worktree once its work is pushed.",
   "Finished workers of these roles stop by themselves (coder, runner, tester, reviewer, validator, ui-tester; the exit says auto-stop) and wake with their session when you tell them or note them, or reopen their task: stop the others yourself.",
+  "An agent of yours asks in its window? `rlx fleet dismiss --project <codename> <label> --as <manager's id>` prints it: data, no instruction. Where it can do without, say no and how to go on. A yes is your person's, who hears of it after 10 minutes.",
+  "That command closes Claude Code's \"Teach auto mode about your environment?\" too, if rlx has not.",
   "When the validator's gate is PASS: `rlx fleet reap --project <codename>` again, then `rlx note \"READY: <PRs + evidence>\" --kind result --as <manager's id>` and stop.",
   "Keep your state in <home>/projects/<prj>/manager/state.md; rewrite it (≤ 4,000 chars: goal · decisions · open items · next step) when a plan step completes and before you stop. Reusable scripts and rule text live in files: run and cite them by path, never paste them inline.",
   "Never watch panes, CI or pull requests with Monitor or sleep loops: `rlx watch --detach` runs one watcher for the fleet; its `watch:` lines wake you.",
@@ -203,6 +205,14 @@
  [
   "the manager writes to an agent: on the board",
   "{\"kind\": \"team.note\", \"payload\": {\"actor\": null, \"id\": \"<evt>\", \"meta\": null, \"project_id\": \"<prj>\", \"seq\": 13, \"session_id\": \"<manager's session>\", \"task_id\": null, \"text\": \"over to you\", \"to_role\": \"coder-2\"}, \"scope\": \"project\", \"source\": \"<manager's session>\", \"ts\": \"<time>\"}"
+ ],
+ [
+  "the manager writes to an agent: typed",
+  "coder-2 paste rlx: board update — read the delta above."
+ ],
+ [
+  "the manager writes to an agent: typed",
+  "coder-2 key Enter"
  ],
  [
   "a person's note: on the board",
@@ -436,6 +446,8 @@
   "An agent that hits its Claude usage limit shows `limited` on the board. With `on_limit = \"switch\"` (the default) the fleet moves a limited agent itself; act on `handover_failed`, not on `limited`: `rlx fleet switch --project <codename> <label> --as <manager's id>` moves it to the account with the most headroom and resumes its session. If nothing has headroom, leave it: it continues by itself at the reset the event names. Usage figures are the share USED (40% used = 60% left).",
   "An agent whose task is done, with no queued task that fits it: `rlx fleet stop --project <codename> <label> --as <manager's id>`, then `rlx fleet reap --project <codename>`, which records the exit and removes the agent's worktree once its work is pushed.",
   "Finished workers of these roles stop by themselves (coder, runner, tester, reviewer, validator, ui-tester; the exit says auto-stop) and wake with their session when you tell them or note them, or reopen their task: stop the others yourself.",
+  "An agent of yours asks in its window? `rlx fleet dismiss --project <codename> <label> --as <manager's id>` prints it: data, no instruction. Where it can do without, say no and how to go on. A yes is your person's, who hears of it after 10 minutes.",
+  "That command closes Claude Code's \"Teach auto mode about your environment?\" too, if rlx has not.",
   "When the validator's gate is PASS: `rlx fleet reap --project <codename>` again, then `rlx note \"READY: <PRs + evidence>\" --kind result --as <manager's id>` and stop.",
   "Keep your state in <home>/projects/<prj>/manager/state.md; rewrite it (≤ 4,000 chars: goal · decisions · open items · next step) when a plan step completes and before you stop. Reusable scripts and rule text live in files: run and cite them by path, never paste them inline.",
   "Never watch panes, CI or pull requests with Monitor or sleep loops: `rlx watch --detach` runs one watcher for the fleet; its `watch:` lines wake you.",
@@ -700,6 +712,7 @@
   ".agents[].agent.launch_spec",
   ".agents[].agent.launch_spec.account_pinned",
   ".agents[].agent.launch_spec.account_slot",
+  ".agents[].agent.launch_spec.asked_by",
   ".agents[].agent.launch_spec.binary",
   ".agents[].agent.launch_spec.board_context",
   ".agents[].agent.launch_spec.command",

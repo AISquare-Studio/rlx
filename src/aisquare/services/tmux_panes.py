@@ -58,7 +58,6 @@ from aisquare.services import adopt as adopt_service
 from aisquare.services import delivery
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
-from aisquare.services.captain import screen as pane_screen
 from aisquare.services.claude_accounts import SIGN_IN_SESSION
 from aisquare.services.watch import DETACHED_SESSION
 
@@ -764,7 +763,7 @@ def _refuse_unless_at_its_prompt(pane: Pane, plan: adopt_service.PanePlan, srv: 
         lines = list(srv.capture(pane.pane_id).lines)  # with its escapes: a dim placeholder
     except TmuxError as exc:
         raise PaneRefused(f"{pane.where}'s screen could not be read: {exc}") from exc
-    screen = pane_screen.strip_escapes(lines)
+    screen = reader.plain(lines)
     asking = reader.modal(screen)
     if asking is not None:
         raise PaneRefused(

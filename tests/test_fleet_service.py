@@ -161,6 +161,10 @@ class FakeTmux(TmuxServer):
         self.honours_exit = True
         """Whether a typed ``/exit`` makes the pane die with status 0 (a real agent does)."""
         self.status_lag = 0
+        self.nudges = 0
+        self.uncollected: dict[str, int] = {}
+        """Pane id → the exit status of a process this tmux missed the end of: it says none
+        until a child of its own ends (``run-shell``), as Linux's 3.3a and 3.4 do."""
         """Reads for which a dead pane's ``dead_status`` is still empty — measured on
         tmux 3.4 (its own -vv server log): one poll can see ``dead=1`` while
         ``pane_dead_status`` expands to ``''``; the status lands a beat later."""
@@ -295,6 +299,12 @@ class FakeTmux(TmuxServer):
         ``show-options -gqv``, set by ``set-option -g``), as the real one answers them."""
         self.binary()
         match list(args):
+            case ["run-shell", "-b", "true"]:
+                self.nudges += 1
+                for pane, status in self.uncollected.items():
+                    self.die(pane, status)
+                self.uncollected.clear()
+                return ""
             case ["show-options", "-gqv", option] if option.startswith("@"):
                 if not self.running:
                     raise TmuxError(f"no server running on /fake/tmux-0/{self.socket}")
@@ -1123,6 +1133,7 @@ def test_spawn_manager_builds_the_launch_command_and_records_the_row(
         "AISQUARE_LAUNCH_AGENT": "claude-code",
         # Its account prompt off: a resume after a move goes on as the same session (AW1).
         "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
         "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0",
         "AISQUARE_TEAM_HUB": "",  # no hub here, so none from the server either
         "AISQUARE_EXPLAINABILITY_TARGET": "",  # nor a deployment override
@@ -2654,6 +2665,7 @@ def test_spawn_can_keep_native_agent_teams_on(
         "AISQUARE_LAUNCH_ID": "",
         "AISQUARE_LAUNCH_AGENT": "claude-code",
         "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1",  # every window's (AW1)
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",  # and this (HW1)
         "AISQUARE_TEAM_HUB": "",
         "AISQUARE_EXPLAINABILITY_TARGET": "",
         "AISQUARE_PERSONA": "",
@@ -6530,6 +6542,80 @@ def test_stop_accepts_a_dead_pane_whose_status_never_lands(
     assert clock.now < 15.0, "the status window, not the whole grace"
 
 
+@pytest.mark.parametrize("read", ["a listing", "reap"])
+@pytest.mark.parametrize(
+    ("status", "need"), [(1, needs_model.CRASHED), (0, None)], ids=["crashed", "ended well"]
+)
+def test_a_dead_pane_whose_end_tmux_missed_is_recorded_with_its_status(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    read: str,
+    status: int,
+    need: str | None,
+) -> None:
+    agent = _coder(project)
+    tmux.facts[agent.pane_id] = replace(tmux.facts[agent.pane_id], dead=True)
+    tmux.uncollected[agent.pane_id] = status
+    if read == "reap":
+        fleet_service.reap(project)
+    [shown] = fleet_service.list_agents(project)
+    assert (shown.state, shown.agent.exit_status) == ("exited", status)
+    assert needs_model.agent_need(shown) == need
+
+
+def test_only_a_dead_pane_without_a_status_is_asked_about_again(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    runs, crashed = _coder(project), _coder(project)
+    tmux.die(crashed.pane_id, 1)
+    fleet_service.list_agents(project)
+    assert tmux.nudges == 0
+    missed = [runs, _coder(project)]
+    for agent in missed:
+        tmux.facts[agent.pane_id] = replace(tmux.facts[agent.pane_id], dead=True)
+        tmux.uncollected[agent.pane_id] = 1
+    shown = {s.agent.id: s.agent.exit_status for s in fleet_service.list_agents(project)}
+    assert [shown[agent.id] for agent in missed] == [1, 1]
+    assert tmux.nudges == 1, "one for all of them"
+
+
+@pytest.mark.parametrize("answers", [True, False], ids=["never lands", "tmux does not answer"])
+def test_a_dead_pane_whose_status_is_not_to_be_had_is_recorded_without_it_at_once(
+    tmux: FakeTmux,
+    clock: FakeClock,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: bool,
+) -> None:
+    agent = _coder(project)
+    tmux.facts[agent.pane_id] = replace(tmux.facts[agent.pane_id], dead=True)
+    asked: list[str] = []
+    run, facts = tmux.run, tmux.pane_facts_or_raise
+
+    def nudged(*args: str, stdin: bytes | None = None) -> str:
+        if args[0] == "run-shell" and not answers:
+            asked.append("nudge")
+            raise TmuxError("tmux did not answer within 30s (fake)")
+        return run(*args, stdin=stdin)
+
+    def looked(pane_id: str) -> PaneFacts | None:
+        asked.append("look")
+        return facts(pane_id)
+
+    monkeypatch.setattr(tmux, "run", nudged)
+    monkeypatch.setattr(tmux, "pane_facts_or_raise", looked)
+    before = clock.now
+    [shown] = fleet_service.list_agents(project)
+    assert (shown.state, shown.agent.exit_status) == ("exited", None)
+    assert shown.agent.ended_at is not None and needs_model.agent_need(shown) is None
+    assert asked == (["look"] * 5 if answers else ["nudge"]) and clock.now - before < 0.5
+    asked.clear()
+    fleet_service.list_agents(project)
+    assert not asked, "recorded once"
+
+
 def test_stop_kills_after_the_grace_period_when_exit_is_ignored(
     tmux: FakeTmux, clock: FakeClock, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -8069,6 +8155,7 @@ def test_a_fleet_agents_cycle_names_its_own_project_under_a_hub(
         "stop",
         "reap",
         "peek",  # GS1: every cycle names it for reading another agent's pane
+        "dismiss",  # TA1: the one question a manager may close in its agent's window
     }
     assert all(command.endswith(f"--project {stored.codename}") for command in commands), commands
     assert team_project(hub).id not in board
@@ -18925,6 +19012,64 @@ def test_spawn_and_stop_on_a_real_tmux_server(
     finally:
         with suppress(TmuxError):
             real.run("kill-server")
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+@pytest.mark.usefixtures("keychain_fake_for_children")
+@pytest.mark.parametrize("once_more", range(3))
+def test_an_end_right_after_its_terminals_is_a_crash_on_a_real_tmux_server(
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    once_more: int,
+) -> None:
+    """tmux 3.3a says no exit status for about nine in ten of these, ever: it misses the end of
+    a process that closes its terminal and is gone within a millisecond."""
+    go = tmp_path / "go"
+    late = tmp_path / "late.py"
+    late.write_text(
+        "import os, signal, time\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+        f"while not os.path.exists({str(go)!r}):\n"
+        "    time.sleep(0.02)\n"
+        "for fd in (0, 1, 2):\n"
+        "    os.close(fd)\n"
+        "os._exit(3)\n",
+        encoding="utf-8",
+    )
+    ends = tmp_path / "ends-bin"
+    fakebin.executable_fake(
+        ends, "claude", windows="", posix=f'exec "{sys.executable}" -S "{late}"'
+    )
+    fakebin.prepend_to_path(ends, monkeypatch)
+    monkeypatch.setattr(fleet_service, "_sleep", time.sleep)
+    monkeypatch.setattr(fleet_service, "_monotonic", time.monotonic)
+    real = TmuxServer(f"asq-test-{os.getpid()}-ends-{once_more}")
+    monkeypatch.setattr(fleet_service, "server", lambda config=None: real)
+    try:
+        pane = fleet_service.spawn(project, "coder", worktree=False).agent.pane_id
+        deadline = time.monotonic() + 60
+        while "late.py" not in _command_of(real, pane) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        time.sleep(0.3)  # past its first lines, so that SIGHUP is ignored
+        go.touch()
+        while not (facts := real.pane_facts(pane)) or not facts.dead:
+            assert time.monotonic() < deadline, facts
+            time.sleep(0.02)
+        [shown] = fleet_service.list_agents(project)
+        assert (shown.state, shown.agent.exit_status) == ("exited", 3)
+        assert needs_model.agent_need(shown) == needs_model.CRASHED
+    finally:
+        with suppress(TmuxError):
+            real.run("kill-server")
+
+
+def _command_of(server: TmuxServer, pane: str) -> str:
+    """The command line of the process in ``pane``."""
+    pid = server.run("display-message", "-p", "-t", pane, "#{pane_pid}").strip()
+    asked = ["ps", "-ww", "-o", "command=", "-p", pid]
+    return subprocess.run(asked, capture_output=True, text=True, check=False).stdout
 
 
 def test_spawn_carries_this_shells_desktop_into_the_window(

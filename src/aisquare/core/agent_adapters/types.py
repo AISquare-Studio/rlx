@@ -150,6 +150,22 @@ class ScreenPrompt:
     may press it: a question asked of the person all the same."""
 
 
+@dataclass(frozen=True)
+class AskedQuestion:
+    """A question on the agent's screen that somebody else than the person may answer with a no
+    (:attr:`AgentScreen.question_on_screen`, QM1)."""
+
+    rows: tuple[str, ...]
+    """All of it as drawn, a long command from its first row on, without the lines around it."""
+    wants: str
+    """What the agent wants to do, in one line, its command first."""
+    known_by: str
+    """All it shows but what only the drawing changes (where the highlight is, how wide the pane
+    is, the seconds it counts down): the same question reads the same, another one does not."""
+    no_key: str | None
+    """The tmux key that answers no; ``None`` where the next message is the no."""
+
+
 #: The ``aisquare hook`` subcommand any adapter can install: ``event --agent <id> --event
 #: <native event>`` (:func:`hook_args`), decoded by that adapter.
 GENERIC_HOOK = "event"
@@ -183,8 +199,8 @@ ReleaseStage = Literal["stable", "beta", "experimental"]
 """How far aisquare's support for an agent has come (:attr:`AgentAdapter.release_stage`), or
 for a kind of account on another provider's key (``claude_provider.Provider.release_stage``:
 Kimi Code, Amazon Ergo): ``stable``; ``beta`` while it works, is new, and may change; or
-``experimental``, an agent behind a switch of its own that is off by default (native Kimi
-Code, ``[experimental] kimi``), which may change or go. Leaving either is that one line of the
+``experimental``, an agent behind a switch of its own that is off by default (opencode,
+``[experimental] opencode``), which may change or go. Leaving either is that one line of the
 agent's adapter, or of the provider's row."""
 
 
@@ -432,12 +448,18 @@ class AgentCapabilities:
     :attr:`starts_at_its_prompt`, and a resumed replacement's prompt (a restart's) is typed
     once that start has come: typed two seconds after its process ran, as a new one is,
     the keys reached it while it was still replaying the conversation, and were lost."""
+    launches_trusted: bool = False
+    """Every launch of ours tells the agent its folder is trusted, so it asks nothing of it
+    (Kimi Code's ``KIMI_CODE_TRUST_WORKSPACE``): Welcome names no trust question and waits on
+    none. Claude Code and Codex ask, once a folder."""
     orders_its_turns: bool = False
     """The agent's hooks number its turns in order (``turn_id`` an integer, 0 first: Kimi Code's,
     which its ``PermissionRequest``, ``PermissionResult``, ``Stop`` and ``Interrupt`` all carry)
     and run as processes it does not wait for, so they can land out of order. A turn's end (its
-    ``stop`` or ``interrupt``) is recorded before it writes ``waiting``, and a ``tool_done`` or
-    an ``attention`` of a turn already over changes no state (``services.agent_events``): a
+    ``stop`` or ``interrupt``, or a failure or interrupt that does not say whose turn it ended,
+    by :meth:`AgentTranscript.ended_turn`) is recorded before it writes ``waiting``, and a
+    ``tool_done`` or an ``attention`` of a turn already over changes no state
+    (``services.agent_events``): a
     ``PermissionResult`` that landed after its own turn's end, an approval refused with Esc,
     left the row ``working`` while the agent waited at its prompt (#117). Only the session's
     own agent's turns are ordered, by hooks that say they are its (:attr:`AgentEvent.own_turn`):
@@ -519,8 +541,8 @@ class AgentCapabilities:
     (:meth:`AgentAdapter.telemetry_args`). Remote's explainability card judges its sessions
     by that lane, not the proxy's (``services.explainability_ops._check_lane``)."""
     experimental: AgentSwitch | None = None
-    """The switch the agent ships behind (``core.experimental.AgentSwitch``: Kimi Code's
-    ``[experimental] kimi``): off, no picker, listing or connect offers it and a request by its
+    """The switch the agent ships behind (``core.experimental.AgentSwitch``: opencode's
+    ``[experimental] opencode``): off, no picker, listing or connect offers it and a request by its
     name is refused with how to turn it on; what already runs is still its own
     (``agent_adapters.switched_on``). Its key is a field of ``config.ExperimentalSettings``.
     ``None`` for an agent every install offers."""
@@ -684,6 +706,23 @@ class RunningSession:
     """When its window was started: its transcript may hold older turns."""
 
 
+_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+"""Every escape a captured row can carry: CSI, OSC and the two-byte ones."""
+
+
+def without_escapes(text: str) -> str:
+    """``text`` off a captured row, every escape in it taken out."""
+    return _ESCAPES.sub("", text)
+
+
+def plain_rows(rows: Sequence[str]) -> list[str]:
+    """``rows`` as captured without their escapes, the blank ones at the end dropped."""
+    plain = [without_escapes(row).rstrip() for row in rows]
+    while plain and not plain[-1]:
+        plain.pop()
+    return plain
+
+
 @dataclass(frozen=True)
 class AgentScreen:
     """How the agent's screen is read (its visible rows, as ``capture-pane -p`` gives them):
@@ -829,6 +868,12 @@ class AgentScreen:
     holding a numbered list can have that shape too, so it is no dialog where the input holds
     exactly the text just pasted, or fills the pane with a part of it. ``None``: no screen is
     read as one, a menu's shape alone is."""
+    question_on_screen: Callable[[Sequence[str]], AskedQuestion | None] | None = None
+    """The question that stands on the agent's screen (all its visible rows, as plain text) and that
+    its manager may answer with a no (``services.questions``, QM1): Claude Code's permission
+    chooser and its panel "Run anyway?" (``claude_screen.question_asked``), Codex's approval view
+    (``codex.question_asked``). Never what only the person answers: a folder's trust, a picker they
+    opened. ``None``: its questions are the person's, as before."""
     suspended_on_screen: Callable[[Sequence[str]], bool] | None = None
     """Whether the agent's screen (its visible rows) says it suspended itself and waits to be
     continued (Claude Code's ``claude_screen.suspended_showing``, CZ1). A pane's first process
@@ -849,7 +894,8 @@ class AgentScreen:
     paste_chip: re.Pattern[str] | None = None
     """What the agent draws in its input box for a long paste, in place of its text (Kimi Code's
     ``[paste #1 +60 lines]``), read as the paste itself by :attr:`composer_on_screen`'s reader
-    (``services.delivery.holds``); ``None`` with :attr:`composer_on_screen`: none is drawn."""
+    (``services.delivery.holds``) where its count is the paste's: the group ``lines`` its lines,
+    or ``chars`` its characters. ``None`` with :attr:`composer_on_screen`: none is drawn."""
 
     shown_on_screen: Callable[[Sequence[str]], PaneText] | None = None
     """The rows as captured (escapes kept) as one who cannot see their styles must read them
@@ -883,11 +929,33 @@ class AgentScreen:
     pane of 11 rows or fewer, a draft's own words read as one. ``None``: nothing named is
     doubted."""
 
+    plain_on_screen: Callable[[Sequence[str]], list[str]] | None = None
+    """The rows as captured (escapes kept) as the plain rows its readers above take
+    (:meth:`plain`), what the agent suggests in its own empty input left out: text that only its
+    colour tells from a draft, so that a reader of plain rows alone took it for one. Kimi Code's
+    ``kimi_screen.plain_rows``: since 2.12.0 it suggests the next prompt there after a turn, and
+    the agent read as holding a person's half-typed line, which kept every message out.
+    ``None``: the rows with their escapes stripped, nothing left out (Claude Code's readers of its
+    box take the rows as captured)."""
     mode_now: Callable[[Sequence[str], RunningSession], str | None] | None = None
     """Why a restart would not bring the session back in the permission mode it is in now, in
     plain words: it is in a plan mode, or a person changed its mode in its window; ``None`` where
     it would, or nothing says. Read off this screen and the session's own records (UM1:
     ``services.one_model``). ``None`` for an agent that has no modes to lose."""
+
+    def plain(self, rows: Sequence[str]) -> list[str]:
+        """``rows`` as captured as the plain rows each reader of plain rows here takes:
+        :attr:`plain_on_screen`, else their escapes stripped (:func:`plain_rows`)."""
+        read = self.plain_on_screen
+        return plain_rows(rows) if read is None else read(rows)
+
+    def rows_now(
+        self, text: Callable[[], Sequence[str]], captured: Callable[[], Sequence[str]]
+    ) -> list[str]:
+        """The rows on its screen now as :meth:`plain` gives them: off ``text``, which reads them
+        as plain text, or, where it tells its own suggestion by its colour
+        (:attr:`plain_on_screen`), off ``captured``, which keeps their escapes."""
+        return list(text()) if self.plain_on_screen is None else self.plain(captured())
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
@@ -1725,6 +1793,15 @@ class TranscriptFact:
     detail: str = ""
 
 
+class EndedTurn(NamedTuple):
+    """A turn that is over (:meth:`AgentTranscript.ended_turn`)."""
+
+    turn: str
+    """Its id, as the agent's hooks name it."""
+    how: str
+    """``completed``, ``failed``, ``cancelled``, or the agent's own word."""
+
+
 class AgentTranscript(Protocol):
     """One agent's session transcript (the path its hooks report, ``TeamSession.
     transcript_path``), read for Remote: the needs-you scan's facts
@@ -1925,6 +2002,14 @@ class AgentTranscript(Protocol):
         background command's end). A file shorter than ``offset`` (rewritten) counts as
         begun, and so does a line too long to read. What ``[accounts] before_limit`` asks
         between the turn end it looked at and its move. ``OSError`` when it cannot be read."""
+        ...
+
+    def ended_turn(self, file: Path) -> EndedTurn | None:
+        """The newest turn of the session's own agent where it is over, and how it ended;
+        ``None`` while one runs, where none is found, or the file cannot be read. What says which
+        turn a hook that does not name it ended (Kimi Code's ``StopFailure``, and its
+        ``Interrupt``, which does not say whose the turn is; ``services.agent_events``). ``None``
+        always for an agent whose hooks are waited for or say it themselves."""
         ...
 
     def turns(
@@ -2741,9 +2826,9 @@ class AgentAdapter(Protocol):
         ...
 
     def unattended_env(self) -> Mapping[str, str]:
-        """Environment for a session nobody may be watching (the captain's, whose pane is
-        answered from a phone), which keeps out a prompt of the agent's own that would hold
-        its pane for the human and is no work's (Claude Code's session-rating survey);
+        """Environment for every fleet window, whose session nobody may be watching and into
+        which rlx types wakes and messages: it keeps out a prompt of the agent's own that would
+        hold its pane for the human and is no work's (Claude Code's session-rating survey);
         empty where none is kept out this way."""
         ...
 
@@ -3307,13 +3392,9 @@ class AgentAccounts(Protocol):
     Code slot's, decision 9): a Kimi plan's quota is spent only where the owner said. False
     for Claude Code's and Codex's.
 
-    Nor does rlx offer such an agent where it is not here (decision 103): until it is
-    installed or has a slot, ``aisquare accounts`` lists no install of it and its last line
-    names no ``--agent`` for it, a hand-over has nowhere on it to go and the SSH refusal names
-    it not (``core.claude_accounts.offered_agents``); the accounts commands' ``--agent`` help
-    names it never. A machine without it reads as it did before it had accounts. One whose
-    switch has a box in Settings can be added while that is ticked: *Add account* and that last
-    line name it, installed or not (``core.claude_accounts.agents_to_add``)."""
+    Nor has a hand-over anywhere on such an agent to go until it has a slot
+    (``services.handoff.other_agents``). Whether rlx offers the agent at all is its switch's to
+    say, never this (``core.claude_accounts.offered_agents``)."""
 
     limits_from_errors: bool
     """Whether an account of it whose usage cannot be read now still has room in a pick while

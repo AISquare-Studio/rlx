@@ -45,7 +45,7 @@ SHUT_SECONDS = 10.0
 """How long :meth:`OpencodeDoor.shut` waits for a message on its way, longer than one takes."""
 _LOCK = "lock"
 _FIRST = "-first.json"
-_LEFT = (".json", ".taken", ".done", ".part", ".back")
+_LEFT = (".json", ".taken", ".done", ".part", ".back", ".server")
 
 
 def root() -> Path:
