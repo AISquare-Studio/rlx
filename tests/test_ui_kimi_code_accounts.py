@@ -21,7 +21,6 @@ from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
 from aisquare.core import kimi_accounts as kimi
-from aisquare.core import program
 from aisquare.core.agent_adapters import claude_kimi, claude_provider
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import (
@@ -183,7 +182,8 @@ def test_enable_on_the_persons_own_kimi_code_takes_it_into_the_automatic_pick(
 ) -> None:
     """The way in for who signed in to Kimi Code by themselves: pressed, *Enable* said that a file
     in ``~/.kimi-code`` was missing, and the row stayed *not enabled* (tester-108's walk). Without
-    rlx's hooks there no agent starts in it, and the notice says so, with the command."""
+    rlx's hooks there no agent starts in it, and the notice says so, with the app's way on and no
+    command (R13)."""
     monkeypatch.delenv(kimi.HOME_VAR, raising=False)
     own = fake_home / ".kimi-code"
     _sign_in(own, "theirs")
@@ -222,8 +222,9 @@ def test_enable_on_the_persons_own_kimi_code_takes_it_into_the_automatic_pick(
     said = drive(go, overview=_with(status))
     assert core.auto_selectable(account), said
     assert said.startswith(f"✓ slot {account.slot} enabled"), said
-    command = program.words("agents", "connect", KIMI_CODE, "--config-dir", str(own))
-    assert (f"rlx's hooks are not in {own}" in said, command in said) == (not connected,) * 2, said
+    way = "Add a Kimi Code account on the Accounts page instead"
+    assert (f"rlx's hooks are not in {own}" in said, way in said) == (not connected,) * 2, said
+    assert "agents connect" not in said and "--config-dir" not in said, said
     assert sorted(path.name for path in own.rglob("*")) == before
 
 
