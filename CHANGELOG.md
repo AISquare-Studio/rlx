@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.8] - 2027-01-01
+
 ### Added
 
 - **Kimi Code is there without a switch.** [Kimi Code](https://www.kimi.com/code/), Kimi's own
@@ -8972,7 +8974,8 @@ First release — a portable memory layer for coding agents.
 - **Diagnostics & config** — `status`, `doctor` (dependency + setup health with
   fixes), the `config` group, and `log` (captured prompt history).
 
-[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.7...HEAD
+[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.8...HEAD
+[0.10.8]: https://github.com/AISquare-Studio/rlx/compare/v0.10.7...v0.10.8
 [0.10.7]: https://github.com/AISquare-Studio/rlx/compare/v0.10.6...v0.10.7
 [0.10.6]: https://github.com/AISquare-Studio/rlx/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/AISquare-Studio/rlx/compare/v0.10.4...v0.10.5

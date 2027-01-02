@@ -473,8 +473,8 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/services/home_place.py::_refuse_by_trying": Seam(
         EXCLUDED,
-        "this Python with a few lines of ours that try whether a disk can hold rlx's home "
-        "(0.10.8), in a process of its own, as a disk may stop answering. No model process; run "
+        "this Python with a few lines of ours that try whether a disk can hold rlx's "
+        "home, in a process of its own, as a disk may stop answering. No model process; run "
         "untraced",
         strips_identity=True,
     ),

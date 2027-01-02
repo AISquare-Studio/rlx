@@ -228,6 +228,10 @@ never taken without a word: it says what is different, and asks where that may b
 `rlx uninstall --purge` deletes the folder `~/.rlx` leads to and the link, and nothing beside them. It
 names the older folders, which stay. With the disk away it deletes only the link, and says so.
 
+Before you go back to 0.10.7, bring your files home with `rlx move-home --to ~/.rlx`, or keep the
+disk connected: with it out, 0.10.7 shows no projects and says that `~/.rlx` is in the way. Never
+delete `~/.rlx` then. Nothing is lost, and everything is there again once the disk is connected.
+
 ### Trying it with your own disk (a Mac, two minutes)
 
 macOS asks once whether a program may read a removable disk, and rlx's service runs without a
