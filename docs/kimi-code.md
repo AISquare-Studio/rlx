@@ -53,6 +53,17 @@ rlx agents connect kimi          # rlx's hooks, in that home's config.toml: a la
 rlx accounts enable -3           # -3 is your own login: lets rlx pick it by itself
 ```
 
+That folder stays yours. Besides the hooks, a launch adds two things to it, which hold for the
+`kimi` you start yourself too:
+
+- `cache_expiry_hint = false` in `tui.toml`, where you have set none. Without it Kimi Code can open a
+  dialog over a message that comes after a long pause, and a message from rlx would wait behind it.
+- An empty file, `.skip-migration-from-kimi-cli`, so that no agent stops at Kimi Code's offer to
+  bring over an older kimi-cli's settings. Delete it when you want that offer; the next launch of an
+  agent there makes it again.
+
+`rlx agents disconnect kimi` takes both out again.
+
 **3. Check it, and start an agent:**
 
 ```sh
