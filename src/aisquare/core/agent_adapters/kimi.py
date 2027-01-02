@@ -467,7 +467,9 @@ class KimiAdapter:
     hook_trust: AgentHookTrust | None = None  # it runs every hook its config holds
     mcp_registration: AgentMcpRegistration | None = None  # no command of its own adds one
     hooks_file: AgentHooksFile | None = kimi_config.KimiHooksFile(
-        {CONFIG: CONFIG_DEFAULTS, TUI: TUI_DEFAULTS}, (NO_MIGRATION,)
+        {CONFIG: CONFIG_DEFAULTS, TUI: TUI_DEFAULTS},
+        (NO_MIGRATION,),
+        (kimi_accounts.PROFILE_FILE,),
     )
     home_mode: AgentHomeMode | None = KimiHomeMode()
     telemetry_reader: TelemetryReader | None = None

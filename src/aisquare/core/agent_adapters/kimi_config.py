@@ -20,6 +20,7 @@ import json
 import re
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -77,16 +78,19 @@ class KimiHooksFile:
     Where the document holds rlx's ``kimi-asks`` hook, the file holds its ask rule too
     (:func:`with_ask_rule`); where it no longer does, the rule goes. ``launch_defaults`` are
     the settings a launch writes in each of its home's files (by name) where the operator set
-    none, which :meth:`take_back` takes out again, and ``launch_markers`` the empty files a
-    launch makes there (by name), which it removes again where rlx made them."""
+    none, which :meth:`take_back` takes out again, ``launch_markers`` the empty files a launch
+    makes there (by name), which it removes again where rlx made them, and ``own_files`` those
+    no one but rlx writes, which it removes whatever they hold."""
 
     def __init__(
         self,
         launch_defaults: Mapping[str, Mapping[str, Any]] | None = None,
         launch_markers: Sequence[str] = (),
+        own_files: Sequence[str] = (),
     ) -> None:
         self._launch_defaults = dict(launch_defaults or {})
         self._launch_markers = tuple(launch_markers)
+        self._own_files = tuple(own_files)
 
     def take_back(self, path: Path) -> None:
         """Each of :attr:`_launch_defaults`' settings taken back out of the home ``path`` (its
@@ -94,7 +98,8 @@ class KimiHooksFile:
         (:func:`without_defaults`); a value the operator set, or changed, is theirs and kept.
         Its line ends kept as they were (``\\r\\n``). A file rlx made (``agents.made_here``)
         that holds nothing once they are out is removed, as is each of ``launch_markers`` rlx
-        made that is still empty. A file it cannot read or write is left as it is."""
+        made that is still empty, and each of ``own_files``. A file it cannot read or write is
+        left as it is."""
         from aisquare.core import agents
 
         for name, defaults in self._launch_defaults.items():
@@ -119,6 +124,9 @@ class KimiHooksFile:
                     agents.record_made(marker, False)
             except OSError:
                 continue
+        for name in self._own_files:
+            with suppress(OSError):
+                (path.parent / name).unlink(missing_ok=True)
 
     def read(self, text: str) -> dict[str, Any]:
         data = _loads(text)

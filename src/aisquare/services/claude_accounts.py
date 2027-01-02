@@ -1805,9 +1805,7 @@ def set_default(
     except sqlite3.Error as exc:
         raise AccountsUnreadable(f"the accounts registry cannot be written ({exc})") from exc
     if opt_in and account is not None:
-        from aisquare.core.agent_adapters import claude_kimi
-
-        claude_kimi.set_auto(account, True)
+        _opt_in(account, True)
     return account
 
 
@@ -1898,12 +1896,7 @@ def set_disabled(ref: str, disabled: bool) -> ClaudeAccount:
     one is held out of (``core.auto_selectable``); disabling it withdraws that too."""
     account = resolve(ref)
     _take_on(account)
-    from aisquare.core.agent_adapters import claude_kimi
-
-    try:
-        claude_kimi.set_auto(account, not disabled)
-    except (OSError, ValueError) as exc:
-        raise AccountsError(f"slot {account.slot}'s marker cannot be written ({exc})") from exc
+    _opt_in(account, not disabled)
     try:
         with store_session() as store:
             _arranged(store)
@@ -1919,6 +1912,42 @@ def set_disabled(ref: str, disabled: bool) -> ClaudeAccount:
             )
     except sqlite3.Error as exc:
         raise AccountsUnreadable(f"the accounts registry cannot be written ({exc})") from exc
+
+
+def _opt_in(account: ClaudeAccount, on: bool) -> None:
+    """``claude_kimi.set_auto``, and an enable it could not record refused, naming the file: the
+    account would be called enabled, and no automatic pick would take it."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    try:
+        recorded = claude_kimi.set_auto(account, on)
+    except (OSError, ValueError) as exc:
+        raise AccountsError(f"slot {account.slot}'s marker cannot be written ({exc})") from exc
+    if on and not recorded and core.needs_opt_in(account):
+        marker = claude_provider._marker(account)
+        # Without its marker a slot rlx made is no account any more; the plain home's is made anew.
+        cure = "" if account.managed else "; delete that file, then enable the account again"
+        raise AccountsError(f"slot {account.slot} is not enabled: {marker} is damaged{cure}")
+
+
+def hooks_missing_note(account: ClaudeAccount) -> str | None:
+    """That no agent starts in ``account``'s home, enabled or not, until rlx's hooks are in it, and
+    the command that installs them: a home of the person's own, which no launch connects
+    (``fleet``'s launch refuses it). ``None`` where a launch has nothing to refuse."""
+    home = account.config_dir
+    if account.managed or not get_adapter(account.agent).capabilities.hooks_before_launch:
+        return None
+    if agent_core.hooks_disabled(account.agent, home) or not home.is_dir():
+        return None
+    try:
+        if agent_core.connected(account.agent, home):
+            return None
+    except Exception:  # a settings file that cannot be read holds no hooks (``core.hooks_in``)
+        pass
+    return (
+        f"rlx's hooks are not in {home}, and no agent starts there without them — run: "
+        + agents_service.config_dir_command("connect", account.agent, home)
+    )
 
 
 def reorder(refs: Sequence[str]) -> list[ClaudeAccount]:

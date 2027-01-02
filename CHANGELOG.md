@@ -70,7 +70,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that never ended. This holds from the first update after this one.
 - **Your own Kimi Code login can be enabled.** For a login that you made with `kimi login`, *Enable*
   and `rlx accounts enable` ended in an error, and rlx never picked it by itself. rlx now keeps your
-  choice in its own folder and writes nothing into `~/.kimi-code` for it.
+  choice in its own folder and writes nothing into `~/.kimi-code` for it. Where rlx's hooks are not
+  in that folder yet, *Enable* says so and names the command, as no agent starts there without them.
 - **Every account that waits for you to enable it says so.** Only an account on another provider's
   key was marked in `rlx accounts`, and none on the Accounts page. Now each says *not enabled* on the
   page, and `(auto off)` with the command that enables it in `rlx accounts`.

@@ -18,8 +18,10 @@ from textual.widgets import Button, Static
 
 from aisquare.cli.ui.account_menus import ERGO
 from aisquare.cli.ui.views import accounts as accounts_view
+from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
 from aisquare.core import kimi_accounts as kimi
+from aisquare.core import program
 from aisquare.core.agent_adapters import claude_kimi, claude_provider
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import (
@@ -174,16 +176,20 @@ def test_a_kimi_code_slot_not_opted_in_offers_enable_as_a_held_out_kimi_slot_doe
     assert drive(go, overview=_with(native)) == ("Enable", "warning")
 
 
+@pytest.mark.parametrize("connected", [True, False])
 @pytest.mark.usefixtures("readings")
 def test_enable_on_the_persons_own_kimi_code_takes_it_into_the_automatic_pick(
-    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, connected: bool
 ) -> None:
     """The way in for who signed in to Kimi Code by themselves: pressed, *Enable* said that a file
-    in ``~/.kimi-code`` was missing, and the row stayed *not enabled* (tester-108's walk)."""
+    in ``~/.kimi-code`` was missing, and the row stayed *not enabled* (tester-108's walk). Without
+    rlx's hooks there no agent starts in it, and the notice says so, with the command."""
     monkeypatch.delenv(kimi.HOME_VAR, raising=False)
     own = fake_home / ".kimi-code"
     _sign_in(own, "theirs")
     core.take_on_plain_home(KIMI_CODE)
+    if connected:
+        assert agent_core.install_hooks(KIMI_CODE, own)
     account = core.default_account(agent=KIMI_CODE)
     monkeypatch.setitem(READINGS, (KIMI_CODE, account.slot), KIMI_FOUR)
     status = ClaudeAccountStatus(
@@ -191,13 +197,13 @@ def test_enable_on_the_persons_own_kimi_code_takes_it_into_the_automatic_pick(
         label=core.label(account),
         identity=ClaudeIdentity(email="theirs@kimi.example"),
         signed_in=True,
-        hooks_installed=True,
+        hooks_installed=connected,
     )
     before = sorted(path.name for path in own.rglob("*"))
     assert not account.managed and not core.auto_selectable(account)
 
     async def go(pilot: Pilot[None]) -> str:
-        await pilot.resize_terminal(160, 40)
+        await pilot.resize_terminal(80, 24)
         view = await open_accounts(pilot)
         await settle(fleet_app(pilot))
         [toggle] = [
@@ -207,10 +213,17 @@ def test_enable_on_the_persons_own_kimi_code_takes_it_into_the_automatic_pick(
         ]
         toggle.press()
         await settle(fleet_app(pilot))
+        await pilot.pause()
+        page = view.query_one("#accounts-body").region
+        seen = page.contains_region(view.query_one("#accounts-notice").region)
+        assert connected or seen, "a warning is in view, however small the window"
         return notice(view)
 
     said = drive(go, overview=_with(status))
     assert core.auto_selectable(account), said
+    assert said.startswith(f"✓ slot {account.slot} enabled"), said
+    command = program.words("agents", "connect", KIMI_CODE, "--config-dir", str(own))
+    assert (f"rlx's hooks are not in {own}" in said, command in said) == (not connected,) * 2, said
     assert sorted(path.name for path in own.rglob("*")) == before
 
 

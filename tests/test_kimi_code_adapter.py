@@ -23,7 +23,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from aisquare.core import agents, launch_seal, prompt_origin
+from aisquare.core import agents, kimi_accounts, launch_seal, prompt_origin
 from aisquare.core.agent_adapters import get_adapter, kimi, kimi_asks, kimi_config
 from aisquare.core.agent_adapters.types import PermissionIntent
 from aisquare.core.orchestrator import team_project
@@ -241,6 +241,7 @@ def test_disconnect_removes_the_files_connect_and_a_launch_made(tmp_path: Path) 
     _launch(home, tmp_path)
     made = sorted(path.name for path in home.iterdir())
     assert {"config.toml", "tui.toml", kimi.NO_MIGRATION} <= set(made), made
+    (home / kimi_accounts.PROFILE_FILE).write_text('{"name": "me"}', encoding="utf-8")  # its list's
     assert agents.remove_hooks("kimi", home)
     left = [path.name for path in home.iterdir() if path.name not in {"mcp.json"}]
     assert left == [], left

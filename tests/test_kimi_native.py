@@ -426,7 +426,7 @@ def test_a_kimi_coder_spawns_on_a_task_joins_runs_a_tool_stops_and_resumes_its_s
         guards = [t for t in config["hooks"] if f" hook {kimi_asks.HOOK} " in t["command"] + " "]
         assert [(t["event"], t["matcher"]) for t in guards] == [("PreToolUse", kimi_asks.MATCHER)]
         assert [r for r in config["permission"]["rules"] if kimi_asks.is_ask_rule(r)]
-        assert config["disable_feedback_survey"] is True
+        assert not {"prompt_prediction", "disable_feedback_survey"} & set(config), "theirs"
         servers = json.loads((kit.home / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         assert "aisquare" in servers
 

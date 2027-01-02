@@ -293,6 +293,67 @@ def test_the_persons_own_kimi_code_is_enabled_and_disabled_as_an_account_rlx_mad
     assert not (own / claude_accounts.MARKER).exists()
 
 
+def test_enable_on_a_login_without_rlxs_hooks_says_so_and_names_the_command(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner
+) -> None:
+    """The review of KM1: enabled, the person's own login is picked, and a start there is refused,
+    as no launch connects a home that rlx did not make. One rlx made is connected by its launch."""
+    monkeypatch.delenv(kimi_accounts.HOME_VAR, raising=False)
+    own = fake_home / ".kimi-code"
+    _sign_in(own, "theirs")
+    slot = str(kimi_accounts.PLAIN_SLOT)
+
+    def said(verb: str, ref: str) -> str:
+        result = runner.invoke(app, ["accounts", verb, ref], terminal_width=300)
+        assert result.exit_code == 0, result.output
+        return rendered.plain(result.output)
+
+    missing = f"rlx's hooks are not in {own}"
+    connect = program.words("agents", "connect", KIMI, "--config-dir", str(own))
+    enabled = said("enable", slot)
+    assert missing in enabled and enabled.rstrip().endswith(connect), enabled
+    assert missing not in said("disable", slot)
+    assert agent_core.install_hooks(KIMI, own)
+    assert "hooks" not in said("enable", slot)
+    made = claude_accounts.create_account(KIMI)
+    _sign_in(made.config_dir, "made-by-rlx")
+    assert "hooks" not in said("enable", str(made.slot))
+
+
+@pytest.mark.parametrize("damaged", ["", "[]"])
+def test_an_enable_that_a_damaged_mark_keeps_from_counting_is_refused(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner, damaged: str
+) -> None:
+    """The review of KM1: it said "now in automatic selection", and no pick took the account. The
+    refusal names the file, and what it says to do works. The machine's default enables too."""
+    monkeypatch.delenv(kimi_accounts.HOME_VAR, raising=False)
+    own = fake_home / ".kimi-code"
+    _sign_in(own, "theirs")
+    assert agent_core.install_hooks(KIMI, own)
+    claude_accounts.take_on_plain_home(KIMI)
+    account = claude_accounts.default_account(agent=KIMI)
+    kept = claude_accounts.accounts_root(KIMI) / claude_accounts.PLAIN_MARKER
+    kept.write_text(damaged, encoding="utf-8")
+    slot = str(account.slot)
+
+    refused = runner.invoke(app, ["accounts", "enable", slot], terminal_width=300)
+    assert refused.exit_code == 1 and not claude_accounts.auto_selectable(account)
+    told = rendered.plain(refused.output)
+    assert f"{kept} is damaged; delete that file, then enable the account again" in told, told
+    with pytest.raises(accounts_service.AccountsError, match="is damaged"):
+        accounts_service.set_default(slot)
+    assert runner.invoke(app, ["accounts", "disable", slot]).exit_code == 0, "nothing to undo"
+
+    kept.unlink()
+    assert runner.invoke(app, ["accounts", "enable", slot]).exit_code == 0
+    assert claude_accounts.auto_selectable(account)
+
+    made = claude_accounts.create_account(KIMI)
+    (made.config_dir / claude_accounts.MARKER).write_text(damaged, encoding="utf-8")
+    with pytest.raises(accounts_service.AccountsError, match=r"is damaged$"):
+        accounts_service.set_disabled(str(made.slot), False)  # deleted, it would be no account
+
+
 @pytest.mark.parametrize("variable", [None, "0", "1"])
 @pytest.mark.parametrize(
     ("said", "picked"),
