@@ -53,16 +53,19 @@ rlx agents connect kimi          # rlx's hooks, in that home's config.toml: a la
 rlx accounts enable -3           # -3 is your own login: lets rlx pick it by itself
 ```
 
-That folder stays yours. Besides the hooks, a launch adds two things to it, which hold for the
-`kimi` you start yourself too:
+That folder stays yours. Besides the hooks, rlx adds three things to it. The first two hold for
+the `kimi` you start yourself too:
 
 - `cache_expiry_hint = false` in `tui.toml`, where you have set none. Without it Kimi Code can open a
   dialog over a message that comes after a long pause, and a message from rlx would wait behind it.
 - An empty file, `.skip-migration-from-kimi-cli`, so that no agent stops at Kimi Code's offer to
   bring over an older kimi-cli's settings. Delete it when you want that offer; the next launch of an
   agent there makes it again.
+- `.aisquare-kimi-profile.json`, the name and plan that Kimi gives for your login, which rlx shows
+  in your list of accounts. Your login itself is not in it.
 
-`rlx agents disconnect kimi` takes both out again.
+`rlx agents disconnect kimi` takes all three out again. Where your login is still in rlx's list of
+accounts, rlx makes the last one again when it next reads its usage.
 
 **3. Check it, and start an agent:**
 

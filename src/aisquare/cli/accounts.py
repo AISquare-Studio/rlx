@@ -1490,6 +1490,8 @@ def _toggle(ref: str, *, disabled: bool) -> None:
             # The enable is the slot's opt-in too.
             said += f" — {claude_provided.enabled_note(account)}"
         stdout_console().print(said, markup=False)
+        if (missing := accounts_service.hooks_missing_note(account)) is not None:
+            stdout_console().print(f"  ⚠ {missing}", markup=False, style="yellow", soft_wrap=True)
 
 
 @app.command("disable", context_settings=SLOT_ARGS)

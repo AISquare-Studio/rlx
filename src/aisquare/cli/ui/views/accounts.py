@@ -3360,10 +3360,12 @@ class AccountsView(SavesAsYouGo, Vertical):
 
             if core.needs_opt_in(account):  # as `accounts enable` says
                 outcome += f" — {claude_provided.enabled_note(account)}"
-        self.arrange_accounts(
-            lambda: accounts_service.set_disabled(ref, disabling),
-            done=f"✓ slot {ref} {outcome}",
-        )
+
+        def change() -> str | None:
+            accounts_service.set_disabled(ref, disabling)
+            return None if disabling else accounts_service.hooks_missing_note(account)
+
+        self.arrange_accounts(change, done=f"✓ slot {ref} {outcome}")
 
     # --- arranging (#145): order, disabled ----------------------------------------------
 
@@ -3386,13 +3388,14 @@ class AccountsView(SavesAsYouGo, Vertical):
         quick ▲ clicks ran two read-then-write ``move`` calls at once and one
         step was lost, and the cancelled worker's notice never showed (review of
         the #205 fold, round 1). The lock takes the writes in turn instead, and
-        each worker reports its own ``done``.
+        each worker reports its own ``done``, and under it, as a warning, what a ``change``
+        that returns a line says is still missing.
         """
 
-        def work() -> str:
+        def work() -> tuple[str, str]:
             with self._arranging:
-                change()
-            return done
+                missing = change()
+            return (f"{done}\n⚠ {missing}", "warn") if isinstance(missing, str) else (done, "ok")
 
         self.run_worker(
             work,
@@ -3403,8 +3406,11 @@ class AccountsView(SavesAsYouGo, Vertical):
         )
 
     def _arrange_finished(self, worker: Worker[Any], state: WorkerState) -> None:
-        if state is WorkerState.SUCCESS and isinstance(worker.result, str):
-            self._notice(worker.result, "ok")
+        if state is WorkerState.SUCCESS and isinstance(worker.result, tuple):
+            said, tone = worker.result
+            self._notice(said, tone)
+            if tone == "warn":  # at the page's foot, below the edge of a small window
+                self.query_one("#accounts-body", VerticalScroll).anchor()
         elif state is WorkerState.ERROR:
             self._notice(f"✗ {worker.error}", "error")
         self.post_message(AccountsChanged())
