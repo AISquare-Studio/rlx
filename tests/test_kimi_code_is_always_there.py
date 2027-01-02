@@ -256,6 +256,43 @@ def test_a_new_account_says_that_it_is_not_enabled_until_it_is(
     assert "\ndisabled" in _row_says(account) and "not enabled" not in _row_says(account)
 
 
+def test_the_persons_own_kimi_code_is_enabled_and_disabled_as_an_account_rlx_made_is(
+    fake_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner
+) -> None:
+    """tester-108's walk: signed in with ``kimi login`` and connected, ``rlx accounts enable`` ended
+    with 1, as rlx's mark was to go into a file that only a home it made has. The mark is in rlx's
+    own home, and the person's is as it was."""
+    monkeypatch.delenv(kimi_accounts.HOME_VAR, raising=False)
+    own = fake_home / ".kimi-code"
+    _sign_in(own, "theirs")
+    assert agent_core.install_hooks(KIMI, own)
+    before = _everything(own)
+    (account,) = [
+        status.account
+        for status in accounts_service.overview().accounts
+        if status.account.agent == KIMI
+    ]
+    assert account.config_dir == own and not account.managed
+    kept = claude_accounts.accounts_root(KIMI) / claude_accounts.PLAIN_MARKER
+
+    def picked() -> bool:
+        assert accounts_service.auto_pickable([account]) in ([account], [])
+        return bool(accounts_service.auto_pickable([account]))
+
+    assert not picked() and "\nnot enabled" in _row_says(account) and not kept.exists()
+    for _ in range(2):  # again after it was taken back
+        enabled = runner.invoke(app, ["accounts", "enable", str(account.slot)])
+        assert enabled.exit_code == 0, enabled.output
+        assert picked() and "enabled" not in _row_says(account)
+        assert json.loads(kept.read_text(encoding="utf-8"))[claude_kimi.AUTO_FIELD] is True
+        disabled = runner.invoke(app, ["accounts", "disable", str(account.slot)])
+        assert disabled.exit_code == 0, disabled.output
+        assert not picked() and "\ndisabled" in _row_says(account)
+    assert kept.is_file(), "what 0.10.7 asks of it: that it is there"
+    assert _everything(own) == before
+    assert not (own / claude_accounts.MARKER).exists()
+
+
 @pytest.mark.parametrize("variable", [None, "0", "1"])
 @pytest.mark.parametrize(
     ("said", "picked"),

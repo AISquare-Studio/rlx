@@ -603,9 +603,14 @@ def host(base_url: str) -> str:
 
 
 def _marker(account: ClaudeAccount) -> Path:
-    from aisquare.core.claude_accounts import MARKER  # it imports the adapters
+    """Where rlx keeps its word on ``account``: in the slot it made; for an agent's plain home,
+    which is the person's own (``~/.kimi-code``), in rlx's (``PLAIN_MARKER``, where an earlier
+    release asks only whether it is there). Claude Code's plain home has none of either."""
+    from aisquare.core import claude_accounts as core  # it imports the adapters
 
-    return account.config_dir / MARKER
+    if account.managed or core.kind(account.agent).legacy_slots:
+        return account.config_dir / core.MARKER
+    return core.accounts_root(account.agent) / core.PLAIN_MARKER
 
 
 @dataclass(frozen=True)
@@ -1213,7 +1218,7 @@ def update_marker(
     (an ``OSError``) past :data:`MARKER_LOCK_WAIT_SECONDS`; ``load``'s errors as it raises
     them."""
     marker = _marker(account)
-    with locking.holding(account.config_dir / MARKER_LOCK, wait_s=MARKER_LOCK_WAIT_SECONDS):
+    with locking.holding(marker.parent / MARKER_LOCK, wait_s=MARKER_LOCK_WAIT_SECONDS):
         data = load(marker)
         if not change(data):
             return False

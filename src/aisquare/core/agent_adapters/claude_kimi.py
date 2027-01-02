@@ -875,8 +875,10 @@ def set_auto(account: ClaudeAccount, on: bool) -> bool:
     the one locked, atomic marker update (``claude_provider.update_marker``), every other field
     kept, a re-key's among them; ``False`` (nothing written) for any other slot, or a marker
     that is no JSON object when read under the lock. On a Kimi Code CLI slot it is said with
-    :data:`AGAIN_FIELD` too; a release before 0.10.8 reads :data:`AUTO_FIELD`, as it did."""
-    from aisquare.core.claude_accounts import needs_opt_in
+    :data:`AGAIN_FIELD` too; a release before 0.10.8 reads :data:`AUTO_FIELD`, as it did. The
+    person's own home (``~/.kimi-code``) is taken on as an account for it, in rlx's own home
+    (``core.claude_accounts.take_on_plain_home``), and nothing is written there."""
+    from aisquare.core.claude_accounts import needs_opt_in, take_on_plain_home
 
     if not needs_opt_in(account):
         return False
@@ -893,6 +895,8 @@ def set_auto(account: ClaudeAccount, on: bool) -> bool:
                 data.pop(field, None)
         return True
 
+    if not account.managed:
+        take_on_plain_home(account.agent)
     try:
         return update_marker(account, change)
     except ValueError:

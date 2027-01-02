@@ -174,6 +174,46 @@ def test_a_kimi_code_slot_not_opted_in_offers_enable_as_a_held_out_kimi_slot_doe
     assert drive(go, overview=_with(native)) == ("Enable", "warning")
 
 
+@pytest.mark.usefixtures("readings")
+def test_enable_on_the_persons_own_kimi_code_takes_it_into_the_automatic_pick(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The way in for who signed in to Kimi Code by themselves: pressed, *Enable* said that a file
+    in ``~/.kimi-code`` was missing, and the row stayed *not enabled* (tester-108's walk)."""
+    monkeypatch.delenv(kimi.HOME_VAR, raising=False)
+    own = fake_home / ".kimi-code"
+    _sign_in(own, "theirs")
+    core.take_on_plain_home(KIMI_CODE)
+    account = core.default_account(agent=KIMI_CODE)
+    monkeypatch.setitem(READINGS, (KIMI_CODE, account.slot), KIMI_FOUR)
+    status = ClaudeAccountStatus(
+        account=account,
+        label=core.label(account),
+        identity=ClaudeIdentity(email="theirs@kimi.example"),
+        signed_in=True,
+        hooks_installed=True,
+    )
+    before = sorted(path.name for path in own.rglob("*"))
+    assert not account.managed and not core.auto_selectable(account)
+
+    async def go(pilot: Pilot[None]) -> str:
+        await pilot.resize_terminal(160, 40)
+        view = await open_accounts(pilot)
+        await settle(fleet_app(pilot))
+        [toggle] = [
+            button
+            for button in view.query(Button)
+            if (button.id or "").startswith("account-toggle-") and str(button.label) == "Enable"
+        ]
+        toggle.press()
+        await settle(fleet_app(pilot))
+        return notice(view)
+
+    said = drive(go, overview=_with(status))
+    assert core.auto_selectable(account), said
+    assert sorted(path.name for path in own.rglob("*")) == before
+
+
 def test_kimi_code_native_opens_its_device_sign_in_in_a_new_kimi_code_slot(
     fake_home: Path,
     windows: list[dict[str, Any]],  # noqa: F811

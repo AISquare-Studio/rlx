@@ -132,7 +132,9 @@ MARKER = ".aisquare-account.json"
 PLAIN_MARKER = ".plain-home"
 """In an agent's slots folder (:func:`accounts_root`), for an agent whose plain home is not
 listed until aisquare takes it on (:func:`plain_home_counts`): written when aisquare signs
-that home in itself (Welcome's *Sign in*), so the sign-in it starts has a slot to land in."""
+that home in itself (Welcome's *Sign in*), so the sign-in it starts has a slot to land in, and
+when its person arranges it. It holds their *Enable* too, for an agent whose accounts wait for one
+(``claude_kimi.set_auto``): rlx writes no such word into a home it did not make."""
 
 CONFIG_DIR_VAR = "CLAUDE_CONFIG_DIR"
 TMPDIR_VAR = "CLAUDE_CODE_TMPDIR"
