@@ -132,6 +132,9 @@ def _make_the_move(folder: str, forecast: home_forecast.Forecast, json_output: b
         _say_line(
             f"  {changed.left_out.count} files of the cache could not be read and stay behind."
         )
+    if changed.left_out.pipes:
+        named = ", ".join(changed.left_out.pipes[: home_copy.NAMED_AT_MOST])
+        _say_line(f"  Named pipes are not copied, and stay behind: {named}.")
     if not changed.before_is_gone:
         _say_line(f"  {paths.shown(changed.before)} has them as they were.")
         _say_line("  Delete it in App settings once all is well.")

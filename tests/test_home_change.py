@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,7 @@ from aisquare.services import (
     home_migration,
     home_place,
     lifecycle,
+    project_trust,
     tidy,
 )
 from aisquare.services.home_change import ChangeFailed, ChangeStopped
@@ -813,6 +815,58 @@ def test_an_uninstall_and_an_update_wait_for_a_move(
 
 
 # --- a crash at every step ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("at", ["_exchange", "_after_the_switch"])
+def test_the_same_move_given_again_after_a_crash_resumes_what_it_paused(
+    fleet: Fleet, at: str
+) -> None:
+    """Behind the switch the folder is the home already, and ``--to`` it said so and no more: the
+    agents, the watcher and the service stayed off, and nothing said that."""
+    fleet.runs, disk = True, fleet.disk("one")
+    assert _run_until(fleet, lambda: fleet.move(disk), 1, after=True, at=at)
+    assert home_migration.pause_left() is not None, "the premise"
+    fleet.happened.clear()
+    done = CliRunner().invoke(app, ["move-home", "--to", str(disk), "--yes"])
+    assert done.exit_code == 0, done.output
+    assert f"resumed on {(disk / 'rlx-home').resolve()}" in fleet.happened
+    assert "resuming what the move paused" in done.output
+    assert home_migration.pause_left() is None and fleet.leftovers() == []
+    fleet.happened.clear()
+    again = CliRunner().invoke(app, ["move-home", "--to", str(disk), "--yes"])
+    assert again.exit_code == 0 and "rlx keeps its files in" in again.output
+    assert fleet.happened == [], "and once"
+
+
+def test_an_older_folder_says_the_day_that_is_in_its_name(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person's day, also where it is another one than in Greenwich."""
+    if sys.platform == "win32":
+        pytest.skip("its clock is not set by a variable")
+    behind = datetime.now(UTC).hour < 12
+    with monkeypatch.context() as patched:
+        patched.setenv("TZ", "XXX+12" if behind else "XXX-14")
+        time.tzset()
+        assert date.today() != datetime.now(UTC).date(), "the premise"
+        fleet.move(fleet.disk("one"))
+        [older] = home_forecast.older()
+    time.tzset()
+    assert older.folder.name == f".rlx-before-{older.left}"
+
+
+def test_a_named_pipe_stays_behind_and_the_last_words_name_it(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform == "win32":
+        pytest.skip("no named pipes in a folder")
+    monkeypatch.setattr(project_trust, "run_by_an_agent", lambda: False)
+    os.mkfifo(fleet.home / "my.pipe")
+    assert fleet.move(fleet.disk("one")).left_out.pipes == ["my.pipe"]
+    os.mkfifo(fleet.home / "my.pipe")
+    done = CliRunner().invoke(app, ["move-home", "--to", str(fleet.disk("two")), "--yes"])
+    assert done.exit_code == 0, done.output
+    assert "Named pipes are not copied, and stay behind: my.pipe." in done.output
 
 
 class Crash(BaseException):

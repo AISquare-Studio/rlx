@@ -119,6 +119,7 @@ def test_enter_keeps_the_default(fresh: Fresh) -> None:
     assert said.count(QUESTION) == 1, said
     assert "Folder [~/.rlx]: " in said
     assert fresh.calls("move-home") == [], "nothing to tell rlx: ~/.rlx is where it goes"
+    assert "ask      where" not in said, "it has asked: the plan does not say that it will"
     assert len(fresh.calls("init")) == 1, said
 
 

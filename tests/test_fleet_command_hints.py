@@ -203,6 +203,9 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ("services/diagnostics.py", "_check_resumable_agents"): _WALKED,
     ("services/diagnostics.py", "_left_from_before_capture"): "each captured row itself",
     ("services/diagnostics.py", "_check_dead_managers"): _WALKED,
+    ("services/diagnostics.py", "_check_running_unlisted"): (
+        "the project of the row that is down and runs all the same"
+    ),
     ("services/diagnostics.py", "_account_limit_checks"): _ROW_OF_SESSION,
     ("services/claude_accounts.py", "_stop_or_reap"): (
         "each live row's own ``project_id``, any project, on the Kimi slot ``accounts remove`` "
@@ -212,6 +215,7 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ("services/fleet.py", "_already_back"): (
         _FLEET_OP + ": named only when the live agent's row is in it (#1014)"
     ),
+    ("services/fleet.py", "_runs_unlisted"): _FLEET_OP + ": the agent's that was to be started",
     ("services/fleet.py", "copy_said"): "the receipt's own, the paused copy's project (#1014)",
     ("services/fleet.py", "_in_hand_over"): _FLEET_OP,
     ("services/fleet.py", "_refuse_an_agents_setting_command"): _FLEET_OP,

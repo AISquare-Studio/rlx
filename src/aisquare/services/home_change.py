@@ -45,7 +45,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -675,7 +675,7 @@ def _shut_what_was_left(folder: Path, steps: Steps, *, wait: float) -> None:
                 held.execute("COMMIT")
     mark = read_mark(folder) or Mark(steps.id, steps.count - 1)
     if mark.left is None and not home_delete.is_the_home_in_use(folder):
-        write_mark(folder, replace(mark, left=datetime.now(UTC).date().isoformat()))
+        write_mark(folder, replace(mark, left=date.today().isoformat()))
 
 
 def open_the_store_again(store: Path) -> None:

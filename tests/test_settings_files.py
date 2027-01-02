@@ -93,7 +93,8 @@ def test_the_dialog_says_what_the_move_takes_and_hands_it_to_the_command(
             await settle_until(app, lambda: "start it with / or ~" in text(app, "#move-said"))
             app.screen.query_one("#move-to", Input).value = str(fleet.root / "no" / "such" / "disk")
             await pilot.press("enter")
-            await settle_until(app, lambda: "is the disk connected" in text(app, "#move-said"))
+            await settle_until(app, lambda: "disk may not be connected" in text(app, "#move-said"))
+            assert text(app, "#move-said").rstrip().endswith("may not be connected.")
 
             app.screen.query_one("#move-to", Input).value = str(disk)
             await pilot.press("enter")
@@ -278,7 +279,7 @@ def test_it_refuses_in_a_sentence_and_leaves_everything(
     fleet: Fleet, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     code, said = run("move-home", "--to", str(fleet.root / "no" / "such" / "disk"), "--yes")
-    assert code == 1 and "is the disk connected" in said
+    assert code == 1 and "Its disk may not be connected" in said
     monkeypatch.setattr(
         home_migration, "what_pauses", lambda: WhatPauses(blocked=("an old rlx runs: quit it",))
     )

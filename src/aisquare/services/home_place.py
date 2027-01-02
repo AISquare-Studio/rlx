@@ -175,7 +175,7 @@ def _nearest_folder_there(folder: Path, chosen: Path) -> Path:
         if not os.access(at, os.W_OK | os.X_OK):
             raise PlaceRefused(f"you may not write in {at}")
         return at
-    raise PlaceRefused(f"{chosen.parent} is not there: is the disk connected?")
+    raise PlaceRefused(f"{chosen.parent} is not there. Its disk may not be connected")
 
 
 def _where_a_disk_was(folder: Path) -> bool:
@@ -421,7 +421,7 @@ def _refuse_by_trying(folder: Path, disk: disks.Disk | None) -> None:
         )
         short = json.loads(run.stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise PlaceRefused(f"the disk of {folder} did not answer: is it connected?") from exc
+        raise PlaceRefused(f"the disk of {folder} did not answer. It may not be connected") from exc
     finally:
         shutil.rmtree(at, ignore_errors=True)
     if not short:

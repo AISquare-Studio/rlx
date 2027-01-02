@@ -210,6 +210,10 @@ If the disk does not come back, the app's page offers two ways on:
 - *Start empty…*: a new, empty rlx. It asks you to type `start empty`, and you sign in to your
   accounts again.
 
+Agents that ran when the disk went keep running, in windows that the files you go on from know nothing
+of. rlx starts none of them a second time. It names each one and the way on, and so does Doctor: stop
+it, which ends it in its window, then restart it, and it goes on with its conversation.
+
 Neither touches the disk. To go back to what is on it later, quit rlx, put the `~/.rlx` you have then
 aside under another name, and run `rlx move-home --to` with that disk.
 

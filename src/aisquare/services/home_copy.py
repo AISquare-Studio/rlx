@@ -69,6 +69,8 @@ class Left:
 
     count: int = 0
     names: list[str] = field(default_factory=list)
+    pipes: list[str] = field(default_factory=list)
+    """Named pipes, by their names in the home: they hold nothing, and no copy is made."""
 
     def add(self, name: bytes) -> None:
         self.count += 1
@@ -315,6 +317,7 @@ class Copy:
     def _one_round(self, *, databases: bool, held: frozenset[bytes] = frozenset()) -> None:
         self._round += 1
         self._linked.clear()
+        self.left.pipes.clear()  # those of an agent are gone once it is paused
         self._listing.begin()
         since = 0
         try:
@@ -380,6 +383,8 @@ class Copy:
     ) -> None:
         seen, kind = _seen(info), self._kind(path, info)
         if kind is None:
+            if stat.S_ISFIFO(info.st_mode):
+                self.left.pipes.append(os.fsdecode(path))
             return
         was = self._listing.get(path)
         waits = kind == "beside" or (kind == "database" and (not databases or path in held))

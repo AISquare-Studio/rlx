@@ -108,7 +108,7 @@ def test_what_cannot_hold_a_home_is_refused_in_one_sentence(
 
     assert _why("  ") == "name a folder"
     assert _why("big") == "big is not a whole path: start it with / or ~"
-    assert _why(ssd / "gone" / "x") == f"{ssd}/gone is not there: is the disk connected?"
+    assert _why(ssd / "gone" / "x") == f"{ssd}/gone is not there. Its disk may not be connected"
     assert _why(ssd / "notes.txt") == f"{ssd}/notes.txt is a file, not a folder"
     assert _why(repo / "deep") == (
         f"{repo}/deep is in the git repository {repo}, where rlx's files could be committed"
@@ -233,7 +233,7 @@ def test_a_disk_that_goes_during_the_tries_is_no_traceback(
     """macOS ends a program whose store's disk is pulled (a bus error): it is not rlx."""
     monkeypatch.setattr(home_place, "_TRIES", "import os; os.kill(os.getpid(), 10)")
 
-    assert _why(ssd) == f"the disk of {ssd} did not answer: is it connected?"
+    assert _why(ssd) == f"the disk of {ssd} did not answer. It may not be connected"
 
 
 @posix

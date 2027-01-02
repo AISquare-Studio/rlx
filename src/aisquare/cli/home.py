@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from typing import Annotated, Any, NoReturn
 
 import typer
@@ -123,6 +124,11 @@ def migrate_home(
                 asks=_stdin_is_a_terminal(),
             )
             return
+        if home_to.has_a_home() and not dry_run and _a_move_left_something_paused():
+            # The same move given again after a run that stopped behind its switch: what it
+            # paused is resumed, as without a folder.
+            _move(drop_cache=False, say=_says(json_output, progress))
+            return
         _start_in(to, sure=yes)
         return
     away = home_away.why_no_home()
@@ -150,9 +156,8 @@ def migrate_home(
         found = home_migration.planned_move()
     except home_migration.MigrationRefused as exc:
         fail(f"the home was not moved: {exc.reason}", error="home_move_refused")
-    say = (_say_progress if progress else _says_nothing) if json_output else _say_home
-    left = home_migration.pause_left() is not None or home_change.left_by_a_crash() is not None
-    if found is None and not dry_run and left:
+    say = _says(json_output, progress)
+    if found is None and not dry_run and _a_move_left_something_paused():
         # The move was made by a run that stopped before it resumed what it paused: resumed
         # now, as the person agreed to when that run began.
         _move(drop_cache=drop_cache, say=say)
@@ -234,6 +239,15 @@ def migrate_home(
             _say_home("nothing changed")
             return
     _move(drop_cache=drop_cache, say=say)
+
+
+def _says(json_output: bool, progress: bool) -> Callable[[str], None]:
+    return (_say_progress if progress else _says_nothing) if json_output else _say_home
+
+
+def _a_move_left_something_paused() -> bool:
+    """Whether a run that moved the home stopped before it resumed what it had paused."""
+    return home_migration.pause_left() is not None or home_change.left_by_a_crash() is not None
 
 
 def _start_in(folder: str, *, sure: bool) -> None:

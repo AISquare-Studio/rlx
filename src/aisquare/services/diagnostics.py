@@ -229,6 +229,7 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             *_optional(_check_remote_control()),
             *_check_manager_board_context(),
             # Can warn (memory below the floor, pressure at warn), so it waits with the late rows.
+            *_optional(_check_running_unlisted()),
             _check_fleet_capacity(),
             # macOS only, beside the capacity it eats into (#92): fseventsd's memory, which
             # warns from 2 GB. Absent on other platforms, and where it cannot be read.
@@ -3559,6 +3560,40 @@ def _check_file_events() -> DoctorCheck | None:
             "asks for this Mac's administrator first, in its own dialog, and rlx never sees the "
             "password. Spotlight or Time Machine may look over the disk again"
         ),
+    )
+
+
+def _check_running_unlisted() -> DoctorCheck | None:
+    """``agents from before``: those that rlx lists as down and that run all the same, in windows
+    opened from other files of rlx: the person went on from older files while they ran (HM1).
+    Each by its name, and the way on. ``None`` (no row) where there is none, or none can be
+    told."""
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services import project as project_service
+
+    name = "agents from before"
+    try:
+        if _uncreated_home(name) is not None:
+            return None
+        found = fleet_service.agents_running_unlisted()
+    except Exception:  # a look that fails says nothing: the fleet's own rows say what is wrong
+        return None
+    if not found:
+        return None
+    named = ", ".join(f"{row.label} on {project.root.name}" for project, row in found)
+    one = len(found) == 1
+    project, row = found[0]
+    return _warn(
+        name,
+        f"{named} still run{'s' if one else ''} in {'a window' if one else 'windows'} from before "
+        f"these files were used. rlx lists {'it' if one else 'them'} as not running, and starts "
+        f"{'it' if one else 'none'} a second time",
+        f"`{project_service.fleet_command('stop', project, row.label)}` ends "
+        f"{'it' if one else 'the first'} there, then "
+        f"`{project_service.fleet_command('restart', project, row.label)}` goes on with its "
+        "conversation",
+        ui_fix="Open the agent and press Stop, which ends it there, then Restart, which goes on "
+        "with its conversation",
     )
 
 

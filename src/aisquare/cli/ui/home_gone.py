@@ -194,6 +194,10 @@ class UseOlder(ModalScreen[bool]):
                 "What is on the disk stays as it is. rlx does not go back to it by itself when "
                 "you connect it."
             )
+            yield Static(
+                "Agents that run now keep running as they are. rlx does not start them a second "
+                "time: stop one first, and it goes on from these files."
+            )
             said = Static("", id="older-said", classes="said")
             said.display = False
             yield said

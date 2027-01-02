@@ -162,6 +162,7 @@ PROJECT_DIR=""
 # rlx makes a folder of its own in it, rlx-home, and ~/.rlx leads there. "" is ~/.rlx itself.
 CHOSEN_HOME=""
 HOME_NAMED=0
+HOME_ANSWERED=0
 # THE RELEASE STAMP. Empty in the repository, so the copy on `main` installs the
 # latest release. A release asset (releases/download/vX.Y.Z/install.sh) has this
 # set to its own version by scripts/stamp_installers.py, so that URL installs
@@ -1794,6 +1795,7 @@ choose_home() {
     note "They can grow to many gigabytes, so another disk will do. It has to be connected"
     note "whenever rlx runs. Press Enter to keep the folder shown."
     read_home_folder
+    HOME_ANSWERED=1
 }
 
 # Whether the installed aisquare can keep its files in a folder of the person's choice (0.10.8
@@ -1885,7 +1887,7 @@ banner() {
         _plan="$_plan$_bn_nl  keep     $(aisquare_home_shown) as it is: its projects, accounts, settings and agents"
     elif [ -n "$CHOSEN_HOME" ]; then
         _plan="$_plan$_bn_nl  keep     rlx's files in $(own_home_folder "$CHOSEN_HOME") ($(aisquare_home_shown) leads there)"
-    elif home_is_asked; then
+    elif [ "$HOME_ANSWERED" = 0 ] && home_is_asked; then
         _plan="$_plan$_bn_nl  ask      where rlx keeps its files (default: $(aisquare_home_shown))"
     fi
     if [ "$WANT_PROJECT" = 1 ] && [ -n "$PROJECT_DIR" ]; then
