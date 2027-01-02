@@ -109,6 +109,8 @@ def watch(
             pid = watch_service.restart_detached() if restart else watch_service.detach()
         except watch_service.AlreadyWatching as exc:
             fail(str(exc), error="already_watching")
+        except watch_service.EndedAsItStarted as exc:
+            fail(f"no watcher runs: {exc}", error="watcher_ended")
         _say(
             {"pid": pid, "session": watch_service.DETACHED_SESSION},
             f"✓ watching (pid {pid}) in tmux session {watch_service.DETACHED_SESSION}; "
