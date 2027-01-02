@@ -27,12 +27,19 @@ import pytest
 from aisquare.cli.ui.app import FleetApp
 from aisquare.core import locking, login_session, selfcli
 from aisquare.core.store import store_session
-from aisquare.core.tmux import TmuxServer
+from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.core.version import __version__
+from aisquare.models import ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import lifecycle, quit_choices, service_host, updates, watch
 from tests import live_tmux, toast_log
+from tests import test_fleet_service as fleet_suite
+from tests import test_quit_and_restart as quit_suite
 from tests.ui_workers import settle_until
+
+claude_on_path = fleet_suite.claude_on_path
+repo = fleet_suite.repo
+project = fleet_suite.project
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -49,6 +56,7 @@ if release != "-":
 watch.pid_path().write_text(str(os.getpid()), encoding="utf-8")
 asked = []
 signal.signal(signal.SIGTERM, lambda *_: asked.append(1))
+signal.signal(signal.SIGHUP, lambda *_: (time.sleep(0.5), os._exit(1)))  # its window is gone
 while not asked or not os.path.exists(lets_go):
     time.sleep(0.05)
 for path in (watch.pid_path(), watch.release_path()):
@@ -100,7 +108,11 @@ class Old:
         self.opened: list[list[str]] = []
         self.theirs: subprocess.Popen[bytes] | None = None
 
-        def argv_for(args: Sequence[str]) -> list[str]:
+        real = selfcli.argv_for
+
+        def argv_for(args: Sequence[str], **how: Any) -> list[str]:
+            if args[0] != "watch":
+                return real(args, **how)
             self.opened.append(list(args))
             return [sys.executable, "-c", NEW, *args]
 
@@ -256,6 +268,137 @@ def test_over_ssh_it_is_left_as_it_is(old: Old, monkeypatch: pytest.MonkeyPatch)
     )
     time.sleep(0.3)
     assert old.opened == [] and watch.running_pid() == pid and _runs(pid)
+
+
+# --- and it comes back with the agents ------------------------------------------------------------
+
+
+def _quit() -> None:
+    quit_choices.stop_agents()
+    _until(lambda: watch.running_pid() is None, "its end, with rlx's tmux server")
+
+
+def _quit_and_start_again() -> object:
+    _quit()
+    return quit_choices.bring_back_waiting()
+
+
+BOTH = pytest.mark.parametrize(
+    "door",
+    [quit_choices.restart_agents, _quit_and_start_again],
+    ids=["restart-agents", "quit-and-the-next-start"],
+)
+
+
+@live
+@pytest.mark.usefixtures("keychain_fake_for_children")
+@pytest.mark.parametrize("agents", [0, 1])
+@BOTH
+def test_a_detached_one_comes_back_with_the_agents(
+    door: Callable[[], object],
+    agents: int,
+    old: Old,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its window is on the server that the stop of every agent ends: no watch line and no pass of
+    Tidy came any more, and nobody was told."""
+    claude_on_path.write_text(quit_suite._BOXED_CLAUDE, encoding="utf-8")
+    monkeypatch.setattr(fleet_service, "_started_since", lambda session_id, launched: True)
+    if agents:
+        pane = fleet_service.spawn(project, "coder", worktree=False).agent.pane_id
+        _until(lambda: "fake claude:" in "".join(old.server.capture(pane).lines), "the coder")
+    pid = old.starts()
+    server = quit_choices.server_pid(old.server)
+
+    door()
+
+    assert old.opened[-1] == ["watch"] and old.opened.count(["watch"]) == 1
+    _until(lambda: watch.watch_status().release == __version__, "the new watcher")
+    assert not _runs(pid) and old.windows() == 1
+    assert quit_choices.server_pid(old.server) not in (None, server)
+    running = watch.running_pid()
+    quit_choices.bring_back_waiting()
+    assert watch.running_pid() == running and old.opened.count(["watch"]) == 1, "once"
+    assert watch.noted_to_run() is None, "one that ends later is not started again"
+
+
+@live
+@pytest.mark.parametrize("theirs", [True, False], ids=["in-a-terminal-of-theirs", "none-ran"])
+def test_one_in_a_terminal_runs_on_and_where_none_ran_none_starts(theirs: bool, old: Old) -> None:
+    pid = old.starts(theirs=True) if theirs else None
+
+    quit_choices.restart_agents()
+    quit_choices.stop_agents()
+
+    assert quit_choices.bring_back_waiting() is None
+    assert old.opened == [] and watch.running_pid() == pid
+    if old.theirs is not None:
+        quit_choices.stop_agents()
+        old.theirs.kill()  # the person ends it while rlx is quit
+        old.theirs.wait()
+        assert quit_choices.bring_back_waiting() is None
+        assert old.opened == [] and watch.running_pid() is None
+
+
+@live
+def test_one_that_was_stopped_on_purpose_after_the_quit_stays_so(old: Old) -> None:
+    old.starts()
+    _quit()
+    watch.stop_detached()
+
+    assert quit_choices.bring_back_waiting() is None
+    assert old.opened == [] and watch.running_pid() is None
+
+
+@live
+def test_one_that_could_not_start_is_said_and_tried_at_the_next_start(
+    old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuses(*_: object, **__: object) -> None:
+        raise TmuxError("no window")
+
+    old.starts()
+    with monkeypatch.context() as patched:
+        patched.setattr(fleet_service, "open_window", refuses)
+        said = quit_choices.restart_agents().lines()
+    assert "left: the watcher: no window; rlx's next start tries it again" in said
+
+    assert quit_choices.bring_back_waiting() is None
+    _until(lambda: watch.watch_status().release == __version__, "the new watcher")
+
+
+@live
+def test_a_restart_that_was_cut_off_leaves_it_to_the_next_start(
+    old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cut(*_: object, **__: object) -> None:
+        raise KeyboardInterrupt
+
+    old.starts()
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        patched.setattr(quit_choices, "bring_back", cut)
+        quit_choices.restart_agents()
+
+    quit_choices.bring_back_waiting()
+    _until(lambda: watch.watch_status().release == __version__, "the new watcher")
+
+
+@live
+def test_over_ssh_it_waits_for_a_start_at_the_mac(
+    old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server that an SSH login starts cannot reach the Keychain, nor can its agents."""
+    old.starts()
+    _quit()
+    with monkeypatch.context() as patched:
+        patched.setattr(login_session, "remote_session", lambda: True)
+        assert quit_choices.bring_back_waiting() is None
+        assert old.opened == [] and watch.running_pid() is None
+
+    quit_choices.bring_back_waiting()
+    _until(lambda: watch.watch_status().release == __version__, "the new watcher")
 
 
 # --- which one is old, and what is said -----------------------------------------------------------
