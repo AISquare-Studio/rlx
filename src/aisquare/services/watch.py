@@ -949,6 +949,10 @@ class AlreadyWatching(RuntimeError):
     """Another watcher holds this home's lock; the message names it."""
 
 
+class EndedAsItStarted(RuntimeError):
+    """The new watcher ended before it held the lock; the message has its last words."""
+
+
 def running_pid() -> int | None:
     """The pid of the watcher running for this home, or ``None``: one holds the lock. ``-1``
     for a holder that left no pid file. ``flock`` is per open file, so asking from this
@@ -1079,8 +1083,9 @@ def run(
 
 def detach() -> int:
     """Start the watcher in a window of the fleet's private tmux server (session
-    :data:`DETACHED_SESSION`), so it outlives this shell; its pid. Raises
-    :class:`AlreadyWatching`."""
+    :data:`DETACHED_SESSION`), so it outlives this shell; its pid, or -1 for one that is not up
+    within 5 s and may be yet. Raises :class:`AlreadyWatching`, and :class:`EndedAsItStarted`,
+    its window closed."""
     from aisquare.services import fleet as fleet_service
 
     pid = running_pid()
@@ -1090,8 +1095,9 @@ def detach() -> int:
             + prog.shell_advice(f": `{prog.word()} watch --status`")
         )
     config = fleet_service.settings()
-    fleet_service.open_window(  # the one way a window opens at the fleet's socket
-        fleet_service.server(config),
+    server = fleet_service.server(config)
+    window = fleet_service.open_window(  # the one way a window opens at the fleet's socket
+        server,
         DETACHED_SESSION,
         name="watch",
         cwd=Path.home(),
@@ -1102,6 +1108,14 @@ def detach() -> int:
         pid = running_pid()
         if pid is not None:
             return pid
+        facts = server.pane_facts(window.pane_id)
+        if (facts is None or facts.dead) and running_pid() is None:  # else it lost to another
+            said: list[str] = []
+            with contextlib.suppress(Exception):  # gone already, its window with it
+                rows = [row.strip() for row in server.screen_text(window.pane_id)]
+                said = [row for row in rows if row and not row.startswith(fleet_service._DEAD_PANE)]
+                server.kill_window(window.pane_id)
+            raise EndedAsItStarted(": ".join(["it ended as it started", *said[-1:]]))
         _sleep(0.1)
     return -1
 
@@ -1125,10 +1139,11 @@ def stop_detached() -> int | None:
 def note_that_it_runs() -> None:
     """Before the stop of every agent, which takes the detached watcher's window down with theirs:
     it comes back with them. Not one in a terminal of the person's, which runs on. Never raises."""
-    pid = running_pid()
-    if pid is not None and _window_of(pid) is not None:
-        with contextlib.suppress(Exception), store_session() as store:
-            store.set_meta(COMES_BACK, str(pid))
+    with contextlib.suppress(Exception):
+        pid = running_pid()
+        if pid is not None and _window_of(pid) is not None:
+            with store_session() as store:
+                store.set_meta(COMES_BACK, str(pid))
 
 
 def noted_to_run() -> str | None:
@@ -1138,16 +1153,21 @@ def noted_to_run() -> str | None:
 
 def start_again(noted: str) -> None:
     """Start a watcher of this release in the place of ``noted``, which the stop of every agent took
-    down, unless one runs. Where that fails (raised), or none is seen to start, the next start of
-    rlx tries again."""
+    down, unless one runs, or it was stopped on purpose meanwhile (:func:`stop_detached`). Raises
+    where none is seen to start: the next start of rlx tries again."""
     until = time.monotonic() + TAKES_OVER_WITHIN
     while str(running_pid()) == noted and _window_of(int(noted)) is None:
         if time.monotonic() > until:
-            break
+            raise TimeoutError("the one before it has not ended yet")
         _sleep(0.1)  # its window is gone, and it ends
-    if running_pid() is not None or detach() != -1:
-        with store_session() as store:
-            store.delete_meta(COMES_BACK, expected=noted)
+    if running_pid() is None:
+        if noted_to_run() != noted:
+            return
+        with contextlib.suppress(AlreadyWatching):  # another start was first
+            if detach() == -1:
+                raise TimeoutError("it is not up yet, after 5 s")
+    with store_session() as store:
+        store.delete_meta(COMES_BACK, expected=noted)
 
 
 def _release_of(pid: int | None) -> str | None:

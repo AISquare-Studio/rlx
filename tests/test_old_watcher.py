@@ -24,7 +24,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from aisquare.cli.app import app
 from aisquare.cli.ui.app import FleetApp
 from aisquare.core import locking, login_session, selfcli
 from aisquare.core.store import store_session
@@ -368,6 +370,97 @@ def test_one_that_could_not_start_is_said_and_tried_at_the_next_start(
 
     assert quit_choices.bring_back_waiting() is None
     _until(lambda: watch.watch_status().release == __version__, "the new watcher")
+
+
+@live
+def test_one_that_ends_as_it_starts_is_said_and_leaves_no_window(
+    old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody was told, and each later start took five seconds and left one more dead window."""
+    fails = [sys.executable, "-c", "raise OSError('no room')"]
+    line = "left: the watcher: it ended as it started: OSError: no room; rlx's next start tries it"
+    old.starts()
+    with monkeypatch.context() as patched:
+        patched.setattr(selfcli, "argv_for", lambda args: fails)
+        assert f"{line} again" in quit_choices.restart_agents().lines()
+        for _ in range(2):
+            again = quit_choices.bring_back_waiting()
+            assert again is not None and again.lines() == [f"{line} again"]
+            assert not old.server.answers() or old.windows() == 0
+        told = CliRunner().invoke(app, ["watch", "--detach"])
+        assert told.exit_code == 1 and "no watcher runs: it ended as it started" in told.output
+
+    assert quit_choices.bring_back_waiting() is None
+    _until(lambda: watch.watch_status().release == __version__, "the new watcher")
+
+
+@live
+def test_one_that_is_slow_to_start_is_said_and_keeps_its_window(
+    old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a busy machine it is up a moment later: closed, it was gone until rlx's next start."""
+    slow = [sys.executable, "-c", "import time; time.sleep(60)"]
+    old.starts()
+    monkeypatch.setattr(selfcli, "argv_for", lambda args: slow)
+
+    said = quit_choices.restart_agents().lines()
+
+    assert "left: the watcher: it is not up yet, after 5 s; rlx's next start tries it again" in said
+    assert old.windows() == 1 and watch.noted_to_run() is not None
+
+
+@live
+def test_one_that_is_still_ending_is_said_and_started_at_the_next_start(
+    old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its place was taken for filled, and nothing ran once it had ended."""
+    pid = old.starts()
+    with monkeypatch.context() as patched:
+        patched.setattr(watch, "TAKES_OVER_WITHIN", 0.0)
+        said = quit_choices.restart_agents().lines()
+    line = "left: the watcher: the one before it has not ended yet; rlx's next start tries it again"
+    assert line in said and old.opened == []
+
+    _until(lambda: not _runs(pid), "the old one's end")
+    quit_choices.bring_back_waiting()
+    _until(lambda: watch.watch_status().release == __version__, "the new watcher")
+
+
+@live
+@pytest.mark.parametrize("meanwhile", ["a stop on purpose", "another start"])
+def test_what_happens_as_it_is_about_to_start_counts(
+    meanwhile: str, old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old.starts()
+    _quit()
+    noted = watch.noted_to_run()
+    assert noted is not None
+    if meanwhile == "a stop on purpose":
+        watch.stop_detached()
+    else:
+        detach = watch.detach
+        monkeypatch.setattr(watch, "detach", lambda: (detach(), detach())[1])
+
+    watch.start_again(noted)
+
+    assert watch.noted_to_run() is None
+    assert len(old.opened) == (meanwhile == "another start")
+    assert (watch.running_pid() is None) == (meanwhile == "a stop on purpose")
+
+
+@live
+def test_a_lock_that_cannot_be_read_stops_no_restart(
+    old: Old, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused() -> None:
+        raise PermissionError("watch.lock")
+
+    monkeypatch.setattr(watch, "running_pid", refused)
+
+    quit_choices.restart_agents()
+    quit_choices.stop_agents()
+
+    assert watch.noted_to_run() is None and old.opened == []
 
 
 @live
