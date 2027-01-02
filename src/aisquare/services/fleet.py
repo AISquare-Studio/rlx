@@ -15464,8 +15464,12 @@ def tell(
                     "no",
                     noted(
                         f"its hooks say waiting, but its pane is not at {adapter.label}'s "
-                        "empty prompt (a dialog of its own is open, where an Enter would "
-                        "answer for you"
+                        "empty prompt ("
+                        + (
+                            "its input box holds unsent text, which an Enter would send"
+                            if _holds_unsent_text(pane, screen_of(adapter))
+                            else "a dialog of its own is open, where an Enter would answer for you"
+                        )
                         + prog.shell_advice(
                             f": `{project_service.fleet_command('attach', project)}`"
                         )
@@ -15831,6 +15835,17 @@ def _at_its_prompt(
     except TmuxError:
         return False
     return screen_of(adapter).at_empty_prompt(screen)
+
+
+def _holds_unsent_text(pane: PlacedPane, screen: AgentScreen) -> bool:
+    """Whether its input box, where its reader knows one (``AgentScreen.composer_on_screen``),
+    holds text that nobody has sent. Never raises."""
+    if screen.composer_on_screen is None:
+        return False
+    with contextlib.suppress(TmuxError):
+        rows = screen.rows_now(pane.screen, pane.captured)
+        return bool((screen.composer_on_screen(rows) or "").strip())
+    return False
 
 
 TURN_END_WAIT = 5.0

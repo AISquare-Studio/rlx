@@ -70,6 +70,21 @@ KIMI_SCREENS = {
         (Path(__file__).parent / "fixtures" / "agent_screens" / "kimi.json").read_text("utf-8")
     )["not_dialogs"]
 }
+KIMI_DIALOGS = {
+    shown["what"]: shown
+    for shown in json.loads(
+        (Path(__file__).parent / "fixtures" / "agent_screens" / "kimi.json").read_text("utf-8")
+    )["dialogs"]
+}
+#: 2.12.0's, a suggestion and each draft it could be taken for (``kimi_suggestion.json``).
+SUGGESTION_SCREENS = {
+    shown["what"]: shown
+    for shown in json.loads(
+        (Path(__file__).parent / "fixtures" / "agent_screens" / "kimi_suggestion.json").read_text(
+            "utf-8"
+        )
+    )["screens"]
+}
 K31 = "kimi-code/k3.1-pro"
 K28 = "kimi-code/kimi-for-coding"
 READ_ONLY = "AISQUARE_KIMI_READ_ONLY"
@@ -738,6 +753,44 @@ def test_a_plain_tell_to_a_waiting_kimi_code_agent_is_typed_its_box_never_read_a
     assert (agent.pane_id, "paste", "carry on with the tests") in tmux.typed
     assert (agent.pane_id, "key", "Enter") in tmux.typed
     assert guarded == [False], "the typing lease alone, never Claude Code's box reader"
+
+
+@pytest.mark.parametrize(
+    ("shown", "why"),
+    [
+        ("dark: the same words typed", "its input box holds unsent text, which an Enter would"),
+        (
+            "its approval panel for a command (Always Ask)",
+            "a dialog of its own is open, where an Enter would answer for you",
+        ),
+    ],
+)
+def test_a_held_tell_says_whether_a_draft_or_a_dialog_holds_it(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    kimi_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    shown: str,
+    why: str,
+) -> None:
+    """Its hooks say waiting, its box is not empty: a person's half-typed line was called a
+    dialog (the tester's walk of KM1). Nothing is typed in either case."""
+    on = _account(K31, K28)
+    spawned = fleet_service.spawn(
+        project, "coder", agent="kimi", worktree=False, account=str(on.slot)
+    ).agent
+    agent = spawned.model_copy(update={"session_id": "ses_kimi_told"})
+    with store_session() as store:
+        store.upsert_fleet_agent(agent)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "kimi")
+    tmux.screens[agent.pane_id] = list({**KIMI_DIALOGS, **SUGGESTION_SCREENS}[shown]["rows"])
+    tmux.typed.clear()
+
+    told = fleet_service.tell(project, agent.label, "carry on")
+
+    assert told.typed == "no" and why in told.how, told
+    assert tmux.typed == []
 
 
 def test_a_line_the_typing_step_itself_refuses_is_a_tell_refused_too(
