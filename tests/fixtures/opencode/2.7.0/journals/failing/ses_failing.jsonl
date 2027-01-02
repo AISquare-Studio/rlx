@@ -1,0 +1,22 @@
+{"type":"open","timestamp":"2026-12-30T06:38:38.428Z","v":1,"session":"ses_failing","cwd":"/work/repo","pid":69169,"opencode":"2.7.0"}
+{"type":"queued","timestamp":"2026-12-30T06:38:39.652Z","n":1,"id":"msg_2c5ac17f7001Gkv3v4uH6CD5c3","item":{"kind":"prompt","text":"[[refuse 401 - Invalid API key]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:39.656Z","n":2,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:38:39.668Z","n":4,"id":"msg_2c5ac17f7001Gkv3v4uH6CD5c3","text":"[[refuse 401 - Invalid API key]]"}
+{"type":"title","timestamp":"2026-12-30T06:38:39.695Z","n":6,"text":"Native fixture"}
+{"type":"step","timestamp":"2026-12-30T06:38:39.783Z","n":8,"id":"msg_2c5ac183e001hoISOEG6IcCuyP","model":"stand/native-fixture","agent":"build","finish":"failed","error":{"type":"provider.auth","message":"Invalid API key","status":401}}
+{"type":"usage","timestamp":"2026-12-30T06:38:39.786Z","n":9,"source":"side","model":"stand/native-fixture","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"turn","timestamp":"2026-12-30T06:38:39.786Z","n":9,"state":"failed","error":{"type":"provider.auth","message":"Invalid API key","status":401}}
+{"type":"queued","timestamp":"2026-12-30T06:38:40.797Z","n":10,"id":"msg_2c5ac1c94001xUppxlEZ0405SX","item":{"kind":"prompt","text":"[[refuse 429 3600 usage limit reached]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:40.799Z","n":11,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:38:40.802Z","n":12,"id":"msg_2c5ac1c94001xUppxlEZ0405SX","text":"[[refuse 429 3600 usage limit reached]]"}
+{"type":"step","timestamp":"2026-12-30T06:38:40.832Z","n":14,"id":"msg_2c5ac1ca4001iH2PsKar4g6qN6","model":"stand/native-fixture","agent":"build","finish":"failed","error":{"type":"provider.quota","message":"usage limit reached","status":429,"retry_after_ms":3600000}}
+{"type":"turn","timestamp":"2026-12-30T06:38:40.834Z","n":15,"state":"failed","error":{"type":"provider.quota","message":"usage limit reached","status":429,"retry_after_ms":3600000}}
+{"type":"queued","timestamp":"2026-12-30T06:38:41.965Z","n":16,"id":"msg_2c5ac2126001CN41z105HQhlEv","item":{"kind":"prompt","text":"[[refuse 429 4 rate limit reached, slow down]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:41.967Z","n":17,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:38:41.969Z","n":18,"id":"msg_2c5ac2126001CN41z105HQhlEv","text":"[[refuse 429 4 rate limit reached, slow down]]"}
+{"type":"retry","timestamp":"2026-12-30T06:38:41.983Z","n":20,"attempt":2,"at":"2026-12-30T06:38:45.983Z","error":{"type":"provider.rate-limit","message":"rate limit reached, slow down","status":429,"retry_after_ms":4000}}
+{"type":"retry","timestamp":"2026-12-30T06:38:46.001Z","n":22,"attempt":3,"at":"2026-12-30T06:38:50.396Z","error":{"type":"provider.rate-limit","message":"rate limit reached, slow down","status":429,"retry_after_ms":4000}}
+{"type":"step","timestamp":"2026-12-30T06:38:46.622Z","n":23,"id":"msg_2c5ac21330017YaBB8U7UgWZ6H","model":"stand/native-fixture","agent":"build","finish":"failed","error":{"type":"aborted","message":"Step interrupted"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:46.625Z","n":24,"state":"interrupted","reason":"user"}
+{"type":"undo","timestamp":"2026-12-30T06:38:46.629Z","n":25,"state":"staged","to":"msg_2c5ac2126001CN41z105HQhlEv"}
+{"type":"undo","timestamp":"2026-12-30T06:38:46.631Z","n":26,"state":"committed"}

@@ -105,7 +105,7 @@ characters on one line are drawn, 801 folded; 100 tabs and 400 other characters 
 401 folded (2.1.352; GS1's review, round 7: a tell with tabs counted each as one, read the chip
 as the owner's, and left it to hold every tell and stop after it)."""
 _TAB_WIDTH = 4
-"""What Claude Code counts a tab as, for :data:`_CHIP_OVER`."""
+"""What Claude Code counts a tab as, for :data:`_CHIP_OVER`, and Kimi Code in its chip."""
 _FOLDED_PASTE = re.compile(r"\[Pasted Content (\d+) chars\](?: #\d+)?")
 """What Codex draws in its composer for a paste of more than 1000 characters, in place of its
 text: ``[Pasted Content N chars]``, ``N`` the paste's characters, `` #2`` on for a second
@@ -138,15 +138,20 @@ def typed_command(agent: str | None, text: str | None) -> str | None:
     adapter = recorded_adapter(agent) if agent else None
     if adapter is None or not text or not adapter.capabilities.command_prefixes:
         return None
-    opener = next((c for c in text if not _dropped(c)), "")
-    if not opener or opener not in adapter.capabilities.command_prefixes:
+    opens = opener(text)
+    if not opens or opens not in adapter.capabilities.command_prefixes:
         return None
     return (
-        f"{adapter.label} takes a line that opens with {opener} as a command of its own, not a "
+        f"{adapter.label} takes a line that opens with {opens} as a command of its own, not a "
         "message, even with blanks or unseen characters before it, and rlx cannot see what such "
         "a command opens (one of them sets its permission mode), so it types none into it — say "
-        f"it without the {opener} first"
+        f"it without the {opens} first"
     )
+
+
+def opener(text: str) -> str:
+    """The first character of ``text`` that a prompt keeps; ``""`` for none."""
+    return next((c for c in text if not _dropped(c)), "")
 
 
 def _dropped(char: str) -> bool:
@@ -248,20 +253,26 @@ def discard_prompt_file(path: Path) -> None:
         path.unlink()
 
 
-def first_prompt_way(*, positional: bool, setting: str) -> Way:
-    """How an agent's first message reaches it: on the command line for one that takes it as
-    its argument (``capabilities.positional_prompt``: Claude Code's ``claude -- "<prompt>"``,
+def first_prompt_way(*, on_line: bool, setting: str) -> Way:
+    """How an agent's first message reaches it: on the command line for one that takes it
+    there (``capabilities.prompt_on_line``: Claude Code's ``claude -- "<prompt>"``,
     measured in P0-W0, and Codex's ``codex -- "<prompt>"``), typed for any other, and typed
     for every agent under ``[fleet] first_prompt = "type"``."""
     if setting == "type":
         return "typed"
-    return "argv" if positional else "typed"
+    return "argv" if on_line else "typed"
 
 
-def argv_tail(text: str) -> list[str]:
-    """``text`` as the agent's positional prompt: after ``--``, without which a prompt that
-    starts with ``-`` is read as an option and Claude Code exits (P0-W0)."""
-    return ["--", text]
+def with_first_prompt(argv: Sequence[str], text: str, *, flag: str | None = None) -> list[str]:
+    """``argv`` with ``text`` as the agent's first prompt: last, after ``--``, without which a
+    prompt that starts with ``-`` is read as an option and Claude Code exits (P0-W0). Or with
+    ``flag`` (``capabilities.prompt_flag``) as one word, ``<flag>=<text>``, for the same
+    reason, and before a literal ``--`` of the line's own, behind which it is no option."""
+    line = list(argv)
+    if flag is None:
+        return [*line, "--", text]
+    at = line.index("--") if "--" in line else len(line)
+    return [*line[:at], f"{flag}={text}", *line[at:]]
 
 
 # --- acknowledgement -----------------------------------------------------------------------
@@ -285,15 +296,21 @@ def await_ack(
     *,
     sleep: Callable[[float], None],
     monotonic: Callable[[], float],
+    over: Callable[[], bool] = lambda: False,
 ) -> bool:
-    """Whether ``agent_id``'s first message starts a turn within ``seconds``: its
+    """Whether ``agent_id``'s first message starts a turn within ``seconds``, or before ``over``
+    says that nothing more will come of it (its agent has ended; asked once a second): its
     ``UserPromptSubmit`` flips the row to ``acked`` (``store.mark_prompted``). One store
     connection for the whole wait, asked every :data:`ACK_POLL` (a store opened per look
     contends with the very write it waits for: ``cli.launch._await_fleet_row``). ``0``
     asks once."""
     deadline = monotonic() + seconds
+    looks = 0
     with store_session() as store:
         while True:
+            looks += 1
+            if looks % round(1 / ACK_POLL) == 0 and over():
+                return False
             row = store.get_fleet_agent(agent_id)
             if row is None or row.first_prompt is None:
                 return False
@@ -302,6 +319,24 @@ def await_ack(
             if monotonic() >= deadline:
                 return False
             sleep(ACK_POLL)
+
+
+_FAILED_START = "failed-start:"
+"""Store meta ``failed-start:<fleet row id>``: why the row's agent ended before its session
+began, in the words of the launch that refused it or the last its window showed."""
+
+
+def note_failed_start(agent_id: str, why: str) -> None:
+    """Keep ``why`` for the row ``agent_id``, whose window alone says it otherwise. Never raises:
+    the launch it is of has failed already."""
+    with contextlib.suppress(Exception), store_session() as store:
+        store.set_meta(f"{_FAILED_START}{agent_id}", " ".join(why.split())[:500])
+
+
+def failed_start(agent_id: str) -> str | None:
+    with contextlib.suppress(Exception), store_session() as store:
+        return store.get_meta(f"{_FAILED_START}{agent_id}")
+    return None
 
 
 def overdue(agent: FleetAgent, now: datetime, seconds: float) -> bool:
@@ -373,8 +408,9 @@ def holds(
     text of one line longer than :data:`_CHIP_OVER` alone: read as any one-line text, the
     owner's long paste of one line, made while rlx waited to press Enter again on its own short
     tell, was taken for the tell and sent (round 6's review).
-    Another agent's chip (Kimi Code's ``[paste #1 +60 lines]``, #117) is the paste when it
-    stands alone in the box, as before.
+    Another agent's chip (Kimi Code's, #117) is the paste when it stands alone in the box and
+    counts what ``text`` has: its lines (``[paste #1 +60 lines]``), or its characters
+    (``[paste #1 1321 chars]``, #1044), so a person's own long paste is never taken for it.
 
     ``chips=False``: ``text`` is a line no agent folds into a chip (one short line: NR1's
     continue), so a chip in the box is never it but a person's own paste, which a chip alone
@@ -394,18 +430,26 @@ def holds(
         if not chips:
             return False  # none of the caller's words is ever a chip (NR1)
         alone = not composer[found.end() :].strip()
-        if chip is not _PASTE_CHIP:
-            return alone  # another agent's chip for a long paste (Kimi Code's, #117)
         breaks = text.count("\n") + text.count("\r")
+        if chip is not _PASTE_CHIP:  # another agent's chip for a long paste (Kimi Code's, #117)
+            said = found.groupdict()
+            if said.get("lines") is not None:
+                return alone and int(said["lines"]) == breaks + 1
+            return alone and said.get("chars") == str(_units(text))
         if found[1] is None:
-            wide = text.replace("\t", " " * _TAB_WIDTH)
-            return alone and not breaks and len(wide.encode("utf-16-le")) // 2 > _CHIP_OVER
+            return alone and not breaks and _units(text) > _CHIP_OVER
         return alone and int(found[1]) == breaks
     folded = _FOLDED_PASTE.fullmatch(composer.strip())
     if folded is not None:
         return chips and int(folded[1]) == len(text)
     shown, ours = _squashed(composer), _squashed(text)
     return shown == ours or (len(shown) >= min(len(ours), 40) and shown in ours)
+
+
+def _units(text: str) -> int:
+    """``text``'s length as Claude Code and Kimi Code count a paste: in UTF-16 units, as their
+    strings are, a tab as :data:`_TAB_WIDTH`."""
+    return len(text.replace("\t", " " * _TAB_WIDTH).encode("utf-16-le", "surrogatepass")) // 2
 
 
 def holds_whole(composer: str | None, text: str) -> bool:
@@ -495,9 +539,10 @@ that reads its own (:func:`_box_reader`)."""
 
 def _box_reader(agent: str | None) -> _BoxReader:
     """The reader of ``agent``'s input box: its own where its screen declares one
-    (``AgentScreen.composer_on_screen``: Kimi Code's, #117), read off its rows with the escapes
-    stripped, as each reader of its screen is, its dialogs its screen's (``AgentScreen.
-    modal``) and its paste its chip; else Claude Code's (:data:`_CLAUDE_BOX`), as before."""
+    (``AgentScreen.composer_on_screen``: Kimi Code's, #117), read off its plain rows
+    (``AgentScreen.plain``), as each reader of its screen is, its dialogs its screen's
+    (``AgentScreen.modal``) and its paste its chip; else Claude Code's (:data:`_CLAUDE_BOX`),
+    as before."""
     adapter = recorded_adapter(agent)
     own = adapter.screen if adapter is not None else None
     if own is None or own.composer_on_screen is None:
@@ -505,10 +550,10 @@ def _box_reader(agent: str | None) -> _BoxReader:
     found, reads = own, own.composer_on_screen
 
     def composer(lines: Sequence[str]) -> str | None:
-        return reads(screen.strip_escapes(lines))
+        return reads(found.plain(lines))
 
     def modal(lines: Sequence[str]) -> str | None:
-        return found.modal(screen.strip_escapes(lines))
+        return found.modal(found.plain(lines))
 
     return _BoxReader(composer, modal, own.paste_chip)
 

@@ -52,8 +52,7 @@ follows it: the one picked, else the one a spawn of the role (and the Binary typ
 model it names) runs in this project (``fleet.role_agent``), which the field's *(role's: …)*
 names. Every agent's accounts are offered, each marked by its agent where they are of more
 than one, and an account preset or picked brings its own agent with it (slots are one
-ladder, and a launch refuses another agent's slot); with native Kimi Code off, only the
-followed agent's, unmarked, as 0.10.5 offered them (KM1). Only the followed agent's
+ladder, and a launch refuses another agent's slot). Only the followed agent's
 permission controls show: Claude Code's mode, or the sandbox and approval policy
 of an agent whose permissions are a sandbox (Codex). *Permission* is the one
 ``WRITE:APPROVALS`` value every agent maps to its own flags; chosen, it replaces the
@@ -131,6 +130,12 @@ other refusal, and the fleet logs it as the person's choice. It lives in the app
 and beside a hold of the app's other spawn buttons (an agent's *Restart*, the two *Adopt*s:
 ``busy_hold``): nothing an agent can reach (a command, a flag, a setting) asks for it.
 
+**A project's own code**: an agent that runs it and asks nobody (opencode) starts without it until
+a person answers for the project. The press that would start the first one there comes back as
+``fleet.ProjectAsked``, and the dialog asks (``cli.ui.project_code``), as the app's other start
+buttons do: the same press runs again with the answer, which is kept, once a project. An agent's
+spawn never asks.
+
 The spawn runs in a thread worker (tmux, git and the first-prompt wait take
 seconds) with ``exit_on_error=False``, the Manager tab's pattern: a
 ``FleetError`` is the service's answer and lands in the status line while the
@@ -155,6 +160,7 @@ agent pane behind it keeps every key it had.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import random
 import shlex
@@ -199,6 +205,7 @@ from aisquare.cli.ui.attach import (
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.managers import ManagerSeat, grouped
 from aisquare.cli.ui.persona_dialogs import ImportPersonaScreen
+from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.cli.ui.sidebar import short_path
 from aisquare.cli.ui.ticks import whole
 from aisquare.cli.ui.views.accounts import agent_mark, marks_shown
@@ -319,7 +326,8 @@ def intent_options(
             granted = adapter.permission_args(PermissionIntent.parse(intent), role)
         except ValueError:
             continue  # a mode it has not
-        named[intent] = granted.named or intent
+        if not granted.notes:  # else another one's, as its spawn's receipt would say
+            named[intent] = granted.named or intent
     own = settings.permission or str(
         adapter.default_intent(role) or PermissionIntent.for_role(role)
     )
@@ -570,9 +578,8 @@ def account_choice(status: ClaudeAccountStatus, mark: Text | None = None) -> str
     """``2 · me@example.com``, ``3 · work · w@example.com`` for an aliased one: the slot, then
     who it is as the Accounts page and the target picker name it (Q1), never its built-in
     ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one. A
-    provider's slot names its kind as the add menu does, a beta one with its mark
-    (``4 · Kimi Code (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``;
-    ``4 · Kimi Code key (beta)`` beside native Kimi Code, whose logins are listed by name).
+    provider's slot names its kind, a beta one with its mark (``4 · Claude Code on Kimi
+    (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``).
 
     With ``mark``, its agent's first, as the Accounts page's rows carry it
     (``views.accounts.agent_mark``: ``✻  2 · me@example.com``, ``>_ 5 · w@example.com``): for a
@@ -623,7 +630,7 @@ def start_captain(kwargs: dict[str, Any]) -> fleet_service.SpawnReceipt:
 
 def source_choice(status: FleetAgentStatus) -> str:
     """One teammate in *Continue from*: its label, state, role, task and account; and, for one
-    whose agent's experimental switch is off, that it is (``· Kimi Code is off
+    whose agent's experimental switch is off, that it is (``· opencode is off
     (experimental)``, the words a role bound to it gets in the Attach picker)."""
     agent = status.agent
     slot = f"slot {agent.account_slot}" if agent.account_slot is not None else "this shell's"
@@ -642,7 +649,7 @@ def source_refused(status: FleetAgentStatus) -> str | None:
     """Why no hand-off starts from this teammate, or ``None`` for one that may: its agent is
     one this install does not offer, so the Agent field has no such option to show. For an
     agent whose experimental switch is off, the registry's own refusal, with how to turn it
-    on (``experimental.kimi_off``); for one this build does not know, the registry's too."""
+    on (``experimental.agent_off``); for one this build does not know, the registry's too."""
     try:
         requested_adapter(status.agent.agent or DEFAULT_AGENT)
     except ValueError as exc:
@@ -788,9 +795,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         """The default read the label was made from, with its role and agent: named again when
         the accounts read lands after it, so its account reads by its email
         (:func:`account_name`)."""
-        self._default_noted = False
-        """Whether the Account note holds what the last default read said (a refusal), not the
-        accounts read's."""
+        self._default_said: tuple[str, str] | None = None
+        """What the last default read said (a refusal) and its style, for the Account note while
+        no account is chosen (:meth:`_say_default`)."""
         self._fleet = fleet_service.settings()
         self._git = fleet_service.is_git_project(project.root)
         self._role = role or self._role_default or "coder"
@@ -1130,15 +1137,11 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         (``views.accounts.marks_shown``, the Accounts page's rule): the one picked brings its
         agent (:meth:`_account_changed`). Only ``agent``'s were listed, and an account of
         another agent's could not be found from a role whose agent it is not. None of an
-        agent this install does not offer: Kimi Code's while its
-        experimental switch is off. ``agent`` still decides whether a preset belongs.
-
-        Every agent's came with native Kimi Code: while it is off, only ``agent``'s, unmarked,
-        as 0.10.5 lists them (KM1), none while the agent is being asked."""
-        every = experimental.kimi_enabled()
+        agent this install does not offer: opencode's while its experimental switch is off.
+        ``agent`` still decides whether a preset belongs."""
         listed = [status for status in statuses if offered(status.account.agent)]
         accounts = [status.account for status in listed]
-        marked, dark = every and marks_shown(listed), self.app.current_theme.dark
+        marked, dark = marks_shown(listed), self.app.current_theme.dark
         options: list[tuple[str | Text, str]] = [(self._default_label, THIS_SHELL)]
         options += [
             (
@@ -1148,7 +1151,6 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                 accounts_core.ref_among(status.account, accounts),
             )
             for status in listed
-            if every or (agent is not None and status.account.agent == agent)
         ]
         preset = self._preset_account
         qualified = accounts_core.qualified_slot(preset or "")
@@ -1246,6 +1248,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                         id="spawn-account",
                     )
                 yield Static(id="spawn-account-note", classes="spawn-note")
+                yield Static(id="spawn-agent-warns", classes="spawn-note")
                 # The advanced tier, folded until asked for — or needed (_open_advanced).
                 with Collapsible(
                     title="Advanced", collapsed=not self._advanced_preset, id="spawn-advanced"
@@ -1733,6 +1736,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         if self._role_agent(role, binary) is None:
             self._ask_agent_of(role, binary)
         agent = known or self._agent_shown
+        self._warn_of(agent)
         self.query_one("#spawn-binary", Input).placeholder = self._binary_hint(role, picked)
         if agent is None:
             self._follow_picking()
@@ -1813,6 +1817,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         """An account picked brings its agent with it, as a target picker's account does: the
         Agent field moves to the agent whose account it is. Not where the form follows that
         agent already: the role's own stays the role's, and is sent as no agent."""
+        self._say_default()
         account = self._value_of("#spawn-account")
         owner = self._slot_agent(account) if account else None
         followed = self._value_of("#spawn-agent") or self._agent_shown
@@ -1847,6 +1852,14 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             overrides["approve_for_me"] = None  # a chosen sandbox or policy wins over it
         line = launch_line(self._role, agent, settings.model_copy(update=overrides))
         self.query_one("#spawn-launch", Static).update(line)
+
+    def _warn_of(self, agent: str | None) -> None:
+        """What a person should know before they start ``agent``
+        (``AgentCapabilities.before_starting``), where they pick it: outside *Advanced*."""
+        warned = ""
+        with contextlib.suppress(ValueError):  # an agent this version does not know
+            warned = get_adapter(agent).capabilities.before_starting if agent else ""
+        self._note("#spawn-agent-warns", warned, style="dim")
 
     @on(Select.Changed, "#spawn-agent")
     @on(Select.Changed, "#spawn-intent")
@@ -2830,9 +2843,13 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
     def _spawn_pressed(self, *, anyway: bool) -> None:
         """A person's press: the spawn (or the hand-off) with this press's fresh check
         (``fleet.PersonsPress``), over auto admission's hold with ``anyway``."""
+        self._start_pressed(fleet_service.PersonsPress(anyway=anyway, via=PRESSED_VIA))
+
+    def _start_pressed(self, press: fleet_service.PersonsPress) -> None:
+        """What the form says, started as ``press``: a person's, or the same one again with
+        what they said about the project's own code (``cli.ui.project_code``)."""
         if self._spawning or not self._validate():
             return
-        press = fleet_service.PersonsPress(anyway=anyway, via=PRESSED_VIA)
         self._pressed_as = self._what_a_press_does()
         if self._source is not None:
             # A take-over's Take over asked in place first: this is the press that confirmed.
@@ -2916,6 +2933,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             error = worker.error
             if isinstance(error, fleet_service.BusyHeld):
                 self._show_hold(error)
+            elif isinstance(error, fleet_service.ProjectAsked):
+                self._set_spawning(False)  # Cancel leaves the form as it was
+                ask_and_press_again(self.app, error, self._start_pressed)
             elif isinstance(error, fleet_service.FleetError):
                 self._refused(str(error))
             else:
@@ -3007,22 +3027,26 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                 self._label_default(
                     default_account_label(default, self._role, agent, self._account_statuses)
                 )
-                if self._default_noted:
-                    self._default_noted = False
+                if self._default_said is not None:
+                    self._default_said = None
                     self._note("#spawn-account-note", None)
         elif state is WorkerState.ERROR:
             error = worker.error
             self._default_read = None
             self._label_default(DEFAULT_PENDING)
-            self._default_noted = True
-            if isinstance(error, accounts_service.NoSuchAccount):
-                self._note("#spawn-account-note", f"with no account the spawn is refused: {error}")
-            else:
-                self._note(
-                    "#spawn-account-note",
-                    f"default account unavailable — {type(error).__name__}: {error}",
-                    style="dim",
-                )
+            self._default_said = (
+                (f"with no account the spawn is refused: {error}", "red")
+                if isinstance(error, accounts_service.NoSuchAccount)
+                else (f"default account unavailable — {type(error).__name__}: {error}", "dim")
+            )
+            self._say_default()
+
+    def _say_default(self) -> None:
+        """What is wrong with choosing no account, under the field while none is chosen."""
+        if self._default_said is not None:
+            text, style = self._default_said
+            unchosen = self.query_one("#spawn-account", Select).value == THIS_SHELL
+            self._note("#spawn-account-note", text if unchosen else None, style=style)
 
     def _label_default(self, label: str) -> None:
         """Relabel the no-account option, whatever the field holds kept."""
@@ -3042,7 +3066,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                 )
         elif state is WorkerState.ERROR:
             error = worker.error
-            self._default_noted = False
+            self._default_said = None
             self._note(
                 "#spawn-account-note",
                 f"accounts unavailable — {type(error).__name__}: {error}",

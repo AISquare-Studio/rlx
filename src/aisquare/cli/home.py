@@ -1,8 +1,9 @@
 """``rlx move-home``: move a home from before 0.10.2 to ``~/.rlx``, in the new layout (#31).
 
-Hidden: ``rlx upgrade`` (and the app's Update, which runs it) is the way a person moves the home,
-and runs this in the new install, detached (``services.lifecycle._run_the_mover``). The work is
-``services.home_migration``; this module parses, asks, prints and honours ``--json``.
+The one way to move such a home: no update does it unasked (0.10.8). ``rlx upgrade`` runs it in
+the new install, detached (``services.lifecycle._run_the_mover``), only to finish a move that
+began. Hidden in the help. The work is ``services.home_migration``; this module parses, asks,
+prints and honours ``--json``.
 
 Since 0.10.2.1 a busy home is not refused: what runs on it is paused, the home moved, and all
 of it resumed. It is said first, and asked at a terminal (``--yes`` skips the question); off a
@@ -13,16 +14,17 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from typing import Annotated, Any, NoReturn
 
 import typer
 
 from aisquare.cli.common import fail
-from aisquare.core import paths
+from aisquare.core import home_away, paths
 from aisquare.core import program as prog
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
-from aisquare.services import home_migration
+from aisquare.services import home_change, home_migration, home_place
 
 PAUSE_QUESTION = "Pause them, move the home, and resume them after?"
 """The one question a terminal is asked before what runs is paused."""
@@ -75,6 +77,26 @@ def migrate_home(
             "--yes", "-y", help="Pause what runs without asking; required off a terminal."
         ),
     ] = False,
+    to: Annotated[
+        str | None,
+        typer.Option(
+            "--to",
+            metavar="FOLDER",
+            help="Keep rlx's files in FOLDER, on another disk for one, with ~/.rlx leading "
+            "there; ~/.rlx brings them back.",
+        ),
+    ] = None,
+    tidy_first: Annotated[
+        bool,
+        typer.Option(
+            "--tidy",
+            help="With --to: free what rlx tidy would, before the copy. rlx tidy --dry-run lists "
+            "it.",
+        ),
+    ] = False,
+    reopen: Annotated[
+        bool, typer.Option("--reopen", hidden=True, help="Open the app again after it.")
+    ] = False,
     progress: Annotated[
         bool,
         typer.Option("--progress", hidden=True, help="Say each step on stderr under --json."),
@@ -89,6 +111,29 @@ def migrate_home(
     Keychain logins are deleted.
     """
     json_output = get_state().json_output
+    if to is not None:
+        from aisquare.cli import home_to
+
+        if home_to.has_a_home() and not home_to.target_is_home(to):
+            home_to.move_to(
+                to,
+                yes=yes,
+                dry_run=dry_run,
+                tidy_first=tidy_first,
+                reopen=reopen,
+                asks=_stdin_is_a_terminal(),
+            )
+            return
+        if home_to.has_a_home() and not dry_run and _a_move_left_something_paused():
+            # The same move given again after a run that stopped behind its switch: what it
+            # paused is resumed, as without a folder.
+            _move(drop_cache=False, say=_says(json_output, progress))
+            return
+        _start_in(to, sure=yes)
+        return
+    away = home_away.why_no_home()
+    if away is not None:  # there is nothing here to lay out, finish or put back
+        fail(away.said, error=f"home_{away.kind}", detail=away.said)
     if rollback:
         try:
             undone = home_migration.roll_back_move()
@@ -111,8 +156,8 @@ def migrate_home(
         found = home_migration.planned_move()
     except home_migration.MigrationRefused as exc:
         fail(f"the home was not moved: {exc.reason}", error="home_move_refused")
-    say = (_say_progress if progress else _says_nothing) if json_output else _say_home
-    if found is None and not dry_run and home_migration.pause_left() is not None:
+    say = _says(json_output, progress)
+    if found is None and not dry_run and _a_move_left_something_paused():
         # The move was made by a run that stopped before it resumed what it paused: resumed
         # now, as the person agreed to when that run began.
         _move(drop_cache=drop_cache, say=say)
@@ -194,6 +239,49 @@ def migrate_home(
             _say_home("nothing changed")
             return
     _move(drop_cache=drop_cache, say=say)
+
+
+def _says(json_output: bool, progress: bool) -> Callable[[str], None]:
+    return (_say_progress if progress else _says_nothing) if json_output else _say_home
+
+
+def _a_move_left_something_paused() -> bool:
+    """Whether a run that moved the home stopped before it resumed what it had paused."""
+    return home_migration.pause_left() is not None or home_change.left_by_a_crash() is not None
+
+
+def _start_in(folder: str, *, sure: bool) -> None:
+    """``--to``: a new home in the person's folder, which the installer asks for; or the home
+    that is there, led to again."""
+    try:
+        try:
+            started = home_place.start_home_in(folder, sure=sure)
+        except home_place.PlaceUnsure as exc:
+            asked = f"rlx's files are there, but {exc.changed}."
+            if get_state().json_output or not _stdin_is_a_terminal():
+                fail(f"{asked} If that is right, add --yes", error="home_place_unsure")
+            if not typer.confirm(f"{asked} Use them here?", default=False):
+                _say_home("nothing changed")
+                return
+            started = home_place.start_home_in(folder, sure=True)
+    except home_place.PlaceRefused as exc:
+        fail(exc.reason, error="home_place_refused")
+    except OSError as exc:
+        fail(f"rlx could not write in {folder} ({exc.strerror})", error="home_place_refused")
+    if get_state().json_output:
+        _echo_home_json(
+            {
+                "home": str(started.home),
+                "folder": str(started.folder),
+                "other_disk": started.other_disk,
+            }
+        )
+        return
+    _say_home(f"rlx keeps its files in {started.folder}. {paths.shown(started.home)} leads there.")
+    for line in home_place.who_can_read(
+        other_disk=started.other_disk, for_every_user=started.for_every_user
+    ):
+        _say_home(line)
 
 
 def _say_pauses(what: home_migration.WhatPauses) -> None:

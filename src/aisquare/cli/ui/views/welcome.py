@@ -90,11 +90,12 @@ from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState, get_current_worker
 
 from aisquare.cli.ui import names
-from aisquare.cli.ui.attach import ReturnTo
+from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
 from aisquare.cli.ui.sidebar import AccountsSelected, AgentSelected, short_path
 from aisquare.cli.ui.theme import MARK_STYLE, MarkStatic
 from aisquare.cli.ui.ticks import while_running
 from aisquare.cli.ui.views.onboard import render_verdict
+from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import login_session
 from aisquare.core.agent_adapters import adapters, get_adapter, stage_mark_of
@@ -333,7 +334,8 @@ def _install_text(text: Text, claude: ClaudeState, platform: str) -> None:
         return
     if none_installed(claude):
         every = list(adapters())
-        names = " or ".join(staged_label(adapter) for adapter in every)
+        *most, last = (staged_label(adapter) for adapter in every)
+        names = f"{', '.join(most)} or {last}"
         if platform == "win32":
             text.append(
                 f"No coding agent is installed. The fleet runs inside WSL2; install {names}"
@@ -379,6 +381,11 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
     shown = name if claude.native else claude.wanted
     text.append(f"{shown} {claude.version}" if claude.version else shown)
     text.append(f" · {claude.binary}", style="dim")
+    elsewhere = agent_core.only_in_wsl(claude.agent)
+    if elsewhere is not None:
+        text.append("\n· ", style="yellow")
+        text.append(elsewhere)
+        return text
     adapter = get_adapter(claude.agent)
     if older_than_least(adapter.capabilities, claude.version):
         # The doctor's `<agent>-version` row, in asq's words: its page, no command (R13).
@@ -389,7 +396,15 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
             style="dim",
         )
     who = f" ({claude.account})" if claude.account else ""
-    if claude.signed_in is True:
+    if claude.needs_account:
+        text.append("\n✗ ", style="red")
+        text.append("no account yet — ")
+        text.append(
+            f"rlx starts no agent on {accounts_core.kind(claude.agent).plain_label}. Sign in "
+            "makes an account of its own on the Accounts page",
+            style="dim",
+        )
+    elif claude.signed_in is True:
         text.append("\n✓ ", style="green")
         text.append("signed in")
         text.append(who, style="dim")
@@ -401,7 +416,10 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
     # short_path under the user's folder read ~/AppData/... on Windows, which neither cmd
     # nor Explorer takes.
     where = f" in {claude.home}" if claude.home is not None else ""
-    if claude.connected:
+    if claude.connected and not adapter.capabilities.hooks:
+        text.append("\n✓ ", style="green")
+        text.append("nothing to connect — each agent rlx starts on it gets its instructions")
+    elif claude.connected:
         text.append("\n✓ ", style="green")
         text.append("connected — the manager gets its instructions through rlx's hooks")
         text.append(where, style="dim")
@@ -1340,6 +1358,8 @@ class WelcomeView(VerticalScroll):
             if claude is None:
                 # Nothing looked at yet: the page, and back here once a sign-in lands (#286).
                 self.post_message(AccountsSelected(return_to=self._return_here()))
+            elif claude.needs_account:
+                self.post_message(NewAccountRequested(self._return_here(), agent=claude.agent))
             else:
                 # The account the manager will use, with its sign-in open, for Claude Code as
                 # for Codex (Q7): a plain home the agent never ran in has no row there until it
@@ -1427,7 +1447,8 @@ class WelcomeView(VerticalScroll):
             # The manager's pane, where its trust question is answered (M4/L3); the wait on
             # the answer keeps the sharing question off it meanwhile.
             self._open_owed = manager
-            self._wait_for_trust(manager)
+            if self._asks_to_trust():
+                self._wait_for_trust(manager)
             self._open_if_listed()
 
     def _wait_for_trust(self, manager: FleetAgent) -> None:
@@ -1709,7 +1730,12 @@ class WelcomeView(VerticalScroll):
         title = Text(f"2  {name[:1].upper()}{name[1:]}", style="bold")
         if done:
             title.append("  ✓", style="green")
-        sign_in = claude is not None and claude.found and claude.signed_in is False
+        sign_in = (
+            claude is not None
+            and claude.found
+            and claude.signed_in is False
+            and agent_core.only_in_wsl(claude.agent) is None  # refused there
+        )
         # Folded (Q16) once done, unless it still offers something: a sign-in, or the pick of
         # an agent between those installed. The title line then says how it stands.
         folded = done and not sign_in and claude is not None and not claude.others
@@ -1832,8 +1858,9 @@ class WelcomeView(VerticalScroll):
         else:
             lead = f"Starts {self._repo_name()}'s manager and opens its pane here."
         text.append("\n" if text.plain else "")
-        text.append(f"{lead} ")
-        text.append(f"{self._trust_question()}: answer it there.", style="dim")
+        text.append(lead)
+        if self._asks_to_trust():
+            text.append(f" {self._trust_question()}: answer it there.", style="dim")
         return text
 
     def _repo_name(self) -> str:
@@ -1934,6 +1961,13 @@ class WelcomeView(VerticalScroll):
         """The agent step 3 starts, as its sentences name it."""
         return "your coding agent" if self.claude is None else self.claude.label
 
+    def _asks_to_trust(self) -> bool:
+        """Whether the agent asks about its folder in the manager's pane: not one that every
+        launch of ours tells the folder is trusted (Kimi Code)."""
+        if self.claude is None:
+            return True
+        return not get_adapter(self.claude.agent).capabilities.launches_trusted
+
     def _trust_question(self) -> str:
         """What the manager's pane asks first: the folder, and (Codex) its hooks."""
         name = self._agent_name()
@@ -1961,12 +1995,16 @@ class WelcomeView(VerticalScroll):
         name = step_two_name(claude)
         if claude is None or not claude.found:
             missing.append(f"install {name} (step 2)")
+        elif agent_core.only_in_wsl(claude.agent) is not None:
+            missing.append("start rlx inside WSL2 (step 2)")
         elif not claude.connected and claude.other_home:
             # Another rlx home's folder (RB2): step 2 offers this home's own account, no
             # Connect, and step 3 asks for what step 2 offers (N3 of #6402).
             missing.append(f"{agents_service.add_own_account(claude.agent, app=True)} (step 2)")
         elif not claude.connected:
             missing.append(f"connect {name} (step 2)")
+        elif claude.needs_account:
+            missing.append(f"sign in to {name} (step 2)")
         if missing and self.project is None:
             missing.insert(0, "pick a repo (step 1)")
         line = ("Your manager starts once you " + " and ".join(missing) + ".") if missing else ""

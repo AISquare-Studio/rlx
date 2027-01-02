@@ -650,8 +650,9 @@ def _principal_named(root: Path, text: str) -> Path | None:
 
 
 def project_id_for(root: Path) -> str:
-    """Derive a stable project id from a resolved root path."""
-    digest = hashlib.sha256(str(root).encode("utf-8")).hexdigest()
+    """Derive a stable project id from a resolved root path: the same one for a folder in rlx's
+    home wherever the person keeps that (:func:`paths.as_known`)."""
+    digest = hashlib.sha256(str(paths.as_known(root)).encode("utf-8")).hexdigest()
     return PROJECT_PREFIX + digest[:24]
 
 

@@ -158,6 +158,11 @@ WORK_LENGTH: Final = 80
 """The longest one-line account of a manager's part (``ManagerBoard.work``)."""
 
 
+class ManagersWord(RuntimeError):
+    """An agent that is no manager said that a task is merged (``task done --merged``), which
+    ends the task's agents (AR1). The message says what it can say instead."""
+
+
 class NotYours(RuntimeError):
     """An agent of one of several managers asked to change what is another's: its agents and its
     tasks are its own (MM0, D). The message says whose it is and how to ask. A person's command
@@ -920,6 +925,25 @@ def refuse_agent(
     owner = _others(row, agent.manager if agent is not None else None)
     if owner in opened:  # one whose board is closed has nothing left to be asked
         raise _refusal(row, owner, label)
+
+
+def refuse_dismiss(
+    store: ContextStore, project_id: str, label: str, session_id: str | None = None
+) -> bool:
+    """Refuse (:class:`NotYours`) to close a question in the window of the agent ``label``
+    (``rlx fleet dismiss``) to all but a person, Bossman for the agents of its project, and a
+    manager for its own; to those two their own window as well. Whether an agent asks."""
+    row = acting(store, session_id)
+    if row is None:
+        return False
+    agent = store.fleet_agent_by_label(project_id, label, live_only=True)
+    if agent is not None and agent.id == row.id:
+        raise NotYours("that is your own window: its question is your person's to answer")
+    if row.project_id != project_id or not (row.is_manager or row.is_bossman):
+        raise NotYours("closing a question is the manager's of that agent: tell it")
+    if row.is_manager:
+        refuse_agent(store, project_id, label, session_id)
+    return True
 
 
 def refuse_restart(

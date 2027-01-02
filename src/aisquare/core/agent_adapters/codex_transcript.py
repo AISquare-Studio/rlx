@@ -96,6 +96,7 @@ from aisquare.core.agent_adapters.types import (
     AnswerKey,
     AnswerKind,
     CallAsk,
+    EndedTurn,
     HoldsOpen,
     TranscriptFact,
     TurnsScan,
@@ -317,6 +318,9 @@ class CodexTranscript:
     def activity_since(self, file: Path, offset: int) -> bool:
         """A turn opened or at work after ``offset`` (:func:`_turn_begun`)."""
         return _turn_begun(file, offset)
+
+    def ended_turn(self, file: Path) -> EndedTurn | None:
+        return None  # its hooks come in order, each waited for
 
     def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
         """A person: Codex has no schedule of its own that starts a turn, and its rollout says

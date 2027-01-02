@@ -135,6 +135,29 @@ def acquire(fd: int, *, wait_s: float, shared: bool = False) -> None:
             time.sleep(_POLL_S)
 
 
+def is_locked(path: Path) -> bool | None:
+    """Whether a running process holds the lock file at ``path``: ``None`` when it cannot be
+    told. Makes no file."""
+    try:
+        fd = open_lock_file(path, create=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    try:
+        acquire(fd, wait_s=0)
+    except TimeoutError:
+        return True
+    except OSError:
+        return None
+    else:
+        with contextlib.suppress(OSError):
+            unlock(fd)
+        return False
+    finally:
+        os.close(fd)
+
+
 @contextlib.contextmanager
 def held(fd: int, *, wait_s: float) -> Iterator[None]:
     """Lock the open lock file ``fd`` exclusively for the block, polling for at most ``wait_s``

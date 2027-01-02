@@ -130,10 +130,13 @@ def target(name: str, slot: str | None, *, new: bool) -> ClaudeAccount | None:
         account = accounts_service.resolve(slot)
         provider = provider_core.provider_of(account)
         if provider is None or provider.name != name:
-            raise ProviderError(
+            said = (
                 f"slot {account.slot} is not {_article(spec.short)} account — its key cannot be "
-                f"replaced; add {_article(spec.short)} account without --slot"
+                "replaced"
             )
+            if spec.offered:
+                said += f"; add {_article(spec.short)} account without --slot"
+            raise ProviderError(said)
         return account
     if new:
         return None

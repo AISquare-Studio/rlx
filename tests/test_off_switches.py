@@ -1,7 +1,8 @@
-"""The three things rlx does by itself since 0.10.6 can each be turned off (KG1).
+"""The things rlx does by itself can each be turned off: three since 0.10.6 (KG1), one since 0.10.8.
 
 ``[fleet] revive_killed`` (``services.revive``), ``continue_after_outage``
-(``services.net_back``) and ``kill_guard`` (``core.kill_guard``). On by default, and so for a
+(``services.net_back``), ``kill_guard`` (``core.kill_guard``) and ``close_teach_auto_mode``
+(``services.teach_auto_mode``; its own tests). On by default, and so for a
 config that says nothing of them. Off, rlx does none of it, and what it leaves undone is said as
 the person's at once: no row promises what rlx will not do. (A role still tells its agent to stop
 processes by PID.) Only the owner turns the kill guard off.
@@ -59,7 +60,7 @@ now = revive_suite.now
 board = net_suite.board
 clock = net_suite.clock
 
-SWITCHES = ["revive_killed", "continue_after_outage", "kill_guard"]
+SWITCHES = ["revive_killed", "continue_after_outage", "kill_guard", "close_teach_auto_mode"]
 
 
 def _turn(key: str, on: bool) -> None:
@@ -81,7 +82,7 @@ def test_each_is_on_until_the_person_turns_it_off(key: str) -> None:
     said = _run("config", "set", f"fleet.{key}", "false")
     assert said.exit_code == 0, said.output
     assert getattr(load_config().fleet, key) is False
-    assert [getattr(load_config().fleet, other) for other in SWITCHES if other != key] == [True] * 2
+    assert [getattr(load_config().fleet, other) for other in SWITCHES if other != key] == [True] * 3
     back = _run("config", "unset", f"fleet.{key}")
     assert back.exit_code == 0 and getattr(load_config().fleet, key) is True
 
@@ -99,7 +100,7 @@ def test_an_older_config_that_says_nothing_of_them_reads_as_on(file: str) -> Non
     paths.config_path().parent.mkdir(parents=True, exist_ok=True)
     paths.config_path().write_text(file, encoding="utf-8")
     fleet = load_config().fleet
-    assert [getattr(fleet, key) for key in SWITCHES] == [True] * 3
+    assert [getattr(fleet, key) for key in SWITCHES] == [True] * 4
     assert not (revive._revives_are_off() or net_back._outages_are_off())
 
 
@@ -110,8 +111,8 @@ def test_a_config_that_cannot_be_read_turns_nothing_off() -> None:
     assert fleet_service.settings().kill_guard is True
 
 
-def test_turned_off_they_are_three_plain_lines_an_older_build_passes_over() -> None:
-    """0.10.5 knows none of the three. It ignores a key it does not know and keeps it at a save
+def test_turned_off_they_are_plain_lines_an_older_build_passes_over() -> None:
+    """0.10.5 knows none of the four. It ignores a key it does not know and keeps it at a save
     (``config._keep_unknown``, its own tests), so the file must hold no more than that: the
     version it had, and each a plain value in a table 0.10.5 has."""
     version = _file_after_a_save().get("config_version")

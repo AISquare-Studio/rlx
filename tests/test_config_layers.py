@@ -287,8 +287,8 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "system_prompt": True,
             "import": {"engine": "auto", "api_model": "claude-opus-5"},
         },
-        # Native Kimi Code CLI's switch, added with its beta: off.
-        "experimental": {"captain": False, "kimi": False},
+        # Native opencode's switch: off. Kimi Code's stood here until 0.10.8.
+        "experimental": {"captain": False, "opencode": False},
         # The rlx service's start at login (S2, #33): absent until a choice is made.
         "service": {},
         # The rlx service's tray icon (#34): on, rlx's backslash in its blue (#93), the
@@ -362,6 +362,9 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "revive_killed": True,
             "continue_after_outage": True,
             "kill_guard": True,
+            "close_teach_auto_mode": True,
+            # A question in an agent's window is its manager's to answer first (QM1).
+            "manager_answers_minutes": 10.0,
             "first_prompt": "argv",
             "prompt_ack_seconds": 45.0,
             "busy_quiet_seconds": 30,

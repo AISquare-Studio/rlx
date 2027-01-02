@@ -30,6 +30,7 @@ from aisquare.cli.ui.one_model_block import (
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.cli.ui.views.accounts import AccountsView
 from aisquare.cli.ui.views.app_settings import UiSettingsChanged
+from aisquare.core import experimental
 from aisquare.core.config import load_config
 from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
 from aisquare.core.paths import config_path
@@ -152,6 +153,28 @@ def test_an_account_of_another_agent_brings_its_row_while_the_page_is_open(
             assert block.display and len(block.query("#one-model-title")) == (len(kinds) > 1)
 
     _on_the_page(ONE, body)
+
+
+def test_an_agent_whose_accounts_have_models_of_their_own_is_said_to_keep_them(
+    no_network: dict[str, Any],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(experimental.OPENCODE.env, "1")
+
+    async def body(pilot: Pilot[None], view: AccountsView, block: OneModelBlock) -> None:
+        app = view.app
+        assert isinstance(app, FleetApp)
+        apart = block.query_one("#one-model-apart", Static)
+        assert [row.row.agent for row in block.query(OneModelRow)] == [CLAUDE]
+        assert not apart.display, "each agent runs its own while nothing is ticked"
+        _row(block).query_one(Checkbox).value = True
+        await settle(app)
+        assert (apart.display, _said(apart)) == (True, "opencode agents keep their own models.")
+        block.read_rows_again((CLAUDE,))
+        await settle(app)
+        assert not apart.display, "with no account of such an agent signed in"
+
+    _on_the_page(_overview(_status(1, "you@example.com"), _other("opencode", 8)), body)
 
 
 def test_a_click_saves_at_once_and_undo_takes_the_whole_of_it_back(

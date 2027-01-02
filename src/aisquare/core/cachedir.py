@@ -23,12 +23,13 @@ no cache. Git judges those, never the tag.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import shutil
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -179,14 +180,119 @@ def in_time() -> None:
         raise OutOfTime
 
 
-def holds_repository(path: Path, *, below_only: bool = False) -> bool:
+class ReadBefore:
+    """The folders whose files :func:`holds_repository` has opened and found to be no bundles,
+    so that a walk made again and again opens only what is new (WT1). Whether a file is a git
+    bundle, whatever its name, is in its first line alone, so each hourly pass of Tidy's opened
+    every file under every folder it judged: ten times what sizing it cost.
+
+    A folder is known by one digest of its files, each by its device, number, size and both its
+    times. Any write to any of them, a new file and one that is gone change it, and the whole
+    folder is read again. A folder with a file changed in the last :data:`SETTLED_S` is not
+    kept: a second write could leave the same time on some file systems. In memory alone, of the
+    process that walks, and only what the last two walks saw (:meth:`begin`), up to
+    :data:`MOST` folders: one scratch folder alone can hold hundreds of thousands, and a folder
+    that is not known is only read again."""
+
+    SETTLED_S = 5.0
+    MOST = 100_000
+
+    def __init__(self) -> None:
+        self._last: set[bytes] = set()
+        self._now: set[bytes] = set()
+
+    def begin(self) -> None:
+        """A new walk of everything: what the one before last saw, and the last did not, goes."""
+        self._last, self._now = self._now, set()
+
+    def key(self, files: list[os.DirEntry[str]]) -> bytes | None:
+        """The digest of a folder's regular ``files``; ``None`` where it says too little: one of
+        them just written or unreadable, or a system whose listing has no file numbers."""
+        settled = time.time() - self.SETTLED_S
+        said = []
+        for entry in files:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                return None
+            if not info.st_ino or max(info.st_mtime, info.st_ctime) > settled:
+                return None
+            said.append(
+                (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            )
+        return hashlib.blake2b(repr(sorted(said)).encode("ascii"), digest_size=16).digest()
+
+    def knows(self, key: bytes) -> bool:
+        if key in self._now:
+            return True
+        if key not in self._last:
+            return False
+        self.add(key)
+        return True
+
+    def add(self, key: bytes) -> None:
+        if len(self._now) < self.MOST:
+            self._now.add(key)
+
+
+_READ_BEFORE: ContextVar[ReadBefore | None] = ContextVar("read_before", default=None)
+
+
+@contextlib.contextmanager
+def remembering(files: ReadBefore) -> Iterator[None]:
+    """Every :func:`holds_repository` in this thread asks ``files`` before it opens any."""
+    token = _READ_BEFORE.set(files)
+    try:
+        yield
+    finally:
+        _READ_BEFORE.reset(token)
+
+
+def _a_file_may_be_a_repository(files: list[os.DirEntry[str]]) -> bool:
+    """Whether one of a folder's regular ``files`` is a bundle (manager #3697), or could not be
+    read, as an unreadable folder is: taken to hold one (#3804)."""
+    known = _READ_BEFORE.get() if files else None
+    key = known.key(files) if known is not None else None  # before they are read
+    if known is not None and key is not None and known.knows(key):
+        return False
+    if any(_bundle_or_unread(entry.path) is not False for entry in files):
+        return True
+    if known is not None and key is not None:
+        known.add(key)
+    return False
+
+
+def bundles_in(files: list[os.DirEntry[str]]) -> list[str]:
+    """Which of a folder's regular ``files`` are git bundles (:func:`is_bundle`), by path; none
+    is opened again under :func:`remembering`, where none was one."""
+    known = _READ_BEFORE.get() if files else None
+    key = known.key(files) if known is not None else None
+    if known is not None and key is not None and known.knows(key):
+        return []
+    read = {entry.path: _bundle_or_unread(entry.path) for entry in files}
+    if known is not None and key is not None and all(said is False for said in read.values()):
+        known.add(key)
+    return [path for path, said in read.items() if said]
+
+
+def holds_repository(
+    path: Path,
+    *,
+    below_only: bool = False,
+    names_none: Callable[[Path], bool] | None = None,
+    marks: Collection[str] = (),
+) -> bool:
     """Whether a git repository of any kind is at or anywhere under ``path``: a ``.git`` (a
     clone's directory, a worktree's or a submodule's file, ``.GIT`` on a case-insensitive disk),
     a bare repository or a bundle (:func:`is_bundle`), ignored by git or not, links not
     followed (review of #58, C-a).
     ``below_only``: ``path``'s own ``.git`` (a checkout's) is neither counted nor walked into, a
     repository inside it counts. A folder or a file that cannot be read (#3804), or a folder
-    on another filesystem (a mount: no rule crosses one, M3), is taken to hold one: kept."""
+    on another filesystem (a mount: no rule crosses one, M3), is taken to hold one: kept.
+    ``names_none``: asked of each ``.git``, by its path; one it says yes of is a file like any
+    other, and the walk goes on past it. ``marks``: names that mark a repository as ``.git``
+    does, of other systems. Only ``rlx tidy``'s rule for a session's whole folder passes either:
+    for everyone else any ``.git`` is a repository's, and nothing else."""
     device = _device(path)
     if device is None:
         return True
@@ -201,19 +307,18 @@ def holds_repository(path: Path, *, below_only: bool = False) -> bool:
                 entries = list(listing)
         except OSError:
             return True
+        files: list[os.DirEntry[str]] = []
+        if marks and any(entry.name in marks for entry in entries):
+            return True
         for entry in entries:
             if _is_git(entry.name):
                 if top and below_only:
                     continue  # the checkout's own repository: never walked into, nor counted
-                return True
-            if not paths.lists_a_folder_of_its_own(entry):
-                if (
-                    entry.is_file(follow_symlinks=False)
-                    and _bundle_or_unread(entry.path) is not False
-                ):
-                    # A repository in one file (manager #3697), or a file that could not be
-                    # read, as an unreadable folder is: taken to hold one (#3804).
+                if names_none is None or not names_none(Path(entry.path)):
                     return True
+            if not paths.lists_a_folder_of_its_own(entry):
+                if entry.is_file(follow_symlinks=False):
+                    files.append(entry)
                 continue
             inner = Path(entry.path)
             if _device(inner) != device:
@@ -221,20 +326,25 @@ def holds_repository(path: Path, *, below_only: bool = False) -> bool:
             if _is_bare_repository(inner):
                 return True
             pending.append((inner, False))
+        if _a_file_may_be_a_repository(files):
+            return True
     return False
 
 
-def newest_mtime(path: Path, *, limit: int = 200_000) -> float | None:
+def newest_mtime(path: Path, *, until: float | None = None) -> float | None:
     """The newest modification time of ``path`` and everything under it, links not followed;
-    ``None`` past ``limit`` entries, at a mount (never crossed, M3), or where something cannot
-    be read: a caller then takes it to be recent."""
+    ``None`` at a mount (never crossed, M3), or where something cannot be read: a caller then
+    takes it to be recent. With ``until`` the walk ends at the first thing newer than that, and
+    gives its time. It counts nothing: one that gave up after 200,000 entries called the largest
+    folders recent for good, and ``lstat`` alone goes through a million in about ten seconds."""
     device = _device(path)
     try:
         newest = os.lstat(path).st_mtime
     except OSError:
         return None
+    if until is not None and newest > until:
+        return newest
     pending = [path]
-    seen = 0
     while pending:
         here = pending.pop()
         in_time()
@@ -244,13 +354,12 @@ def newest_mtime(path: Path, *, limit: int = 200_000) -> float | None:
         except OSError:
             return None
         for entry in entries:
-            seen += 1
-            if seen > limit:
-                return None
             try:
                 info = os.lstat(entry.path)
             except OSError:
                 return None
+            if until is not None and info.st_mtime > until:
+                return info.st_mtime
             newest = max(newest, info.st_mtime)
             if paths.is_folder_of_its_own(info):
                 if _device(entry.path) != device:
@@ -344,7 +453,31 @@ def only_caches(root: Path) -> bool:
     )
 
 
-def remove_dir(path: Path | str, *, dir_fd: int | None = None) -> None:
+class Pace:
+    """Rests in a long delete: called after each folder that goes, it sleeps for
+    :data:`REST_S` once :data:`WORK_S` of work has passed since the last rest. macOS's
+    file-event service spends nearly as long on a deleted file as the delete itself does, and
+    every program that watches files waits behind it: for minutes, where a scratch folder holds
+    more than a million. A delete shorter than :data:`WORK_S` never rests."""
+
+    WORK_S = 0.2
+    REST_S = 0.2
+    LEVELS = 12
+    """How many folders deep a delete stops to rest; what lies deeper goes with its folder. Each
+    level holds one file open while the ones under it go, as ``shutil.rmtree`` does too."""
+
+    def __init__(self) -> None:
+        self._since = time.monotonic()
+
+    def __call__(self) -> None:
+        if time.monotonic() - self._since >= self.WORK_S:
+            time.sleep(self.REST_S)
+            self._since = time.monotonic()
+
+
+def remove_dir(
+    path: Path | str, *, dir_fd: int | None = None, pace: Pace | None = None, _level: int = 0
+) -> None:
     """Delete the directory ``path`` and all it holds, following no link (``shutil.rmtree``
     unlinks a link it meets, and refuses one given as ``path``). With ``dir_fd``, ``path`` is a
     name in that folder, opened and checked by the caller (``rlx tidy``'s pinned delete). What
@@ -353,8 +486,10 @@ def remove_dir(path: Path | str, *, dir_fd: int | None = None) -> None:
 
     A cache's own :data:`TAG` goes last (:func:`_all_but_the_tag`, #59): a delete ended
     mid-way, its process killed, leaves a cache still tagged, which the next tidy or reap
-    frees, never an untagged rest that no rule judges again and that keeps its tree."""
-    _all_but_the_tag(path, dir_fd)
+    frees, never an untagged rest that no rule judges again and that keeps its tree.
+
+    With ``pace`` the folders in it go one by one the same way, and it may rest after each."""
+    _all_but_the_tag(path, dir_fd, pace if _level < Pace.LEVELS else None, _level)
     top = None if dir_fd is not None else os.path.realpath(path)
 
     def loosen(_function: Callable[..., object], name: str, _exc: BaseException | object) -> None:
@@ -391,14 +526,19 @@ def remove_dir(path: Path | str, *, dir_fd: int | None = None) -> None:
         shutil.rmtree(path, onerror=loosen, **kwargs)
     if not gone():
         shutil.rmtree(path, **kwargs)  # what still refuses is raised now
+    if pace is not None:
+        pace()
 
 
-def _all_but_the_tag(path: Path | str, dir_fd: int | None) -> None:
-    """Everything in the folder ``path`` but its own :data:`TAG`, when it holds one, deleted
-    first, as :func:`remove_dir` deletes (no link followed: the folder is opened without
-    following one, and must be the one looked at). What refuses here (a read-only folder) is
-    left to ``remove_dir``'s rmtree, which loosens it, the order then its own. Only where rmtree
-    deletes by descriptor (not on Windows, where tidy deletes nothing and reap frees no cache)."""
+def _all_but_the_tag(
+    path: Path | str, dir_fd: int | None, pace: Pace | None = None, level: int = 0
+) -> None:
+    """Everything in the folder ``path`` but its own :data:`TAG`, when it holds one (or there is
+    a ``pace`` to keep), deleted first, as :func:`remove_dir` deletes (no link followed: the
+    folder is opened without following one, and must be the one looked at). What refuses here
+    (a read-only folder) is left to ``remove_dir``'s rmtree, which loosens it, the order then
+    its own. Only where rmtree deletes by descriptor (not on Windows, where tidy deletes nothing
+    and reap frees no cache)."""
     if not shutil.rmtree.avoids_symlink_attacks:  # pragma: no cover - not on POSIX
         return
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -414,13 +554,13 @@ def _all_but_the_tag(path: Path | str, dir_fd: int | None) -> None:
             return  # moved since it was looked at: rmtree's own check judges it
         with os.scandir(inner) as listing:
             entries = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in listing]
-        if TAG not in {name for name, _ in entries}:
+        if pace is None and TAG not in {name for name, _ in entries}:
             return
         for name, is_dir in entries:
             if name == TAG:
                 continue
             if is_dir:
-                remove_dir(name, dir_fd=inner)
+                remove_dir(name, dir_fd=inner, pace=pace, _level=level + 1)
             else:
                 os.unlink(name, dir_fd=inner)
     except OSError:
@@ -458,14 +598,20 @@ def allocated_bytes(root: Path) -> int:
     """What ``root`` takes on disk: each file, link and directory under it once, by inode, as
     the blocks it holds (its size where the system says no blocks, as Windows does). Links are
     counted as links, never followed; a mount is not walked (it is not this disk's, M3); what
-    cannot be read counts nothing."""
+    cannot be read counts nothing. Only a file with more than one name can turn up twice, so
+    only those are remembered: a walk of millions of files kept each one's number, and the
+    watcher held 160 MB more while Tidy counted (WT1). Folders have several on
+    macOS and most of Linux, so they are remembered too: there are far fewer of them. Windows'
+    listing has neither a file's number nor how many names it has, so there each name counts, as
+    it always did: to tell would take a look at every file by itself."""
     seen: set[tuple[int, int]] = set()
 
     def counted(info: os.stat_result) -> int:
-        key = (info.st_dev, info.st_ino)
-        if key in seen and info.st_ino:
-            return 0
-        seen.add(key)
+        if info.st_nlink != 1 and info.st_ino:  # both are 0 in Windows' listing
+            key = (info.st_dev, info.st_ino)
+            if key in seen:
+                return 0
+            seen.add(key)
         blocks = getattr(info, "st_blocks", None)
         return blocks * 512 if blocks is not None else info.st_size
 

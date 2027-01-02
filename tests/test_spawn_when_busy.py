@@ -387,18 +387,25 @@ PERSONS_BUTTONS = {
     "cli/ui/views/agent.py",  # an agent's Restart and Resume, its header's and its menu's
     "cli/ui/adopt_picker.py",  # Accounts, Adopt a conversation
     "cli/ui/views/tmux_page.py",  # Settings, tmux, Adopt
-    "cli/ui/views/settings_hub.py",  # Settings, Fleet, Restart all
+    "cli/ui/views/settings_hub.py",  # Settings, Fleet, Restart all and Resume all
+    "cli/ui/views/project.py",  # a project's Spawn manager, and Bossman's tab
+    "cli/ui/app.py",  # a card's Resume agents
     "cli/ui/manager_dialogs.py",  # Add manager, which only a person decides
 }
 """The modules a person's press is built in: the app's own buttons, and nothing else."""
 ANYWAY_BUTTONS = {"cli/ui/spawn.py", "cli/ui/busy_hold.py"}
 """Those whose press can ask for *Spawn anyway*: the buttons of that name alone."""
+NEVER_HELD = {"cli/ui/views/project.py"}
+"""Auto admission holds no manager; a card's Resume agents is held as little, and shares its
+module with an agent menu's Restart, which is."""
 
 
 def _presses_built(text: str) -> list[tuple[int, bool]]:
     """Every ``PersonsPress`` built in ``text`` (a module's source), however it is named, with
-    its line and whether it can ask for *Spawn anyway*: any argument but ``via`` (``anyway=``,
-    positional, ``**`` spread), or a ``replace(..., anyway=...)`` of one."""
+    its line and whether it can ask for *Spawn anyway*: any argument but ``via`` and
+    ``ends_unlisted`` (``anyway=``, positional, ``**`` spread), or a ``replace(..., anyway=...)``
+    of one. ``ends_unlisted`` is the yes to another question (HM1: closing the window an agent
+    still runs in), and passes no hold."""
     found: list[tuple[int, bool]] = []
     for node in ast.walk(ast.parse(text)):
         if not isinstance(node, ast.Call):
@@ -406,7 +413,9 @@ def _presses_built(text: str) -> list[tuple[int, bool]]:
         func = node.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
         if name == "PersonsPress":
-            anyway = bool(node.args) or any(k.arg != "via" for k in node.keywords)
+            anyway = bool(node.args) or any(
+                k.arg not in ("via", "ends_unlisted") for k in node.keywords
+            )
             found.append((node.lineno, anyway))
         elif name == "replace" and any(k.arg == "anyway" for k in node.keywords):
             found.append((node.lineno, True))
@@ -420,6 +429,8 @@ def test_the_scan_finds_a_press_built_any_way() -> None:
     assert _presses_built("fleet_service.PersonsPress(True)") == [(1, True)]
     assert _presses_built("PersonsPress()") == [(1, False)]
     assert _presses_built("x = 1\nPersonsPress(via='rlx app')") == [(2, False)]
+    assert _presses_built("PersonsPress(via='rlx app', ends_unlisted=True)") == [(1, False)]
+    assert _presses_built("PersonsPress(ends_unlisted=True, anyway=True)") == [(1, True)]
     assert _presses_built("PersonsPress(**asked)") == [(1, True)]
     assert _presses_built("PersonsPress(anyway=False)") == [(1, True)]
     assert _presses_built("dataclasses.replace(press, anyway=True)") == [(1, True)]
@@ -430,8 +441,10 @@ def test_spawn_anyway_is_reachable_from_the_apps_buttons_alone(tmp_path: Path) -
     """No command of the CLI (``rlx``, ``aisquare``: one app, the board's ``task``, ``note``
     and ``fleet tell`` among it) takes an option or argument for it; no setting holds it; no
     environment variable is read for it. A person's press is built by the app's own spawn
-    buttons alone (the Spawn dialog, an agent's Restart and Resume, the two Adopts), and one
-    that can ask for *Spawn anyway* by the buttons of that name alone."""
+    buttons alone (the Spawn dialog, an agent's Restart and Resume, the two Adopts, Restart all
+    and Resume all, Spawn manager), and one that can ask for *Spawn anyway* by the buttons of
+    that name alone. Each of them says a hold, where one can be, and asks about a project's
+    own code."""
     root = typer.main.get_command(app)
     commands = list(_every_command(root))
     reached = {path for path, _ in commands}
@@ -447,6 +460,8 @@ def test_spawn_anyway_is_reachable_from_the_apps_buttons_alone(tmp_path: Path) -
     assert not [name for name in FleetSettings.model_fields if "anyway" in name]
     built: dict[str, list[tuple[int, bool]]] = {}
     offered: list[str] = []
+    restarts: list[str] = []  # a hold said by the agent view's own words for one
+    asks: list[str] = []  # a press meets the question about a project's own code: all do
     for path in sorted(SRC.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         where = path.relative_to(SRC).as_posix()
@@ -455,11 +470,19 @@ def test_spawn_anyway_is_reachable_from_the_apps_buttons_alone(tmp_path: Path) -
             built[where] = found
         if "offer_spawn_anyway(" in text and not where.endswith("busy_hold.py"):
             offered.append(where)
+        if "said_held_restart(" in text:
+            restarts.append(where)
+        if where in PERSONS_BUTTONS and re.search(
+            r"\b(ask_and_press_again|ask_and_start_the_rest)\(", text
+        ):
+            asks.append(where)
     assert set(built) == PERSONS_BUTTONS, built
     assert {where for where, found in built.items() if any(a for _, a in found)} == (
         ANYWAY_BUTTONS
     ), built
-    assert set(offered) == PERSONS_BUTTONS - ANYWAY_BUTTONS, offered
+    held = PERSONS_BUTTONS - ANYWAY_BUTTONS - NEVER_HELD
+    assert {*offered, *restarts} == held, (offered, restarts)
+    assert set(asks) == PERSONS_BUTTONS - {"cli/ui/busy_hold.py"}, asks
     # And there it is a button of that name.
     for where, button in (
         ("cli/ui/spawn.py", '"Spawn anyway",\n                        armed_label='),

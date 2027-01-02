@@ -1128,8 +1128,24 @@ class TestToolPolicy:
     def test_names_cuts_the_skill_descriptions_and_full_leaves_them(self) -> None:
         guard = claude_code.ClaudeCodeAdapter().kill_guard_settings()
         names = json.loads(claude_code.SKILL_NAMES_SETTINGS)
-        assert _settings_of(_policy("coder").args) == {**names, **guard}
-        assert _settings_of(_policy("manager").args) == guard, "the guard alone (PK1)"
+        asks_not = json.loads(claude_code.NO_TEACH_AUTO_MODE_SETTINGS)
+        assert _settings_of(_policy("coder").args) == {**names, **guard, **asks_not}
+        assert _settings_of(_policy("manager").args) == {**guard, **asks_not}, "every role's (PK1)"
+
+    @pytest.mark.parametrize("role", ["manager", "coder", "reviewer", "bossman", "captain"])
+    def test_no_role_is_asked_to_teach_auto_mode_unless_the_person_wants_it(
+        self, role: str
+    ) -> None:
+        """Claude Code's own switch for "Teach auto mode about your environment?" (TA1), in the
+        launch's settings: off, with ``[fleet] close_teach_auto_mode``, the launch says nothing of
+        it. Codex's and Kimi Code's launches have no such key."""
+        switch = {"auto-mode-setup": "off"}
+        assert _settings_of(_policy(role).args)["skillOverrides"] == switch
+        off = FleetSettings(close_teach_auto_mode=False)
+        policy = harness.tool_policy(role, binary="claude", args=(), fleet=off)
+        assert "skillOverrides" not in _settings_of(policy.args)
+        for binary in ("codex", "kimi"):
+            assert "auto-mode-setup" not in " ".join(_policy(role, binary=binary).args), binary
 
     def test_names_is_withheld_beside_a_settings_already_given(self) -> None:
         policy = _policy("coder", ["--settings", "{}"])

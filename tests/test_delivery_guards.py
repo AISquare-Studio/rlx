@@ -52,6 +52,13 @@ project = fleet_suite.project
 typed_first_lines = fleet_suite.typed_first_lines
 
 
+@pytest.fixture(autouse=True)
+def _the_net_looks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The net under the managers' wakes looks once in 15 seconds of a process: after another test
+    it did not look at all, and what it typed too much was seen on other machines only."""
+    monkeypatch.setattr(fleet_service, "_tended_at", None)
+
+
 def _box(composer: str = "", *, dim: str = "") -> list[str]:
     """Claude Code 2.1.309's idle screen as W0 captured it: the input box with ``composer`` in
     it, or Claude Code's own dim words (SGR 2) after the mark and its no-break space."""

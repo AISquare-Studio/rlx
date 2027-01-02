@@ -85,7 +85,7 @@ from aisquare.core import netcheck
 from aisquare.core.agent_adapters import claude_provider, claude_screen
 from aisquare.core.claude_accounts import format_reset
 from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, Silence
-from aisquare.services import managers
+from aisquare.services import held_wakes, managers, questions
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
@@ -273,11 +273,38 @@ def waiting_said(status: FleetAgentStatus) -> str:
         return f"{label} shows Security notes: open it to go on"
     if detail.startswith(fleet_service.AT_A_DIALOG):
         return f"{label} is at a dialog: open it to answer"
+    if detail == questions.RUN_ANYWAY:
+        return f"{label} asks to run what was blocked: open it to answer"
+    if detail.startswith(held_wakes.CANT_BE_WOKEN):
+        return _held_wake_said(label, detail)
     if detail.startswith(fleet_service.UNREAD_DIALOG):
         return _unread_dialog_said(label, detail.removeprefix(fleet_service.UNREAD_DIALOG))
+    if fleet_service.UNSEEN in detail:
+        return f"{label} didn't load rlx's plugin: open it"
+    if detail.startswith(fleet_service.NEW_SETTINGS_DETAIL):
+        return f"{label} follows new settings: open it"
+    if detail.startswith(fleet_service.UNCHECKED_DETAIL):
+        return f"{label} runs without rlx's checks: restart it"
     if status.agent.first_prompt == "unsent":
         return f"{label} missed its message: open it to resend"
     return f"{label} waits for you in its pane"
+
+
+def _held_wake_said(label: str, detail: str) -> str:
+    """The lane's words for ``label``, whose wake is held back (``held_wakes.with_the_person``), and
+    by what, in few words. The row's detail has the dialog's own name."""
+    why = detail.removeprefix(f"{held_wakes.CANT_BE_WOKEN}: ")
+    return f"{label}{_CANT_BE_WOKEN}{_HELD_BY.get(why, _HELD_BY_A_DIALOG)}: open it"
+
+
+_CANT_BE_WOKEN = f" {held_wakes.CANT_BE_WOKEN}"
+_HELD_BY = {
+    held_wakes.A_DRAFT: ", a draft is there",
+    held_wakes.NO_ANSWER: ", it takes no text",
+    held_wakes.THE_HOUR: ", no wakes left",
+    claude_screen.RATING_SAID: ", a survey is up",
+}
+_HELD_BY_A_DIALOG = ", a dialog is up"
 
 
 def _unread_dialog_said(label: str, asking: str) -> str:
@@ -298,6 +325,9 @@ _SIGNED_OUT = re.compile(r"auth|login|unauthori[sz]ed|credential", re.IGNORECASE
 ``unauthorized``."""
 _OUT_OF_CREDIT = re.compile(r"billing|credit|payment", re.IGNORECASE)
 """A failed turn's error that another account mends: Claude Code's ``billing_error``."""
+_NO_MODEL = re.compile(r"model_unavailable")
+"""A failed turn's error that another model mends, and no retry: the account does not have the one
+the agent was started on (``AgentEvent.error``)."""
 
 
 def failed_turn_said(
@@ -309,7 +339,8 @@ def failed_turn_said(
     Kimi Code, a login on the wrong workspace or plan (``core.kimi_accounts.refused_words``),
     which no retry mends and the agent's view says the fix of. A login that expired is signed in
     again
-    in its pane; credit run out is mended on another account, as its Move does; anything else
+    in its pane; credit run out is mended on another account, as its Move does; a model its
+    account does not have is mended by picking another in its pane; anything else
     (overloaded, a server error) is tried again. Short enough that the lane draws its row whole
     at 100 columns, its key's words too, for a label of up to 10 characters.
 
@@ -348,6 +379,8 @@ def failed_turn_said(
         return f"{label}'s login expired: open it to sign in"
     if _OUT_OF_CREDIT.search(error):
         return f"{label} is out of credit: open it to move it"
+    if _NO_MODEL.search(error):
+        return f"{label} lacks its model: open it to pick one"
     return f"{label}'s turn failed: open it to retry"
 
 
@@ -452,14 +485,19 @@ no command): ``coder-1 didn't restart: open it to restart it``. What follows say
 SHORTER = {
     " asks for folder trust": " asks for trust",
     " shows Security notes": " has notes to read",
+    " didn't load rlx's plugin": " isn't seen by rlx",
     " missed its message": " missed a message",
     " asks to teach auto mode": " is at a dialog",
     " is at a dialog rlx doesn't know": " is at a dialog",
+    " asks to run what was blocked": " is at a dialog",
+    **{f"{_CANT_BE_WOKEN}{why}": _CANT_BE_WOKEN for why in (*_HELD_BY.values(), _HELD_BY_A_DIALOG)},
 }
 """What happened, said shorter in a short form, where the words of :func:`waiting_said` are
 too long for the lane at 70 columns even without what the action is for (RA8, RA9): the
-folder-trust question, the Security notes, a message no turn took, and the dialogs no hook
-reported, each then just a dialog, as a Codex dialog is."""
+folder-trust question, the Security notes, an agent rlx's plugin does not report, a message
+no turn took, the dialogs no hook
+reported, each then just a dialog, as a Codex dialog is, and a wake held back, without what
+holds it."""
 
 
 def short_said(said: str) -> str:

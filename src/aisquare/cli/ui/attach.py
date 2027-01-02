@@ -253,9 +253,9 @@ def account_prompt(status: ClaudeAccountStatus, *, agent: bool = False, dark: bo
     if status.identity is not None and status.provider is not None:
         who = status.provider.shown
         # The kind is said once: Ergo's plan names it again, a Kimi slot's with no tier read
-        # yet is the kind alone.
+        # yet is the provider alone.
         plan = plan.removeprefix(f"{status.provider.label} · ")
-        if plan == status.provider.label:
+        if plan in (status.provider.label, status.provider.short):
             plan = ""
     parts = [Text(str(status.account.slot)), Text(who), *([Text(plan)] if plan else [])]
     if status.account.alias:  # the name the Accounts page gives it, before its email (Q1)
@@ -339,9 +339,9 @@ def bind_binary(profile: RoleLaunchProfile) -> str:
 
 
 def bind_off(profile: RoleLaunchProfile) -> str:
-    """``" · Kimi Code is off (experimental)"`` for a bind to an agent whose experimental
+    """``" · opencode is off (experimental)"`` for a bind to an agent whose experimental
     switch is off, ``""`` for every other: its row says why picking it starts nothing. The
-    bind stays as it was made (``team bind coder --agent kimi``), and works again once the
+    bind stays as it was made (``team bind coder --agent opencode``), and works again once the
     switch is on. The agent is looked up by its record: asked for by name, it raised in the
     picker's paint."""
     adapter = recorded_adapter(profile.agent)

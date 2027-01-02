@@ -1,18 +1,16 @@
-"""The Accounts page's Kimi box, ``accounts add --kimi`` as a box: the add button's ▾, Kimi
-Code, and a Kimi row's *Replace key* (#106; *+ Add Kimi account* before). One of the provider
-boxes: the box itself is ``ui.provider_dialog.ProviderAddScreen``, Amazon Ergo's the other.
+"""The Accounts page's Kimi box: *Replace key* on the row of an account that runs Claude Code on a
+Kimi key (#106), ``accounts add --kimi --slot N`` as a box. One of the provider boxes: the box
+itself is ``ui.provider_dialog.ProviderAddScreen``, Amazon Ergo's the other.
 
-A Claude Code account that runs on a Kimi Code subscription (``services.kimi_slots``): the
-Kimi Code Console key, typed hidden, the region (found by trying both when left on *Find it*)
-and the model the slot pins. *Add* checks the key with Kimi off the UI thread and makes the
-slot; a key Kimi refuses keeps the box open with Kimi's answer, and nothing is added.
+It adds no account: rlx offers no new one of this kind since 0.10.8, where Kimi Code, the agent, is
+offered instead. One there is keeps working, and its key can be replaced: the new Kimi Code
+Console key, typed hidden, the region (found by trying both when left on *Find it*) and the model
+the slot pins. *Replace* checks the key with Kimi off the UI thread; a key Kimi refuses keeps the
+box open with Kimi's answer, and nothing is changed.
 
-While a Kimi account exists, the box first asks what the key is for, in words: *Replace the
-key of account N*, one choice per Kimi account, or *Add another Kimi account*. Nothing is
-chosen for the human: a key typed for a new account must not replace a working one's, nor a
-rotated key make a second account. Choosing an account shows its region and model, which
-its re-key keeps unless they are changed here (R1 S2: the 1M pin was dropped). The key is
-held in the field alone until the add: never shown, logged or kept here.
+The box opens on the row's account and shows its region and model, which a re-key keeps unless
+they are changed here (R1 S2: the 1M pin was dropped). Another such account can be chosen in it.
+The key is held in the field alone until then: never shown, logged or kept here.
 """
 
 from __future__ import annotations
@@ -26,14 +24,14 @@ from textual.widgets import Select
 from textual.worker import Worker
 
 from aisquare.cli.ui import provider_dialog
-from aisquare.cli.ui.provider_dialog import ADD_ANOTHER, KeySlot, ProviderAddScreen
+from aisquare.cli.ui.provider_dialog import KeySlot, ProviderAddScreen
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.agent_adapters import claude_provider as provider_core
 from aisquare.models import ClaudeAccountStatus
 from aisquare.services import kimi_slots
 
-__all__ = ["ADD_ANOTHER", "FIND_REGION", "KimiAddScreen", "KimiSlot"]
+__all__ = ["FIND_REGION", "KimiKeyScreen", "KimiSlot"]
 
 FIND_REGION = "find"
 """The region pick that tries both regions (``check_key`` with no region)."""
@@ -70,13 +68,13 @@ def kimi_slots_on_disk() -> list[KimiSlot]:
     ]
 
 
-class KimiAddScreen(ProviderAddScreen):
-    """What the key is for (when a Kimi account exists), the key, the region, the model,
-    *Add* and *Cancel* (``provider_dialog.ProviderAddScreen``). Answers the :class:`KimiAdded`
-    of a key Kimi took, or ``None`` at Cancel or Escape. ``existing`` is the Kimi accounts
-    there are (:func:`kimi_slots_listed`), read from disk when not given. ``replacing`` is the
-    slot of one of them whose key is to be replaced, an Accounts row's *Replace key* (#106):
-    the box opens chosen on it, its region and model shown, the key field focused."""
+class KimiKeyScreen(ProviderAddScreen):
+    """Whose key it is, the key, the region, the model, *Replace* and *Cancel*
+    (``provider_dialog.ProviderAddScreen``). Answers the :class:`KimiAdded` of a key Kimi took, or
+    ``None`` at Cancel or Escape. ``existing`` is the Kimi accounts there are
+    (:func:`kimi_slots_listed`), read from disk when not given. ``replacing`` is the slot of the
+    one whose row was pressed: the box opens chosen on it, its region and model shown, the key
+    field focused."""
 
     PROVIDER = provider_core.KIMI
     PREFIX = provider_core.KIMI  # its widgets' ids (#kimi-key): the provider's own word
@@ -85,26 +83,17 @@ class KimiAddScreen(ProviderAddScreen):
     KEY_PLACEHOLDER = "sk-kimi-… (from the Kimi Code Console)"
     CHECKING = "Checking the key with Kimi…"
     NO_KEY = "Paste the key from the Kimi Code Console first."
+    ADDS = False
 
     def on_disk(self) -> list[KimiSlot]:
         return kimi_slots_on_disk()
 
     def intro(self) -> Text:
         intro = Text()
-        if self._existing:
-            intro.append("Add a Kimi account, or replace one's key", style="bold")
-            intro.append(
-                "\nChecked with Kimi first, then kept in that account's folder alone.",
-                style="dim",
-            )
-        else:
-            intro.append("Add a Kimi account", style="bold")
-            intro.append(
-                "\nA Claude Code account that runs on your Kimi Code subscription. Paste the "
-                "key from the Kimi Code Console (kimi.ai/code/console or kimi.com/code/console). "
-                "It is checked with Kimi first, then kept in the new account's folder alone.",
-                style="dim",
-            )
+        intro.append(f"Replace the key of a {provider_core.LABEL} account", style="bold")
+        intro.append(
+            "\nChecked with Kimi first, then kept in that account's folder alone.", style="dim"
+        )
         return intro
 
     def pins(self, replacing: KimiSlot | None) -> ComposeResult:
@@ -136,20 +125,20 @@ class KimiAddScreen(ProviderAddScreen):
         region_pick = self.query_one("#kimi-region", Select).value
         region = None if region_pick in (FIND_REGION, Select.NULL) else str(region_pick)
         model = str(self.query_one("#kimi-model", Select).value)
-        # `kimi_slots.add` looked up at the call: a test stands in for it there.
-        return lambda: kimi_slots.add(key, region=region, model=model, slot=slot, new=slot is None)
+        # A slot always (`ADDS`). `kimi_slots.add` looked up at the call: a test stands in for it.
+        return lambda: kimi_slots.add(key, region=region, model=model, slot=slot)
 
 
 def failure_words(error: BaseException | None) -> str:
-    """What the box says of a failed add (``provider_dialog.failure_words``): the service's own
-    words for what it knows (a key Kimi refused, a plan without Kimi Code, Kimi out of reach,
-    no Claude Code), the error's for anything else."""
-    return provider_dialog.failure_words(error)
+    """What the box says of a key not replaced (``provider_dialog.failure_words``): the service's
+    own words for what it knows (a key Kimi refused, a plan without Kimi Code, Kimi out of
+    reach, no Claude Code), the error's for anything else."""
+    return provider_dialog.failure_words(error, adds=False)
 
 
 def added_words(added: kimi_slots.KimiAdded) -> str:
-    """The Accounts page's line once the box answered: ``✓ added Kimi Code (beta) account 8
-    (global · k3.1-pro)``, the kind as the add menu names it, its beta mark on it."""
+    """The Accounts page's line once the box answered: ``✓ replaced the key of Claude Code on Kimi
+    (beta) account 8 (global · k3.1-pro)``, the kind as the pickers name it."""
     status = added.status
     provider = status.provider
     where = f" ({provider.region} · {provider.model})" if provider is not None else ""

@@ -28,7 +28,9 @@ from aisquare.core.agent_adapters.types import (
     AgentMark,
     AgentModelList,
     AgentScreen,
+    AgentStart,
     AgentTranscript,
+    AskedQuestion,
     BadEffortError,
     CompactCommand,
     EventKind,
@@ -41,6 +43,7 @@ from aisquare.core.agent_adapters.types import (
     InstallRoute,
     LastingInstall,
     LaunchPart,
+    MessageDoor,
     NativeChoice,
     PermissionArgs,
     PermissionIntent,
@@ -51,6 +54,7 @@ from aisquare.core.agent_adapters.types import (
     RunningSession,
     SandboxWrites,
     ScreenPrompt,
+    SessionCopy,
     SkillDirs,
     TelemetryReader,
     Vocabulary,
@@ -953,6 +957,29 @@ def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
     return ScreenPrompt("dialog", words, None, None, whole)
 
 
+def question_asked(rows: Sequence[str]) -> AskedQuestion | None:
+    """Codex's approval view on ``rows``, which Esc answers with a no (``AgentScreen.
+    question_on_screen``, QM1), from its title down: the reason it gives stands above the command,
+    a blank row between them."""
+    lines = [row.rstrip() for row in rows]
+    prompt = screen_prompt(lines)
+    if prompt is None or prompt.shape != "chooser" or prompt.no_key is None:
+        return None
+    titled = [
+        at
+        for at, row in enumerate(lines)
+        if _APPROVAL_TITLE.match(row) or _NETWORK_TITLE.match(row.strip())
+    ]
+    if not titled:
+        return None
+    shown = tuple(row for row in lines[titled[-1] :] if row.strip())
+    options = next((at for at, row in enumerate(shown) if _FIRST_OPTION.match(row)), len(shown))
+    asks = shown[:options]
+    command = next((at for at, row in enumerate(asks) if row.lstrip().startswith("$ ")), 0)
+    said = " ".join(" ".join(shown).replace(_CHEVRON.strip(), " ").split())
+    return AskedQuestion(shown, " ".join(" ".join(asks[command:]).split()), said, prompt.no_key)
+
+
 def _dialog(rows: Sequence[str]) -> tuple[str, list[str]] | None:
     """A dialog of Codex's own on ``rows`` (:func:`dialog_on_screen`): its words, and its rows
     from them down to its key hint, each stripped, blank rows dropped; ``None`` with none."""
@@ -1114,8 +1141,10 @@ class CodexAdapter:
     #: release measured here has, and it keeps ctrl+z for suspending itself. So the fleet
     #: UI's pane sends nothing for ctrl+z (CZ1), never the byte that would suspend it.
     undo_key: str | None = None
+    follows_colours: bool = False
     accounts = CodexAccounts(SHARE_PARTS)
     plugin = CodexPlugin()
+    message_door: MessageDoor | None = None  # a message is typed at its prompt, or queued
     hook_trust = CodexHookTrust()
     mcp_registration = CodexMcp()
     hooks_file = None  # a JSON hooks file
@@ -1132,6 +1161,7 @@ class CodexAdapter:
         screen_prompt=screen_prompt,
         input_on_screen=input_text,
         view_on_screen=view_on_screen,
+        question_on_screen=question_asked,
         mode_now=lambda rows, session: mode_now(rows, session),
     )
     capabilities = AgentCapabilities(
@@ -1280,6 +1310,9 @@ class CodexAdapter:
 
     def config_dir(self, home: Path, env: Mapping[str, str], explicit: Path | None = None) -> Path:
         return config_home(self, home, env, explicit)
+
+    def upgrade_hint(self, binary: str) -> str:
+        return self.install_hint
 
     def layout_version(self, binary: str) -> str | None:
         """From the install layout: the standalone installer links ``…/releases/<version>-
@@ -1929,6 +1962,9 @@ class CodexAdapter:
     def default_model(self, home: Path | None = None) -> str | None:
         return None  # its own default
 
+    def held_back(self, folder: Path, home: Path) -> tuple[str, ...]:
+        return ()  # it asks whether to trust a folder itself
+
     def default_intent(self, role: str) -> PermissionIntent | None:
         return None  # every agent's (``PermissionIntent.for_role``)
 
@@ -2183,6 +2219,18 @@ class CodexAdapter:
         runs in that directory with the source's turns and its own line."""
         return ForkArgs(("fork", native_session_id, "-C", "."), mints_id=False)
 
+    def copy_session(
+        self,
+        native_session_id: str,
+        *,
+        source: Path,
+        target: Path,
+        cwd: Path,
+        binary: str,
+        env: Mapping[str, str],
+    ) -> SessionCopy | None:
+        return None
+
     def adoptable(self, args: Sequence[str]) -> str | None:
         """``codex [options] resume [options] <thread id>``, ``exec resume`` as well: the first
         word after ``resume`` that is neither an option nor an option's value
@@ -2292,6 +2340,9 @@ class CodexAdapter:
                 for arg in ("-c", f"{key}={_toml_value(value)}")
             )
         )
+
+    def launch_line(self, argv: list[str], env: dict[str, str], *, home: Path) -> AgentStart:
+        return AgentStart(argv)
 
     def unattended_env(self) -> Mapping[str, str]:
         """None: the dialogs Codex opens in a running pane are kept out by

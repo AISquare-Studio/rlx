@@ -1,0 +1,690 @@
+{
+ "about": "Kimi Code 2.12.0's suggestion of the next prompt in its empty box, and every draft it could be taken for, as `capture-pane -e -p` gives them (escapes kept), each its last 12 rows: measured for KM1 (#234) on 1 January 2027 by `python -m tests.capture_kimi_screens --suggestion`, in a Linux container with no network, its model the suite's loopback stub (a made-up key, no account). Its dark theme on a terminal of 24-bit colour at 120x40, its light one on 256 colours at 80x24, the fleet's own tmux config. `empty`: whether nothing in the box was typed. 2.9.0, measured the same way, makes no suggestion and draws every draft the same. Paths sanitized: the workspace is /work/repo.",
+ "version": "2.12.0",
+ "screens": [
+  {
+   "what": "dark: its empty prompt, fresh",
+   "empty": true,
+   "rows": [
+    " \u001b[38;2;79;168;255m│\u001b[39m                                                                                                                    \u001b[38;2;79;168;255m│\u001b[39m",
+    " \u001b[38;2;79;168;255m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    "",
+    "   \u001b[38;2;136;136;136mNo session yet — one will be created on your first message.\u001b[39m",
+    "   \u001b[38;2;232;168;56mtmux extended-keys-format is xterm. Kimi Code works best with csi-u. Add `set -g extended-keys-format csi-u` to     \u001b[39m",
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;90;90;90m│\u001b[39m > \u001b[7m \u001b[0m                                                                                                                \u001b[38;2;90;90;90m│\u001b[39m",
+    " \u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m                                \u001b[38;2;107;107;107m/model: switch model\u001b[39m",
+    "                                                                                                   \u001b[38;2;224;224;224mcontext: 0% (0/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: its suggestion",
+   "empty": true,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;90;90;90m│\u001b[39m > \u001b[7m \u001b[0m\u001b[38;2;107;107;107mrun the tests now\u001b[39m                                                                                               \u001b[38;2;90;90;90m│\u001b[39m",
+    " \u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: its suggestion, the window without the focus",
+   "empty": true,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[2m\u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;2;90;90;90m│\u001b[39m >  \u001b[38;2;107;107;107mrun the tests now\u001b[39m                                                                                               \u001b[38;2;90;90;90m│\u001b[0m",
+    " \u001b[2m\u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: an Enter on the suggestion",
+   "empty": true,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;90;90;90m│\u001b[39m > \u001b[7m \u001b[0m                                                                                                                \u001b[38;2;90;90;90m│\u001b[39m",
+    " \u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: the same words typed",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;90;90;90m│\u001b[39m > run the tests now\u001b[7m \u001b[0m                                                                                               \u001b[38;2;90;90;90m│\u001b[39m",
+    " \u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: the same words typed, the cursor at their start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;90;90;90m│\u001b[39m > \u001b[7mr\u001b[0mun the tests now                                                                                                \u001b[38;2;90;90;90m│\u001b[39m",
+    " \u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: the same words typed, the window without the focus",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[2m\u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;2;90;90;90m│\u001b[39m > run the tests now                                                                                                \u001b[38;2;90;90;90m│\u001b[0m",
+    " \u001b[2m\u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: a draft that begins with a blank, the cursor at its start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;90;90;90m│\u001b[39m > \u001b[7m \u001b[0mspaced draft                                                                                                    \u001b[38;2;90;90;90m│\u001b[39m",
+    " \u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: a draft that begins with a blank, the window without the focus",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[2m\u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;2;90;90;90m│\u001b[39m >  spaced draft                                                                                                    \u001b[38;2;90;90;90m│\u001b[0m",
+    " \u001b[2m\u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: a command, the cursor at its start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[38;2;79;168;255m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;79;168;255m│\u001b[39m > \u001b[1;7m\u001b[38;2;79;168;255m/\u001b[0;1m\u001b[38;2;79;168;255mmodel\u001b[0m                                                                                                           \u001b[38;2;79;168;255m│\u001b[39m",
+    " \u001b[38;2;79;168;255m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: a command, the window without the focus",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[2m\u001b[38;2;79;168;255m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;2;79;168;255m│\u001b[39m > \u001b[1m\u001b[38;2;79;168;255m/model\u001b[0;2m                                                                                                           \u001b[38;2;79;168;255m│\u001b[0m",
+    " \u001b[2m\u001b[38;2;79;168;255m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: a command after a blank, the cursor at its start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[38;2;79;168;255m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;79;168;255m│\u001b[39m > \u001b[7m \u001b[0;1m\u001b[38;2;79;168;255m/model\u001b[0m                                                                                                          \u001b[38;2;79;168;255m│\u001b[39m",
+    " \u001b[38;2;79;168;255m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: a command after a blank, the window without the focus",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[2m\u001b[38;2;79;168;255m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;2;79;168;255m│\u001b[39m >  \u001b[1m\u001b[38;2;79;168;255m/model\u001b[0;2m                                                                                                          \u001b[38;2;79;168;255m│\u001b[0m",
+    " \u001b[2m\u001b[38;2;79;168;255m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: a skill after a blank, the cursor at its start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[38;2;79;168;255m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;79;168;255m│\u001b[39m > \u001b[7m \u001b[0;1m\u001b[38;2;79;168;255m/skill:tidy\u001b[0m                                                                                                     \u001b[38;2;79;168;255m│\u001b[39m",
+    " \u001b[38;2;79;168;255m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: a skill after a blank, the window without the focus",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;232;168;56m~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ first\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:14 PM\u001b[39m",
+    " \u001b[2m\u001b[38;2;79;168;255m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;2;79;168;255m│\u001b[39m >  \u001b[1m\u001b[38;2;79;168;255m/skill:tidy\u001b[0;2m                                                                                                     \u001b[38;2;79;168;255m│\u001b[0m",
+    " \u001b[2m\u001b[38;2;79;168;255m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: the suggestion taken with Tab",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ second\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;90;90;90m│\u001b[39m > run the tests now\u001b[7m \u001b[0m                                                                                               \u001b[38;2;90;90;90m│\u001b[39m",
+    " \u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: the suggestion taken, the cursor at its start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ second\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;90;90;90m│\u001b[39m > \u001b[7mr\u001b[0mun the tests now                                                                                                \u001b[38;2;90;90;90m│\u001b[39m",
+    " \u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: a line pasted over the suggestion",
+   "empty": false,
+   "rows": [
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ third\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;90;90;90m│\u001b[39m > a line from rlx\u001b[7m \u001b[0m                                                                                                 \u001b[38;2;90;90;90m│\u001b[39m",
+    " \u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "dark: a suggestion longer than its box",
+   "empty": true,
+   "rows": [
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    " \u001b[1m\u001b[38;2;255;203;107m❯ fourth\u001b[0m",
+    "",
+    " \u001b[38;2;224;224;224m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;2;136;136;136mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;2;90;90;90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;2;90;90;90m│\u001b[39m > \u001b[7m \u001b[0m\u001b[38;2;107;107;107mgo on with the next part of it go on with the next part of it go on with the next part of it go on with the \u001b[39m…   \u001b[38;2;90;90;90m│\u001b[39m",
+    " \u001b[38;2;90;90;90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;2;224;224;224mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;2;136;136;136mmaster\u001b[39m",
+    "                                                                                                \u001b[38;2;224;224;224mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: its empty prompt, fresh",
+   "empty": true,
+   "rows": [
+    " \u001b[38;5;32m│\u001b[39m                                                                            \u001b[38;5;32m│\u001b[39m",
+    " \u001b[38;5;32m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    "",
+    "   \u001b[38;5;238mNo session yet — one will be created on your first message.\u001b[39m",
+    "   \u001b[38;5;136mtmux extended-keys-format is xterm. Kimi Code works best with csi-u. Add    \u001b[39m",
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;242m│\u001b[39m > \u001b[7m \u001b[0m                                                                        \u001b[38;5;242m│\u001b[39m",
+    " \u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                           \u001b[38;5;234mcontext: 0% (0/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: its suggestion",
+   "empty": true,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;242m│\u001b[39m > \u001b[7m \u001b[0m\u001b[38;5;240mrun the tests now\u001b[39m                                                       \u001b[38;5;242m│\u001b[39m",
+    " \u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: its suggestion, the window without the focus",
+   "empty": true,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[2m\u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;5;242m│\u001b[39m >  \u001b[38;5;240mrun the tests now\u001b[39m                                                       \u001b[38;5;242m│\u001b[0m",
+    " \u001b[2m\u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: an Enter on the suggestion",
+   "empty": true,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;242m│\u001b[39m > \u001b[7m \u001b[0m                                                                        \u001b[38;5;242m│\u001b[39m",
+    " \u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: the same words typed",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;242m│\u001b[39m > run the tests now\u001b[7m \u001b[0m                                                       \u001b[38;5;242m│\u001b[39m",
+    " \u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: the same words typed, the cursor at their start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;242m│\u001b[39m > \u001b[7mr\u001b[0mun the tests now                                                        \u001b[38;5;242m│\u001b[39m",
+    " \u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: the same words typed, the window without the focus",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[2m\u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;5;242m│\u001b[39m > run the tests now                                                        \u001b[38;5;242m│\u001b[0m",
+    " \u001b[2m\u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: a draft that begins with a blank, the cursor at its start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;242m│\u001b[39m > \u001b[7m \u001b[0mspaced draft                                                            \u001b[38;5;242m│\u001b[39m",
+    " \u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: a draft that begins with a blank, the window without the focus",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[2m\u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;5;242m│\u001b[39m >  spaced draft                                                            \u001b[38;5;242m│\u001b[0m",
+    " \u001b[2m\u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: a command, the cursor at its start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;5;32m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;32m│\u001b[39m > \u001b[1;7m\u001b[38;5;32m/\u001b[0;1m\u001b[38;5;32mmodel\u001b[0m                                                                   \u001b[38;5;32m│\u001b[39m",
+    " \u001b[38;5;32m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: a command, the window without the focus",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[2m\u001b[38;5;32m╭────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;5;32m│\u001b[39m > \u001b[1m\u001b[38;5;32m/model\u001b[0;2m                                                                   \u001b[38;5;32m│\u001b[0m",
+    " \u001b[2m\u001b[38;5;32m╰────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: a command after a blank, the cursor at its start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;5;32m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;32m│\u001b[39m > \u001b[7m \u001b[0;1m\u001b[38;5;32m/model\u001b[0m                                                                  \u001b[38;5;32m│\u001b[39m",
+    " \u001b[38;5;32m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: a command after a blank, the window without the focus",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[2m\u001b[38;5;32m╭────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;5;32m│\u001b[39m >  \u001b[1m\u001b[38;5;32m/model\u001b[0;2m                                                                  \u001b[38;5;32m│\u001b[0m",
+    " \u001b[2m\u001b[38;5;32m╰────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: a skill after a blank, the cursor at its start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;5;32m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;32m│\u001b[39m > \u001b[7m \u001b[0;1m\u001b[38;5;32m/skill:tidy\u001b[0m                                                             \u001b[38;5;32m│\u001b[39m",
+    " \u001b[38;5;32m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: a skill after a blank, the window without the focus",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;136m`set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.\u001b[39m",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ first\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[2m\u001b[38;5;32m╭────────────────────────────────────────────────────────────────────────────╮\u001b[0m",
+    " \u001b[2m\u001b[38;5;32m│\u001b[39m >  \u001b[1m\u001b[38;5;32m/skill:tidy\u001b[0;2m                                                             \u001b[38;5;32m│\u001b[0m",
+    " \u001b[2m\u001b[38;5;32m╰────────────────────────────────────────────────────────────────────────────╯\u001b[0m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: the suggestion taken with Tab",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ second\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;242m│\u001b[39m > run the tests now\u001b[7m \u001b[0m                                                       \u001b[38;5;242m│\u001b[39m",
+    " \u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: the suggestion taken, the cursor at its start",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ second\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:15 PM\u001b[39m",
+    " \u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;242m│\u001b[39m > \u001b[7mr\u001b[0mun the tests now                                                        \u001b[38;5;242m│\u001b[39m",
+    " \u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: a line pasted over the suggestion",
+   "empty": false,
+   "rows": [
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ third\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:16 PM\u001b[39m",
+    " \u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;242m│\u001b[39m > a line from rlx\u001b[7m \u001b[0m                                                         \u001b[38;5;242m│\u001b[39m",
+    " \u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  },
+  {
+   "what": "light: a suggestion longer than its box",
+   "empty": true,
+   "rows": [
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    " \u001b[1m\u001b[38;5;130m❯ fourth\u001b[0m",
+    "",
+    " \u001b[38;5;234m● \u001b[39mnative fixture heard you: ok",
+    "",
+    "  \u001b[38;5;238mWorked for 1s · done 11:16 PM\u001b[39m",
+    " \u001b[38;5;242m╭────────────────────────────────────────────────────────────────────────────╮\u001b[39m",
+    " \u001b[38;5;242m│\u001b[39m > \u001b[7m \u001b[0m\u001b[38;5;240mgo on with the next part of it go on with the next part of it go on \u001b[39m…   \u001b[38;5;242m│\u001b[39m",
+    " \u001b[38;5;242m╰────────────────────────────────────────────────────────────────────────────╯\u001b[39m",
+    " \u001b[38;5;234mnative-fixture thinking\u001b[39m  /work/repo\u001b[39m  \u001b[38;5;238mmaster\u001b[39m",
+    "                                                        \u001b[38;5;234mcontext: 1% (1.2k/256k)\u001b[39m"
+   ]
+  }
+ ]
+}

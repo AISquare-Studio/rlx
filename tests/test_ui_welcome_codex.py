@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -21,11 +22,13 @@ from textual.pilot import Pilot
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AccountsSelected
+from aisquare.cli.ui.views import welcome
 from aisquare.cli.ui.views.accounts import AccountsView
-from aisquare.cli.ui.views.welcome import WelcomeView, agent_button, claude_text
+from aisquare.cli.ui.views.welcome import MANAGER_UP, WelcomeView, agent_button, claude_text
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.agent_adapters import codex as codex_adapter
 from aisquare.core.agent_adapters import get_adapter
+from aisquare.core.agent_adapters import kimi as kimi_adapter
 from aisquare.models import FleetAgentStatus
 from aisquare.services import first_run
 from aisquare.services.first_run import ClaudeState
@@ -37,6 +40,7 @@ from tests.test_ui_welcome import (  # noqa: F401  (fixtures: pytest finds them 
     Machine,
     _ready_machine,
     card,
+    first_candidate,
     fleet_rows,
     hosted,
     in_shell,
@@ -46,7 +50,7 @@ from tests.test_ui_welcome import (  # noqa: F401  (fixtures: pytest finds them 
     scripted,
     visible,
 )
-from tests.ui_workers import settle_page
+from tests.ui_workers import settle_page, settle_until
 
 HOME = Path("/home/dev/.codex")
 CODEX_MISSING = ClaudeState(wanted="codex", source="default", agent="codex", home=HOME)
@@ -120,7 +124,7 @@ def test_codex_missing_links_its_install_page_and_check_again() -> None:
 def test_with_neither_installed_both_install_pages_are_linked() -> None:
     title, text = hosted(Machine(claude=[NEITHER]), _look)
     assert title.startswith("2  Coding agent")
-    assert "No coding agent is installed" in text
+    assert "No coding agent is installed. Install Claude Code, Codex or Kimi Code, as" in text
     assert text.index("Claude Code:") < text.index(CLAUDE_PAGE)
     assert text.index("Codex:") < text.index(CODEX_PAGE)
     assert accounts_core.INSTALL_COMMAND not in text and codex_adapter.INSTALL_COMMAND not in text
@@ -246,6 +250,48 @@ def test_step_three_names_codex_and_its_hooks_review(tmp_path: Path) -> None:
     assert "/hooks" in text and "Claude Code" not in text
     trusted, _ = _ready_machine(tmp_path, claude=[CODEX_TRUSTED])
     assert "/hooks" not in hosted(trusted, go)
+
+
+@pytest.mark.parametrize("agent", ["kimi", "codex"])
+def test_step_three_names_no_trust_question_an_agent_does_not_ask(
+    agent: str, tmp_path: Path
+) -> None:
+    """Every launch of ours tells Kimi Code its folder is trusted (``launches_trusted``), so it
+    asks nothing. Welcome said it asks once, and after the start told the user to answer that
+    question, for as long as the wait on it ran: until their first message, 30 minutes at most.
+    Codex, which does ask, is the control."""
+    kimi = dataclasses.replace(
+        CODEX_TRUSTED,
+        wanted="kimi",
+        agent="kimi",
+        home=Path("/home/dev/.kimi-code"),
+        binary="/opt/bin/kimi",
+        version="2.9.0",
+        installed=("kimi",),
+    )
+    state = kimi if agent == "kimi" else CODEX_TRUSTED
+    unanswered = threading.Event()
+    machine, _ = _ready_machine(tmp_path, claude=[state], trust=unanswered)
+
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str, str, bool]:
+        before = card(page, "fleet-status")
+        first_candidate(page).press()  # the pick, the wait on the answer left open
+        await settle_until(
+            host, lambda: MANAGER_UP in card(page, "fleet-status"), group=welcome.WORKER_GROUP
+        )
+        seen = before, card(page, "fleet-status"), page.holds_the_sharing_ask()
+        unanswered.set()
+        await settle_page(host)
+        return seen
+
+    before, after, held = hosted(machine, go)
+    asks = agent == "codex"
+    assert kimi_adapter.LAUNCH_ENV["KIMI_CODE_TRUST_WORKSPACE"] == "1", "what makes it so"
+    assert "Pick a repo and its manager starts" in before, before
+    assert ("asks once whether you trust this folder" in before) is asks, before
+    assert ("question about trusting this folder" in after) is asks, after
+    assert "tell it what to build" in after and held is asks, after
+    assert bool(machine.waited) is asks, "nobody waits on a question that is not asked"
 
 
 # --------------------------------------------------------------------------- in the shell

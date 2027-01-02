@@ -18,6 +18,7 @@ with ``/exit``, it ends through its ``SessionEnd``; restarted, it resumes the sa
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shlex
@@ -35,7 +36,7 @@ from typing import Any, TypeVar
 
 import pytest
 
-from aisquare.core import agents, selfcli
+from aisquare.core import agents, claude_accounts, selfcli
 from aisquare.core.agent_adapters import kimi, kimi_asks, kimi_config
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
@@ -45,7 +46,16 @@ from aisquare.services import fleet, one_model, remote_actions, settings, team
 from aisquare.services.agent_events import _TURN_ENDED
 from aisquare.services.remote_server import RequestError
 from tests import kimi_hook_tap
-from tests.test_claude_native import DONE, Stub, Turn, _Messages, end_server, scrub_agent_env
+from tests.test_claude_native import (
+    DONE,
+    Stub,
+    Turn,
+    _Messages,
+    _turn,
+    end_server,
+    scrub_agent_env,
+    text_reply,
+)
 
 pytestmark = [
     pytest.mark.skipif(
@@ -87,6 +97,8 @@ class KimiService(_Messages):
     policy with :attr:`Stub.minimum`, when set, as the least CLI version that may run (2.9.0
     posts ``{"name": "client_upgrade_policy"}`` there before its start), and nothing else.
     Each config asked for is kept, by name, in the stub's ``asked`` when the test gave it one,
+    its request for a suggestion of the next prompt (2.12.0, :data:`ASKS_FOR_ONE`) gets
+    :attr:`Stub.suggests`, when set, and none without it,
     and a connection that closed before its first request line is counted in its ``dropped``:
     2.9.0 gives its policy fetch 2 s (``AbortSignal.timeout(2e3)``, no setting moves it, and
     its preflight reads no cache), and on a loaded machine it can give up before it sends a
@@ -109,7 +121,8 @@ class KimiService(_Messages):
 
     def do_POST(self) -> None:
         if not self.path.split("?", 1)[0].endswith("/client_configs"):
-            super().do_POST()
+            if not self._suggested():
+                super().do_POST()
             return
         size = int(self.headers.get("content-length") or 0)
         asked = json.loads(self.rfile.read(size) or b"{}")
@@ -122,6 +135,26 @@ class KimiService(_Messages):
             self._send(200, json.dumps(answer).encode())
         else:
             self._send(404, b"{}")
+
+    def _suggested(self) -> bool:
+        """Whether this request was for a suggestion, answered here."""
+        raw = self.rfile.read(int(self.headers.get("content-length") or 0))
+        self.rfile = io.BytesIO(raw)  # the stub reads it again
+        body = json.loads(raw or b"{}")
+        turn = _turn(body, self.path)
+        if ASKS_FOR_ONE not in turn.said:
+            return False
+        with self.server.lock:
+            self.server.turns.append(turn)
+        words = getattr(self.server, "suggests", None)
+        text = json.dumps({"show": "yes" if words else "no", "message": words or ""})
+        self._reply(body, turn.model, text_reply(turn.model, text), text)
+        return True
+
+
+ASKS_FOR_ONE = "[SUGGESTION MODE"
+"""How 2.12.0's own request for what the person might type next begins, a turn of its own to the
+model after each of theirs (its ``PROMPT_PREDICTION_INSTRUCTION``)."""
 
 
 #: Where 2.9.0 calls a package global by its path alone (``classifyByPathHeuristic``).
@@ -393,7 +426,7 @@ def test_a_kimi_coder_spawns_on_a_task_joins_runs_a_tool_stops_and_resumes_its_s
         guards = [t for t in config["hooks"] if f" hook {kimi_asks.HOOK} " in t["command"] + " "]
         assert [(t["event"], t["matcher"]) for t in guards] == [("PreToolUse", kimi_asks.MATCHER)]
         assert [r for r in config["permission"]["rules"] if kimi_asks.is_ask_rule(r)]
-        assert config["disable_feedback_survey"] is True
+        assert not {"prompt_prediction", "disable_feedback_survey"} & set(config), "theirs"
         servers = json.loads((kit.home / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         assert "aisquare" in servers
 
@@ -1147,3 +1180,109 @@ def test_a_kimi_agent_that_waits_is_switched_to_the_one_model_with_its_conversat
             "its SessionEnd",
             back.pane_id,
         )
+
+
+def test_kimis_own_suggestion_is_asked_for_by_nobody_and_taken_for_no_draft(
+    stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Since 2.12.0 Kimi Code asks its model after each turn what the person might type next, and
+    draws it in its empty box (tester-108's walk of KM1: a tell refused, a note that woke nobody,
+    a second call to the model a turn). In the person's own home,
+    where rlx writes no word on it, it is drawn, and rlx reads an empty box: a tell lands alone,
+    ``fleet peek`` says what the words are, and a stop ends it by its own ``/exit``. In an account
+    rlx made, no such call is made. 2.9.0 makes none either way, and passes over the setting."""
+    from tests.test_kimi_cli_accounts import _sign_in
+
+    stub.RequestHandlerClass = KimiService
+    stub.suggests = SUGGESTION  # type: ignore[attr-defined]
+    suggests = tuple(map(int, _installed().split(".")[:2])) >= (2, 12)
+
+    def asked() -> int:
+        return len([turn for turn in kit.turns() if ASKS_FOR_ONE in turn.said])
+
+    def told(row: FleetAgent, sid: str, words: str) -> None:
+        before = len(kit.turns())
+        receipt = fleet.tell(kit.project, row.label, words)
+        assert receipt.typed == "yes", receipt
+        kit.until(
+            lambda: [t for t in kit.turns()[before:] if words in t.said], 120, words, row.pane_id
+        )
+        kit.until(lambda: kit.state(sid) == "waiting", 120, f"idle after {words}", row.pane_id)
+
+    def started(account: str | None = None) -> tuple[FleetAgent, str]:
+        before = len(kit.turns())
+        row = fleet.spawn(
+            kit.project, "coder", agent=AGENT, prompt="first words", account=account
+        ).agent
+
+        def its_session() -> str | None:  # by its own id: the one stopped before has its label
+            with store_session() as handle:
+                own = handle.get_fleet_agent(row.id)
+            return own.session_id if own is not None else None
+
+        sid = kit.until(its_session, 120, "its session", row.pane_id)
+        kit.until(  # its prompt's hook has run by then: what follows is that turn's end
+            lambda: [t for t in kit.turns()[before:] if "first words" in t.said],
+            120,
+            "its first turn",
+            row.pane_id,
+        )
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after it", row.pane_id)
+        return row, sid
+
+    def stopped(row: FleetAgent, sid: str) -> None:
+        receipt = fleet.stop(kit.project, row.label)
+        assert receipt.killed is None and not receipt.withheld, receipt
+        kit.until(
+            lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            row.pane_id,
+        )
+
+    with kimi_kit(stub, monkeypatch) as kit:
+        row, sid = started()
+        for words in ("do the first part", "do the second part"):
+            if suggests:
+                kit.until(
+                    lambda: f"> {SUGGESTION}" in " ".join(kit.screen(row.pane_id).split()),
+                    60,
+                    "its suggestion",
+                    row.pane_id,
+                )
+                seen = "\n".join(fleet.peek(kit.project, row.label).lines)
+                assert f'(Kimi Code suggests: "{SUGGESTION}", not typed)' in seen, seen
+            told(row, sid, words)
+        if suggests:
+            kit.until(lambda: asked() >= 3, 60, "its request after the last turn", row.pane_id)
+        else:
+            assert asked() == 0
+        typed = [turn.said for turn in kit.turns() if ASKS_FOR_ONE not in turn.said]
+        assert not [said for said in typed if SUGGESTION in said], typed
+        own = tomllib.loads((kit.home / "config.toml").read_text(encoding="utf-8"))
+        assert not {"prompt_prediction", "disable_feedback_survey"} & set(own)
+        stopped(row, sid)
+
+        made = claude_accounts.create_account(AGENT)
+        _sign_in(made.config_dir, base_url=f"{stub.url}/coding/v1")
+        config = made.config_dir / "config.toml"
+        login = config.read_text(encoding="utf-8")
+        config.write_text(model_config(stub) + "\n" + login, encoding="utf-8")
+        before = asked()
+        row, sid = started(str(made.slot))
+        written = tomllib.loads(config.read_text(encoding="utf-8"))
+        assert written["prompt_prediction"] == {"enabled": False}
+        told(row, sid, "say hello")
+        time.sleep(3)  # it asks right after a turn
+        assert asked() == before
+        assert SUGGESTION not in kit.screen(row.pane_id)
+        stopped(row, sid)
+
+
+SUGGESTION = "run the tests now"
+
+
+def _installed() -> str:
+    from tests.run_kimi_native import installed_version
+
+    return installed_version()

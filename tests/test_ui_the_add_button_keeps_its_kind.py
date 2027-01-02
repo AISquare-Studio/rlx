@@ -20,12 +20,12 @@ from rich.text import Text
 from textual.pilot import Pilot
 from textual.widgets import Button, OptionList
 
-from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, NATIVE_KIMI
-from aisquare.cli.ui.kimi_dialog import KimiAddScreen
+from aisquare.cli.ui.account_menus import ERGO, NATIVE_KIMI
+from aisquare.cli.ui.provider_dialog import ErgoAddScreen
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.cli.ui.views.accounts import AccountsTable, AccountsView, account_kinds
 from aisquare.core import claude_accounts as core
-from aisquare.core import experimental, kimi_accounts
+from aisquare.core import kimi_accounts
 from aisquare.core.store import store_session
 from aisquare.core.tmux import WindowInfo
 from aisquare.models import AccountsOverview, ClaudeAccount, ClaudeInstall
@@ -49,11 +49,11 @@ CLAUDE = core.AGENT
 CODEX = "codex"
 KEY = "accounts.add_kind"
 RC_KIMI_KEY = "kimi"
-"""The word rc/0.10.5 kept a Kimi-key choice as, still the one kept (NIT-1 of the test of #993)."""
+"""The word rc/0.10.5 to 0.10.7 kept a Kimi-key choice as (NIT-1 of the test of #993)."""
 LABELS = {
     CLAUDE: "+ Add Claude Code account",
     CODEX: "+ Add Codex account",
-    KIMI_KEY: "+ Add Kimi Code account",
+    ERGO: "+ Add Amazon Ergo account",
 }
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -80,7 +80,7 @@ def started(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     slot and its window are scripted, and its poll is never due."""
     agents: list[str] = []
 
-    def begin(slot: int | str | None, *, agent: str = CLAUDE) -> ClaudeAccount:
+    def begin(slot: int | str | None, *, agent: str = CLAUDE, **_: Any) -> ClaudeAccount:
         assert slot is None, "an add is a fresh slot's"
         agents.append(agent)
         return ClaudeAccount(
@@ -142,8 +142,8 @@ def marked(entries: dict[str, str]) -> list[str]:
 
 
 async def leave(pilot: Pilot[None], view: AccountsView) -> None:
-    """Give up what an add opened: the Kimi box, or the sign-in below."""
-    if isinstance(pilot.app.screen, KimiAddScreen):
+    """Give up what an add opened: the key's box, or the sign-in below."""
+    if isinstance(pilot.app.screen, ErgoAddScreen):
         await pilot.press("escape")
     elif view.login is not None:
         view._abandon_login("the test is done with it")
@@ -164,13 +164,13 @@ def test_a_fresh_homes_button_says_it_adds_a_claude_code_account_and_does(
     (label, tooltip), entries, at = drive(go, overview=EVERYTHING)
     assert label == LABELS[CLAUDE]
     assert tooltip == "add a new Claude Code account · ▾ changes which kind this button adds"
-    assert list(entries) == [CLAUDE, CODEX, KIMI_KEY, ERGO]
+    assert list(entries) == [CLAUDE, CODEX, NATIVE_KIMI, ERGO]
     assert marked(entries) == [CLAUDE] and at == CLAUDE
     assert started == [CLAUDE]
     assert stored() is None, "nothing was chosen: nothing is kept"
 
 
-@pytest.mark.parametrize("kind", [CODEX, KIMI_KEY])
+@pytest.mark.parametrize("kind", [CODEX, ERGO])
 def test_a_kind_chosen_from_the_menu_starts_at_once_and_is_the_buttons_own_from_then_on(
     kind: str, started: list[str]
 ) -> None:
@@ -182,8 +182,8 @@ def test_a_kind_chosen_from_the_menu_starts_at_once_and_is_the_buttons_own_from_
         view = await open_accounts(pilot)
 
         def opened() -> str | None:
-            if isinstance(app.screen, KimiAddScreen):
-                return KIMI_KEY
+            if isinstance(app.screen, ErgoAddScreen):
+                return ERGO
             return view.login.account.agent if view.login is not None else None
 
         await add_account_of(pilot, kind)
@@ -203,12 +203,12 @@ def test_a_kind_chosen_from_the_menu_starts_at_once_and_is_the_buttons_own_from_
     assert label == LABELS[kind]
     name = label.removeprefix("+ Add ").removesuffix(" account")
     # The button says the kind by its name; its hover, with its beta mark as the ▾ says it.
-    shown = name + (" (beta)" if kind == KIMI_KEY else "")
+    shown = name + (" (beta)" if kind == ERGO else "")
     assert tooltip == f"add a new {shown} account · ▾ changes which kind this button adds"
     assert marked(seen["entries"]) == [kind] and seen["at"] == kind
     assert [k for k, words in seen["entries"].items() if words.endswith("· the default")] == [kind]
     assert seen["pressed"] == kind
-    assert started == ([] if kind == KIMI_KEY else [kind, kind])
+    assert started == ([] if kind == ERGO else [kind, kind])
 
 
 def test_the_choice_is_there_in_the_next_start_of_the_app_and_claude_code_can_be_chosen_back() -> (
@@ -230,9 +230,9 @@ def test_the_choice_is_there_in_the_next_start_of_the_app_and_claude_code_can_be
 
     assert drive(choosing(CODEX), overview=EVERYTHING) == (LABELS[CLAUDE], [CLAUDE])
     assert stored() == CODEX
-    assert drive(choosing(KIMI_KEY), overview=EVERYTHING) == (LABELS[CODEX], [CODEX])
-    assert stored() == RC_KIMI_KEY
-    assert drive(choosing(CLAUDE), overview=EVERYTHING) == (LABELS[KIMI_KEY], [KIMI_KEY])
+    assert drive(choosing(ERGO), overview=EVERYTHING) == (LABELS[CODEX], [CODEX])
+    assert stored() == ERGO
+    assert drive(choosing(CLAUDE), overview=EVERYTHING) == (LABELS[ERGO], [ERGO])
     assert stored() == CLAUDE
     assert drive(choosing(None), overview=EVERYTHING) == (LABELS[CLAUDE], [CLAUDE])
 
@@ -258,7 +258,7 @@ def test_the_button_is_as_wide_as_the_words_of_the_kind_chosen(kept: str, chosen
 def test_a_choice_whose_agent_is_not_installed_makes_nothing_and_does_not_stick(
     started: list[str],
 ) -> None:
-    remember(RC_KIMI_KEY)
+    remember(ERGO)
 
     async def go(pilot: Pilot[None]) -> tuple[str, str, list[str]]:
         view = await open_accounts(pilot)
@@ -267,8 +267,8 @@ def test_a_choice_whose_agent_is_not_installed_makes_nothing_and_does_not_stick(
 
     said, label, marks = drive(go, overview=_machine(CLAUDE))
     assert said.startswith("Codex is not installed — install it from "), said
-    assert (label, marks) == (LABELS[KIMI_KEY], [KIMI_KEY]), "the one before it stands"
-    assert started == [] and stored() == RC_KIMI_KEY
+    assert (label, marks) == (LABELS[ERGO], [ERGO]), "the one before it stands"
+    assert started == [] and stored() == ERGO
 
 
 def test_a_choice_refused_while_a_sign_in_is_open_does_not_stick(started: list[str]) -> None:
@@ -289,8 +289,8 @@ def test_a_choice_refused_while_a_sign_in_is_open_does_not_stick(started: list[s
 
 @pytest.mark.parametrize(
     ("kept", "installed"),
-    [(CODEX, (CLAUDE,)), (KIMI_KEY, (CODEX,)), ("an-agent-rlx-no-longer-offers", (CLAUDE, CODEX))],
-    ids=["uninstalled", "kimi without claude code", "no longer offered"],
+    [(CODEX, (CLAUDE,)), (ERGO, (CODEX,)), ("an-agent-rlx-no-longer-offers", (CLAUDE, CODEX))],
+    ids=["uninstalled", "a key without claude code", "no longer offered"],
 )
 def test_a_kept_kind_that_cannot_be_added_now_falls_back_to_claude_code(
     kept: str, installed: tuple[str, ...], started: list[str]
@@ -338,7 +338,7 @@ def test_a_store_that_cannot_be_read_or_written_costs_the_memory_alone(
 
 
 @pytest.mark.parametrize("columns", [160, 80, 70])
-@pytest.mark.parametrize("kind", [CLAUDE, CODEX, KIMI_KEY])
+@pytest.mark.parametrize("kind", [CLAUDE, CODEX, ERGO])
 def test_the_button_and_its_menu_fit_a_narrow_page_and_take_nothing_from_the_table(
     kind: str, columns: int
 ) -> None:
@@ -367,22 +367,24 @@ def test_the_button_and_its_menu_fit_a_narrow_page_and_take_nothing_from_the_tab
         await settle_until(app, lambda: bool(app.screen.query("#accounts-add-options")))
         options = app.screen.query_one("#accounts-add-options", OptionList)
         assert options.highlighted is not None
-        strip = options.render_line(options.highlighted)
-        seen["line"] = strip.text.strip()
+        chosen = options.get_option_at_index(options.highlighted)
+        assert chosen.id == kind
+        drawn = [options.render_line(y).text.strip() for y in range(options.size.height)]
+        seen["lines"] = [line for line in drawn if line.startswith("✓ ")]
         await pilot.press("escape")
         return seen
 
     seen = drive(go, overview=EVERYTHING)
     assert seen["inside"] == [True, True] and seen["room"] >= 0, seen
     assert seen["refresh at"] <= 35 and seen["table"] == 0, seen
-    assert seen["line"].startswith("✓ "), seen
+    assert len(seen["lines"]) == 1, seen
 
 
 def test_every_hint_that_names_the_button_is_true_whichever_kind_it_adds() -> None:
     """The Doctor's fix, Welcome's step 2 and first run name the ▾ and the entry to choose from
     it: the button itself may be any kind's by then. Each entry they name is on the ▾, and
     nothing left in the app or its docs names a bare *+ Add account*, or a *+ Add Claude
-    account*, which the page no longer has. An opt-in agent (Kimi Code's) is on the ▾ only
+    account*, which the page no longer has. An agent behind a switch is on the ▾ only
     where it is installed, so the ▾ is read on a machine with every agent installed."""
     every = AccountsOverview(
         claude=EVERYTHING.claude,
@@ -418,33 +420,27 @@ WITH_NATIVE = EVERYTHING.model_copy(
 )
 
 
-@pytest.mark.parametrize("switch", ["0", "1"], ids=["native-off", "native-on"])
-def test_a_kimi_key_choice_rc_0_10_5_kept_still_lands_on_the_key(
-    switch: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """NIT-1 of the test of #993: rc/0.10.5 kept a Kimi-key choice as ``kimi``, the id native
-    Kimi Code has here. Read back it is the key's, with native Kimi Code off, and on and
-    installed, where it would have been a native sign-in nobody chose."""
+@pytest.mark.parametrize("word", [RC_KIMI_KEY, "kimi-key"])
+def test_a_kimi_key_choice_kept_before_is_claude_codes_now_and_never_kimi_codes(word: str) -> None:
+    """NIT-1 of the test of #993: a Kimi-key choice was kept as ``kimi``, the id Kimi Code has
+    here. Nothing adds such an account since 0.10.8, so the button is Claude Code's, as for any
+    kind no longer listed, and not a sign-in to Kimi Code nobody chose. What was kept stays: a
+    way back to 0.10.7 finds it."""
     assert NATIVE_KIMI == kimi_accounts.AGENT
-    monkeypatch.setenv(experimental.KIMI_ENV, switch)
-    on = switch == "1"
-    remember(RC_KIMI_KEY)
+    remember(word)
 
     async def go(pilot: Pilot[None]) -> tuple[str, list[str]]:
         view = await open_accounts(pilot)
         return button(view)[0], marked((await menu(pilot))[0])
 
     label, marks = drive(go, overview=WITH_NATIVE)
-    assert marks == [KIMI_KEY]
-    # Beside native Kimi Code the key's entry has its long name (claude_provider.MENU_NAME).
-    assert label == ("+ Add Kimi (Claude Code on a Kimi key) account" if on else LABELS[KIMI_KEY])
-    assert stored() == RC_KIMI_KEY
+    assert (label, marks) == (LABELS[CLAUDE], [CLAUDE])
+    assert stored() == word
 
 
-def test_a_native_kimi_code_choice_is_kept_as_its_own_word_and_comes_back_native(
-    monkeypatch: pytest.MonkeyPatch, started: list[str]
+def test_a_kimi_code_choice_is_kept_as_its_own_word_and_comes_back_as_it(
+    started: list[str],
 ) -> None:
-    monkeypatch.setenv(experimental.KIMI_ENV, "1")
 
     async def choose(pilot: Pilot[None]) -> None:
         view = await open_accounts(pilot)
@@ -460,6 +456,4 @@ def test_a_native_kimi_code_choice_is_kept_as_its_own_word_and_comes_back_native
         return button(view)[0], marked((await menu(pilot))[0])
 
     label, marks = drive(back, overview=WITH_NATIVE)
-    # The button names the kind, never its stage (RP3c): native Kimi Code is "Kimi Code" there,
-    # and beside it the key's entry is "Kimi (Claude Code on a Kimi key)", as above.
     assert (label, marks) == ("+ Add Kimi Code account", [NATIVE_KIMI])

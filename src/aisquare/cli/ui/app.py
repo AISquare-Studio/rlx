@@ -216,6 +216,7 @@ from aisquare.cli.ui.theme import (
     theme_variable_defaults,
 )
 from aisquare.cli.ui.ticks import while_running, whole
+from aisquare.cli.ui.trust_notice import ProjectTrusted, TrustNotice
 from aisquare.cli.ui.update import (
     CHECK_WORKER,
     PLAN_WORKER,
@@ -232,6 +233,7 @@ from aisquare.cli.ui.views.accounts import (
     SignInLanded,
     UsageRead,
     WelcomeRequested,
+    enable_step,
     marks_shown,
     next_step,
 )
@@ -240,9 +242,11 @@ from aisquare.cli.ui.views.agent import (
     RESTART_WORKER,
     AgentRestarted,
     AgentView,
+    RestartUnlisted,
     open_view,
     pausable,
     pause_question,
+    restart_press,
     restart_question,
     said_held_restart,
     said_paused,
@@ -260,17 +264,27 @@ from aisquare.cli.ui.views.doctor import (
 )
 from aisquare.cli.ui.views.fleet_bulk import (
     BULK_WORKER,
+    RESUME_VIA,
     BulkAsked,
     ConfirmBulk,
     agent_toast,
     applicable,
+    ask_and_start_the_rest,
     may_not_start,
     report_toast,
 )
 from aisquare.cli.ui.views.project import ManagerTab, ProjectView
 from aisquare.cli.ui.views.settings_captain import CaptainSwitched, RemoteSwitched
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import clipboard, experimental, feature_use, instances, netcheck, paths
+from aisquare.core import (
+    clipboard,
+    experimental,
+    feature_use,
+    home_away,
+    instances,
+    netcheck,
+    paths,
+)
 from aisquare.core import program as prog
 from aisquare.core import sharing as usage_share_core
 from aisquare.core.agent_adapters import adapters, get_adapter
@@ -303,12 +317,15 @@ from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import (
     diagnostics,
     first_run_mark,
+    held_wakes,
     install_route,
     net_back,
     one_model,
     project_groups,
+    questions,
     revive,
     service_host,
+    teach_auto_mode,
 )
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fresh as fresh_service
@@ -491,6 +508,8 @@ does (``service_host.start_when_meant``, SV2): once per start, quietly."""
 ServiceStart = Callable[[], service_host.AtStart]
 """What asq's start asks to start rlx's service when it is meant to run: ``service_host.
 start_when_meant`` in production, never in an app a test builds unless the test passes one."""
+WATCHER_WORKER = "shell-watcher-renewal"
+"""The thread worker asq's start replaces a watcher of an older release on (``watch.renew``)."""
 STOPPING_TOAST_CAP = 600.0
 """Seconds a stop made with no dialog keeps its ``stopping …`` toast at most: it is taken
 down when the stop answers (``FleetApp._stopped_at_once``); this only bounds a toast whose
@@ -740,6 +759,9 @@ class _FleetRead:
     rows whose pane died (``fleet_service.live_after``): the header's "Fleet · N live", every
     project's, listed or not."""
     error: str | None = None
+    home_left: str | None = None
+    """Why the home this asq opened cannot be used any more (``home_away.Watch``): nothing of it
+    was read then."""
     taken_at: datetime = field(default_factory=datetime.now)
     home: ProjectInfo | None = None
     """The captain's home board (T2), read only while the captain is on: in the fleet's own
@@ -1010,6 +1032,9 @@ def _read_fleet(
                 fleet_service.tend_managers()
             if one_model.tick_due():  # agents that wait already, for the one model (UM1)
                 one_model.switch_waiting()
+            teach_auto_mode.close_waiting()  # Claude Code's one question rlx answers (TA1)
+            questions.look()  # and those their managers are told of (QM1)
+            held_wakes.look()  # a wake that something held back for long (NW2)
     return _FleetRead(
         capturing,
         projects,
@@ -1135,6 +1160,14 @@ class RemoteNews(Message):
         self.text = text
         self.trouble = trouble
         self.done = done
+
+
+class HomeHasLeft(Message):
+    """The files of an open app are gone, or in another folder: ``fact`` says which."""
+
+    def __init__(self, fact: str) -> None:
+        super().__init__()
+        self.fact = fact
 
 
 class QuitAsked(Message):
@@ -1437,16 +1470,10 @@ class HelpScreen(ModalScreen[None]):
             text.append("              (App settings ▸ Display can hide it)\n")
         text.append(f"\nThe line under {icons.SETTINGS_NAME}", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
-        # The line's own words (Q8), as the sidebar draws them: its own function's. Native
-        # Kimi Code off, the line is 0.10.5's, a line an agent, and so is this (KM1).
-        one_line = experimental.kimi_enabled()
-        if one_line:
-            one, by_agent, counts = (line.plain for line in _legend_lines())
-            text.append(f"  {one}\n", style="bold cyan")
-            text.append("     one agent's usable accounts and the room LEFT across them:\n")
-        else:
-            text.append("  ● Claude: 3 accounts · 58% left\n", style="bold cyan")
-            text.append("     the usable Claude accounts and the room LEFT across them; the dot:\n")
+        # The line's own words (Q8), as the sidebar draws them: its own function's.
+        one, by_agent, counts = (line.plain for line in _legend_lines())
+        text.append(f"  {one}\n", style="bold cyan")
+        text.append("     one agent's usable accounts and the room LEFT across them:\n")
         text.append("     each account 100 - max(session % used, week % used), averaged —\n")
         text.append("     ")
         # The line's own dots, so the legend paints exactly what the line does.
@@ -1467,12 +1494,6 @@ class HelpScreen(ModalScreen[None]):
         text.append("●", style=RED)
         text.append(" and ⚠ — accounts that need a login (signed out, token expired or refused);\n")
         text.append("     the dot is red when every enabled account needs one\n")
-        if not one_line:
-            text.append("  ● Codex: 1 account · 70% left\n", style="bold cyan")
-            text.append("     another agent's accounts (Codex's), read the same way, on a line\n")
-            text.append("     of their own under the first\n")
-            text.append("\nEsc closes this", style="dim")
-            return text
         text.append(f"  {by_agent}\n", style="bold cyan")
         text.append("     more than one agent's accounts: each agent's count and its own room\n")
         text.append("     left under its mark, never one figure for two agents' quotas; the\n")
@@ -2076,6 +2097,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         star: bool = False,
         whats_new: bool = False,
         bring_back: Callable[..., object] | None = None,
+        renew_the_watcher: Callable[[], str | None] | None = None,
     ) -> None:
         super().__init__()
         register_themes(self)  # rlx, offered and restored like every built-in theme
@@ -2090,6 +2112,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """The projects ``aisquare ui --project/--group`` listed; ``None`` lists every one."""
         self._workers = self._worker_threads = _WorkerThreads(self)
         """Textual's own manager, which ``self.workers`` reads, and the threads it ran."""
+        self._home_watch = home_away.Watch()
         self._hand_off_since = 0.0
         """When the pending hand-over was asked for (``_hand_off_clock``)."""
         self._hand_off_overdue = False
@@ -2130,6 +2153,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._star = StarAsk(self) if star else None
         """The star engine (ST1, ``cli.ui.star_ask``): the asq a person opens has it
         (``run_ui``); an app a test builds has none unless it asks, so no test asks ``gh``."""
+        self._trust = TrustNotice(self) if star else None
+        """Each yes to a project's own code, shown once (``cli.ui.trust_notice``), in the asq a
+        person opens alone."""
         self._share = ShareAsk(self) if star else None
         """*Your week* pointed out (SHR1, ``cli.ui.share_ask``), in the asq a person opens alone, as
         the star's: never both in one run."""
@@ -2148,6 +2174,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """Asked once, at the start, off the UI thread: bring back the agents a *Quit rlx and
         stop agents* stopped (``quit_choices.bring_back_waiting``, QR1). ``None`` in an app
         a test builds without one."""
+        self._renew_the_watcher = renew_the_watcher
+        """Asked once, at the start: put a watcher of this release in the place of one that an
+        older rlx left running (:meth:`_start_the_service`). ``None`` in an app a test builds."""
         self._release_asked_at = 0.0
         """When the release check was last asked (``time.monotonic``): the housekeeping tick
         asks again once ``updates.ASK_EVERY_SECONDS`` have passed (:meth:`_housekeeping`)."""
@@ -2181,9 +2210,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         answer hands over (:meth:`_update_pressed`)."""
         self._update_screen: UpdateScreen | None = None
         """The ⬆ dialog last opened, read as it closes."""
-        self._moving_home_only = False
-        """Whether the last ⬆ press was *Restart & move*: the home's move alone (0.10.2.1),
-        which pauses every other rlx window itself, so none refuses its hand-over."""
+        self._resuming_only = False
+        """Whether the last ⬆ press was *Restart & resume*: what a move of the home left paused,
+        alone (0.10.2.1). It installs nothing, so no other rlx window refuses its hand-over."""
         self._accounts = accounts
         self.accounts_overview: AccountsOverview | None = None
         """The last Accounts frame that was read; ``None`` before the first or when disabled."""
@@ -2337,6 +2366,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._bulk_action: fleet_service.BulkAction = "pause"
         """What the shell's own :data:`BULK_WORKER` does (a card's pause or resume): the verb
         of its error toast."""
+        self._bulk_of: tuple[ProjectInfo, fleet_service.BulkPlan] | None = None
+        """Whose agents it paused or resumed last, and the plan its dialog showed."""
         self.captain_on = experimental.captain_enabled()
         """The experimental captain, read at the start: off, there is no Start captain, captain
         row or captain view, and no ui receiver is started (:meth:`on_mount`). Settings'
@@ -2417,6 +2448,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._star.star_opened()  # its good moments, from here on (ST1)
         if self._share is not None:
             self._share.share_opened()
+        if self._trust is not None:
+            self._trust.trust_opened()
         if self._whats_new_wanted and whats_new_service.releases_with_notes():
             from aisquare.cli.ui.whats_new import WhatsNew
 
@@ -3158,6 +3191,27 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         self._start_fleet_read(asked, then)
 
+    @on(HomeHasLeft)
+    def _home_has_left(self, event: HomeHasLeft) -> None:
+        """The home's disk was pulled out, or the home is in another folder now: the page that
+        waits for it covers everything, and the app opens again once it is there, as what it
+        shows and holds open is of the home that was."""
+        from aisquare.cli.ui.home_gone import HomeGone
+
+        if self.hand_off is not None or any(isinstance(s, HomeGone) for s in self.screen_stack):
+            return
+        self.push_screen(HomeGone(event.fact), self._home_answered)
+
+    def _home_answered(self, answer: str | None) -> None:
+        if answer == "quit":
+            self.call_later(self.action_quit)
+            return
+        flags = [word for project in sorted(self.scope or ()) for word in ("--project", project)]
+        self.hand_off = ("ui", *flags)
+        self._hand_off_since = _hand_off_clock()
+        self._hand_off_overdue = False
+        self._exit_when_read()
+
     def _start_fleet_read(self, asked: int, then: Callable[[], object] | None = None) -> None:
         """Start the fleet read that answers the calls up to number ``asked``, the newest."""
         after = [*self._fleet_owed_after, *([] if then is None else [then])]
@@ -3175,21 +3229,25 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             project: [seat.id for seat in seats if seat.gone or seat.stopped]
             for project, seats in self.sidebar.managers.items()
         }
+
+        def read() -> _FleetRead:
+            left = self._home_watch.left()  # first: a store on a disk that is gone ends asq
+            if left is not None:
+                return _FleetRead(self.capturing, error=left, home_left=left)
+            frame = _read_frame(
+                self.show_captured,
+                self.captain_on,
+                self._fleet_viewed,
+                self.scope,
+                sweep_folded=sweep,
+                done_after=done_after,
+                seated=seated,
+                ended=ended,
+            )
+            return replace(frame, ui_saves=saves, power_saver_saves=power_saves)
+
         self._fleet_worker = self.run_worker(
-            lambda: replace(
-                _read_frame(
-                    self.show_captured,
-                    self.captain_on,
-                    self._fleet_viewed,
-                    self.scope,
-                    sweep_folded=sweep,
-                    done_after=done_after,
-                    seated=seated,
-                    ended=ended,
-                ),
-                ui_saves=saves,
-                power_saver_saves=power_saves,
-            ),
+            read,
             name=FLEET_WORKER,
             group=FLEET_WORKER,
             thread=True,
@@ -3265,6 +3323,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         (d13455de). The order is the calls' count, not a clock: on Windows' 15.6 ms steps
         a tick and the read just before it read the same time, and the tie lost the read
         after a wait (738d5594). ``None`` (the first frame, which no call asked for) asks."""
+        if read.home_left is not None:
+            self.post_message(HomeHasLeft(read.home_left))
+            return
         sidebar = self.sidebar
         self.capturing = read.capturing
         self._follow_bell(read.silence, read.ui_saves)  # before the frame's rows can ring (OA2)
@@ -3451,6 +3512,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._show_agents_named(marks_shown(overview.accounts))
             for view in self.query(AccountsView):
                 view.show(overview)
+            if len(self.screen_stack) > 1:  # the page's add menu, which covers the page
+                from aisquare.cli.ui.account_menus import AddAccountMenu
+
+                if isinstance(self.screen, AddAccountMenu):
+                    self.screen.show_frame(overview)
         # The read owed first: an AccountsChanged that landed while this read was in flight
         # asked for the frame AFTER the change, and the headroom it is due waits for that
         # frame — spent on this one, the ⚠ lagged a sign-out by a minute (review of #261, N1).
@@ -3528,10 +3594,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         result = event.worker.result
         if event.state is WorkerState.SUCCESS and isinstance(result, list) and result:
             (agent, summary, every_needs_login, _enabled), *others = result
-            if others and experimental.kimi_enabled():
+            if others:
                 # One line counts every agent's accounts: its dot is red only when every
-                # enabled account of every agent needs a login (N2, over them all). Off
-                # (KM1), a line an agent, each dot over its own as in 0.10.5.
+                # enabled account of every agent needs a login (N2, over them all).
                 enabled = sum(count for *_, count in result)
                 needs = sum(read.needs_login for _, read, _, _ in result)
                 every_needs_login = bool(enabled) and needs >= enabled
@@ -3930,6 +3995,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         if event.worker.name == SERVICE_START_WORKER:
             self._service_started(event)
+            return
+        if event.worker.name == WATCHER_WORKER:
+            self._watcher_renewed(event)
             return
         if event.worker.name != _DOCTOR_WORKER:
             return
@@ -5065,6 +5133,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         )
         self.push_screen(menu, chosen)
 
+    def on_restart_unlisted(self, event: RestartUnlisted) -> None:
+        """*Restart…* on a project's page, of a manager that runs in a window these files know
+        nothing of: as its row's menu restarts it."""
+        self._agent_action(event.status, RESTART)
+
     def _rename_from_menu(self, agent_id: str) -> None:
         refusal = self.sidebar.open_agent_rename(agent_id)
         if refusal is not None:
@@ -5089,9 +5162,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             ask_first(self, pause_box, lambda: self._menu_start(agent, AGENT_PAUSE))
         elif kind == RESTART:
             restart_box: ConfirmActionScreen[bool] = ConfirmActionScreen(
-                RESTART, restart_question(status)
+                RESTART, restart_question(status), always=status.runs_unlisted
             )
-            ask_first(self, restart_box, lambda: self._menu_start(agent, RESTART))
+            press = restart_press(status)
+            ask_first(self, restart_box, lambda: self._menu_start(agent, RESTART, press=press))
 
     def _menu_start(
         self, agent: FleetAgent, kind: str, *, press: fleet_service.PersonsPress | None = None
@@ -5109,11 +5183,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._menu_actions[worker] = agent
 
     def restarting_pane(self, server: TmuxServer | None, pane_id: str | None) -> bool:
-        """Whether a restart an agent's menu started here (no view of it open: a project's
-        Manager tab may show it) is replacing the agent at ``pane_id`` on ``server``: that pane
-        then says nothing of going (``TerminalPane._replaced_by_restart``)."""
+        """Whether a restart or a pause an agent's menu started here (no view of it open: a
+        project's Manager tab may show it) is stopping the agent at ``pane_id`` on ``server``:
+        that pane then says nothing of going (``TerminalPane._replaced_by_restart``)."""
         return any(
-            worker.name == RESTART_WORKER
+            worker.name in (PAUSE_WORKER, RESTART_WORKER)
             and not worker.is_finished
             and agent.pane_id == pane_id
             and server is not None
@@ -5166,34 +5240,54 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         def confirmed(plan: fleet_service.BulkPlan | None) -> None:
             if plan is None or not plan.acts or may_not_start(self):
                 return
-
-            def tell(receipt: fleet_service.BulkReceipt) -> None:
-                with contextlib.suppress(Exception):  # a toast lost as asq quits, not an agent
-                    self.call_from_thread(agent_toast, self, receipt, action)
-
-            self._bulk_action = action
-            self.run_worker(
-                lambda: fleet_service.bulk(
-                    action,
-                    managers_only=plan.managers_only,
-                    shown=plan,
-                    on_receipt=tell,
-                    projects=[target],
-                ),
-                name=BULK_WORKER,
-                group=BULK_WORKER,
-                thread=True,
-                exit_on_error=False,
-            )
+            # A resume is a person's press, for the question about the project's own code.
+            press = fleet_service.PersonsPress(via=RESUME_VIA) if action == "resume" else None
+            self._run_bulk(target, plan, press)
 
         self.push_screen(ConfirmBulk(action, project), confirmed)
 
+    def _run_bulk(
+        self,
+        project: ProjectInfo,
+        plan: fleet_service.BulkPlan,
+        press: fleet_service.PersonsPress | None,
+    ) -> None:
+        """A card's pause or resume of ``project``'s agents, on the plan its dialog showed."""
+        action = plan.action
+
+        def tell(receipt: fleet_service.BulkReceipt) -> None:
+            with contextlib.suppress(Exception):  # a toast lost as asq quits, not an agent
+                self.call_from_thread(agent_toast, self, receipt, action)
+
+        self._bulk_action, self._bulk_of = action, (project, plan)
+        self.run_worker(
+            lambda: fleet_service.bulk(
+                action,
+                managers_only=plan.managers_only,
+                shown=plan,
+                on_receipt=tell,
+                projects=[project],
+                press=press,
+            ),
+            name=BULK_WORKER,
+            group=BULK_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
     def _bulk_done(self, event: Worker.StateChanged) -> None:
-        """A card's pause or resume is done: its summary, and the frame read again."""
+        """A card's pause or resume is done: its summary, and the frame read again. A resume
+        that waits for the person's answer about the project's own code asks it, and goes on."""
         if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
             return
         report_toast(self, event, self._bulk_action)
         self.refresh_data()
+        report = event.worker.result
+        if self._bulk_of is not None and isinstance(report, fleet_service.BulkReport):
+            project, plan = self._bulk_of
+            ask_and_start_the_rest(
+                self, report, plan, lambda rest, press: self._run_bulk(project, rest, press)
+            )
 
     def on_start_fresh(self, event: StartFresh) -> None:
         """*Start fresh…*, from a card's menu or a Settings tab: ask (:class:`ConfirmFresh`,
@@ -5676,7 +5770,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         it names started (``event.agent``: the Spawn dialog's), and the way back once it lands
         (``event.return_to``)."""
         await self.on_accounts_selected(AccountsSelected(return_to=event.return_to))
-        self.query_one("#accounts", AccountsView).begin_claude_sign_in(None, agent=event.agent)
+        view = self.query_one("#accounts", AccountsView)
+        view.begin_new_account(event.agent)
 
     def _content_switched(self, current: str | None) -> None:
         """Any other page than Accounts drops the way back: the user went elsewhere first. A
@@ -5691,9 +5786,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     async def on_sign_in_landed(self, event: SignInLanded) -> None:
         """A sign-in landed: back to where it was started from, used once — or, from
-        nowhere in particular, the one step after it on the Accounts page (#286)."""
+        nowhere in particular, the one step after it on the Accounts page (#286). An account
+        that waits to be enabled has that step first, unless the picker or the Spawn dialog
+        names it: *Start manager* and Welcome's start name none."""
         back, self.after_sign_in = self.after_sign_in, None
-        if back is None:
+        if event.held is not None and (back is None or back.kind == "welcome"):
+            self.after_sign_in = back
+            self.query_one("#accounts", AccountsView).show_next_step(enable_step(event))
+        elif back is None:
             self._say_next_step()
         elif back.kind == "welcome":
             await self.action_welcome()
@@ -5706,8 +5806,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._reopen_spawn(back, event.ref)
 
     def on_sign_in_abandoned(self, event: SignInAbandoned) -> None:
-        """No login landed: nothing is reopened, and the one toast says so."""
-        back, self.after_sign_in = self.after_sign_in, None
+        """No login landed: nothing is reopened, and the one toast says so. Welcome still is,
+        where the account of an earlier sign-in waits to be enabled: that leads there."""
+        back = self.after_sign_in
+        waits = self.query_one("#accounts", AccountsView).offers_enable
+        if waits and back is not None and back.kind == "welcome":
+            return
+        self.after_sign_in = None
         if back is not None:
             where = {"welcome": "Welcome", "picker": "the picker", "spawn": "the Spawn dialog"}
             self.notify(f"no sign-in landed — {where[back.kind]} was not reopened", timeout=6)
@@ -5930,9 +6035,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         An answer that nothing is newer than the version that runs takes the row away and
         says so, and closes the dialog, or keeps it from opening (:meth:`_update_planned`
         opens none without an offer): before the plan was read, the click opened nothing and
-        the row went in silence (review of #301, m2). But not with a home from before 0.10.2
-        to move (#31), or the tray extra this install lacks (PL15): the dialog and the row
-        stay, as the move or the tray alone."""
+        the row went in silence (review of #301, m2). But not with agents a move of the home
+        left paused (#31), or the tray extra this install lacks (PL15): the dialog and the row
+        stay, as the resume or the tray alone."""
         if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR):
             return
         if event.worker is not self._refresh_worker:
@@ -6056,7 +6161,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             worker.name == PRESS_WORKER and not worker.is_finished for worker in self.workers
         ):
             return
-        self._moving_home_only = screen is not None and screen.moves_home_only
+        self._resuming_only = screen is not None and screen.resumes_only
         snapshot = self.snapshot
         project_ids: set[str] = set()
         if snapshot is not None:
@@ -6110,11 +6215,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
 
     def _start_the_service(self) -> None:
-        """asq's start (SV2): rlx's service started, off the UI thread, when it is meant to run
-        and none does, as the next login would start it, so the menu bar icon shows now; through
-        the OS where its login item is set up, which loads one launchd has not loaded yet. Once
-        per start, quietly: no toast, no bell, no need (rlx healing itself is no need). One that
-        will not start is the Doctor's service row's to say, with its start button."""
+        """asq's start: a watcher of an older release replaced (``watch.renew``), and the one line
+        where it is left as it is (:meth:`_watcher_renewed`). And (SV2) rlx's service started, off
+        the UI thread, when it is meant to run and none does, as the next login would start it, so
+        the menu bar icon shows now; through the OS where its login item is set up, which loads one
+        launchd has not loaded yet. Once per start, quietly: no toast, no bell, no need (rlx healing
+        itself is no need). One that will not start is the Doctor's service row's to say, with its
+        start button."""
+        if self._renew_the_watcher is not None:
+            self.run_worker(
+                self._renew_the_watcher,
+                name=WATCHER_WORKER,
+                group=WATCHER_WORKER,
+                thread=True,
+                exit_on_error=False,
+            )
         if self._service_start is None:
             return
         self.run_worker(
@@ -6124,6 +6239,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             thread=True,
             exit_on_error=False,
         )
+
+    def _watcher_renewed(self, event: Worker.StateChanged) -> None:
+        """What a person has to do about a watcher that the start left as it was: one toast."""
+        if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, str):
+            self.notify(event.worker.result, severity="warning", timeout=12, markup=False)
 
     def _service_started(self, event: Worker.StateChanged) -> None:
         """The start's outcome, said nowhere but the Doctor: read there again after a start that
@@ -6209,8 +6329,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._star_reattach(trouble=True)
             return
         # A press for the tray alone is said calmly whichever way it went: the one line names
-        # it, and the ⬆ row still offers it (PL15). One that left its home still to move is a
-        # warning, as a press for the move always was (review of #748, MINOR 4).
+        # it, and the ⬆ row still offers it (PL15). One that left the home's move unfinished is
+        # a warning, as a press for the move always was (review of #748, MINOR 4).
         trouble = (
             bool(outcome.failed)
             or outcome.home_left
@@ -6413,6 +6533,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.query_one(f"#{VIEW_ID}", YourWeekView).when = event.when
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("settings")
+
+    def on_project_trusted(self, event: ProjectTrusted) -> None:
+        """A person's yes to a project's own code, given here: they are told once it is kept."""
+        event.stop()
+        if self._trust is not None:
+            self._trust.yes_given(event.yes)
 
     def on_maker_started(self, event: MakerStarted) -> None:
         """*Make it your own* started their agent: its row read now, and what it hands in watched
@@ -6932,9 +7058,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         others = (
             ()
             if registration is None
-            # The home's move alone asks every other rlx window to quit itself, and says so in
-            # its dialog (0.10.2.1): refused here, it was refused for what it pauses.
-            or (event.args == UPDATE_HAND_OFF and self._moving_home_only)
+            # What a move of the home left paused, brought back: nothing is installed under
+            # another rlx window (0.10.2.1).
+            or (event.args == UPDATE_HAND_OFF and self._resuming_only)
+            # A move of rlx's files closes the other windows itself, and said so in its dialog.
+            or event.args[0] == "move-home"
             # Not the rlx service: the command stops it, and the upgrade starts it again, itself
             # (``lifecycle.running_asqs`` leaves it out the same way; #32, #1743).
             else tuple(i.label for i in registration.others if i.kind != "service")
@@ -7090,11 +7218,13 @@ def _writing_workers() -> dict[str, str]:
         kimi_dialog,
         manager_dialogs,
         persona_dialogs,
+        project_code,
         provider_dialog,
         remote_workers,
         spawn,
         stop,
         suspended_bar,
+        trust_notice,
     )
     from aisquare.cli.ui.views import (
         accounts,
@@ -7107,6 +7237,7 @@ def _writing_workers() -> dict[str, str]:
         personas_tab,
         project,
         settings,
+        settings_files,
         settings_tray,
         start_at_login,
         tmux_page,
@@ -7116,6 +7247,7 @@ def _writing_workers() -> dict[str, str]:
     )
 
     return {
+        settings_files.DELETE_WORKER: "deleting the older copy of rlx's files",
         start_at_login.WRITE_WORKER: "the login item's change",
         ANSWER_WORKER: "Your week's answer",
         your_week.REMEMBER_WORKER: "Your week's count",
@@ -7123,6 +7255,7 @@ def _writing_workers() -> dict[str, str]:
         your_week.KEEP_WORKER: "your card's choices",
         your_week.PLACE_WORKER: "the place you chose",
         SERVICE_START_WORKER: "the start of rlx's service",
+        WATCHER_WORKER: "the watcher's restart",
         settings_tray.SERVICE_START_WORKER: "the start of rlx's service",
         doctor.FIX_WORKER: "a fix",
         doctor.ASK_WORKER: "a question to the manager",
@@ -7147,6 +7280,8 @@ def _writing_workers() -> dict[str, str]:
         agent.PAUSE_WORKER: "an agent's pause",
         agent.MOVE_WORKER: "an agent's move to another account",
         suspended_bar.RESUME_WORKER: "a suspended agent's resume",
+        project_code.TAKE_BACK_WORKER: "an answer about a project's own code",
+        trust_notice.TRUST_ANSWER_WORKER: "an answer about a project's own code",
         fleet_bulk.BULK_WORKER: "a restart, stop, pause or resume of many agents",
         **_quit_menu_words(),
         tmux_page.ACT_WORKER: "Settings ▸ tmux's close or adopt of a window",
@@ -7185,12 +7320,15 @@ def _waited_reads() -> dict[str, str]:
         attach,
         board,
         fresh,
+        home_gone,
+        move_files,
         one_model_block,
         persona_dialogs,
         quit_menu,
         remote_workers,
         spawn,
         terminal,
+        trust_notice,
         whats_new,
         wrapped,
     )
@@ -7202,6 +7340,7 @@ def _waited_reads() -> dict[str, str]:
         doctor,
         fleet_bulk,
         resources,
+        settings_files,
         settings_power_saver,
         settings_tray,
         start_at_login,
@@ -7211,12 +7350,19 @@ def _waited_reads() -> dict[str, str]:
     )
 
     return {
+        home_gone.LOOK_WORKER: "the look for rlx's files",
+        settings_files.READ_WORKER: "where rlx's files are",
+        move_files.COUNT_WORKER: "how much rlx's files take",
+        move_files.TIDY_WORKER: "what rlx could free first",
+        move_files.CHECK_WORKER: "the look at the folder you named",
+        move_files.OLDER_SIZE_WORKER: "how much the older copy takes",
         start_at_login.READ_WORKER: "whether rlx starts at login",
         settings_tray.DETECT_WORKER: "which terminal app is yours",
         settings_tray.SERVICE_READ_WORKER: "whether rlx's service runs",
         settings_power_saver.MACHINE_WORKER: "the machine's size, for power saver's limits",
         settings_power_saver.NOW_WORKER: "rlx's share of the machine now",
         settings_power_saver.FILE_WORKER: "power saver's switch, as the file holds it",
+        trust_notice.TRUST_LOOK_WORKER: "the look at the projects you trust",
         _DOCTOR_WORKER: "the doctor's checks",
         FLEET_WORKER: "the sidebar's read of the fleet",
         CHECK_WORKER: "the release check",
@@ -7319,8 +7465,14 @@ def _cut_off_workers() -> frozenset[str]:
 REMOTE_QUIT_QUIET_SECONDS = 0.5
 """How long ``run_ui`` waits for a Remote still stopping before it says that it is."""
 
-_HANDED_OVER = {"upgrade": "Update", "uninstall": "Uninstall"}
-"""The Doctor's button for each command it hands over (``doctor.HAND_OFFS``)."""
+_HANDED_OVER = {
+    "upgrade": "Update",
+    "uninstall": "Uninstall",
+    "ui": "Opening rlx again",
+    "move-home": "The move of rlx's files",
+}
+"""The Doctor's button for each command it hands over (``doctor.HAND_OFFS``), and what the page
+of a home that went away does once it is back (``FleetApp._home_answered``)."""
 
 _ASQS_OWN_FLAGS = frozenset({"--reopen", "--one-click"})
 """The hidden flags asq hands over with, to open it again afterwards: never in a command
@@ -7400,6 +7552,13 @@ def run_ui(**options: Any) -> None:
         selfcli.exec_self(hand_off)
 
 
+def renew_the_watcher() -> str | None:
+    """``watch.renew_at_the_apps_start``, its module loaded off the UI thread."""
+    from aisquare.services import watch
+
+    return watch.renew_at_the_apps_start()
+
+
 def _run_registered(
     registration: instances.Registration | None, options: dict[str, Any]
 ) -> tuple[str, ...] | None:
@@ -7430,6 +7589,7 @@ def _run_registered(
             "service_start": service_host.start_when_meant,
             # The agents a "Quit rlx and stop agents" stopped come back (QR1).
             "bring_back": quit_choices.bring_back_waiting,
+            "renew_the_watcher": renew_the_watcher,
             **options,
         }
     )

@@ -434,7 +434,8 @@ def _waits_for_the_reset() -> None:
     team_service.hook_handover_failed(
         "prj_alpha",
         "coder-1: not switched — no account under the line for 'coder-1' (it is on slot 1) — "
-        "every other account is over switch_at or unreadable; it stays parked until a reset",
+        "every other account is turned off, over switch_at or unreadable; "
+        "it stays parked until a reset",
         session_id=CODER_SESSION,
         label="coder-1",
     )

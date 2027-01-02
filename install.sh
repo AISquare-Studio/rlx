@@ -158,6 +158,11 @@ FIRST_RUN=0
 # unless --no-service (WANT_SERVICE=0) says not to.
 WANT_SERVICE=1
 PROJECT_DIR=""
+# Where rlx keeps its files: the folder --home named, or the answer to this run's question.
+# rlx makes a folder of its own in it, rlx-home, and ~/.rlx leads there. "" is ~/.rlx itself.
+CHOSEN_HOME=""
+HOME_NAMED=0
+HOME_ANSWERED=0
 # THE RELEASE STAMP. Empty in the repository, so the copy on `main` installs the
 # latest release. A release asset (releases/download/vX.Y.Z/install.sh) has this
 # set to its own version by scripts/stamp_installers.py, so that URL installs
@@ -1549,6 +1554,8 @@ short_circuit() {
     [ -z "$PIN_VERSION" ] || [ "$PIN_VERSION" = "$CLI_VERSION" ] || return 1
     [ "$FORCE" = 0 ] || return 1
     [ "$UPGRADE_ALL" = 0 ] || return 1
+    # A folder named for a home that is not there yet is work to do.
+    [ -z "$CHOSEN_HOME" ] || return 1
     # Gated on the flag, exactly as the agent check below already is. Without
     # it a `--no-system-deps` machine lacking tmux could never short-circuit,
     # however current everything it DID ask for was — the identical defect that
@@ -1655,6 +1662,171 @@ short_circuit() {
 }
 
 # ---------------------------------------------------------------------------
+#  6b  where rlx keeps its files — asked once, on a machine rlx has never set up
+# ---------------------------------------------------------------------------
+
+# Stops before anything is installed.
+stop_unchanged() {
+    printf '%serror%s %s Nothing was changed.\n' "$C_RED" "$C_RESET" "$*" >&2
+    exit 1
+}
+
+# Whether rlx has a home here already. A link whose disk is not connected leads nowhere and
+# is one all the same, so the link itself is looked for.
+home_is_there() {
+    [ -n "${RLX_HOME:-${AISQUARE_HOME:-}}" ] && return 0
+    for _hi_name in .rlx .aisquare; do
+        [ -e "$HOME/$_hi_name" ] && return 0
+        [ -L "$HOME/$_hi_name" ] && return 0
+    done
+    return 1
+}
+
+# A home in a folder that cannot be reached: an upgrade would go on without it, and a new empty
+# home must never be made in its place.
+refuse_a_home_away() {
+    [ -z "${RLX_HOME:-${AISQUARE_HOME:-}}" ] || return 0
+    [ -L "$HOME/.rlx" ] && [ ! -d "$HOME/.rlx" ] || return 0
+    stop_unchanged "rlx keeps its files in $(readlink "$HOME/.rlx"), which cannot be reached now. Connect that disk, then run this again."
+}
+
+# $1 as a whole path, without a trailing /: a person's ~ read as their folder.
+whole_path() {
+    # shellcheck disable=SC2088  # the two characters a person typed.
+    case "$1" in
+        "~") _wp_path=$HOME ;;
+        "~/"*) _wp_path=$HOME/${1#"~/"} ;;
+        *) _wp_path=$1 ;;
+    esac
+    while [ "$_wp_path" != / ] && [ "${_wp_path%/}" != "$_wp_path" ]; do
+        _wp_path=${_wp_path%/}
+    done
+    printf '%s' "$_wp_path"
+}
+
+# Why the folder $1 cannot be taken, as far as that shows before rlx is installed; nothing
+# when it may do. rlx itself tries the disk (place_home).
+home_folder_refusal() {
+    case "$1" in
+        /*) ;;
+        *)
+            printf '%s' "$1 is not a whole path: start it with / or ~."
+            return 0
+            ;;
+    esac
+    if [ -d "$1" ]; then
+        return 0
+    elif [ -e "$1" ]; then
+        printf '%s' "$1 is a file, not a folder."
+    elif [ ! -d "$(dirname "$1")" ]; then
+        printf '%s' "$(dirname "$1") is not there. Is the disk connected?"
+    fi
+}
+
+# --home: taken or refused before anything is installed.
+settle_named_home() {
+    [ "$HOME_NAMED" = 1 ] || return 0
+    CHOSEN_HOME=$(whole_path "$CHOSEN_HOME")
+    if [ -n "${RLX_HOME:-${AISQUARE_HOME:-}}" ]; then
+        stop_unchanged "RLX_HOME or AISQUARE_HOME says where rlx's files are already: leave out --home, or the variable."
+    fi
+    if home_is_there; then
+        # The same command run again, as a setup script does.
+        _sn_here=$(real_folder "$HOME/.rlx")
+        if [ "$CHOSEN_HOME" != "$HOME/.rlx" ] && [ "$_sn_here" != "$(own_home_folder "$CHOSEN_HOME")" ]; then
+            stop_unchanged "rlx's files are in $(aisquare_home_shown) already. Change that in rlx, in Settings, or leave out --home."
+        fi
+        CHOSEN_HOME=""
+        return 0
+    fi
+    if [ "$CHOSEN_HOME" = "$HOME/.rlx" ]; then
+        CHOSEN_HOME=""
+        return 0
+    fi
+    _sn_why=$(home_folder_refusal "$CHOSEN_HOME")
+    [ -z "$_sn_why" ] || stop_unchanged "--home: $_sn_why"
+}
+
+# rlx's own folder in the chosen one, by its real path, as rlx names it (services/home_place.py).
+own_home_folder() {
+    _oh_real=$(real_folder "$1")
+    case "$_oh_real" in
+        */rlx-home) printf '%s' "$_oh_real" ;;
+        *) printf '%s' "${_oh_real%/}/rlx-home" ;;
+    esac
+}
+
+# True when this run asks where rlx keeps its files: once, before there are any.
+home_is_asked() {
+    [ "$HOME_NAMED" = 0 ] && [ "$ASSUME_YES" = 0 ] && ! home_is_there && tty_available
+}
+
+# One answer from the terminal into CHOSEN_HOME, asked again while it cannot be a folder for
+# rlx. Enter, and a terminal that goes away, keep ~/.rlx.
+read_home_folder() {
+    while :; do
+        # shellcheck disable=SC2088  # shown to a person.
+        printf '  Folder [%s]: ' "~/.rlx"
+        _rh_said=""
+        # Without -r: a folder dropped on the terminal comes with a backslash before each space.
+        # shellcheck disable=SC2162
+        read _rh_said </dev/tty || _rh_said=""
+        case "$_rh_said" in
+            "'"*"'" | '"'*'"')
+                _rh_said=${_rh_said#?}
+                _rh_said=${_rh_said%?}
+                ;;
+        esac
+        CHOSEN_HOME=$(whole_path "$_rh_said")
+        if [ -z "$CHOSEN_HOME" ] || [ "$CHOSEN_HOME" = "$HOME/.rlx" ]; then
+            CHOSEN_HOME=""
+            return 0
+        fi
+        _rh_why=$(home_folder_refusal "$CHOSEN_HOME")
+        [ -n "$_rh_why" ] || return 0
+        note "$_rh_why"
+    done
+}
+
+choose_home() {
+    home_is_asked && [ "$DRY_RUN" = 0 ] || return 0
+    say ""
+    step "Where should rlx keep its files?"
+    note "They can grow to many gigabytes, so another disk will do. It has to be connected"
+    note "whenever rlx runs. Press Enter to keep the folder shown."
+    read_home_folder
+    HOME_ANSWERED=1
+}
+
+# Whether the installed aisquare can keep its files in a folder of the person's choice (0.10.8
+# on): asked by the exit code, as has_the_login_item asks.
+has_home_choice() {
+    aisquare move-home --to x --help >/dev/null 2>&1
+}
+
+# The chosen folder made rlx's home, before anything is written into one. rlx tries the disk
+# first, and says why one will not do; at a terminal the question is then asked again.
+place_home() {
+    [ -n "$CHOSEN_HOME" ] || return 0
+    if [ "$DRY_RUN" = 1 ]; then
+        printf '  %swould run:%s %s move-home --to %s\n' "$C_DIM" "$C_RESET" "$(program_word)" "$CHOSEN_HOME"
+        return 0
+    fi
+    has_home_choice ||
+        die "this rlx ($(version_of_aisquare)) cannot keep its files in another folder: 0.10.8 and newer can. Run this again without --home, or for a newer version."
+    step "Putting rlx's files in $CHOSEN_HOME"
+    while ! _ph_said=$(aisquare move-home --to "$CHOSEN_HOME" 2>&1); do
+        say_lines "$_ph_said"
+        [ "$HOME_NAMED" = 0 ] ||
+            die "rlx is installed, but it cannot keep its files there. Run this again with another --home, or without it."
+        note "Name another folder, or press Enter for the one shown."
+        read_home_folder
+        [ -n "$CHOSEN_HOME" ] || return 0
+    done
+    say_lines "$_ph_said"
+}
+
+# ---------------------------------------------------------------------------
 #  7  banner
 # ---------------------------------------------------------------------------
 
@@ -1713,6 +1885,10 @@ banner() {
     # settings and agents alone, and only a new one is set up.
     if [ -d "$(aisquare_home_dir)" ]; then
         _plan="$_plan$_bn_nl  keep     $(aisquare_home_shown) as it is: its projects, accounts, settings and agents"
+    elif [ -n "$CHOSEN_HOME" ]; then
+        _plan="$_plan$_bn_nl  keep     rlx's files in $(own_home_folder "$CHOSEN_HOME") ($(aisquare_home_shown) leads there)"
+    elif [ "$HOME_ANSWERED" = 0 ] && home_is_asked; then
+        _plan="$_plan$_bn_nl  ask      where rlx keeps its files (default: $(aisquare_home_shown))"
     fi
     if [ "$WANT_PROJECT" = 1 ] && [ -n "$PROJECT_DIR" ]; then
         _plan="$_plan$_bn_nl  register $PROJECT_DIR as a project"
@@ -3775,6 +3951,10 @@ Options
                        codex mcp remove chrome-devtools).
                        Without it each extra is asked about, defaulting to
                        no; --yes asks nothing.
+      --home DIR       Keep rlx's files in DIR, on any disk of this computer: in a
+                       folder rlx-home there, with ~/.rlx leading to it. For a
+                       machine rlx has never set up. Without it you are asked
+                       once, and Enter keeps ~/.rlx; --yes asks nothing.
       --project DIR    Register DIR as the project (default: $PWD if a git repo).
       --no-project     Machine setup only; register nothing.
       --no-service     Do not start the rlx service at each login, and keep
@@ -3847,6 +4027,17 @@ parse_args() {
                 shift
                 ;;
             --with=*) choose_extra "${1#--with=}" ;;
+            --home)
+                [ $# -ge 2 ] && [ -n "$2" ] || die "--home needs a folder"
+                CHOSEN_HOME=$2
+                HOME_NAMED=1
+                shift
+                ;;
+            --home=*)
+                CHOSEN_HOME=${1#--home=}
+                [ -n "$CHOSEN_HOME" ] || die "--home needs a folder"
+                HOME_NAMED=1
+                ;;
             --project)
                 [ $# -ge 2 ] || die "--project needs a directory"
                 PROJECT_DIR=$2
@@ -4044,6 +4235,8 @@ main() {
     parse_args "$@"
     hand_off "$@"
     preflight
+    refuse_a_home_away
+    settle_named_home
     detect_os
     pkg_manager
     survey
@@ -4053,10 +4246,12 @@ main() {
     if short_circuit; then
         exit 0
     fi
+    choose_home
     banner
     install_uv
     install_cli
     path_check
+    place_home
     install_tmux
     install_gh
     install_git

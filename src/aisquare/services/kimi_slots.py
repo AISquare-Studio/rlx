@@ -1,4 +1,9 @@
-"""Kimi Code-backed Claude Code accounts: add one from a Kimi Code Console key, or refresh its key.
+"""Claude Code accounts on a Kimi key: replace the key of one, or write one.
+
+rlx offers no new one since 0.10.8 (``accounts add --kimi`` without ``--slot`` is refused, and the
+app lists none to add): Kimi Code, the agent, has accounts of its own. Those there are keep working,
+and their key is replaced here. :func:`add` still writes a new slot where it is asked with none,
+which no command and no page does: the tests make theirs so, as 0.10.7 did.
 
 A Kimi slot is a managed Claude Code slot (``core.claude_accounts``) whose provider is Kimi
 Code (``core.agent_adapters.claude_provider``, the seam every other module asks). Adding one
@@ -27,7 +32,7 @@ Anything that fails after the slot was made takes the slot away again: a refused
 without Kimi Code, or a write that failed, leaves no slot behind, and a refreshed slot as it
 was.
 
-Re-adding (``accounts add --kimi`` while a Kimi slot exists) or naming a slot refreshes that
+Naming a slot (``accounts add --kimi --slot N``, the page's *Replace key*) refreshes that
 slot's key, and its region or model when given, in place: the same number, the same hooks,
 the same transcripts. A region or model not given is the slot's own: its region is the one
 asked first, and its model is kept.
@@ -126,10 +131,10 @@ def check_key(
     the key itself (a 401, or a 403 that is Kimi's own authentication error), in Kimi's words
     with the fix they call for (:func:`refusal_fix`); :class:`NoKimiCode` as soon as one takes
     the key and says the plan has no Kimi Code (``claude_kimi.plan_refused``);
-    :class:`KimiUnreachable` when none could say: no answer, an edge's 403, a 5xx, or Kimi's
-    other 403s, which take the key and answer nothing (``claude_kimi.turned_away``: membership
-    it could not verify just then, which Kimi asks to retry). The key is
-    sent and never said: no message here quotes it, Kimi's words redacted of it
+    :class:`KimiUnreachable` when none could say: no answer, an edge's or a proxy's 403, a 5xx,
+    or Kimi's other 403s, which take the key and answer nothing (``claude_kimi.turned_away``:
+    membership it could not verify just then, which Kimi asks to retry). The key is sent and
+    never said: no message here quotes it, Kimi's words redacted of it
     (``claude_kimi.kimi_words``)."""
     get = fetch or accounts_service.http_get
     regions = (
@@ -146,7 +151,7 @@ def check_key(
         reading = answer.reading
         if reading == "answered":
             return name
-        words = claude_kimi.kimi_words(answer.body, key)
+        words = answer.words(key)
         if reading == "plan_refused":
             raise NoKimiCode(
                 f"{claude_kimi.PLAN_REFUSED} ({answer.host}){claude_kimi.quoted(words)} — "

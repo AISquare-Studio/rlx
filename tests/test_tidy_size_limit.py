@@ -19,7 +19,7 @@ import json
 import re
 import tomllib
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -223,7 +223,9 @@ def test_a_pass_counts_rlx_s_folders_in_full_and_keeps_the_count_in_its_stamp(
     assert isinstance(count["seconds"], float) and count["seconds"] >= 0
     assert count["free_bytes"] == stamp["free_bytes"] == 267 * GB
     assert stamp["limit_bytes"] == 25 * GB
-    assert tidy.last_count() == tidy.Count(counted.bytes, T0, count["seconds"], 267 * GB)
+    assert tidy.last_count() == tidy.Count(
+        counted.bytes, T0, count["seconds"], 267 * GB, limit=25 * GB
+    )
 
 
 def test_the_walk_is_skipped_while_the_last_count_holds(
@@ -318,8 +320,9 @@ def test_where_tidy_deletes_nothing_a_pass_still_counts_and_frees_nothing(
 
     def plan(*, now: datetime | None = None, size_kept: bool = True) -> tidy.Plan:
         result = tidy.Plan()
-        result.roots = counted.roots
+        result.roots = replace(counted.roots, trees=frozenset({tmp_path.resolve()}))
         result.add([tidy.Item("ended-worktree", ended, 2 * GB)], remove)
+        result.roots = counted.roots
         result.sweeps.append(swept.append)  # reap's: it would delete a merged fleet/ branch
         return result
 

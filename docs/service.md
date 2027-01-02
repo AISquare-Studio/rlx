@@ -8,11 +8,19 @@ window, at the Mac or over SSH, and:
 - **Remote** keeps serving your phone, with its ngrok link, its auto-off and its switches;
 - **usage reads** go on every minute, so every agent's status line keeps the fleet's figure and
   the before-limit hand-over has fresh readings to go on;
-- a **manager nudge** that a draft or a dialog held back goes out once the input box is clear;
+- a **wake** that a draft or a dialog held back, a manager's or that of an agent with a note to it,
+  goes out once the input box is clear, and one still held after 15 minutes is told of
+  ([who hears of it](relax-principle.md#the-kinds)). `rlx watch` alone does neither;
+- Claude Code's question **"Teach auto mode about your environment?"** in an agent's window is
+  closed within a minute, with nothing read or saved ([what rlx answers itself](relax-principle.md#never-a-need));
+- an agent's **question in its window** is told to its manager first, who may say no
+  ([when it is yours](relax-principle.md#never-a-need));
 - the **usage sweep** for *Usage & stats*, and the anonymous usage shipment (when sharing is
   on), keep running.
 
-Limit hand-overs, the watcher and the captain never needed a window, and still don't.
+Limit hand-overs, the watcher and the captain never needed a window, and still don't. As it starts, the
+service also restarts a detached watcher (`rlx watch --detach`) that an older rlx left running, as the
+app does.
 
 ## Commands
 
@@ -27,10 +35,11 @@ rlx service uninstall  # stop starting it at login, and stop the one the OS star
 ```
 
 `rlx service status --json` prints the same as one object: `running`, `pid`, `version`,
-`this_version`, `version_mismatch`, `host`, `started_at`, `uptime_s` and `parts`, one entry per
-part with its `state` (`ok`, `off`, `waiting` or `error`), a `detail` line and `last_run`, and
-`at_login`: `on`, `how` (`launchd` or `systemd`), `item` (the login item's file), `chosen` (`on`,
-`off`, or `null` when nothing was chosen yet) and `why_off`. It exits 3 when no service runs.
+`this_version`, `version_mismatch`, `host`, `started_at`, `uptime_s` and `parts`, one entry per part
+with its `state` (`ok`, `off`, `waiting` or `error`), a `detail` line and `last_run` (up to a minute
+old while nothing changes), and `at_login`: `on`, `how` (`launchd` or `systemd`), `item` (the login
+item's file), `chosen` (`on`, `off`, or `null` when nothing was chosen yet) and `why_off`. It exits
+3 when no service runs.
 
 There is one service per home (`~/.aisquare`). Its status is in `~/.aisquare/service/`, and
 its log in `~/.aisquare/log/service.log`, which rolls over at 1 MB with one old file kept.

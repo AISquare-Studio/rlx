@@ -125,14 +125,13 @@ DOCUMENTED = (
     # The Codex plugin's own README (the owner's decision of 2026-10-27: the pages of this line
     # that `docs/` held back move into code): its commands are steps a reader types.
     "plugins/codex/README.md",
-    # Kimi Code-backed Claude Code accounts (task #94): adding the account, opting it into
-    # automatic selection, spawning on it and removing it are steps a reader types.
+    # Kimi Code, and a Claude Code account on a Kimi key from before 0.10.8: the sign-in, the check
+    # of a Kimi Business seat, spawning, and the key's replacement are steps a reader types.
     "docs/kimi-code.md",
     # Amazon Ergo accounts (EG2): adding the account, its Region and profile, opting it in.
     "docs/amazon-ergo.md",
-    # The Kimi Code CLI guide for a Kimi Business seat, experimental (task #3 on humble-weasel):
-    # the install, the checks, connecting rlx and spawning a Kimi agent are steps a reader types.
-    "docs/kimi-code-experimental.md",
+    # The opencode guide: turning it on, adding an account and spawning are steps a reader types.
+    "docs/opencode.md",
 )
 
 #: Directories the staleness sweep never enters. Everything else under the repo
@@ -819,11 +818,9 @@ CENSUS = {
     # at 24 when it gained Amazon Ergo's block of two (EG2); it had read 22 before that.
     # Re-measured 2026-12-14 at 23: the Ergo block kept one command (`accounts add --ergo`), its
     # `accounts enable` left to the docs page when the README was trimmed (EG2 round 2).
-    # rc/kimi-cli had re-measured it 2026-12-05 at 24 when it gained Kimi Code (native)'s
-    # block (#112: `agents connect kimi`, `fleet spawn --agent kimi`). Merged for 0.10.6
-    # (KM1), native Kimi Code is experimental, which the front page does not name
-    # (test_readme_presents_rlx): its block stays on docs/kimi-code.md, and this is 0.10.5's.
-    "README.md": (23, 2),
+    # Re-measured 2027-01-01 at 24: the Kimi block is Kimi Code's (KM1, 0.10.8), `accounts add
+    # --agent kimi`, `accounts enable` and `fleet spawn --agent kimi`.
+    "README.md": (24, 2),
     # 2026-10-30 (#20): `aisquare instances` and its `--json`, in one block.
     "docs/multi-instance.md": (2, 0),
     # Measured 2026-12-30, on the day the page was written: `fleet spawn manager` twice,
@@ -843,19 +840,16 @@ CENSUS = {
     # Re-measured 2026-12-05 at 13 when it gained Kimi Code (native) (#112): `agents connect
     # kimi`, `doctor`, `fleet spawn --agent kimi`, `team bind --agent kimi`. Re-measured the
     # same day at 15 when its native section gained Kimi Code accounts (#112 part 2): `accounts
-    # add --agent kimi`, `accounts enable`.
-    "docs/kimi-code.md": (15, 0),
+    # add --agent kimi`, `accounts enable`. Re-measured 2027-01-01 at 22, rewritten with Kimi Code
+    # first and the Business seat's page folded in (KM1, 0.10.8).
+    "docs/kimi-code.md": (22, 0),
     # Amazon Ergo accounts (EG2), measured 2026-12-13 on the day the page was written: four
     # fenced commands (`accounts add --ergo` three ways, `accounts enable`) and no other mention.
     "docs/amazon-ergo.md": (4, 0),
-    # The Kimi Code CLI guide (task #3 on humble-weasel), measured 2026-12-14 on the day
-    # it was written: six fenced commands (`doctor` after the install; `agents connect kimi`,
-    # `agents status kimi`, `doctor`; `fleet spawn --agent kimi`, `fleet ls`) and two classified
-    # mentions (the `uv tool install` line's `aisquare-cli` and its git URL). Re-measured
-    # 2026-12-15 at (7, 0) when KM1 merged it for release: its install from the branch gave way
-    # to the experimental switch, so no mention is left to classify, and `config set
-    # experimental.kimi`, there since the switch, is the seventh command.
-    "docs/kimi-code-experimental.md": (7, 0),
+    # The opencode guide, measured 2026-12-30 on the day it was written: eight fenced commands
+    # (`config set experimental.opencode`, `doctor`; `accounts add` two ways; `accounts list`,
+    # `accounts enable`; `fleet spawn`, `team bind`).
+    "docs/opencode.md": (9, 0),
 }
 
 

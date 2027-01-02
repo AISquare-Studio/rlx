@@ -52,6 +52,7 @@ RLX_TYPES: dict[str, Door] = {
     # what a person writes
     "cli/fleet.py::spawn": Door(AT_A_SHELL, "`fleet spawn --prompt`, or a prompt after `--`"),
     "cli/fleet.py::tell": Door(AT_A_SHELL, "`fleet tell`"),
+    "cli/fleet.py::_say_no": Door(AT_A_SHELL, "`fleet dismiss --question`: the words with the no"),
     "cli/captain.py::say": Door(AT_A_SHELL, '`rlx captain "…"`'),
     "cli/captain.py::chat": Door(AT_A_SHELL, "a line of `captain chat`"),
     "cli/team.py::note": Door(AT_A_SHELL, "`note`"),
@@ -85,6 +86,12 @@ RLX_TYPES: dict[str, Door] = {
     "services/fleet.py::_stop_row": Door(RLXS, "the agent's exit command"),
     "services/tmux_panes.py::adopt": Door(RLXS, "the agent's exit command"),
     "services/fleet.py::attach_persona": Door(RLXS, "a persona's briefing"),
+    "services/fleet.py::_Goes.goes_on": Door(RLXS, "to go on, for one that was not moved"),
+    "services/fleet.py::_Goes.keep_unsaid": Door(
+        RLXS,
+        "what a stopped agent was not given, for the next one's board, and a word to its sender",
+    ),
+    "services/fleet.py::compact": Door(RLXS, "`/compact`, typed where the agent has no door"),
     "services/fleet.py::_tell_for_a_person": Door(
         RLXS, "what a manager is told to do: to wrap up, to carry on, to give a part away"
     ),
@@ -98,6 +105,8 @@ RLX_TYPES: dict[str, Door] = {
     "cli/ui/app.py::FleetApp.on_doctor_view_ask_manager.ask": Door(
         RLXS, "a finding of the doctor's, which they pressed Ask manager for"
     ),
+    "services/questions.py::_tell": Door(RLXS, "that an agent asks in its window"),
+    "services/held_wakes.py::_tell": Door(RLXS, "that an agent cannot be woken, and why"),
     "services/captain/actions.py::_wololo": Door(RLXS, "the task the captain moved to it"),
     "services/captain/actions.py::_press": Door(RLXS, "the captain's one key at a dialog"),
     "services/fleet.py::PlacedPane.press": Door(RLXS, "a dialog's own key: no text"),
@@ -118,6 +127,7 @@ RLX_TYPES: dict[str, Door] = {
     "services/fleet.py::spawn": Door(PASSES, "an agent's first message"),
     "services/fleet.py::hand_off": Door(PASSES, "the one line a resumed fork starts with"),
     "services/fleet.py::tell": Door(PASSES, "a tell"),
+    "services/questions.py::_go_on": Door(PASSES, "the words with a no, told once it was said"),
     "services/fleet.py::_file_note": Door(PASSES, "a tell that is filed: its agent is busy"),
     "services/fleet.py::tell.noted": Door(PASSES, "the same"),
     "services/fleet.py::_tell_a_parked_agent.filed": Door(PASSES, "the same: it was not woken"),
@@ -129,6 +139,7 @@ RLX_TYPES: dict[str, Door] = {
     "services/fleet.py::type_then_enter": Door(PASSES, "delivery's own, with the fleet's pause"),
     "services/fleet.py::PlacedPane.deliver_typed": Door(PASSES, "delivery's own, of a pane"),
     "services/fleet.py::PlacedPane.type_line": Door(PASSES, "delivery's own, of a pane"),
+    "services/fleet.py::_SessionDoor.hand": Door(PASSES, "handed to the session, not typed"),
     "services/captain/actions.py::_paste": Door(PASSES, "what the captain pastes"),
     "services/captain/actions.py::_tell": Door(PASSES, "what the captain tells"),
     "services/captain/actions.py::_ask_manager": Door(PASSES, "what the captain asks"),
@@ -146,7 +157,7 @@ RLX_TYPES: dict[str, Door] = {
 
 TYPES = frozenset(
     {
-        "paste", "send_literal", "type_line", "deliver_typed", "type_then_enter",
+        "paste", "send_literal", "type_line", "deliver_typed", "type_then_enter", "hand",
         "_queue_message", "queue_args", "write_prompt_file", "mark_origin", "_passed_on",
         "add_note", "_file_note", "send_keys", "send_bytes",
         "finish_task", "review_task", "reopen_task", "block_task",
@@ -203,7 +214,8 @@ def test_every_place_that_types_to_an_agent_says_whose_words_they_are() -> None:
 def test_each_way_for_an_agents_text_asks_whether_it_reads_as_a_persons() -> None:
     """Where another agent's text is typed at a manager's prompt or Bossman's (``tell_waits``) it is
     asked first whether it reads as what Bossman passes on. ``fleet.tell`` asks for whoever calls
-    it, but for the command, which has asked (``bossman.passed_on``)."""
+    it, but for the two commands, which have asked (``bossman.passed_on``): ``fleet tell``, and
+    ``fleet dismiss --question``, the only one to call what tells its words."""
     asks = _callers(frozenset({"refuse_as_signed", "refuse_what_reads_as_signed"}))
     assert {"cli/fleet.py::spawn", "services/fleet.py::attach_persona"} <= asks, "before they start"
     step = "services/fleet.py::_queue_message"
@@ -217,8 +229,11 @@ def test_each_way_for_an_agents_text_asks_whether_it_reads_as_a_persons() -> Non
         and ast.unparse(call.func) in {*TELLS, "tell"}
         and any(word.arg in ("passed_on", None) for word in call.keywords)
     ]
-    assert has_asked == ["cli/fleet.py"]
+    assert has_asked == ["cli/fleet.py", "services/questions.py"]
     assert "bossman.passed_on" in _calls()["cli/fleet.py::tell"]
+    assert _callers(frozenset({"_go_on"})) == {"services/questions.py::answer_no"}
+    assert _callers(frozenset({"answer_no"})) == {"cli/fleet.py::_say_no"}
+    assert "bossman.passed_on" in _calls()["cli/fleet.py::_say_no"]
 
 
 def test_only_what_a_person_writes_says_so() -> None:
@@ -284,6 +299,18 @@ def _kimi(theirs: bool, kind: str) -> Own:
     return Own(theirs, (record,))
 
 
+def _opencode(theirs: bool, given: Record | None = None, text: str = TEXT) -> Own:
+    """A message as rlx's plugin writes it to the session's journal, once its hook has passed."""
+    ident, item = "msg_1", {"text": text, **({"metadata": given} if given else {})}
+    records: tuple[Record, ...] = (
+        {"type": "queued", "id": ident, "item": {"kind": "prompt", **item}},
+        {"type": "turn", "state": "began"},
+        {"type": "prompt", "id": ident, **item},
+    )
+    after = AT + timedelta(seconds=0.4)
+    return Own(theirs, tuple({**one, "timestamp": after.isoformat()} for one in records), text)
+
+
 _ANOTHERS = f'<cross-session-message from="api">\n{TEXT}\n</cross-session-message>'
 _ENDED = "<task-notification>\nthe build is done\n</task-notification>"
 _NEW = {**started(TEXT, "typed", AT), "turnOrigin": "something_new"}
@@ -315,6 +342,15 @@ ITS_OWN: dict[str, dict[str, Own | str]] = {
         NOTICE: "its hook does not run: that turn has no row, and is nobody's",
         SESSION: "it has none",
         UNKNOWN: _kimi(True, "something_new"),
+    },
+    "opencode": {
+        TYPED: _opencode(True),
+        COMMAND: _opencode(True, text="Review the uncommitted changes."),
+        SCHEDULE: "a note, for which its hook does not run (rlx has it switched off)",
+        MISSED: "the same",
+        NOTICE: "a note too: that turn is nobody's",
+        SESSION: _opencode(False, {"origin": {"sessionID": "ses_other"}}),
+        UNKNOWN: _opencode(False, {"source": "something_new"}),
     },
 }
 """Each agent program's own ways, or why it has none. A prompt that rlx typed is found by its
@@ -377,6 +413,14 @@ def _rollout(text: str, at: datetime) -> Record:
                 "input": [{"type": "text", "text": text}],
             },
         ),
+        (
+            "opencode",
+            lambda text, at: {
+                **_opencode(True, text=text).records[0],
+                "id": text,
+                "timestamp": (at + timedelta(seconds=0.4)).isoformat(),
+            },
+        ),
     ],
 )
 def test_what_a_person_typed_is_read_back_in_their_words(
@@ -404,7 +448,8 @@ def test_what_a_running_turn_takes_in_starts_none(way: Any, tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
-    ("agent", "theirs"), [("claude-code", False), ("codex", True), ("kimi", True)]
+    ("agent", "theirs"),
+    [("claude-code", False), ("codex", True), ("kimi", True), ("opencode", False)],
 )
 def test_a_transcript_that_cannot_be_read(agent: str, theirs: bool, tmp_path: Path) -> None:
     for talk in (None, tmp_path / "gone.jsonl"):

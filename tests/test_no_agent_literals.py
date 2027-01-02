@@ -51,6 +51,7 @@ import pytest
 
 from aisquare.core.agent_adapters import registered
 from aisquare.core.agent_adapters.types import AgentAdapter
+from aisquare.core.claude_accounts import account_vars
 from tests.test_adapter_contract import SYNTHETIC
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "aisquare"
@@ -70,7 +71,7 @@ def _home_variables(adapter: AgentAdapter) -> set[str]:
     named = {adapter.home_env, capabilities.pid_env, capabilities.tool_shell_env}
     named |= set(capabilities.tool_shell_vars)
     if accounts is not None:
-        named |= {accounts.home_env, *accounts.extra_env, *accounts.plain_vars}
+        named |= {*account_vars(accounts), *accounts.plain_vars}
     return {name for name in named if name}
 
 
@@ -117,13 +118,16 @@ NAMED = frozenset({"AGENT", "CODEX", "DEFAULT_AGENT", "DEFAULT_AGENT_BINARY"})
 BINARIES = frozenset(
     f"{adapter.binary}{shim}" for adapter in AGENTS for shim in ("", ".exe", ".cmd")
 )
+#: The desktop's folders, whose variables opencode's accounts move with their home (its data, its
+#: state): a prefix no agent owns, which the tray, the app entry and the terminals read too.
+SHARED_PREFIXES = frozenset({"XDG"})
 #: A variable of an agent's own: the whole constant, or the name of an assignment it starts,
 #: under a prefix of its own (its home's first word, its provider's) or one its slots set.
 ENV = re.compile(
     "("
     + "|".join(
         sorted(
-            {name.split("_")[0] for adapter in AGENTS for name in _home_variables(adapter)}
+            ({name.split("_")[0] for a in AGENTS for name in _home_variables(a)} - SHARED_PREFIXES)
             | {
                 prefix
                 for adapter in AGENTS

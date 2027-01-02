@@ -73,15 +73,24 @@ from typing import Any, Literal, NamedTuple, TypeVar
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
-from aisquare.core import paths, tls
+from aisquare.core import paths, places, tls
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import (
     claude_provider,
     get_adapter,
     kimi_routing,
     recorded_adapter,
+    stage_mark_of,
 )
-from aisquare.core.agent_adapters.types import FolderTrust, SharePart, held_secrets, trusted_by
+from aisquare.core.agent_adapters.types import (
+    AgentAdapter,
+    AgentStart,
+    FolderTrust,
+    ProjectAnswers,
+    SharePart,
+    held_secrets,
+    trusted_by,
+)
 from aisquare.core.config import AccountsSettings, FleetSettings, load_config, save_config
 from aisquare.core.harness import model_family
 from aisquare.core.names import name_key
@@ -213,6 +222,15 @@ class ClaudeNotInstalled(AccountsError):
     """The agent the account belongs to is not installed (Claude Code, or Codex)."""
 
 
+class AgentTooOld(ClaudeNotInstalled):
+    """It is, in a release rlx starts nothing on (``core.agents.too_old``)."""
+
+
+def _shown(agent: str) -> str:
+    """``opencode (experimental)``: an agent's label with its release stage's mark."""
+    return core.agent_label(agent) + stage_mark_of(agent)
+
+
 class HeldOut(NoSuchAccount):
     """No account a launch may take by itself, while a provider-backed slot (Kimi's, Ergo's) the
     owner has not opted into automatic selection could run it. A :class:`NoSuchAccount`, so
@@ -232,7 +250,7 @@ class HeldOut(NoSuchAccount):
                 f". Name {which}: --account {first}, or opt it in: {prog.word()} accounts "
                 f"enable {first}",
                 app=f". Choose {which} as the Account, or press Enable on its row on the "
-                "Accounts page",
+                "Accounts page, and rlx picks it by itself too",
             )
         )
 
@@ -244,7 +262,7 @@ class HeldOut(NoSuchAccount):
             for account in self.held
             if (found := claude_provider.provider_of(account)) is not None
         ]
-        label = " / ".join(dict.fromkeys(labels)) or claude_provider.KIMI_ROW.shown
+        label = " / ".join(dict.fromkeys(labels)) or _shown(self.held[0].agent)
         return (
             f"no account to run on by itself: {label} "
             f"{'slot' if one else 'slots'} {slots} {'is' if one else 'are'} out of automatic "
@@ -323,12 +341,31 @@ def _now() -> datetime:
 
 def install(agent: str = AGENT) -> ClaudeInstall:
     """Whether the agent's binary is on PATH, and which version its install layout names
-    (``AgentAdapter.layout_version``: no process is started)."""
+    (``AgentAdapter.layout_version``: no process is started). An agent whose older releases
+    are refused is asked itself where the layout does not say (``core.agents.release_of``)."""
     adapter = get_adapter(agent)
     found = shutil.which(adapter.binary)
     if found is None:
         return ClaudeInstall(installed=False)
-    return ClaudeInstall(installed=True, binary=found, version=adapter.layout_version(found))
+    if not adapter.capabilities.refuses_older:
+        return ClaudeInstall(installed=True, binary=found, version=adapter.layout_version(found))
+    return ClaudeInstall(
+        installed=True,
+        binary=found,
+        version=agent_core.release_of(agent, found),
+        too_old=agent_core.too_old(agent, found),
+    )
+
+
+def startable(agent: str) -> str:
+    """``agent``'s program, for a session about to be opened on it: refused where it is not
+    installed, or too old."""
+    found = install(agent)
+    if not found.installed or found.binary is None:
+        raise not_installed(agent)
+    if found.too_old is not None:
+        raise AgentTooOld(found.too_old)
+    return found.binary
 
 
 def describe(account: ClaudeAccount) -> ClaudeAccountStatus:
@@ -384,6 +421,7 @@ def describe_all(
                 provider=_provider_shown(account),
                 workspace=kind.profile.workspace(account) if kind.profile is not None else None,
                 refused=_refused(account, accounts),
+                pays_per_use=bool(kind.sign_ins) and kind.pays_per_use(account),
             )
         )
     return statuses
@@ -433,16 +471,16 @@ def overview() -> AccountsOverview:
     "Offline" still holds: the registry is a local SQLite read. A store that
     cannot be opened costs the ARRANGEMENT (order, aliases, disabled flags)
     and never the listing — see :func:`list_accounts`. ``installs`` has every
-    agent with account slots that rlx offers here (``core.offered_agents``: an opt-in one's,
-    Kimi Code's, only where it is installed or has a slot); Claude Code's is ``claude`` too, as
-    it always was.
+    agent an account can be added of here (``core.agents_to_add``: one behind a switch, opencode,
+    only where it is installed, has a slot or is ticked in Settings);
+    Claude Code's is ``claude`` too, as it always was.
 
     The registry's read and the logins' rows (:func:`describe_all`) share ONE store
     session: asq reads the overview on its two-second tick, and over SSH the rows of the
     slots locked there opened a second session each time their memo lapsed (tester's
     reopen of #18, seq 5229).
     """
-    installs = {agent: install(agent) for agent in core.offered_agents()}
+    installs = {agent: install(agent) for agent in core.agents_to_add()}
     try:
         with store_session() as store:
             accounts = _arranged(store)
@@ -452,7 +490,10 @@ def overview() -> AccountsOverview:
         statuses = describe_all(accounts)
     core.forget_unlisted_identities(accounts)
     return AccountsOverview(
-        claude=installs.get(AGENT) or install(), accounts=statuses, installs=installs
+        claude=installs.get(AGENT) or install(),
+        accounts=statuses,
+        installs=installs,
+        own=core.own_homes(installs),
     )
 
 
@@ -870,9 +911,9 @@ def _resolve_in(
     if agent is not None and account.agent != agent:
         raise WrongAgent(
             account=account,
-            message=f"{_named(account)} (slot {account.slot}) is a "
-            f"{core.agent_label(account.agent)} account, and this launch runs "
-            f"{core.agent_label(agent)} — name a {core.agent_label(agent)} account"
+            message=f"{_named(account)} (slot {account.slot}) is "
+            f"{core.with_article(core.agent_label(account.agent))} account, and this launch runs "
+            f"{core.agent_label(agent)} — name {core.with_article(core.agent_label(agent))} account"
             + prog.shell_advice(f" (see: {prog.word()} accounts)"),
         )
     return account
@@ -900,6 +941,9 @@ def _signed_in_as(
     ``agent`` on a machine with several agents' accounts is every agent's first
     match read, and two are refused as ambiguous.
     """
+
+    if email == claude_provider.IDENTITY_BEFORE.lower():
+        email = claude_provider.IDENTITY.lower()
 
     def matches(account: ClaudeAccount) -> bool:
         identity = core.identity(account)
@@ -1058,7 +1102,7 @@ def display_name(account: ClaudeAccount, identity: ClaudeIdentity | None) -> str
     A provider's slot with no alias is named by its kind, as the add menu names it, where its
     login's words do not say the kind: ``Amazon Ergo``, never ``Amazon Bedrock key``, the
     key it signs in with (RP3c tester, seq 12455; the Accounts page, the agent header, the
-    board and *Move to* alike, reviewer-fu2's NIT 5). ``Kimi Code key`` says it already."""
+    board and *Move to* alike, reviewer-fu2's NIT 5). ``Claude Code on Kimi`` says it already."""
     if account.alias:
         return account.alias
     if identity is not None and identity.email:
@@ -1066,10 +1110,31 @@ def display_name(account: ClaudeAccount, identity: ClaudeIdentity | None) -> str
     return core.label(account)
 
 
+def name_apart(account: ClaudeAccount) -> str:
+    """:func:`display_name` of ``account``, with its number where another account of its agent
+    reads the same, as two API keys of one provider do: ``Anthropic key · account 3``."""
+
+    def named(one: ClaudeAccount) -> str:
+        try:
+            who = core.identity(one)
+        except Exception:
+            who = None
+        return display_name(one, who)
+
+    name = named(account)
+    try:
+        others = [one for one in list_accounts() if account_key(one) != account_key(account)]
+    except Exception:  # the number is a courtesy
+        others = []
+    if any(one.agent == account.agent and named(one) == name for one in others):
+        return f"{name} · {core.slot_name(account.slot)}"
+    return name
+
+
 def _kind_of_login(words: str) -> str | None:
     """The kind of provider whose slots read as ``words`` where an email would be
     (``Provider.identity``), when those words do not name it: ``Amazon Ergo`` for
-    ``Amazon Bedrock key``; ``None`` for ``Kimi Code key`` and for an email."""
+    ``Amazon Bedrock key``; ``None`` for ``Claude Code on Kimi`` and for an email."""
     for row in claude_provider.PROVIDERS.values():
         if row.identity == words and row.label not in words:
             return row.label
@@ -1308,6 +1373,7 @@ def choose(
             )
     if registry_note is not None:
         notes.append(registry_note)
+        _refuse_the_persons_own(agent, f"the {registry_note}")
         return AccountChoice(None, None, notes)
     if project is not None:
         slot = project_slot
@@ -1383,7 +1449,30 @@ def choose(
         if model is not None and not kimi_routing.home_runs(agent, model):
             # This shell's own login is no Kimi account: never a Kimi model on it.
             raise ModelElsewhere(kimi_routing.no_account(model))
+        _refuse_the_persons_own(agent, _none_to_run_on(accounts, agent))
     return AccountChoice(None, None, notes)
+
+
+def _refuse_the_persons_own(agent: str, why: str) -> None:
+    """Raise :class:`NoSuchAccount` for a launch that no account was chosen for, of an agent rlx
+    starts on its accounts alone (``AgentAccounts.plain_runs``): it would run on the person's
+    own home. Nothing for any other agent."""
+    if core.kind(agent).plain_runs:
+        return
+    raise NoSuchAccount(f"{why}, and rlx starts no agent on {core.kind(agent).plain_label}")
+
+
+def _none_to_run_on(accounts: Sequence[ClaudeAccount], agent: str) -> str:
+    """Why no account of ``agent`` was chosen, and what to do about it."""
+    name = core.agent_label(agent)
+    if any(account.agent == agent for account in accounts):
+        return f"no {name} account is signed in and enabled" + prog.shell_advice(
+            f" ({prog.word()} accounts shows them)", app=" (the Accounts page shows them)"
+        )
+    return f"there is no {name} account yet" + prog.shell_advice(
+        f" ({prog.word()} accounts add --agent {agent} makes one)",
+        app=" (the Accounts page makes one)",
+    )
 
 
 def _running(account: ClaudeAccount, model: str | None, rung: str | None) -> ClaudeAccount:
@@ -1476,10 +1565,9 @@ def _binding_names_a_directory(role: str | None, agent: str = AGENT) -> bool:
         return False
     if profile is None:
         return False
-    accounts = core.kind(agent)
     return any(
         var in profile.env or var in profile.env_files
-        for var in (accounts.home_env, *accounts.extra_env)
+        for var in core.account_vars(core.kind(agent))
     )
 
 
@@ -1683,7 +1771,13 @@ def set_default(
     # seq 31309; decision 31237 lists an explicit default), so it is opted in, as `accounts
     # enable` would, once the order says it is rank 1: a write the store refused leaves it as
     # it was (hard reviewer's N3 on #744). `accounts move <it> top` opts nothing in.
-    opt_in = account is not None and project is None and not core.auto_selectable(account)
+    opt_in = (
+        account is not None
+        and project is None
+        and (not core.auto_selectable(account) or core.enabled_before(account))
+    )
+    if opt_in and account is not None:
+        _refuse_a_damaged_mark(account)  # before the order is written, which would stay changed
     try:
         with store_session() as store:
             # The row must exist before it can be the default.
@@ -1713,9 +1807,7 @@ def set_default(
     except sqlite3.Error as exc:
         raise AccountsUnreadable(f"the accounts registry cannot be written ({exc})") from exc
     if opt_in and account is not None:
-        from aisquare.core.agent_adapters import claude_kimi
-
-        claude_kimi.set_auto(account, True)
+        _opt_in(account, True)
     return account
 
 
@@ -1806,12 +1898,7 @@ def set_disabled(ref: str, disabled: bool) -> ClaudeAccount:
     one is held out of (``core.auto_selectable``); disabling it withdraws that too."""
     account = resolve(ref)
     _take_on(account)
-    from aisquare.core.agent_adapters import claude_kimi
-
-    try:
-        claude_kimi.set_auto(account, not disabled)
-    except (OSError, ValueError) as exc:
-        raise AccountsError(f"slot {account.slot}'s marker cannot be written ({exc})") from exc
+    _opt_in(account, not disabled)
     try:
         with store_session() as store:
             _arranged(store)
@@ -1827,6 +1914,63 @@ def set_disabled(ref: str, disabled: bool) -> ClaudeAccount:
             )
     except sqlite3.Error as exc:
         raise AccountsUnreadable(f"the accounts registry cannot be written ({exc})") from exc
+
+
+def _opt_in(account: ClaudeAccount, on: bool) -> None:
+    """``claude_kimi.set_auto``, and an enable it could not record refused, naming the file: the
+    account would be called enabled, and no automatic pick would take it."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    try:
+        recorded = claude_kimi.set_auto(account, on)
+    except (OSError, ValueError) as exc:
+        raise AccountsError(f"slot {account.slot}'s marker cannot be written ({exc})") from exc
+    if on and not recorded and core.needs_opt_in(account):
+        raise _damaged_mark(account)
+
+
+def _damaged_mark(account: ClaudeAccount) -> AccountsError:
+    marker = claude_provider._marker(account)
+    # Without its marker a slot rlx made is no account any more; the plain home's is made anew.
+    cure = "" if account.managed else "; delete that file, then enable the account again"
+    return AccountsError(f"slot {account.slot} is not enabled: {marker} is damaged{cure}")
+
+
+def _refuse_a_damaged_mark(account: ClaudeAccount) -> None:
+    """Refuse what would enable ``account`` where its marker holds no JSON object (:func:`_opt_in`
+    could not record it). One that is not there yet, or cannot be read, is the write's to say."""
+    try:
+        claude_provider.read_marker(claude_provider._marker(account))
+    except OSError:
+        return
+    except ValueError as exc:
+        raise _damaged_mark(account) from exc
+
+
+def hooks_missing_note(account: ClaudeAccount) -> str | None:
+    """That no agent starts in ``account``'s home, enabled or not, until rlx's hooks are in it: a
+    home of the person's own, which no launch connects (``fleet``'s launch refuses it). At a shell
+    the command that installs them; in the app, where no page connects every such home, an account
+    of rlx's own, which its sign-in connects, and this one disabled, or a pick still takes it and
+    is refused. ``None`` where a launch has nothing to refuse."""
+    home = account.config_dir
+    if account.managed or not get_adapter(account.agent).capabilities.hooks_before_launch:
+        return None
+    if agent_core.hooks_disabled(account.agent, home) or not home.is_dir():
+        return None
+    try:
+        if agent_core.connected(account.agent, home):
+            return None
+    except Exception:  # a settings file that cannot be read holds no hooks (``core.hooks_in``)
+        pass
+    return f"rlx's hooks are not in {home}, and no agent starts there without them" + (
+        prog.shell_advice(
+            f" — run: {agents_service.config_dir_command('connect', account.agent, home)}",
+            app=". Disable this one and add "
+            f"{core.with_article(core.agent_label(account.agent))} account on the Accounts page "
+            "instead: rlx puts them in that one itself",
+        )
+    )
 
 
 def reorder(refs: Sequence[str]) -> list[ClaudeAccount]:
@@ -2038,16 +2182,19 @@ def family_week(reading: ClaudeUsage, family: str | None) -> tuple[str, float] |
 # reason: neither works out the cause or the fix from the reason's words.
 
 
-def _log_in(agent: str | None = None) -> str:
+def _log_in(agent: str | None = None, slot: int | None = None) -> str:
     """How a slot of ``agent`` (Claude Code's when ``None``) is signed in: *Log in* on its
     row, or in a terminal ``aisquare accounts run <slot>`` with the agent's own sign-in
     command after it (``AgentAccounts.sign_in_args``: Codex's ``login --device-auth``, as the
     doctor's accounts row says it), else with what to type once its TUI opens (``relogin``: Claude
-    Code's ``/login``). Never another agent's remedy (SCOPE #113 091, item 17)."""
+    Code's ``/login``). Never another agent's remedy (SCOPE #113 091, item 17), nor another way
+    than ``slot``'s own, for an agent with several (``core.sign_in_of``)."""
     accounts = core.kind(agent or core.AGENT)
+    account = core.find_account(slot, agent) if accounts.sign_ins and slot is not None else None
+    sign_in = core.sign_in_of(account).args if account is not None else accounts.sign_in_args()
     run = "{program} accounts run {slot}"
-    if accounts.sign_in_args():
-        run = " ".join((run, *accounts.sign_in_args()))
+    if sign_in:
+        run = " ".join((run, *sign_in))
     elif accounts.relogin:
         run = f"{run}, then {accounts.relogin}"
     return f"press Log in (in a terminal: {run})"
@@ -2172,6 +2319,8 @@ def usage_fix(
     ``None``: :data:`_SIGN_IN_FIXES`); a key's is its ``provider``'s (``kimi``, ``ergo``)."""
     own = _SIGN_IN_FIXES.get(cause)
     fix = own(agent) if own is not None and agent is not None else USAGE_FIXES[cause]
+    if own is _log_in and agent is not None:
+        fix = _log_in(agent, slot)
     if cause is UsageCause.key_refused and provider is not None:
         fix = KEY_REFUSED_FIXES.get(provider, fix)
     if fix is None:
@@ -2316,6 +2465,13 @@ def usage_problem(status: ClaudeAccountStatus, reading: ClaudeUsage | None) -> C
     if not status.signed_in:
         if status.provider is not None:  # a key slot: its key is gone, no login is (#106)
             return _no_key(status)
+        if status.token_state == "expired":  # there, and nothing left to renew it with
+            return unreadable_usage(
+                UsageCause.token_missing,
+                f"{core.agent_label(agent)}'s sign-in has ended",
+                slot=slot,
+                agent=agent,
+            )
         return unreadable_usage(
             UsageCause.token_missing, _no_login_reason(), slot=slot, agent=agent
         )
@@ -2679,7 +2835,7 @@ def _token_fingerprint(account: ClaudeAccount, now: datetime | None = None) -> s
     at ``now``); for another agent whose usage leaves the machine (``network_usage``), the
     fingerprint its accounts slot answers (``AgentAccounts.login_fingerprint``). ``None``
     for an agent whose usage is read from its own home (Codex's), and for a pay-per-token
-    slot (Amazon Ergo's, ``claude_provider.Provider.priced``), whose reading is a local scan:
+    slot (Amazon Ergo's, ``AgentAccounts.pays_per_use``), whose reading is a local scan:
     read on every call, it is never served from the cache.
 
     Read when the reading is recorded, a few milliseconds after the fetch sent it: a
@@ -2688,15 +2844,14 @@ def _token_fingerprint(account: ClaudeAccount, now: datetime | None = None) -> s
     accounts = core.kind(account.agent)
     if not accounts.network_usage:
         return None
+    if accounts.pays_per_use(account):
+        # An Amazon Ergo slot's reading is its spend, a scan of its own transcripts (each
+        # file memoised by size and mtime) that sends no request: read every call. Kept,
+        # the sample holds windows alone, so a cached read lost the dollars and a launch
+        # pick passed the slot over as unread (EG2 review, finding 1).
+        return None
     provided = core.provider_fingerprint(account)
     if provided is not None:
-        found = claude_provider.provider_of(account)
-        if found is not None and found.spec.priced:
-            # An Amazon Ergo slot's reading is its spend, a scan of its own transcripts (each
-            # file memoised by size and mtime) that sends no request: read every call. Kept,
-            # the sample holds windows alone, so a cached read lost the dollars and a launch
-            # pick passed the slot over as unread (EG2 review, finding 1).
-            return None
         return provided  # a Kimi-backed slot's key: no token, no expiry
     creds = core.credentials(account)
     if creds is not None:
@@ -3489,6 +3644,17 @@ def _refresh_turn(held: TokenRefresh | None, token: str, now: datetime) -> int |
     return held.tries + 1
 
 
+def _forget_failed_refresh(store: ContextStore, account: ClaudeAccount) -> None:
+    """A login that reads again after its refresh was given up on is due one the next time it is
+    stale: an agent whose renewal keeps its fingerprint (opencode's) had none ever again."""
+    if not core.kind(account.agent).refresh_args():
+        return
+    key = _TOKEN_REFRESH_KEY.format(slot=account.slot)
+    held = TokenRefresh.load(account.slot, store.ui_state(key))
+    if held is not None and held.phase == "failed":
+        store.replace_ui_state(key, held.raw, None)
+
+
 def _refreshing_usage(
     stale: ClaudeUsage, account: ClaudeAccount, retry_at: datetime | None
 ) -> ClaudeUsage:
@@ -3518,14 +3684,15 @@ def _refreshing_usage(
 def _token_refresh_command(agent: str) -> list[str] | None:
     """What :func:`_run_token_refresh` runs on a slot of ``agent``: its binary and the
     arguments its accounts slot declares (``AgentAccounts.refresh_args``, Claude Code's
-    ``core.TOKEN_REFRESH_ARGS``). ``None`` for an agent that declares none (Codex's) or is
-    not installed here: no refresh is tried then, and a stale token answers as it always
-    did. The slot is asked first, so an agent with no refresh looks for no binary."""
+    ``core.TOKEN_REFRESH_ARGS``). ``None`` for an agent that declares none (Codex's), is
+    not installed here or is none that rlx starts (``core.agents.too_old``): no refresh is
+    tried then, and a stale token answers as it always did. The slot is asked first, so an
+    agent with no refresh looks for no binary."""
     args = core.kind(agent).refresh_args()
     if not args:
         return None
     found = install(agent)
-    if not found.installed or found.binary is None:
+    if not found.installed or found.binary is None or found.too_old is not None:
         return None
     return [found.binary, *args]
 
@@ -3540,10 +3707,11 @@ def _run_token_refresh(account: ClaudeAccount, command: Sequence[str]) -> bool:
     stdin, its output dropped. Registered in ``core.spawn.SEAMS`` as excluded.
     """
     try:
+        start, env = by_hand(account, command, folder=account.config_dir)
         subprocess.run(  # argv, never a shell
-            list(command),
-            env=session_env(account),
-            cwd=account.config_dir if account.config_dir.is_dir() else None,
+            start.argv,
+            env=env,
+            cwd=start.folder or (account.config_dir if account.config_dir.is_dir() else None),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -3553,7 +3721,7 @@ def _run_token_refresh(account: ClaudeAccount, command: Sequence[str]) -> bool:
         )
     except subprocess.TimeoutExpired:
         return True  # it ran: the login read next says whether it took
-    except OSError:
+    except (OSError, ValueError):
         return False
     return True
 
@@ -3827,6 +3995,7 @@ def read_usage(
                 store.replace_ui_state(_TOKEN_REFRESH_KEY.format(slot=slot), claim, becomes)
             for account in answered:
                 _record_sample(store, account, readings[account.slot], now)
+                _forget_failed_refresh(store, account)
             for slot in cleared:  # only the row this round read: never a newer wait (N2)
                 store.replace_ui_state(_BACKOFF_KEY.format(slot=slot), backoffs[slot].raw, None)
             for slot, held in started.items():
@@ -4547,8 +4716,9 @@ def fleet_headroom(
     counts, with its last reading however old, or with none (:attr:`HeadroomSummary.stale`).
     A reading that old is in ``usable`` and in ``percent left``, which the line draws as an
     old figure, and nowhere else: no per-account field has it, so an agent's row and the
-    tray's room show live figures alone. Every other account is weighed as above, with it
-    or without.
+    tray's room show live figures alone. One paid by use (an API key's) has no limit, so it is
+    in ``usable`` and in no figure. Every other account is weighed as above, with it or
+    without.
     """
     keyed = {account_key(a): readings[a.slot] for a in accounts if a.slot in readings}
     return fleet_headroom_by_account(accounts, keyed, now=now, once_signed_in=once_signed_in)
@@ -4584,6 +4754,7 @@ def fleet_headroom_by_account(
     oldest = (now or _now()) - timedelta(seconds=USAGE_MAX_AGE_SECONDS)
     old: list[float] = []  # the share left, as last read, of an account counted on no live one
     unread = 0
+    paid = 0
     for account in enabled:
         key = account_key(account)
         reading = readings.get(key)
@@ -4593,6 +4764,7 @@ def fleet_headroom_by_account(
         waits = once_signed_in and reading is not None and _waits_for_its_session(account, reading)
         if reading is None or used is None:
             unread += waits
+            paid += once_signed_in and _pays_with_no_limit(account, reading)
             continue
         if is_kept(reading) and (reading.fetched_at is None or reading.fetched_at < oldest):
             if waits:
@@ -4614,9 +4786,9 @@ def fleet_headroom_by_account(
             taken.append(reading.fetched_at)
     shares = [*left_by.values(), *old]
     if not shares:
-        if unread:  # signed in, and nothing read of them: counted, with no figure
+        if unread or paid:  # signed in, and no share left read of them: counted, with no figure
             return HeadroomSummary(
-                level="unknown", usable=unread, stale=unread, needs_login=needs_login
+                level="unknown", usable=unread + paid, stale=unread, needs_login=needs_login
             )
         return HeadroomSummary(level="empty", needs_login=needs_login)
     mean = sum(shares) / len(shares)
@@ -4624,7 +4796,7 @@ def fleet_headroom_by_account(
     return HeadroomSummary(
         level=headroom_level(mean),
         percent_left=mean,
-        usable=len(shares) + unread,
+        usable=len(shares) + unread + paid,
         stale=len(old) + unread,
         needs_login=needs_login,
         left_by_slot=_by_number(left_by),
@@ -4689,6 +4861,14 @@ def _waits_for_its_session(account: ClaudeAccount, reading: ClaudeUsage) -> bool
         return False
     cause = reading.last_failed_cause if reading.available else reading.cause
     return cause is UsageCause.token_expired
+
+
+def _pays_with_no_limit(account: ClaudeAccount, reading: ClaudeUsage | None) -> bool:
+    """Whether ``reading`` says what ``account`` cost and no limit, as one with an API key does,
+    of an agent whose every slot waits for the user's opt-in."""
+    if reading is None or not reading.available or reading.spend is None:
+        return False
+    return _waits_for_opt_in(account)
 
 
 def limit_by_account(
@@ -4758,10 +4938,14 @@ def summary_sentence(
 def month_column(statuses: Iterable[ClaudeAccountStatus]) -> bool:
     """Whether a table of ``statuses`` has a ``month`` column (the Accounts page, ``accounts
     list --usage`` and ``accounts usage`` alike, #106): once one of them is another provider's
-    slot, a Kimi plan's monthly quota or an Ergo slot's dollars this month. Every row then shows
+    slot, a Kimi plan's monthly quota or an Ergo slot's dollars this month, or an account of an
+    agent that signs in to several (``AgentAccounts.sign_ins``: opencode's). Every row then shows
     one, ``—`` where its plan has none. A machine with no such account shows the columns it
     always did, as the agent marks show only when the table lists more than one agent."""
-    return any(status.provider is not None for status in statuses)
+    return any(
+        status.provider is not None or core.kind(status.account.agent).sign_ins
+        for status in statuses
+    )
 
 
 def reread_plans(statuses: Sequence[ClaudeAccountStatus]) -> None:
@@ -4770,7 +4954,7 @@ def reread_plans(statuses: Sequence[ClaudeAccountStatus]) -> None:
     read before it. From the slot's file alone, no request; every other status is left as it
     was, so a Claude-only listing is what it always was."""
     for status in statuses:
-        if status.provider is not None:
+        if status.provider is not None or core.kind(status.account.agent).sign_ins:
             status.subscription = core.kind(status.account.agent).subscription(status.account)
 
 
@@ -4813,7 +4997,7 @@ def _pay_per_token(status: ClaudeAccountStatus) -> bool:
     """Whether ``status`` is a slot billed per token (its provider's row ``priced``): no
     allowance, nothing for the fleet line's share left to read."""
     if status.provider is None:
-        return False
+        return status.pays_per_use
     found = claude_provider.provider_row(status.provider.name)
     return found is not None and found.priced
 
@@ -6925,6 +7109,29 @@ def usable_accounts(
     ]
 
 
+def enabled_before() -> list[ClaudeAccount]:
+    """The accounts enabled by a release whose agent for them still had a switch, and by no one
+    since (``core.enabled_before``): rlx picks one by itself only where that switch is on."""
+    return [account for account in _read_arranged()[0] if core.enabled_before(account)]
+
+
+def not_enabled_yet() -> list[ClaudeAccount]:
+    """The accounts a launch could run on once the person enables them (``core.needs_opt_in``):
+    new ones, signed in, their agent installed here and switched on. For the words of a launch
+    that found none; the pick stays theirs."""
+    offered = core.account_agents()
+    return [
+        account
+        for account in _read_arranged()[0]
+        if account.agent in offered
+        and not account.disabled
+        and core.needs_opt_in(account)
+        and not core.auto_selectable(account)
+        and shutil.which(get_adapter(account.agent).binary) is not None
+        and core.signed_in(account)
+    ]
+
+
 def choose_any(
     *,
     exclude: Iterable[AccountKey] = (),
@@ -7563,21 +7770,25 @@ def not_installed(agent: str = AGENT) -> ClaudeNotInstalled:
 
 
 def begin_sign_in(
-    slot: int | str | None, *, agent: str = AGENT, region: str | None = None
+    slot: int | str | None,
+    *,
+    agent: str = AGENT,
+    region: str | None = None,
+    sign_in: str | None = None,
 ) -> ClaudeAccount:
     """The account a sign-in is about: a fresh slot of ``agent`` when ``slot`` is ``None``, its
-    sign-in pointed at ``region`` where its agent has regions (``AgentAccounts.regions``).
+    sign-in pointed at ``region`` where its agent has regions (``AgentAccounts.regions``), or
+    made the way ``sign_in`` names where it has several (``AgentAccounts.sign_in_for``).
 
     ``slot`` is a number, or an agent-qualified one (``codex:5``) where two agents'
-    accounts hold it (:func:`account_named`). Refuses without the agent installed, before
-    making a directory nothing could use.
+    accounts hold it (:func:`account_named`). Refuses without the agent installed, or with one
+    too old (:func:`startable`), before making a directory nothing could use.
     """
     found = account_named(slot) if slot is not None else None
     whose = found.agent if found is not None else agent
-    if not install(whose).installed:
-        raise not_installed(whose)
+    startable(whose)
     if slot is None:
-        return core.create_account(agent, region=region)
+        return core.create_account(agent, region=region, sign_in=sign_in)
     if found is None:
         raise NoSuchAccount(
             f"no {_whose(agent, core.list_accounts())} account in slot {slot}"
@@ -7621,7 +7832,8 @@ def sign_in_command(account: ClaudeAccount) -> list[str]:
     With the agent's own sign-in arguments after the slot: none for Claude Code,
     whose first session signs in; ``login --device-auth`` for Codex (``accounts run <n>
     login --device-auth`` is ``codex login --device-auth`` in the slot's home: a URL and a
-    one-time code to enter on any device).
+    one-time code to enter on any device); the slot's own way for an agent with several
+    (``core.sign_in_of``).
     """
     return [
         sys.executable,
@@ -7630,7 +7842,7 @@ def sign_in_command(account: ClaudeAccount) -> list[str]:
         "accounts",
         "run",
         ref_for(account),
-        *core.kind(account.agent).sign_in_args(),
+        *core.sign_in_of(account).args,
     ]
 
 
@@ -7640,8 +7852,7 @@ CARRIED_VARS = (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR, core.CONFIG_DIR_VAR, cor
 
 def carried_vars(agent: str = AGENT) -> tuple[str, ...]:
     """:data:`CARRIED_VARS` for a window of ``agent``: the home, and that agent's variables."""
-    accounts = core.kind(agent)
-    return (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR, accounts.home_env, *accounts.extra_env)
+    return (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR, *core.account_vars(core.kind(agent)))
 
 
 def carry_environment(
@@ -7848,8 +8059,15 @@ def complete_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus:
     ``agents connect <agent> --config-dir <slot>``'s own call, for the slot's agent, in
     the config dir it reads there (``core.agent_config_dir``). Not where another rlx home's
     hooks are (``agent_core.other_home``: a named home's plain account, ``~/.claude``, RB2):
-    the login is this one's, the hooks that home's, and they are left as they are.
+    the login is this one's, the hooks that home's, and they are left as they are. Nothing to
+    wire for an agent whose homes take none (``core.ready_home`` writes what it needs).
     """
+    if not core.takes_hooks(account.agent):
+        try:
+            core.ready_home(account)
+        except (ValueError, OSError) as exc:
+            return describe(account).model_copy(update={"detail": f"Signed in; {exc}"})
+        return describe(account)
     home = core.agent_config_dir(account)
     other = agent_core.other_home(account.agent, home)
     if other is not None:
@@ -7903,8 +8121,8 @@ def settle_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus | bool:
 
 
 class LiveOnSlot(AccountsError):
-    """A removal refused: fleet agents still run on a provider-backed slot (Kimi Code's, Amazon
-    Ergo's), or Claude Code sessions on an Amazon Ergo slot, whose key the removal deletes."""
+    """A removal refused: fleet agents still run on the slot, whose sign-in the removal takes, or
+    Claude Code sessions on an Amazon Ergo slot, whose key it deletes."""
 
 
 class SessionsOnSlot(LiveOnSlot):
@@ -7965,39 +8183,44 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     ``notes`` collects what happened to role bindings that named the slot by
     number (see :func:`_retarget_bindings`), for the caller to show.
 
-    A provider-backed slot (Kimi Code's, Amazon Ergo's) that fleet agents still run on is
-    refused (:class:`LiveOnSlot`), named for its own provider, unless ``force``: the removal
-    deletes its key, which their next request reads (``apiKeyHelper``, or Ergo's bridge).
-    So is an Amazon Ergo slot any Claude Code session runs on, a fleet agent's or not, by the
-    bridge's own check (:func:`_bridged_sessions`): the removal stops the bridge they send
-    to. Forced, ``notes`` names them. Any other slot is removed as before.
+    A slot fleet agents still run on is refused (:class:`LiveOnSlot`), naming them, unless
+    ``force``: its sign-in and its sessions leave with the directory, so they go on on nothing
+    and a restart finds no account. A provider-backed slot's refusal (Kimi Code's, Amazon
+    Ergo's) names its provider: the removal deletes its key, which their next request reads
+    (``apiKeyHelper``, or Ergo's bridge). An Amazon Ergo slot is refused for any Claude Code
+    session, a fleet agent's or not, by the bridge's own check (:func:`_bridged_sessions`): the
+    removal stops the bridge they send to. Forced, ``notes`` names them.
     """
     if not account.managed:
         raise AccountsError(
             f"slot {account.slot} is the {core.label(account)} of this machine, not an "
             f"account rlx added — sign out of it {core.kind(account.agent).sign_out} instead"
         )
-    live = _live_on(account) if claude_provider.is_provided(account) else []
-    if live:
+    if live := _live_on(account):
         who = ", ".join(row.label for row in live)
         one = len(live) == 1
         agents, run = (f"agent {who}", "runs") if one else (f"agents {who}", "run")
         # One agent is "it", as the rest of the sentence says it (the #785 pre-review's nit).
         their, them = ("its", "it") if one else ("their", "them")
         if not force:
-            found = claude_provider.provider_of(account)
-            runs_on = found.spec.label if found is not None else claude_provider.LABEL
+            if claude_provider.is_provided(account):
+                found = claude_provider.provider_of(account)
+                label = found.spec.service if found is not None else claude_provider.SERVICE
+                on, loses = (
+                    f"runs on {label} and",
+                    f"deletes its key, so {their} next request fails",
+                )
+            else:
+                on, loses = "is in use:", "takes its sign-in and its sessions away"
             raise LiveOnSlot(
-                f"{core.label(account)} (slot {account.slot}) runs on {runs_on} "
-                f"and the fleet's {agents} still {run} on it: removing it deletes its key, so "
-                f"{their} next request fails — stop {them} first, or reap {them} if {their} "
-                "window is gone"
+                f"{core.label(account)} (slot {account.slot}) {on} the fleet's {agents} still "
+                f"{run} on it: removing it {loses} — stop {them} first, or reap {them} if "
+                f"{their} window is gone"
                 + prog.shell_advice(f"{_stop_or_reap(live)}, or remove it anyway with --force")
             )
         if notes is not None:
-            notes.append(
-                f"removed while the fleet's {agents} ran on it: {their} next request fails"
-            )
+            fails = f": {their} next request fails" if claude_provider.is_provided(account) else ""
+            notes.append(f"removed while the fleet's {agents} ran on it{fails}")
     elif sessions := _bridged_sessions(account):
         one = sessions == 1
         said = f"{sessions} Claude Code session{'' if one else 's'}"
@@ -8013,6 +8236,8 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
         if notes is not None:
             notes.append(f"removed while {said} ran on it: {their} next request fails")
     identity = core.identity(account)  # read before the rename moves the directory
+    slot = core.kind(account.agent)
+    in_folder = slot.signed_in(account) and slot.keychain_item(account) is None
     # The alias too, from the registry itself: a caller holding a plain
     # directory record (``core.create_account`` hands one out) knows none.
     alias = account.alias or next(
@@ -8029,7 +8254,11 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     # Read before the key goes: a key-signed slot (Kimi Code, Amazon Ergo) is no "slot that
     # had no login".
     provider = claude_provider.provider_of(account)
-    signed_by = f"a {provider.label} key account" if provider is not None else None
+    signed_by = None
+    if provider is not None:
+        kimi = claude_provider.names_kimi(provider.name)
+        # "a Claude Code on Kimi key account" reads as no kind of account at all.
+        signed_by = "an account on a Kimi key" if kimi else f"a {provider.label} key account"
     from aisquare.services import key_denies
 
     guarding = key_denies.guard_of(account)  # kept in its folder, which is leaving
@@ -8040,6 +8269,8 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
         provider_bridge.forget(account)
     if claude_provider.forget_key(account) and notes is not None and provider is not None:
         notes.append(_key_deleted(provider))
+    elif in_folder and provider is None and notes is not None:
+        notes.append("its sign-in is still in that folder: delete the folder to remove it")
     kept = core.kind(account.agent).profile
     if kept is not None:
         # Who rlx said it was goes with the slot (decision 104): never kept in the retired
@@ -8096,7 +8327,7 @@ def _retarget_bindings(
     the operator's intent and dangles honestly: ``launch`` refuses with the
     rung named, ``doctor`` flags it, and it resolves again the day that person
     signs back in. With no email to name (a slot that never signed in, or one signed by a
-    key: ``signed_by`` says which, ``a Kimi Code key account``), the binding's account is
+    key: ``signed_by`` says which, ``an account on a Kimi key``), the binding's account is
     cleared instead. Both go through the one config writer, ``bind_role``.
     """
     # The notes, where asq shows them (Settings > Accounts' Remove notice), say *preset*, as
@@ -8169,6 +8400,24 @@ def session_env(account: ClaudeAccount, base: Mapping[str, str] | None = None) -
     return env
 
 
+def by_hand(
+    account: ClaudeAccount,
+    argv: Sequence[str],
+    base: Mapping[str, str] | None = None,
+    *,
+    folder: Path | None = None,
+) -> tuple[AgentStart, dict[str, str]]:
+    """How ``argv``, the account's agent with a person's own words, is started from ``folder``
+    (this one), and its environment: :func:`session_env`, with what holds back the project's own
+    code until they trust it (``AgentAccounts.by_hand``). ``ValueError`` or ``OSError`` where it
+    cannot be: nothing is then started."""
+    env = session_env(account, base)
+    if not account.managed:
+        return AgentStart(list(argv)), env
+    slots = core.kind(account.agent)
+    return slots.by_hand(account.config_dir, folder or Path.cwd(), argv, env), env
+
+
 def _leave_it_to_the_child(signum: int, frame: Any) -> None:
     """The parent's SIGINT handler while Claude Code runs: the keypress was for the child."""
 
@@ -8195,16 +8444,15 @@ def run_session(
     reset to the default in the child. Main thread only (a signal handler
     cannot be set elsewhere), and the previous disposition is restored after.
     """
-    found = install(account.agent)
-    if not found.installed or found.binary is None:
-        raise not_installed(account.agent)
+    binary = startable(account.agent)
     previous: Any = None
     on_main_thread = threading.current_thread() is threading.main_thread()
     if on_main_thread:
         previous = signal.signal(signal.SIGINT, _leave_it_to_the_child)
     try:
+        start, given = by_hand(account, [binary, *args], env)
         completed = subprocess.run(  # argv, never a shell
-            [found.binary, *args], env=session_env(account, env), check=False
+            start.argv, env=given, cwd=start.folder, check=False
         )
     finally:
         if on_main_thread:
@@ -8223,8 +8471,8 @@ class TrustChange:
     account: ClaudeAccount
     outcome: Literal["trusted", "already", "skipped", "failed"]
     """``trusted``: entries were written (:attr:`folders`); ``already``: nothing was
-    missing; ``skipped``: the agent never started there (Claude Code's); ``failed``:
-    :attr:`reason`."""
+    missing; ``skipped``: the agent never started there (Claude Code's), or an agent asked for
+    what only a person gives (``services.project_trust``); ``failed``: :attr:`reason`."""
     folders: tuple[str, ...] = ()
     reason: str | None = None
 
@@ -8310,7 +8558,12 @@ def share_for_launch(
                 if isinstance(folder, sharing.TrustScope)
                 else sharing.trust_scope(Path.cwd() if folder is None else folder)
             )
-            notes += _share_trust_into(target, trust.scope(base), accounts, trust)
+            slot = core.kind(whose).project_answers
+            notes += (
+                _share_trust_into(target, trust.scope(base), accounts, trust)
+                if slot is None
+                else _share_an_answer_into(target, base, accounts, slot)
+            )
         if knobs.share_settings and core.kind(whose).shares_settings and target.managed:
             notes += _share_settings_into(target)
         notes += _share_parts_into(target)
@@ -8379,6 +8632,35 @@ def _share_trust_into(
     return []
 
 
+def _share_an_answer_into(
+    target: ClaudeAccount,
+    scope: sharing.TrustScope,
+    accounts: Sequence[ClaudeAccount],
+    slot: ProjectAnswers,
+) -> list[str]:
+    """:func:`_share_trust_into` for an agent that asks nobody: a person's yes that holds in
+    ``scope``'s folder, as they gave it, into ``target`` where it has no answer."""
+    try:
+        if slot.said(scope, target.config_dir) is not None:
+            return []
+        others = (each for each in accounts if each.slot != target.slot)
+        other = next((each for each in others if _says_yes(each, slot, scope)), None)
+        if other is None:
+            return []
+        slot.copy(other, target, scope.key)
+    except sharing.SharingError as exc:
+        return [_trust_not_shared(target, scope, exc)]
+    whose, name = core.label(other), core.label(target)
+    return [SharedNote(f"{scope.key} is trusted on {whose} — now on {name} too")]
+
+
+def _says_yes(account: ClaudeAccount, slot: ProjectAnswers, scope: sharing.TrustScope) -> bool:
+    try:
+        return slot.said(scope, account.config_dir) is True
+    except sharing.SharingError:
+        return False
+
+
 def trust_command(folder: Path | None) -> str:
     """``rlx accounts trust <folder>``, its first word the program's and quoted for this shell
     (``core.program.words``): ``shlex.quote`` wrapped a Windows path in single quotes, which
@@ -8388,6 +8670,38 @@ def trust_command(folder: Path | None) -> str:
     if folder is None:
         return f"{prog.word()} accounts trust <dir>"
     return prog.words("accounts", "trust", str(folder))
+
+
+def held_back(adapter: AgentAdapter, folder: Path, home: Path) -> list[str]:
+    """The note of a launch in ``folder`` on config dir ``home`` that goes without what the
+    project brings (``AgentAdapter.held_back``), with how a person ends that; ``[]`` for none."""
+    said: bool | None = None
+    try:
+        held = adapter.held_back(folder, home)
+        slot = adapter.accounts.project_answers if adapter.accounts is not None else None
+        if held and slot is not None:
+            with contextlib.suppress(sharing.SharingError):
+                said = slot.said(sharing.trust_scope(folder), home)
+    except Exception:  # an observer of the launch, which goes without them all the same
+        return []
+    if not held:
+        return []
+    note = f"this project brings {', '.join(held)}: "
+    if said is None:
+        return [
+            f"{note}{adapter.label} reads a project's own settings only once you trust the project"
+            + prog.shell_advice(
+                f". You do that with `{trust_command(folder)}`; an agent cannot",
+                app=", which rlx asks you when you start one yourself",
+            )
+        ]
+    return [
+        f"{note}{adapter.label} goes without it, as you said"
+        + prog.shell_advice(
+            f". `{trust_command(folder)}` changes that",
+            app=f". You can change that in {places.EXPERIMENTAL_IN_SETTINGS}",
+        )
+    ]
 
 
 def _trust_not_shared(target: ClaudeAccount, scope: sharing.TrustScope, exc: Exception) -> str:
@@ -8406,7 +8720,16 @@ def _trusting_agents() -> list[tuple[str, FolderTrust]]:
     ]
 
 
-def trust_everywhere(folder: Path) -> tuple[sharing.TrustScope, list[TrustChange]]:
+def _nobody_asked(agent: str) -> str | None:
+    """Without a person to ask there is no yes to a project's own code."""
+    from aisquare.services import project_trust
+
+    return project_trust.ONLY_A_PERSON
+
+
+def trust_everywhere(
+    folder: Path, *, ask: Callable[[str], str | None] = _nobody_asked
+) -> tuple[sharing.TrustScope, list[TrustChange]]:
     """Trust ``folder`` on every account at once — ``aisquare accounts trust <dir>``.
 
     Each agent's accounts in its own file (``AgentAccounts.trust``). The entry written is
@@ -8415,13 +8738,33 @@ def trust_everywhere(folder: Path) -> tuple[sharing.TrustScope, list[TrustChange
     trusts it on is left as it is; one whose entry says no to it (Codex's ``untrusted``) is
     left too, and reported, as that is the human's to change. The human's own command, so
     ``[accounts] share_trust`` is not consulted.
+
+    For an agent that runs a project's code and asks nobody (``project_answers``) the record is
+    rlx's, and a yes replaces a no. ``ask`` puts the question to the person before anything is
+    written, for each such agent with an account that has no yes: ``None`` for their yes, else why
+    there is none (``services.project_trust``).
     """
+    from aisquare.services import project_trust
+
     base = sharing.trust_scope(folder)
     changes: list[TrustChange] = []
+    why = {
+        agent: ask(agent)
+        for agent, _ in _trusting_agents()
+        if (slot := core.kind(agent).project_answers) is not None
+        and _some_without(agent, slot, base)
+    }
     for agent, trust in _trusting_agents():
         scope = trust.scope(base)
+        slot = core.kind(agent).project_answers
         for account in _agent_accounts(agent):
             try:
+                if slot is not None:
+                    reason = why.get(agent, _nobody_asked(agent))
+                    changes.append(_answered(account, slot, base, reason))
+                    if changes[-1].outcome == "trusted":
+                        project_trust.yes_to_show(agent, base.key)
+                    continue
                 records = trust.read(account)
                 if trusted_by(records, scope) is not None:
                     changes.append(TrustChange(account, "already"))
@@ -8442,6 +8785,28 @@ def trust_everywhere(folder: Path) -> tuple[sharing.TrustScope, list[TrustChange
     return base, changes
 
 
+def _some_without(agent: str, slot: ProjectAnswers, base: sharing.TrustScope) -> bool:
+    """Whether an account of ``agent`` that can be read has no yes for ``base``'s folder."""
+    for account in _agent_accounts(agent):
+        with contextlib.suppress(sharing.SharingError):
+            if not slot.said(base, account.config_dir):
+                return True
+    return False
+
+
+def _answered(
+    account: ClaudeAccount, slot: ProjectAnswers, base: sharing.TrustScope, why: str | None
+) -> TrustChange:
+    """:func:`trust_everywhere` on one account of an agent that asks nobody: a person's yes kept,
+    in place of a no too, unless there is a reason ``why`` they gave none."""
+    if slot.said(base, account.config_dir):
+        return TrustChange(account, "already")
+    if why is not None:
+        return TrustChange(account, "skipped", reason=why)
+    slot.allow(account, base)
+    return TrustChange(account, "trusted", folders=(base.key,))
+
+
 def trust_for_start(folder: Path, *, role: str, agent: str = AGENT) -> ClaudeAccount | None:
     """Trust ``folder`` on the one account a start of ``role`` there runs on, when the person has
     just said to start an agent in it: *Your week*'s own folder, which rlx made and holds only what
@@ -8451,8 +8816,8 @@ def trust_for_start(folder: Path, *, role: str, agent: str = AGENT) -> ClaudeAcc
     home kept in git is the whole repository's. The account; ``None`` where none could be given it,
     and then the agent asks in its pane, as it does of any folder."""
     trust = core.kind(agent).trust if agent in core.account_agents() else None
-    if trust is None:
-        return None
+    if trust is None or core.kind(agent).project_answers is not None:
+        return None  # no question of its own to be answered
     account = choose(role=role, agent=agent).account
     if account is None:
         account = _account_of_env(os.environ, _agent_accounts(agent), agent)
@@ -8471,28 +8836,38 @@ def trust_for_start(folder: Path, *, role: str, agent: str = AGENT) -> ClaudeAcc
     return account
 
 
-def sync_trust() -> tuple[list[TrustChange], int]:
+def sync_trust(
+    *, ask: Callable[[str], str | None] = _nobody_asked
+) -> tuple[list[TrustChange], int]:
     """Copy every folder an account trusts into every account of its agent —
     ``accounts trust --sync``.
 
     Folders that no longer exist are not copied; their count comes back beside the
     changes. An account whose own entry already decides a folder (trusted, or the human's
     no) is not given another. One write per account, or one per folder for an account whose
-    file refuses one of them, which keeps the rest (:func:`_grant_each`).
+    file refuses one of them, which keeps the rest (:func:`_grant_each`). The yeses for an agent
+    that asks nobody are copied where ``ask`` has no reason against it (:func:`trust_everywhere`).
     """
     changes: list[TrustChange] = []
     gone: set[str] = set()
     for agent, trust in _trusting_agents():
-        made, missing = _sync_agent(_agent_accounts(agent), trust)
+        accounts = _agent_accounts(agent)
+        slot = core.kind(agent).project_answers
+        why = ask(agent) if slot is not None and len(accounts) > 1 else None
+        if why is not None:
+            changes += [TrustChange(account, "skipped", reason=why) for account in accounts]
+            continue
+        made, missing = _sync_agent(accounts, trust, slot)
         changes += made
         gone |= missing
     return changes, len(gone)
 
 
 def _sync_agent(
-    accounts: Sequence[ClaudeAccount], trust: FolderTrust
+    accounts: Sequence[ClaudeAccount], trust: FolderTrust, slot: ProjectAnswers | None = None
 ) -> tuple[list[TrustChange], set[str]]:
-    """:func:`sync_trust` among one agent's accounts: the changes, and the folders gone."""
+    """:func:`sync_trust` among one agent's accounts: the changes, and the folders gone. A
+    person's answers rlx keeps (``slot``) are copied as they were given."""
     read: dict[int, dict[str, bool] | sharing.SharingError] = {}
     every: dict[str, None] = {}
     for account in accounts:
@@ -8506,6 +8881,17 @@ def _sync_agent(
     folders = [key for key in every if os.path.isdir(key)]
     scopes = [(key, trust.scope(sharing.trust_scope(Path(key)))) for key in folders]
     changes: list[TrustChange] = []
+
+    def grant(to: ClaudeAccount, *keys: str) -> list[str]:
+        if slot is None:
+            return trust.grant(to, *keys)
+        for key in keys:
+            for other in accounts:
+                held = read[other.slot]
+                if other.slot != to.slot and isinstance(held, dict) and held.get(key):
+                    slot.copy(other, to, key)
+        return list(keys)
+
     for account in accounts:
         found = read[account.slot]
         if isinstance(found, sharing.SharingError):
@@ -8514,21 +8900,28 @@ def _sync_agent(
             )
             changes.append(TrustChange(account, outcome, reason=str(found)))
             continue
-        missing = [key for key, scope in scopes if not _decided(found, scope)]
+        missing = [
+            key
+            for key, scope in scopes
+            if not (_decided(found, scope) if slot is None else key in found)
+        ]
         if not missing:
             changes.append(TrustChange(account, "already"))
             continue
         try:
-            written = trust.grant(account, *missing)
+            written = grant(account, *missing)
         except sharing.SharingError as exc:
-            changes += _grant_each(account, trust, missing, exc)
+            changes += _grant_each(account, grant, missing, exc)
             continue
         changes.append(TrustChange(account, "trusted", folders=tuple(written)))
     return changes, set(every) - set(folders)
 
 
 def _grant_each(
-    account: ClaudeAccount, trust: FolderTrust, keys: Sequence[str], refused: sharing.SharingError
+    account: ClaudeAccount,
+    grant: Callable[..., list[str]],
+    keys: Sequence[str],
+    refused: sharing.SharingError,
 ) -> list[TrustChange]:
     """``keys`` granted on ``account`` one at a time, once the grant of them all was
     ``refused`` (the file left as it was): what one folder's entry refuses keeps the others.
@@ -8539,7 +8932,7 @@ def _grant_each(
     reasons: dict[str, None] = {}
     for key in keys:
         try:
-            written += trust.grant(account, key)
+            written += grant(account, key)
         except sharing.SharingError as exc:
             reasons[str(exc)] = None
     if not written:

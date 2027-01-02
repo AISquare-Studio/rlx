@@ -148,6 +148,9 @@ narrowing their environment would be change without a reason:
   * ``services/home_migration.py::_lock_held`` — ``lsof -w -t -- <index.lock>``: whether a
     live process holds git's lock in a worktree the home's move paused an agent in, before
     the move removes a stale one (0.10.2.1). Pids, no model.
+  * ``services/home_place.py::_refuse_by_trying`` — this Python, with a few lines of ours that
+    try in a folder the person chose whether its disk can hold rlx's home (0.10.8). In a
+    process of its own, as a disk that stops answering would hold ours. No model.
   * ``services/install_route.py::exec_replace`` — ``uv tool uninstall``, the
     last step of ``aisquare uninstall``, which this process becomes.
   * ``core/selfcli.py::exec_self`` — asq handing its terminal to ``aisquare
@@ -468,6 +471,13 @@ SEAMS: dict[str, Seam] = {
         "no model",
         strips_identity=True,
     ),
+    "aisquare/services/home_place.py::_refuse_by_trying": Seam(
+        EXCLUDED,
+        "this Python with a few lines of ours that try whether a disk can hold rlx's home "
+        "(0.10.8), in a process of its own, as a disk may stop answering. No model process; run "
+        "untraced",
+        strips_identity=True,
+    ),
     "aisquare/services/service_host.py::_spawn_service": Seam(
         EXCLUDED,
         "`rlx service run` of ours in the background: the headless rlx that keeps Remote, the "
@@ -692,6 +702,12 @@ SEAMS: dict[str, Seam] = {
         "payload Claude Code handed ours, as Claude Code would run it (#287); their command, "
         "in their session's environment; no model process of ours",
     ),
+    "aisquare/core/agent_adapters/opencode_sessions.py::_run": Seam(
+        EXCLUDED,
+        "`opencode session export` and `import`: a launch copies the session it goes on from. "
+        "No session of its own and no model, and none of rlx's plugin; it ends before the agent "
+        "starts",
+    ),
     "aisquare/services/adopt.py::_process_args": Seam(
         EXCLUDED,
         "`ps -A -o pid=,args=` for `fleet adopt` (#290): whether a live claude names the "
@@ -889,7 +905,7 @@ def agent_identity_env_vars() -> tuple[str, ...]:
 def place_env_vars() -> tuple[str, ...]:
     """Beside the home's own two (``RLX_HOME``, ``AISQUARE_HOME``), every variable that decides
     where an rlx lands: which tmux server (:data:`TMUX_DIR_ENV`); which account each agent's
-    plain slot is (its accounts' ``home_env`` and ``extra_env``: Claude Code's config and scratch
+    plain slot is (``core.claude_accounts.account_vars``: Claude Code's config and scratch
     folders, Codex's home), with the copies of them a launch onto a managed slot keeps
     (``plain_vars``); and the folder Claude Code keys its Keychain item on
     (``core.claude_accounts.SECURE_STORAGE_VAR``, which wins over the rest), with rlx's pin
@@ -901,13 +917,13 @@ def place_env_vars() -> tuple[str, ...]:
     server, and took ``~/.claude`` for its account (RB1 of 0.10.2). Read off the adapters, as
     :func:`agent_identity_env_vars` is, so a new agent's are carried with no edit here."""
     from aisquare.core.agent_adapters import adapters
-    from aisquare.core.claude_accounts import KEYCHAIN_PIN_VAR, SECURE_STORAGE_VAR
+    from aisquare.core.claude_accounts import KEYCHAIN_PIN_VAR, SECURE_STORAGE_VAR, account_vars
 
     named = [TMUX_DIR_ENV]
     for adapter in adapters():
         accounts = adapter.accounts
         if accounts is not None:
-            named += [accounts.home_env, *accounts.extra_env, *accounts.plain_vars.values()]
+            named += [*account_vars(accounts), *accounts.plain_vars.values()]
     named += [SECURE_STORAGE_VAR, KEYCHAIN_PIN_VAR]
     return tuple(dict.fromkeys(named))
 

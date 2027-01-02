@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import claude_ergo, claude_kimi
 from aisquare.core.agent_adapters import claude_provider as provider_core
 from aisquare.core.agent_adapters.claude_provider import ModelRules, SlotProvider
@@ -89,14 +90,17 @@ def rekey_fix(provider: SlotProvider, slot: int | None) -> str:
 
 
 def enabled_note(account: ClaudeAccount) -> str | None:
-    """What enabling a provider-backed slot also did (its opt-in to automatic selection), said
-    after "enabled"; ``None`` for an account of Anthropic's."""
+    """What enabling a slot that waits for its owner's opt-in also did (it put it in automatic
+    selection), said after "enabled": a provider-backed one's, or that of an agent whose slots
+    all wait (``AgentAccounts.opt_in``). ``None`` for any other."""
     provider = provider_core.provider_of(account)
     if provider is None:
-        return None
+        if not core.kind(account.agent).opt_in:
+            return None
+        return f"it runs on {core.agent_label(account.agent)}, and is now in automatic selection"
     if provider.name == provider_core.KIMI:
         return claude_kimi.ENABLED_NOTE
-    return f"it runs on {provider.label}, and is now in automatic selection"
+    return f"it runs on {provider.spec.service}, and is now in automatic selection"
 
 
 def is_provider_model(model: str | None) -> bool:

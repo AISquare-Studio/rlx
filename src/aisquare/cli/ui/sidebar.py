@@ -113,7 +113,6 @@ from aisquare.cli.ui.theme import (
     theme_tones,
 )
 from aisquare.cli.ui.views.accounts import agent_mark
-from aisquare.core import experimental
 from aisquare.core.agent_adapters import adapters, default_binary, recorded_adapter
 from aisquare.core.config import DEFAULT_MANAGER_LINE, PowerSaverSettings
 from aisquare.core.version import PRODUCT_LOGO
@@ -138,7 +137,8 @@ if TYPE_CHECKING:
 
 DONE_TIP = (
     "done · wakes when told: it had finished, so rlx stopped it. Its task, worktree and session "
-    "are kept; telling it, a note to it or its task reopened wakes it with its session."
+    "are kept; telling it, a note to it or its task reopened wakes it with its session. The row "
+    "says how its task stands; once your manager says its work is merged, it leaves the list."
 )
 """The tooltip of an agent's row auto-stop parked (AS1, ``FleetAgentStatus.done``): what its
 ``✓ done`` means, the words a narrow row has no room for."""
@@ -293,6 +293,13 @@ on the ◌ row removes it, which takes the row off the listing (``fleet stop`` o
 ended row, #138). A ✗ lost row has neither: it is ``fleet reap``'s business. A ‖ paused
 agent's Stop ends its pause for good: its kept claims go back to the board, and
 ``fleet resume`` leaves it (``fleet stop`` of a paused agent)."""
+
+
+def may_stop(status: FleetAgentStatus) -> bool:
+    """Whether *Stop* is offered for ``status``, here and on every other page. Not for an agent
+    that runs in a window these files know nothing of: a Stop took it off every page, and its
+    *Restart* ends it there and goes on with it (HM1)."""
+    return status.state in STOP_STATES and not status.runs_unlisted
 
 
 class AddProject(Message):
@@ -682,10 +689,10 @@ def agent_row_text(
     tail.append(chip, style=style)
     wakes = Text()
     if status.done:
-        # `✓ done · wakes when told`: the last words only where the label keeps its length.
+        # `✓ done · #12 in review`: the last words only where the label keeps its length.
         tail.append(" done", style=words)
-        if status.detail == fleet_service.DONE_DETAIL:
-            wakes = Text(" · wakes when told", style=words)
+        if status.detail is not None:
+            wakes = Text(status.detail.removeprefix("done"), style=words)
     elif status.state == "exited":
         # The mark alone read as "sleeping" (#138); the word says what happened.
         tail.append(" exited", style=words)
@@ -1069,7 +1076,6 @@ def status_line_text(
     palette: StatusPalette | None = None,
     marks: bool = True,
     dark: bool = True,
-    one_line: bool = True,
 ) -> Text:
     """``● Accounts: ✻6 80% >_1 10%``, under *⚙ Settings*: every agent's accounts in one line.
 
@@ -1098,18 +1104,8 @@ def status_line_text(
     (something to do), nor a number cut in two. In the sidebar's 28 cells two
     agents' figures fit (``● Accounts: ✻6 80% >_1 10% ⚠``); three agents' do not, and the
     line's hover says them (:func:`status_line_tooltip`).
-
-    ``one_line`` off: the line as 0.10.5 draws it, a line an agent (:func:`_append_agent`),
-    which is what rlx shows while native Kimi Code is off (``StatusLine``, KM1): the one line
-    came with it, and a person who has not turned it on sees 0.10.5's sidebar.
     """
     text = Text(no_wrap=True, overflow="ellipsis")
-    if not one_line:
-        _append_agent(text, name or default_binary(), headroom, every_needs_login, width, palette)
-        for other in more:
-            text.append("\n")
-            _append_agent(text, other.name, other.headroom, other.every_needs_login, width, palette)
-        return text
     words = palette.muted if palette is not None else "dim"
     listed = [AgentHeadroom(name or default_binary(), headroom), *more] if headroom else []
     dot, colour = accounts_dot(
@@ -1131,51 +1127,6 @@ def status_line_text(
     if warning:
         text.append(warning, style=palette.warning if palette is not None else "yellow")
     return text
-
-
-def _append_agent(
-    text: Text,
-    name: str,
-    headroom: HeadroomSummary | None,
-    every_needs_login: bool,
-    room: int | None,
-    palette: StatusPalette | None = None,
-) -> None:
-    """One agent's line in words (Q8 of the UX audit), at the end of ``text``'s last line:
-    ``● Claude: 2 accounts · 58% left ⚠``, its dot, the agent, its usable accounts, the room
-    LEFT across them in the dot's colour, and a ``⚠`` when one needs a login. ``room`` is the
-    cells the line has: `` left`` gives way first, then the figure, never the ``⚠`` (something to
-    do). Before the first reading, the agent's name alone."""
-    line = Text()
-    dot, colour = headroom_dot(headroom, every_needs_login=every_needs_login)
-    words = palette.muted if palette is not None else "dim"
-    figured = palette.ink(colour) if palette is not None else colour
-    dotted = colour
-    if palette is not None and colour and not colour.startswith("#"):
-        # The grey of nothing read, no band of its own: the muted tone, which reads (dracula's
-        # grey was 2.85:1). A band's dot keeps its colour, ΔE 35 from the next band's.
-        dotted = figured = palette.muted
-    line.append(f"{dot} ", style=dotted)
-    word = name[:1].upper() + name[1:]
-    if headroom is None:
-        line.append(word, style=words)
-        text.append_text(line)
-        return
-    accounts = "account" if headroom.usable == 1 else "accounts"
-    line.append(f"{word}: {headroom.usable} {accounts}", style=words)
-    warning = " ⚠" if headroom.needs_login else ""
-    if headroom.percent_left is not None:
-        # The figure the dot's band stands for (#287): percent LEFT, in the dot's colour.
-        figure = f"{round(headroom.percent_left)}%"
-        for said in (" left", ""):
-            if room is None or line.cell_len + cell_len(f" · {figure}{said}{warning}") <= room:
-                line.append(" · ", style=words)
-                line.append(figure, style=figured)
-                line.append(said, style=words)
-                break
-    if warning:
-        line.append(warning, style=palette.warning if palette is not None else "yellow")
-    text.append_text(line)
 
 
 def _toned(colour: str, palette: StatusPalette | None, *, figure: bool = False) -> str:
@@ -1283,8 +1234,11 @@ def status_line_tooltip(
     return f"{' · '.join(said)}. {opens}"
 
 
-HOME_MOVE_ROW = "Move rlx's home"
-"""The ⬆ row's words for the move of a home from before 0.10.2 alone (#31): no command (R13)."""
+HOME_MOVE_ROW = "Resume your agents"
+"""The ⬆ row's words while agents a move of rlx's home paused are still paused (#31): the home
+moved, and the run that moved it stopped before it brought them back. No command (R13). Until
+0.10.8 the row offered the move itself, on every start; now it is the person's own, in
+Settings."""
 
 
 def update_row_text(
@@ -1293,7 +1247,8 @@ def update_row_text(
     """``⬆ 0.8.3 · restart to update`` — the row under *⚙ Settings* while a newer release is
     out. An install asq does not update itself (Homebrew, pip) is told how instead, so the
     row says that: its dialog shows the command and no restart. ``home``: no newer release,
-    and a home from before 0.10.2 to move (``updates.Offer.home_only``): ``⬆ Move rlx's home``.
+    and agents a move of the home left paused (``updates.Offer.home_only``): ``⬆ Resume your
+    agents``.
     ``tray``: no newer release, and the icon the tray extra this install lacks shows
     (``updates.Offer.tray_only``, PL15): ``⬆ Add rlx's menu bar icon``."""
     text = Text(no_wrap=True, overflow="ellipsis")
@@ -3036,7 +2991,7 @@ class UpdateRow(Activatable):
         home: bool = False,
         tray: str | None = None,
     ) -> None:
-        """Show the row for ``version`` (``home``: the home's move alone; ``tray``: the tray
+        """Show the row for ``version`` (``home``: the paused agents alone; ``tray``: the tray
         extra's icon alone); ``None`` takes it away."""
         self.version = version
         if version is not None:
@@ -3252,8 +3207,6 @@ class StatusLine(Static):
         ``width``); before the first layout, whole."""
         headroom, every_needs_login, name, more = self.facts
         theme = self.app.current_theme
-        # The one line came with native Kimi Code: off, the sidebar is 0.10.5's (KM1).
-        one_line = experimental.kimi_enabled()
         self.update(
             status_line_text(
                 headroom,
@@ -3264,11 +3217,10 @@ class StatusLine(Static):
                 palette=status_palette(theme),
                 marks=self.marks,
                 dark=theme.dark,
-                one_line=one_line,
             )
         )
         # A Text: a hover's words are never markup (an agent's label is the adapter's own).
-        self.tooltip = Text(status_line_tooltip(headroom, name, more)) if one_line else None
+        self.tooltip = Text(status_line_tooltip(headroom, name, more))
         self._painted_in = self.app.theme
 
     _painted_in: str | None = None
@@ -4583,8 +4535,8 @@ class Sidebar(Vertical):
         tray: str | None = None,
     ) -> None:
         """The ⬆ row for a newer release (``services.updates.check_for_release``), or for the
-        move of a home from before 0.10.2 alone (``home``), or for the tray extra's icon alone
-        (``tray``); ``None`` hides it."""
+        agents a move of the home left paused alone (``home``), or for the tray extra's icon
+        alone (``tray``); ``None`` hides it."""
         self.query_one(UpdateRow).offer(version, runnable=runnable, home=home, tray=tray)
 
     def _paint_status(self) -> None:
@@ -4864,6 +4816,6 @@ class Sidebar(Vertical):
         for statuses in agents.values():
             for status in statuses:
                 if status.agent.id == agent_id:
-                    if status.state in STOP_STATES:
+                    if may_stop(status):
                         self.post_message(StopAgent(status.agent.project_id, agent_id))
                     return

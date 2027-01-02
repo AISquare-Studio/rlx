@@ -179,7 +179,7 @@ def session_dir(
                     FleetAgent(
                         id=f"agt_{uuid.uuid4().hex[:26]}",
                         project_id=BOARD,
-                        label="reviewer-ended",
+                        label=f"reviewer-ended-{name[:8]}",  # an agent of its own
                         role="reviewer",
                         pane_id="%8",
                         session_id=name,
@@ -191,6 +191,62 @@ def session_dir(
                 )
         assert stored_ended(name), "inserted ended: end_session would stamp now"
     return found
+
+
+BY_ID = session_dir
+
+
+class _Numbered(type(Path())):  # type: ignore[misc]
+    """A numbered folder whose ``name`` is its session's id: the tests name rows, processes and
+    held sessions by it."""
+
+    @property
+    def name(self) -> str:
+        return str(self.__dict__.get("session") or super().name)
+
+
+def numbered(slot: int = 2, session: str | None = None, **how: Any) -> Path:
+    """:func:`session_dir`, where Claude Code makes it now (DK1): ``s/<number>``."""
+    made = BY_ID(slot, session, **how)
+    home = made.parent.parent / claude_accounts.SCRATCH
+    home.mkdir(exist_ok=True)
+    found = _Numbered(home / claude_accounts.scratch_number(made.name))
+    made.rename(found)
+    found.__dict__["session"] = made.name
+    return found
+
+
+def _of_a_session(test: Any) -> bool:
+    """Whether ``test`` makes a session's folder, itself or through :func:`_marked_pair`."""
+    return bool({"session_dir", "_marked_pair"} & {*test.__code__.co_names})
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """Every test of a session's folder runs on both layouts: the same rules, word for word."""
+    if _of_a_session(metafunc.function):
+        metafunc.parametrize("layout", ["by id", "by number"], indirect=True)
+
+
+@pytest.fixture(autouse=True)
+def layout(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Where :func:`session_dir` makes a folder. These tests say hours where a numbered one asks
+    a day, and free in the first pass, which only lists numbered ones: ``test_tidy_numbered``
+    has the tests of both."""
+    how = str(getattr(request, "param", "by id"))
+    if how == "by number":
+        monkeypatch.setattr(sys.modules[__name__], "session_dir", numbered)
+        monkeypatch.setattr(tidy, "RESUMABLE", tidy.ENDED_IDLE)
+        monkeypatch.setattr(tidy, "_listing_stage", lambda *_: "free")
+    return how
+
+
+def test_a_sessions_folder_is_made_in_both_layouts(layout: str) -> None:
+    found = session_dir()
+    number = claude_accounts.scratch_number(found.name)
+    made = {"by id": found.name, "by number": f"{claude_accounts.SCRATCH}/{number}"}[layout]
+    assert str(found).endswith(f"/{made}") and (found / "scratchpad" / "notes.md").is_file()
+    here = [test for name, test in globals().items() if name.startswith("test_")]
+    assert sum(map(_of_a_session, here)) >= 55, "the tests of a session's folder run on both"
 
 
 def stored_ended(session: str) -> bool:
@@ -2851,7 +2907,10 @@ system, cache = Path(given["system"]), Path(given["cache"])
 tidy._system_temp_dirs = lambda: [system]  # never this machine's temp dir
 tidy._command_lines = lambda: []
 tidy.a_home_move_runs = lambda: False
-roots = tidy.Roots(temp=frozenset(Path(root) for root in given["temp"]))
+roots = tidy.Roots(
+    temp=frozenset(Path(root) for root in given["temp"]),
+    trees=frozenset(Path(root) for root in given["trees"]),
+)
 
 
 def delete():
@@ -2913,6 +2972,7 @@ def _killed_mid_delete(
         "system": str(tmp_path / "system-temp"),
         "cache": str(cache),
         "temp": [str(root) for root in made.roots.temp],
+        "trees": [str(root) for root in made.roots.trees],
         "at": at.isoformat(),
         "rule": rule,
         "tree": None if tree is None else str(tree),
@@ -2954,6 +3014,7 @@ def test_a_pass_killed_mid_delete_leaves_no_stamp_and_the_next_frees_the_rest(
 
     assert cachedir.TAG in left and 30 < len(left) < 41, "killed mid-delete, the tag kept"
     assert not tidy.stamp_path().exists() and tidy.is_due(at, 60)
+    tidy._write_stamp({tidy.LISTED_FROM: at.isoformat()})  # its list was a day ago
     passed = PERIODIC_PASS(at)
     assert passed is not None and passed.freed == {tidy.SESSION_CACHE: 1}
     assert not cache.exists() and tidy.read_stamp()["last_pass_at"] == at.isoformat(

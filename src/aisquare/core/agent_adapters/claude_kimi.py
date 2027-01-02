@@ -63,10 +63,13 @@ import json
 import re
 import stat
 import sys
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
+
+from pydantic import TypeAdapter
 
 from aisquare.core import paths
 from aisquare.core.agent_adapters import claude_provider as provider_core
@@ -168,9 +171,10 @@ verify your membership benefits at this time", which it asks to retry."""
 
 
 def kimi_error(body: Any) -> tuple[str | None, str | None] | None:
-    """Kimi's own error in ``body``: its ``error.type`` (lowered) and ``error.message`` as sent,
-    either ``None`` when absent; ``None`` for a body that is no Kimi error at all, an HTML page or
-    the edge's ``cloudflare_error`` JSON."""
+    """The error in ``body``: its ``error.type`` (lowered) and ``error.message`` as sent, either
+    ``None`` when absent; ``None`` for a body that is no Kimi error at all, an HTML page or the
+    edge's ``cloudflare_error`` JSON. Only a type says an error is Kimi's own: any proxy answers
+    ``{"message": "Forbidden"}``, and may give that a ``type`` of its own beside it (#1041)."""
     try:
         payload = json.loads(body)
     except (TypeError, ValueError):
@@ -179,7 +183,8 @@ def kimi_error(body: Any) -> tuple[str | None, str | None] | None:
         return None
     error = payload.get("error")
     source = error if isinstance(error, dict) else payload
-    kind, message = source.get("type"), source.get("message")
+    kind = error.get("type") if isinstance(error, dict) else None
+    message = source.get("message")
     if not isinstance(message, str) and isinstance(error, str):
         message = error  # {"error": "…"}: the words alone
     return (
@@ -215,9 +220,11 @@ def key_refused(status: int, body: Any) -> bool:
 def turned_away(status: int, body: Any) -> bool:
     """Whether a Kimi answer ``status``/``body`` is Kimi's own 403 that is neither a refused key
     (:func:`key_refused`) nor a plan without Kimi Code (:func:`plan_refused`): Kimi's other
-    permission errors, which come after it took the key. Never the edge's 403 (Cloudflare's
-    JSON, an HTML page), which says nothing of the key."""
-    if status != 403 or kimi_error(body) is None:
+    permission errors, which come after it took the key, each with its ``error.type``. Never the
+    edge's 403 (Cloudflare's JSON, an HTML page) nor a company proxy's JSON without one, which
+    say nothing of the key: Kimi may never have seen it (#1041)."""
+    found = kimi_error(body) if status == 403 else None
+    if found is None or not found[0]:
         return False
     return not plan_refused(status, body) and not key_refused(status, body)
 
@@ -337,7 +344,7 @@ class KimiAnswer:
         not on the plan, membership it could not verify just then); ``not_there`` (404: nothing
         kept at that path for this key); ``rate_limited`` (429); and ``unreadable`` for
         everything else, nothing said of the key: no answer (no network, a timeout, TLS), an
-        edge's 403, a 5xx."""
+        edge's or a proxy's 403, a 5xx."""
         status = self.status
         if status is None:
             return "unreadable"
@@ -354,6 +361,13 @@ class KimiAnswer:
         if status == 429:
             return "rate_limited"
         return "unreadable"
+
+    def words(self, key: str | None = None) -> str | None:
+        """Kimi's own words in it (:func:`kimi_words`, ``key`` redacted): none for a 403 that is
+        not known to be Kimi's, whose words are a proxy's (#1041)."""
+        if self.status == 403 and self.reading == "unreadable":
+            return None
+        return kimi_words(self.body, key)
 
 
 def ask(base_url: str, path: str, key: str, *, fetch: UsageFetch) -> KimiAnswer:
@@ -532,7 +546,7 @@ def usage_from(
             f"could not reach Kimi's usage endpoint ({type(answer.error).__name__})",
             now,
         )
-    words = quoted(kimi_words(answer.body, key))
+    words = quoted(answer.words(key)) if status != 200 else ""
     if reading == "refused":
         return _unread(refused, f"{refused_words} (HTTP {status}){words}", now)
     if reading == "plan_refused":
@@ -550,7 +564,7 @@ def usage_from(
             fetched_at=now,
         )
     if status != 200:
-        # An edge's 403 (no word of Kimi's on the key), a 5xx: no reading now, the next read
+        # An edge's or a proxy's 403 (no word of Kimi's), a 5xx: no reading now, the next read
         # asks again. Kimi's words, when it gave some, say why.
         return _unread(
             UsageCause.http_error, f"HTTP {status} from Kimi's usage endpoint{words}", now
@@ -685,21 +699,21 @@ def refresh_plan(
 
 def tier_label(tier: str | None) -> str:
     """How a Kimi Code membership tier reads in a plan column: ``Kimi Ultra`` for the ``Ultra``
-    ``/me`` names (a tier already starting with "Kimi" as it is), ``Kimi Code`` (:data:`LABEL`)
-    for none. One wording for a Kimi-backed Claude Code slot (:func:`plan_label`) and a Kimi Code
-    CLI slot (``core.kimi_accounts``), so the two read alike side by side (#112)."""
+    ``/me`` names (a tier already starting with "Kimi" as it is), ``Kimi Code`` for none. One
+    wording for a Kimi-backed Claude Code slot (:func:`plan_label`) and a Kimi Code CLI slot
+    (``core.kimi_accounts``), so the two read alike side by side (#112)."""
     if tier is None:
-        return LABEL
+        return "Kimi Code"
     return tier if tier.lower().startswith("kimi") else f"Kimi {tier}"
 
 
 def plan_label(account: ClaudeAccount) -> str:
     """What a Kimi-backed slot's plan reads: ``Kimi Ultra``, the tier ``/me`` named for its
-    current key, or ``Kimi Code`` (:data:`LABEL`) when none was named, or was named for a key the
-    slot no longer has (:func:`tier_label`). Read from :data:`PLAN_FILE` alone: no request."""
+    current key, or ``Kimi`` (``claude_provider.SERVICE``) when none was named, or was named for a
+    key the slot no longer has. Read from :data:`PLAN_FILE` alone: no request."""
     kept = read_plan(account)
-    if kept is None or kept.digest != _key_digest(account):
-        return LABEL
+    if kept is None or kept.tier is None or kept.digest != _key_digest(account):
+        return provider_core.SERVICE
     return tier_label(kept.tier)
 
 
@@ -789,31 +803,70 @@ and a pick that does not know it would spend it. Beside the ``provider`` record,
 replacing the slot's key (``accounts add --kimi --slot``) writes that record afresh and keeps
 the rest of the marker, so the owner's choice outlives a new key."""
 
+AGAIN_FIELD: Final = "provider_auto_without_switch"
+"""Beside :data:`AUTO_FIELD` on a Kimi Code CLI slot's marker: opted in by 0.10.8 or later, where
+Kimi Code is there without a switch. An earlier rlx wrote :data:`AUTO_FIELD` alone, and its
+``experimental.kimi`` could be off since: :func:`enabled_before`."""
+
 
 def auto_selectable(account: ClaudeAccount) -> bool:
     """Whether an automatic pick (headroom, rank order, a hand-over) may take ``account``:
     every slot that needs no opt-in (an Anthropic-backed one, a Codex one), and one the owner
     opted in (``core.claude_accounts.needs_opt_in``): another provider's Claude Code slot (a
     Kimi-backed one, an Amazon Ergo one: its plan or its bill is no Anthropic plan's) or a Kimi
-    Code CLI one."""
+    Code CLI one. Of those, one an earlier rlx opted in (:func:`enabled_before`) only where that
+    rlx had Kimi Code switched on: with the switch off it was in no pick, and the update that
+    took the switch away is no word of its owner's."""
     from aisquare.core.claude_accounts import needs_opt_in
 
     if not needs_opt_in(account):
         return True
+    opted, _ = _opt_in(account)
+    return opted and (not enabled_before(account) or old_switch_on())
+
+
+def enabled_before(account: ClaudeAccount) -> bool:
+    """Whether ``account`` is a Kimi Code CLI slot that a release before 0.10.8 opted in, and no
+    one has since."""
+    from aisquare.core.kimi_accounts import AGENT
+
+    return account.agent == AGENT and _opt_in(account) == (True, False)
+
+
+def old_switch_on() -> bool:
+    """Whether the user's config holds ``experimental.kimi`` as on, the switch Kimi Code had until
+    0.10.8. Read for a slot of :func:`enabled_before` alone; its variable, which a shell may have
+    set or not, is not asked."""
+    from aisquare.core.parsed_files import parsed_or
+
+    return parsed_or(paths.config_path(), _switched_on, False)
+
+
+def _switched_on(path: Any, text: str) -> bool:
+    """:func:`old_switch_on` of a config's ``text``: what the releases that had the switch read as
+    on (``ValueError`` for what they refused)."""
+    table = tomllib.loads(text.removeprefix("\ufeff")).get("experimental")
+    said = table.get("kimi", False) if isinstance(table, dict) else False
+    return TypeAdapter(bool).validate_python(said)
+
+
+def _opt_in(account: ClaudeAccount) -> tuple[bool, bool]:
+    """Whether ``account``'s marker holds :data:`AUTO_FIELD`, and :data:`AGAIN_FIELD`."""
     from aisquare.core.agent_adapters.claude_provider import _marker
     from aisquare.core.parsed_files import parsed_or
 
-    return bool(parsed_or(_marker(account), _opted, False))
+    return parsed_or(_marker(account), _opted, (False, False))
 
 
-def _opted(path: Any, text: str) -> bool:
-    """Whether a marker's ``text`` records the opt-in. Defined once: ``core.parsed_files`` keeps
+def _opted(path: Any, text: str) -> tuple[bool, bool]:
+    """:func:`_opt_in` of a marker's ``text``. Defined once: ``core.parsed_files`` keeps
     an answer by its path AND its parse function, so one made per call was never found again
     and left a dead entry in the shared LRU at every call, pushing the slots' ``.claude.json``
     parses out (H1, board seq 31302)."""
     from aisquare.core.parsed_files import json_object
 
-    return json_object(path, text).get(AUTO_FIELD) is True
+    marker = json_object(path, text)
+    return marker.get(AUTO_FIELD) is True, marker.get(AGAIN_FIELD) is True
 
 
 def set_auto(account: ClaudeAccount, on: bool) -> bool:
@@ -821,41 +874,55 @@ def set_auto(account: ClaudeAccount, on: bool) -> bool:
     provider-backed slot, a Kimi Code CLI slot: ``core.claude_accounts.needs_opt_in``), through
     the one locked, atomic marker update (``claude_provider.update_marker``), every other field
     kept, a re-key's among them; ``False`` (nothing written) for any other slot, or a marker
-    that is no JSON object when read under the lock."""
-    from aisquare.core.claude_accounts import needs_opt_in
+    that is no JSON object when read under the lock. On a Kimi Code CLI slot it is said with
+    :data:`AGAIN_FIELD` too; a release before 0.10.8 reads :data:`AUTO_FIELD`, as it did. The
+    person's own home (``~/.kimi-code``) is taken on as an account for it, in rlx's own home
+    (``core.claude_accounts.take_on_plain_home``), and nothing is written there."""
+    from aisquare.core.claude_accounts import needs_opt_in, take_on_plain_home
 
     if not needs_opt_in(account):
         return False
     from aisquare.core.agent_adapters.claude_provider import update_marker
+    from aisquare.core.kimi_accounts import AGENT
+
+    fields = (AUTO_FIELD, AGAIN_FIELD) if account.agent == AGENT else (AUTO_FIELD,)
 
     def change(data: dict[str, Any]) -> bool:
-        if on:
-            data[AUTO_FIELD] = True
-        else:
-            data.pop(AUTO_FIELD, None)
+        for field in fields:
+            if on:
+                data[field] = True
+            else:
+                data.pop(field, None)
         return True
 
+    if not account.managed:
+        take_on_plain_home(account.agent)
     try:
         return update_marker(account, change)
     except ValueError:
         return False
 
 
-ENABLED_NOTE: Final = "it runs on Kimi Code, and is now in automatic selection"
+ENABLED_NOTE: Final = f"it runs on {provider_core.SERVICE}, and is now in automatic selection"
 """What enabling a Kimi-backed slot also did, said after "enabled" by `accounts enable` and
 asq's Enable (H1 tester's R1 S10, #31421): the enable is the owner's opt-in."""
 
 
 def opt_in_hint(account: ClaudeAccount, *, program: str = "rlx", ref: str | None = None) -> str:
     """What the add command ends with: how to let automatic selection take the new slot (a Kimi
-    slot's, or another provider's: an Ergo slot's), its kind named as the add menu names it, a
-    beta one's mark on it (``Kimi Code (beta) slot 4``).
+    slot's, another provider's, or an agent's whose slots all wait), its kind named as the
+    pickers name it, a beta one's mark on it (``Claude Code on Kimi (beta) slot 4``).
     ``ref`` is how a command names it (``services.claude_accounts.ref_for``:
     ``claude-code:5`` where a Codex account holds 5 too, and the bare number is refused);
     its number when not given."""
     name = ref if ref is not None else str(account.slot)
     provider = provider_of(account)
-    kind = provider.spec.shown if provider is not None else provider_core.KIMI_ROW.shown
+    if provider is not None:
+        kind = provider.spec.shown
+    else:
+        from aisquare.core.agent_adapters import get_adapter, stage_mark_of
+
+        kind = f"{get_adapter(account.agent).label}{stage_mark_of(account.agent)}"
     return (
         f"{kind} slot {account.slot} is out of automatic selection until you opt in: "
         f"{program} accounts enable {name}. --account {name}, a role binding "
@@ -1040,8 +1107,8 @@ ModelRefused = provider_core.ModelRefused
 def _refusal(requested: str, provider: SlotProvider, slot: int | None) -> ModelRefused:
     where = f"slot {slot}" if slot is not None else "this slot"
     return ModelRefused(
-        f"{where} runs on {LABEL} ({provider.model}): {requested!r} is not a Kimi model and "
-        "would not run there. Use one of " + ", ".join(KIMI_IDS) + ", or a tier "
+        f"{where} runs on {provider_core.SERVICE} ({provider.model}): {requested!r} is not a Kimi "
+        "model and would not run there. Use one of " + ", ".join(KIMI_IDS) + ", or a tier "
         "(opus, sonnet…) for the slot's own model"
     )
 
@@ -1115,7 +1182,7 @@ EFFORT_FLAG: Final = provider_core.EFFORT_FLAG
 fallback_models = provider_core.fallback_models
 
 RULES: Final = provider_core.ModelRules(
-    label=LABEL,
+    label=provider_core.SERVICE,
     model_for=lambda requested, provider, slot: model_for(requested, provider, slot=slot),
     effort_for=lambda requested: effort_for(requested),
     scale="low, high or max",
@@ -1276,7 +1343,7 @@ def checks(
         )
         return found
     found.append(Check("endpoint", True, f"{provider.api_base} answered HTTP {status}"))
-    words = quoted(kimi_words(body, key))
+    words = quoted(answer.words(key))
     if answer.reading == "refused":
         found.append(
             Check(
@@ -1298,7 +1365,7 @@ def checks(
         found.append(Check("account", False, f"{TURNED_AWAY} (HTTP {status}){words}"))
         return found
     if status != 200:
-        # An edge's 403, a 5xx: nothing said of the key, which the next --live asks again.
+        # An edge's or a proxy's 403, a 5xx: nothing said of the key. The next --live asks again.
         found.append(
             Check("key", False, f"HTTP {status} from {url}, nothing said of the key{words}")
         )
@@ -1433,7 +1500,7 @@ def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow
     ok = all(check.ok for check in found)
     if fetch is None and ok:
         said += "; endpoint, key and model: checked with --live"
-    head = f"slot {account.slot} · {LABEL} {provider.region} · {provider.model}: "
+    head = f"slot {account.slot} · {LABEL} · {provider.region} · {provider.model}: "
     for model in retired_kept(account, provider):
         said += f"; {retired_said(model, now=provider.model)}, and its next launch records it"
     first = next((check for check in found if not check.ok and check.fix), None)

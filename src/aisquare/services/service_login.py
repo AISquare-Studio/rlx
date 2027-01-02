@@ -501,7 +501,7 @@ def _with_kept_places(env: Mapping[str, str], kept: Mapping[str, str]) -> dict[s
 
 def _place_groups() -> list[tuple[str, ...]]:
     """The places a refresh keeps or takes whole: the tmux folder on its own, and each agent's
-    account (its accounts' ``home_env`` and ``extra_env``), Claude Code's with the folder its
+    account (``core.claude_accounts.account_vars``), Claude Code's with the folder its
     Keychain item is keyed on (``core.claude_accounts.SECURE_STORAGE_VAR``, which goes with its
     config folder). A shell that names a new account folder alone kept the old one's Keychain
     folder beside it, and the service read the old login (the reviewer's MINOR on #96)."""
@@ -509,8 +509,7 @@ def _place_groups() -> list[tuple[str, ...]]:
 
     groups: list[tuple[str, ...]] = [(spawn.TMUX_DIR_ENV,)]
     for agent in core.account_agents():
-        accounts = core.kind(agent)
-        group = (accounts.home_env, *accounts.extra_env)
+        group = core.account_vars(core.kind(agent))
         if core.CONFIG_DIR_VAR in group:
             group = (*group, core.SECURE_STORAGE_VAR)
         groups.append(group)
@@ -763,6 +762,8 @@ def place_words(name: str) -> str:
             return f"its {core.agent_label(agent)} folder"
         if original in accounts.extra_env:
             return f"{core.agent_label(agent)}'s scratch folder"
+        if original in accounts.home_paths:
+            return f"a part of its {core.agent_label(agent)} folder"
     return "a folder it ran with"
 
 

@@ -31,9 +31,8 @@ docs/plans/claude-accounts.md. Two halves, one page:
   (:func:`needs_login`) — then the window waits for a NEW login, not the stale
   one on disk. Nothing is typed for the user and nothing is written into
   Claude Code's files. Its ▾ lists every kind of account, installed or not
-  (:func:`account_kinds`): Claude Code, Codex, Kimi Code (a Claude Code account on a Kimi Code
-  Console key, ``ui.kimi_dialog``) and Amazon Ergo (one on an Amazon Bedrock API key,
-  ``ui.provider_dialog``): a key each, no sign-in window. A kind chosen there starts
+  (:func:`account_kinds`): Claude Code, Codex, Kimi Code and Amazon Ergo (a Claude Code account on
+  an Amazon Bedrock API key, ``ui.provider_dialog``: no sign-in window). A kind chosen there starts
   its add at once and is the button's own from then on (*+ Add Codex account*), in the next
   start of the app too (:data:`ADD_KIND_KEY`). A kind whose agent is not installed says how to
   install it, calmly, and makes nothing.
@@ -88,6 +87,7 @@ from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.geometry import Region
 from textual.message import Message
 from textual.timer import Timer
 from textual.widget import Widget
@@ -101,6 +101,7 @@ from aisquare.cli.ui.save_model import UNDO_BINDING, SavesAsYouGo
 from aisquare.cli.ui.terminal import InPlaceField, TerminalPane
 from aisquare.cli.ui.theme import OutlinedCheckbox
 from aisquare.cli.ui.ticks import while_running
+from aisquare.core import agents as agent_core
 from aisquare.core import browser, paths
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import claude_provider, get_adapter, mark_of, stage_mark_of
@@ -119,6 +120,7 @@ from aisquare.models import (
     ClaudeInstall,
     ClaudeUsage,
     ProjectInfo,
+    SignIn,
     StatuslineSession,
     UsageCause,
     UsageTrend,
@@ -294,17 +296,23 @@ class UsageRead(Message):
 class SignInLanded(Message):
     """A Claude Code sign-in the page watched landed and was wired: ``slot`` holds it, and
     ``ref`` names it (``codex:5`` where two agents' accounts hold the number). The shell
-    goes back to where it was started from, or names the next step (#286)."""
+    goes back to where it was started from, or names the next step (#286). ``held`` is the
+    account where no launch takes it by itself until it is enabled (``core.needs_opt_in``):
+    that comes first, and the page posts this again, without it, once a frame has it enabled."""
 
-    def __init__(self, slot: int, ref: str | None = None) -> None:
+    def __init__(
+        self, slot: int, ref: str | None = None, *, held: ClaudeAccount | None = None
+    ) -> None:
         self.slot = slot
         self.ref = ref if ref is not None else str(slot)
+        self.held = held
         super().__init__()
 
 
 class SignInAbandoned(Message):
     """A sign-in the page started ended with no login to use — cancelled, its window closed,
-    or it never opened: the shell drops where it would have gone back to."""
+    it never opened, or its account was removed before it was enabled: the shell drops where it
+    would have gone back to."""
 
 
 class WelcomeRequested(Message):
@@ -318,6 +326,17 @@ class NextStep:
     text: str
     welcome: bool = False
     """Whether the step is Welcome's: the line offers *Go to Welcome*."""
+    enable: SignInLanded | None = None
+    """The sign-in whose account is to be enabled first: the line offers *Enable*."""
+
+
+def enable_step(landed: SignInLanded) -> NextStep:
+    """The step after the sign-in of an account that waits to be enabled: without it, *Start
+    manager* and *Spawn agent* pass it by. It names the account, as another one's notice may come
+    to stand over it. In two lines, which leave room for its button in an 80-column window."""
+    return NextStep(
+        f"Next: enable slot {landed.ref},\nor rlx never picks it by itself", enable=landed
+    )
 
 
 def next_step(projects: Sequence[ProjectInfo], managed: Collection[str]) -> NextStep:
@@ -748,7 +767,7 @@ def offers_login_again(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -
 
 REPLACE_KEY = "Replace key"
 """A provider-backed slot's action (#106): its provider's box, opened on that account
-(``ui.kimi_dialog.KimiAddScreen``'s, ``ui.provider_dialog.ErgoAddScreen``'s ``replacing``). It
+(``ui.kimi_dialog.KimiKeyScreen``'s, ``ui.provider_dialog.ErgoAddScreen``'s ``replacing``). It
 has a key, never a sign-in: *Log in* opened Claude Code's own login in a slot that has no
 Anthropic account."""
 
@@ -935,20 +954,24 @@ def kept_tooltip(
 
 DISABLED_WORD = "disabled"
 """What a disabled account's name cell says on its second line (:func:`name_text`)."""
+NOT_ENABLED_WORDS = "not enabled"
+"""What it says there of an account rlx does not pick by itself until its person enables it
+(``core.auto_selectable``): a new Kimi Code one, a slot on another provider's key, one that an
+earlier rlx enabled behind a switch left off. The hover says what *Enable* does."""
 
 BETA_MEANS = "it works, it is new, and it may change"
 """What a beta kind of account is, for a person: the name's hover on its row says it."""
 
 EXPERIMENTAL_MEANS = "it is off until you turn it on, and it may change or go"
-"""What an experimental agent's account is, for a person (native Kimi Code's, behind
-``[experimental] kimi``): the name's hover on its row says it."""
+"""What an experimental agent's account is, for a person (opencode's, behind ``[experimental]
+opencode``): the name's hover on its row says it."""
 
 
 def stage_word(status: ClaudeAccountStatus) -> str:
-    """``beta`` for an account of a kind rlx ships as beta (a Kimi Code or Amazon Ergo
-    account: its provider row's ``release_stage``), ``experimental`` for an experimental
-    agent's (native Kimi Code's: its adapter's, ``stage_mark_of``), ``""`` for a stable kind's
-    (Claude Code's, Codex's)."""
+    """``beta`` for an account of a kind rlx ships as beta (Claude Code on a Kimi or an Amazon
+    Bedrock key: its provider row's ``release_stage``), ``experimental`` for an experimental
+    agent's (opencode's: its adapter's, ``stage_mark_of``), ``""`` for a stable kind's (Claude
+    Code's, Codex's, Kimi Code's)."""
     provider = status.provider
     found = claude_provider.provider_row(provider.name) if provider is not None else None
     if found is not None:
@@ -962,16 +985,17 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     Cyan, dim while the account is disabled, and :data:`DISABLED_WORD` under it, dim: in words,
     at every width. At #824's head a disabled row said so by its dimmed name alone wherever the
     table is narrow (120 columns and less), its *Enable* folded into its ⋯ (K1T, seq 8711;
-    K2b's addendum 3); the row is two lines tall, so the name is never cut for it.
+    K2b's addendum 3); the row is two lines tall, so the name is never cut for it. An account
+    that waits for its person's *Enable* says :data:`NOT_ENABLED_WORDS` in the same place.
 
-    An account of a beta kind (Kimi Code, Amazon Ergo: :func:`stage_word`) says ``beta`` on
-    that line too, dim, after ``disabled`` where both are said: the word the add menu's
-    ``(beta)`` says, where a mark after the name would be cut. An experimental agent's account
-    (native Kimi Code's) says ``experimental`` there, in the same way.
+    An account of a beta kind (Claude Code on a Kimi key, Amazon Ergo: :func:`stage_word`) says
+    ``beta`` on that line too, dim, after ``disabled`` where both are said: the word the add
+    menu's ``(beta)`` says, where a mark after the name would be cut. An experimental agent's
+    account (opencode's) says ``experimental`` there, in the same way.
 
     A provider's slot with no alias is named by its kind, as ``display_name`` names it for
     every surface: ``Amazon Ergo``, never ``Amazon Bedrock key`` (the key it signs in with,
-    RP3c tester, seq 12455); ``Kimi Code key`` says it already."""
+    RP3c tester, seq 12455); ``Claude Code on Kimi`` says it already."""
     account = status.account
     text = Text(
         accounts_service.display_name(account, status.identity),
@@ -980,7 +1004,11 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     email = status.identity.email if status.identity is not None else None
     if account.alias and email:
         text.append(f" {email}", style="dim")
-    under = [DISABLED_WORD] if account.disabled else []
+    under = []
+    if account.disabled:
+        under = [DISABLED_WORD]
+    elif not core.auto_selectable(account):
+        under = [NOT_ENABLED_WORDS]
     under += [word] if (word := stage_word(status)) else []
     if under:
         text.append("\n" + " · ".join(under), style="dim")
@@ -1063,8 +1091,9 @@ def account_cells(
     problem = accounts_service.usage_problem(status, usage) is not None
     spend = usage.spend if usage is not None and usage.available else None
     if status.identity is not None and not problem and spend is not None:
-        # Paid per token (an Ergo slot): its dollars, an estimate, where a plan's windows go.
-        cells[SESSION_WINDOW] = spend_cell(spend.today_said, f"{SPEND_MARK} estimate")
+        # Paid per token: its dollars, where a plan's windows go.
+        under = NO_LIMIT if spend.counted else f"{SPEND_MARK} estimate"
+        cells[SESSION_WINDOW] = spend_cell(spend.today_said, under)
         cells["week"] = Text("—", style="dim")
         cells[MONTH_WINDOW] = spend_cell(spend.month_said, "this month")
     elif status.identity is not None and not problem:
@@ -1124,6 +1153,9 @@ SPEND_MARK = "≈"
 """What a pay-per-token row's session cell says under its dollars: ``≈ estimate``, its
 transcripts priced at the list price, never the provider's bill (the cell's tooltip says how,
 :func:`spend_tooltip`)."""
+
+NO_LIMIT = "no limit to show"
+"""What it says there where the agent counted the dollars itself (``UsageSpend.counted``)."""
 
 
 def spend_cell(figure: str, under: str) -> Text:
@@ -1271,14 +1303,14 @@ def _sign_in_opens(agent: str) -> str:
     return f"{core.agent_label(agent)} opens below{asks}"
 
 
-def _sign_in_prompt(agent: str) -> str:
+def _sign_in_prompt(account: ClaudeAccount) -> str:
     """The sign-in pane's header, after "Logging in to …": the agent's sign-in command and
-    what the human does in it (``AgentAccounts.sign_in_steps``: Codex's device code)."""
+    what the human does in it (``core.sign_in_of``: Codex's device code, a provider's key)."""
+    agent = account.agent
     accounts = core.kind(agent)
-    if accounts.sign_in_args():
-        return (
-            f" — {core.agent_label(agent)}'s sign-in runs in this pane: {accounts.sign_in_steps}."
-        )
+    own = core.sign_in_of(account)
+    if own.args:
+        return f" — {core.agent_label(agent)}'s sign-in runs in this pane: {own.steps}."
     if accounts.relogin:
         return f" — type {accounts.relogin} if {core.agent_label(agent)} does not prompt you."
     return f" — sign in to {core.agent_label(agent)} in this pane."
@@ -1301,8 +1333,15 @@ def install_words(agent: str, found: ClaudeInstall | None) -> tuple[bool, str]:
     /usr/bin/codex``, or ``not installed · install it from …`` (:func:`install_hint`), in the
     page's own ink: an agent not installed is a fact to read, not an alarm (#6762's AC5), as
     its section's title said it before #106."""
+    elsewhere = agent_core.only_in_wsl(agent)
+    if elsewhere is not None:  # installing it here would not help
+        return False, elsewhere
     if found is None or not found.installed:
         return False, f"not installed · {install_hint(agent)}"
+    if found.too_old is not None:  # as a sign-in there is refused
+        adapter = get_adapter(agent)
+        least = adapter.capabilities.least_version
+        return False, f"{found.version} is too old, rlx drives {least} · {adapter.install_page}"
     return True, " · ".join(part for part in (found.version, found.binary) if part)
 
 
@@ -1342,47 +1381,28 @@ def add_label(name: str) -> str:
     return f"+ Add {name} account"
 
 
-NATIVE = "native"
-"""What the add menu writes after the name of an agent that bears a Claude Code provider's name
-(Kimi Code's), told apart from the entry that runs Claude Code on that provider's key: in one
-parenthesis with its release stage, *Kimi Code (native, experimental)* (:func:`native_mark`)."""
-
-
-def native_mark(agent: str) -> str:
-    """``" (native, experimental)"``: :data:`NATIVE` and ``agent``'s release stage in one
-    parenthesis, the add menu's mark after Kimi Code's name (``AccountKind.stage``, dim, where a
-    beta kind's ``(beta)`` is), and ``" (native)"`` once the agent is stable, whose stage mark
-    is none (``types.stage_mark``). Two parentheses read as two asides (the manager, #861)."""
-    stage = stage_mark_of(agent).strip().removeprefix("(").removesuffix(")")
-    return f" ({', '.join(word for word in (NATIVE, stage) if word)})"
-
-
 def account_kinds(
     overview: AccountsOverview | None, *, dark: bool = True, chosen: str | None = None
 ) -> list[AccountKind]:
     """Every kind of account the add button's ▾ adds (#106), in its order: Claude Code, each
-    other agent with account slots (Codex, Kimi Code), Kimi — Claude Code on a Kimi Code Console
-    key — and Amazon Ergo — Claude Code on an Amazon Bedrock API key —, each installed when
-    Claude Code is. Each by its agent's mark and its name with its release stage
-    (``types.stage_mark``, ``AccountKind.stage``: Kimi Code's and Amazon Ergo's ``(beta)``, the
-    provider row's ``release_stage``), and what is installed or how to install it. An agent
-    whose name is that provider's too (``claude_provider.LABEL``: Kimi Code the agent) reads
-    ``(native, experimental)`` after it, as its mark (:func:`native_mark`), and the Kimi-key
-    entry then reads ``claude_provider.MENU_NAME``, so the two Kimi entries are told apart
-    (#112); with no native entry listed it reads as before.
+    other agent with account slots (Codex, Kimi Code), and Amazon Ergo — Claude Code on an Amazon
+    Bedrock API key —, installed when Claude Code is. Each by its agent's mark and its name with
+    its release stage (``types.stage_mark``, ``AccountKind.stage``: Amazon Ergo's ``(beta)``, the
+    provider row's ``release_stage``), and what is installed or how to install it. Claude Code on
+    a Kimi key is not among them since 0.10.8: Kimi Code is, and who has such an account keeps it.
 
     Every kind is listed, installed or not: Codex's *Add* hid until Codex was installed, and
-    the owner asked where Codex was. An opt-in agent (``AgentAccounts.opt_in``, Kimi Code's) is
-    the exception, listed only where the frame offers it (its ``installs``,
-    ``core.offered_agents``: installed or with a slot here, decision 103, and only with
-    ``experimental.kimi`` on), so a machine without it reads as before. Before the page's
-    first frame (``overview`` ``None``) what is installed is not known yet: every other kind
-    reads as installed, with nothing said of it, as *+ Add* was enabled until a frame said
-    otherwise, and an opt-in agent is not listed.
+    the owner asked where Codex was. An agent that ships behind a switch (``core.has_a_switch``,
+    opencode) is the exception, listed only where the frame offers it (its ``installs``,
+    ``core.agents_to_add``: its switch on, and installed, with a slot here or ticked in
+    Settings), so a machine without it reads as before. Before the page's first frame
+    (``overview`` ``None``) what is installed is not known yet: every other kind reads as
+    installed, with nothing said of it, as *+ Add* was enabled until a frame said otherwise, and
+    an agent behind a switch is not listed.
 
     One is the default, the button's own (``AccountKind.default``): ``chosen``, the kind last
     chosen from the ▾, or Claude Code where that is none, not installed, or no longer listed."""
-    from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, AccountKind
+    from aisquare.cli.ui.account_menus import ERGO, AccountKind
 
     unread = ClaudeInstall(installed=True)  # no frame yet: nothing known, nothing refused
     claude = overview.claude if overview is not None else unread
@@ -1393,26 +1413,13 @@ def account_kinds(
     claude_mark = marks.get(core.AGENT, Text())
     kinds.append(AccountKind(core.AGENT, claude_mark, core.agent_label(core.AGENT), said, ready))
     for agent in other_agents():
-        if core.kind(agent).opt_in and agent not in installs:
-            continue  # decision 103: offered only where installed or with a slot
+        if core.has_a_switch(agent) and agent not in installs:
+            continue  # decision 103: offered only where installed, with a slot or ticked
         found = installs.get(agent) if overview is not None else unread
         installed, words = install_words(agent, found)
         mark = marks.get(agent, Text())
-        name = core.agent_label(agent)
-        # The agent the Kimi-key entry below is not: its parenthesis says so (native_mark).
-        stage = native_mark(agent) if name == claude_provider.LABEL else stage_mark_of(agent)
+        name, stage = core.agent_label(agent), stage_mark_of(agent)
         kinds.append(AccountKind(agent, mark, name, words or "installed", installed, stage=stage))
-    # Past Claude Code's own entry, the first: an agent's named Kimi Code is the native one.
-    native = any(each.name == claude_provider.LABEL for each in kinds[1:])
-    if not ready:
-        kimi = f"needs Claude Code · {install_hint(core.AGENT)}"
-    elif native:
-        kimi = "a Kimi Code Console key"  # its name says Claude Code on it
-    else:
-        kimi = "Claude Code on a Kimi Code Console key"
-    kimi_name = claude_provider.MENU_NAME if native else claude_provider.LABEL
-    stage = claude_provider.KIMI_ROW.stage_mark
-    kinds.append(AccountKind(KIMI_KEY, claude_mark, kimi_name, kimi, ready, stage=stage))
     ergo = (
         "Claude Code on an Amazon Bedrock API key"
         if ready
@@ -1587,6 +1594,40 @@ class AccountsTable(Vertical):
         self.set_class(narrow, "-narrow")
         for row in self.query(AccountRow):
             row.relayout()
+
+
+class OwnHome(Horizontal):
+    """The line under the table for a home of the person's own that rlx starts no agent on
+    (``AccountsOverview.own``: their own opencode), and the button that makes an account for
+    agents beside it."""
+
+    DEFAULT_CSS = """
+    OwnHome { height: 2; margin: 1 0; }
+    OwnHome Static { width: auto; margin: 0 1 0 0; }
+    OwnHome .own-home-mark { display: none; }
+    OwnHome.-marked .own-home-mark { display: block; }
+    OwnHome .own-home-name { margin: 0 3 0 0; }
+    """
+
+    def __init__(self, account: ClaudeAccount) -> None:
+        super().__init__(id=f"own-home-{account.agent}")
+        self.account = account
+
+    def compose(self) -> ComposeResult:
+        yield Static(classes="own-home-mark")
+        said = Text(core.kind(self.account.agent).plain_label, style="cyan")
+        said.append("\nnot used for agents", style="dim")
+        yield Static(said, classes="own-home-name")
+        add = Button("Make an rlx account", classes="own-home-add", compact=True)
+        add.tooltip = "an account of its own for agents; yours stays as it is"
+        yield add
+
+    def on_mount(self) -> None:
+        self.watch(self.app, "theme", self._paint_mark)
+
+    def _paint_mark(self) -> None:
+        mark = agent_mark(self.account.agent, self.app.current_theme.dark)
+        self.query_one(".own-home-mark", Static).update(mark)
 
 
 class AccountsHeader(Horizontal):
@@ -2038,10 +2079,11 @@ class AccountRow(Vertical, can_focus=True):
 
     @property
     def _provider_short(self) -> str:
-        """``Kimi``, ``Ergo``: the row's provider in a word (Kimi's for a slot with none, as
-        the words were before there were two)."""
+        """``Kimi``, ``Ergo``: the row's provider in a word, or its agent."""
         provider = self.status.provider
-        return provider.short if provider is not None else "Kimi"
+        if provider is not None:
+            return provider.short
+        return core.agent_noun(self.status.account.agent)
 
     @property
     def toggle_label(self) -> str:
@@ -2138,6 +2180,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     DEFAULT_CSS = """
     AccountsView { padding: 1 2; }
     AccountsView #accounts-body { height: 1fr; scrollbar-gutter: stable; }
+    AccountsView #own-homes { height: auto; }
     AccountsView .section-title { height: auto; margin-top: 1; }
     AccountsView #aisquare-status { height: auto; margin-top: 1; }
     AccountsView #aisquare-code { height: auto; margin-top: 1; }
@@ -2156,6 +2199,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     AccountsView #accounts-notice { height: auto; margin-top: 1; }
     AccountsView #accounts-next-row { height: auto; }
     AccountsView #accounts-next { width: auto; height: auto; padding-top: 1; }
+    AccountsView #accounts-next-enable { margin: 1 0 0 2; min-width: 10; }
     AccountsView #accounts-next-welcome { margin-left: 2; }
     AccountsView #login-box { height: 1fr; min-height: 12; border-top: solid $primary; }
     AccountsView #login-header { height: auto; padding: 0 1; }
@@ -2185,6 +2229,11 @@ class AccountsView(SavesAsYouGo, Vertical):
         """Whether this page has the AISquare section. Off, :attr:`session` stays ``None``,
         which is what keeps the credits unread (:meth:`refresh_credits`)."""
         self.overview: AccountsOverview | None = None
+        self._step: NextStep | None = None
+        """The step :meth:`show_next_step` shows, until a notice takes its place. One that offers
+        *Enable* stays until its account is enabled or gone (:meth:`_settle_enable`)."""
+        self._missing: str | None = None
+        """The agent the notice shown says is not installed, until a frame has it installed."""
         self.session: iam.Session | None = None
         self._credits_for: iam.Session | None = None
         """The session the credits line was drawn (or emptied) for."""
@@ -2280,12 +2329,14 @@ class AccountsView(SavesAsYouGo, Vertical):
             with AccountsTable(id="accounts-table"):
                 yield AccountsHeader(id="accounts-header")
                 yield Vertical(id="account-rows")
+            yield Vertical(id="own-homes")
             yield Static("", id="machine-sessions")
             with Horizontal(classes="actions", id="sessions-actions"):
                 yield Button("Adopt a conversation…", id="sessions-adopt", compact=True)
             yield Static("", id="accounts-notice")
             with Horizontal(id="accounts-next-row"):
                 yield Static("", id="accounts-next")
+                yield Button("Enable", id="accounts-next-enable", variant="primary", compact=True)
                 yield Button("Go to Welcome (w)", id="accounts-next-welcome", compact=True)
         with Vertical(id="login-box"):
             yield Static("", id="login-header")
@@ -2394,6 +2445,12 @@ class AccountsView(SavesAsYouGo, Vertical):
             return
         self._paint_aisquare()
         self._paint_claude(overview)
+        if (
+            self._missing is not None
+            and install_words(self._missing, overview.installs.get(self._missing))[0]
+        ):
+            self._notice(f"{core.agent_label(self._missing)} is installed now: add the account")
+        self._settle_enable(overview)
         if self.session != previous:
             self.refresh_credits()
         signed_in = {account_key(each.account) for each in overview.accounts if each.signed_in}
@@ -2497,7 +2554,19 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._paint_rows(
             self.query_one("#account-rows", Vertical), self._in_order(overview.accounts)
         )
+        self._paint_own(overview.own, marked=marks_shown(overview.accounts))
         self._paint_fleet_summary(overview)
+
+    def _paint_own(self, homes: Sequence[ClaudeAccount], *, marked: bool) -> None:
+        """A line for each home of the person's own that no agent is started on."""
+        holder = self.query_one("#own-homes", Vertical)
+        lines = {line.account.agent: line for line in holder.query(OwnHome)}
+        for account in homes:
+            if (line := lines.pop(account.agent, None)) is None:
+                holder.mount(line := OwnHome(account))
+            line.set_class(marked, "-marked")
+        for gone in lines.values():
+            gone.remove()
 
     def _in_order(self, statuses: Sequence[ClaudeAccountStatus]) -> list[ClaudeAccountStatus]:
         """``statuses`` as the table lists them: in the priority order they come in, or while
@@ -2699,7 +2768,9 @@ class AccountsView(SavesAsYouGo, Vertical):
 
     def _notice(self, text: str, tone: str = "dim") -> None:
         self.query_one("#accounts-notice", Static).update(Text(text, style=_TONES.get(tone, "dim")))
-        self.query_one("#accounts-next-row", Horizontal).display = False  # said since
+        self._missing = None
+        if not self.offers_enable:
+            self._drop_step()  # said since
 
     def _aisquare_notice(self, text: str, tone: str = "dim") -> None:
         """What the AISquare *Sign in* or *Sign out* came to, beside its buttons.
@@ -2712,10 +2783,46 @@ class AccountsView(SavesAsYouGo, Vertical):
         )
 
     def show_next_step(self, step: NextStep) -> None:
-        """Under the notice of a sign-in that landed: the one step after it (#286)."""
+        """Under the notice of a sign-in that landed: the one step after it (#286), unless an
+        earlier one's account waits to be enabled still.
+
+        One that offers *Enable* is scrolled to, and stays in view whatever comes above it until
+        the person scrolls: it is at the page's foot, below the edge of a small window. It does
+        not take the keyboard: an Enter meant for the sign-in that just closed would enable the
+        account."""
+        if step.enable is None and self.offers_enable:
+            return
+        self._step = step
         self.query_one("#accounts-next", Static).update(Text(step.text, style="bold"))
+        self.query_one("#accounts-next-enable", Button).display = step.enable is not None
         self.query_one("#accounts-next-welcome", Button).display = step.welcome
         self.query_one("#accounts-next-row", Horizontal).display = True
+        self.query_one("#accounts-body", VerticalScroll).anchor(step.enable is not None)
+
+    @property
+    def offers_enable(self) -> bool:
+        """Whether the step shown is to enable the account of a sign-in that landed."""
+        return self._step is not None and self._step.enable is not None
+
+    def _drop_step(self) -> None:
+        self._step = None
+        self.query_one("#accounts-next-row", Horizontal).display = False
+        self.query_one("#accounts-body", VerticalScroll).anchor(False)
+
+    def _settle_enable(self, overview: AccountsOverview) -> None:
+        """A step that offers *Enable* is over once ``overview`` has its account enabled, by
+        whatever way, and the one after its sign-in follows; or once the account is gone."""
+        landed = self._step.enable if self._step is not None else None
+        if landed is None or landed.held is None:
+            return
+        key = account_key(landed.held)
+        now = next((s.account for s in overview.accounts if account_key(s.account) == key), None)
+        if now is None:
+            self._drop_step()
+            self.post_message(SignInAbandoned())
+        elif core.auto_selectable(now) and not now.disabled:
+            self._drop_step()
+            self.post_message(SignInLanded(landed.slot, landed.ref))
 
     def next_step_shown(self) -> str | None:
         """The next step's text while it is shown, else ``None`` (what a test reads)."""
@@ -2729,6 +2836,12 @@ class AccountsView(SavesAsYouGo, Vertical):
             button = self.query_one("#accounts-next-welcome", Button)
             return bool(self.query_one("#accounts-next-row", Horizontal).display and button.display)
         return True
+
+    @on(Button.Pressed, "#accounts-next-enable")
+    def _enable_the_new_one(self) -> None:
+        landed = self._step.enable if self._step is not None else None
+        if landed is not None and landed.held is not None:
+            self._take_out_of_picks(landed.ref, landed.held, False)
 
     @on(Button.Pressed, "#accounts-next-welcome")
     def action_go_welcome(self) -> None:
@@ -3041,7 +3154,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     def _add_own_kind(self, event: Button.Pressed) -> None:
         """*+ Add … account*: an account of the kind the button names (:meth:`_own_kind`)."""
         event.stop()
-        self.add_account(self._own_kind().kind)
+        self.add_account(self._own_kind().kind, near=event.button.region)
 
     @on(Button.Pressed, "#accounts-add-kinds")
     def _add_account_kinds(self, event: Button.Pressed) -> None:
@@ -3050,47 +3163,98 @@ class AccountsView(SavesAsYouGo, Vertical):
         event.stop()
         from aisquare.cli.ui.account_menus import AddAccountMenu
 
+        near = event.button.region
+
         # A name no other function has, as ``row_menu_closed`` below.
         def add_menu_closed(kind: str | None) -> None:
-            if kind is None or not self.add_account(kind):
+            if kind is None or not self.add_account(kind, near=near):
                 return
             self._add_kind = kind
             _remember_add_kind(kind)
             self._paint_add()
 
-        kinds = account_kinds(self.overview, chosen=self._add_kind)
-        self.app.push_screen(AddAccountMenu(event.button.region, kinds), add_menu_closed)
+        def kinds_in(overview: AccountsOverview) -> list[AccountKind]:
+            self.show(overview)  # what is chosen there is added by this page's frame
+            return account_kinds(overview, chosen=self._add_kind)
 
-    def add_account(self, kind: str) -> bool:
+        kinds = account_kinds(self.overview, chosen=self._add_kind)
+        self.app.push_screen(AddAccountMenu(near, kinds, kinds_in=kinds_in), add_menu_closed)
+
+    @on(Button.Pressed, ".own-home-add")
+    def _add_beside_own(self, event: Button.Pressed) -> None:
+        """*Make an rlx account*, beside a home of the person's own (:class:`OwnHome`)."""
+        event.stop()
+        if isinstance(line := event.button.parent, OwnHome):
+            self.add_account(line.account.agent, near=event.button.region)
+
+    def add_account(self, kind: str, *, near: Region) -> bool:
         """Add an account of ``kind`` (an agent's id, or one of ``account_menus.KEY_KINDS``):
-        its sign-in below, or its provider's box; whether either opened. One whose agent is not
-        installed says how to install it, and makes nothing, as a sign-in refused while another
-        is open does."""
-        from aisquare.cli.ui.account_menus import ERGO, KEY_KINDS
-        from aisquare.core.agent_adapters import claude_provider
+        its sign-in below, its provider's box, or first, under ``near``, which of its ways to
+        sign in; whether any opened. One whose agent is not installed says how to install it, one
+        that rlx does not start why, and makes nothing, as a sign-in refused while another is open
+        does."""
+        from aisquare.cli.ui.account_menus import KEY_KINDS
 
         entry = next((each for each in account_kinds(self.overview) if each.kind == kind), None)
         if entry is not None and not entry.installed:
             # A fact to read, not an alarm: the page's own dim ink (AC5 of #6762; K1R of #824,
             # MINOR 4), never a warning's yellow.
             needs = core.AGENT if kind in KEY_KINDS else kind
+            found = self.overview.installs.get(needs) if self.overview is not None else None
+            too_old = found.too_old if found is not None and found.installed else None
             self._notice(
-                f"{core.agent_label(needs)} is not installed — {install_hint(needs)}, then add "
-                "the account again"
+                agent_core.only_in_wsl(needs)
+                or too_old
+                or f"{core.agent_label(needs)} is not installed — {install_hint(needs)}, then "
+                "add the account again"
             )
+            self._missing = needs if found is None or not found.installed else None
             return False
         if kind in KEY_KINDS:
-            self.open_key_box(ERGO_NAME if kind == ERGO else claude_provider.KIMI)
+            self.open_ergo()
             return True
+        if ways := core.kind(kind).sign_ins:
+            return not self._sign_in_is_open() and self._ask_how(kind, ways, near)
         before = self.login
         self.begin_claude_sign_in(None, agent=kind)  # a fresh slot of that agent's
         return self.login is not None and self.login is not before
 
-    def open_kimi(self, replacing: int | None = None) -> None:
-        """The Kimi box (``ui.kimi_dialog``): a Claude Code account on a Kimi Code subscription,
-        a key and no sign-in window; ``replacing`` opens it on that Kimi account's re-key, a
-        row's *Replace key*."""
-        from aisquare.cli.ui.kimi_dialog import KimiAddScreen, added_words, kimi_slots_listed
+    def begin_new_account(self, agent: str | None) -> None:
+        """A new account of ``agent`` (Claude Code's for ``None``) asked for elsewhere, the
+        picker or Welcome: its sign-in, or first which of its ways, once this page is drawn."""
+        ways = core.kind(agent).sign_ins if agent is not None else ()
+        if agent is None or not ways:
+            self.begin_claude_sign_in(None, agent=agent)
+        elif not self._sign_in_is_open():
+            self.call_after_refresh(lambda: self._ask_how(agent, ways, self.region))
+
+    def _ask_how(self, agent: str, ways: Sequence[SignIn], near: Region) -> bool:
+        """The menu of ``ways`` to sign a new account of ``agent`` in, under ``near``: the one
+        chosen opens below."""
+        from aisquare.cli.ui.account_menus import SignInMenu
+
+        # A name no other function has, as ``row_menu_closed`` below.
+        def sign_in_menu_closed(way: str | None) -> None:
+            if way is not None:
+                self.begin_claude_sign_in(None, agent=agent, sign_in=way)
+            else:
+                self.post_message(SignInAbandoned())
+
+        self.app.push_screen(SignInMenu(near, ways), sign_in_menu_closed)
+        return True
+
+    def _sign_in_is_open(self) -> bool:
+        """Whether a sign-in is open below already, which the page then says."""
+        opening = self.login.account if self.login is not None else self._login_opening
+        if opening is None:
+            return False
+        self._notice(f"a sign-in for {self._name_of(opening)} is already open below", "warn")
+        return True
+
+    def open_kimi(self, replacing: int) -> None:
+        """The Kimi box (``ui.kimi_dialog``): the re-key of an account that runs Claude Code on a
+        Kimi key, ``replacing``, whose row's *Replace key* was pressed."""
+        from aisquare.cli.ui.kimi_dialog import KimiKeyScreen, added_words, kimi_slots_listed
 
         def answered(added: object) -> None:
             if added is None:
@@ -3099,7 +3263,7 @@ class AccountsView(SavesAsYouGo, Vertical):
             self.post_message(AccountsChanged())
 
         existing = None if self.overview is None else kimi_slots_listed(self.overview.accounts)
-        self.app.push_screen(KimiAddScreen(existing, replacing=replacing), answered)
+        self.app.push_screen(KimiKeyScreen(existing, replacing=replacing), answered)
 
     def open_ergo(self, replacing: int | None = None) -> None:
         """The Amazon Ergo box (``ui.provider_dialog.ErgoAddScreen``): a Claude Code account on
@@ -3118,8 +3282,9 @@ class AccountsView(SavesAsYouGo, Vertical):
         )
         self.app.push_screen(ErgoAddScreen(existing, replacing=replacing), answered)
 
-    def open_key_box(self, provider: str, replacing: int | None = None) -> None:
-        """The box of ``provider`` (a ``claude_provider.PROVIDERS`` name): Kimi's or Ergo's."""
+    def open_key_box(self, provider: str, replacing: int) -> None:
+        """The box that replaces the key of slot ``replacing``, ``provider``'s (a
+        ``claude_provider.PROVIDERS`` name): Kimi's or Ergo's."""
         if provider == ERGO_NAME:
             self.open_ergo(replacing)
         else:
@@ -3184,20 +3349,23 @@ class AccountsView(SavesAsYouGo, Vertical):
             )
         elif what == "toggle":
             held = row.status.account.disabled or not core.auto_selectable(row.status.account)
-            disabling = not held
-            outcome = "disabled — never picked automatically" if disabling else "enabled"
-            if not disabling:
-                from aisquare.core.agent_adapters import claude_kimi, claude_provided
+            self._take_out_of_picks(ref, row.status.account, not held)
 
-                if core.needs_opt_in(row.status.account):
-                    # As `accounts enable` says: a provider-backed slot's note, else a Kimi
-                    # Code CLI one's.
-                    note = claude_provided.enabled_note(row.status.account)
-                    outcome += f" — {note or claude_kimi.ENABLED_NOTE}"
-            self.arrange_accounts(
-                lambda: accounts_service.set_disabled(ref, disabling),
-                done=f"✓ slot {ref} {outcome}",
-            )
+    def _take_out_of_picks(self, ref: str, account: ClaudeAccount, disabling: bool) -> None:
+        """*Disable* the account ``ref`` names, or *Enable* it, by its row or by the step after
+        its sign-in."""
+        outcome = "disabled — never picked automatically" if disabling else "enabled"
+        if not disabling:
+            from aisquare.core.agent_adapters import claude_provided
+
+            if core.needs_opt_in(account):  # as `accounts enable` says
+                outcome += f" — {claude_provided.enabled_note(account)}"
+
+        def change() -> str | None:
+            accounts_service.set_disabled(ref, disabling)
+            return None if disabling else accounts_service.hooks_missing_note(account)
+
+        self.arrange_accounts(change, done=f"✓ slot {ref} {outcome}")
 
     # --- arranging (#145): order, disabled ----------------------------------------------
 
@@ -3220,13 +3388,14 @@ class AccountsView(SavesAsYouGo, Vertical):
         quick ▲ clicks ran two read-then-write ``move`` calls at once and one
         step was lost, and the cancelled worker's notice never showed (review of
         the #205 fold, round 1). The lock takes the writes in turn instead, and
-        each worker reports its own ``done``.
+        each worker reports its own ``done``, and under it, as a warning, what a ``change``
+        that returns a line says is still missing.
         """
 
-        def work() -> str:
+        def work() -> tuple[str, str]:
             with self._arranging:
-                change()
-            return done
+                missing = change()
+            return (f"{done}\n⚠ {missing}", "warn") if isinstance(missing, str) else (done, "ok")
 
         self.run_worker(
             work,
@@ -3237,8 +3406,11 @@ class AccountsView(SavesAsYouGo, Vertical):
         )
 
     def _arrange_finished(self, worker: Worker[Any], state: WorkerState) -> None:
-        if state is WorkerState.SUCCESS and isinstance(worker.result, str):
-            self._notice(worker.result, "ok")
+        if state is WorkerState.SUCCESS and isinstance(worker.result, tuple):
+            said, tone = worker.result
+            self._notice(said, tone)
+            if tone == "warn":  # at the page's foot, below the edge of a small window
+                self.query_one("#accounts-body", VerticalScroll).anchor()
         elif state is WorkerState.ERROR:
             self._notice(f"✗ {worker.error}", "error")
         self.post_message(AccountsChanged())
@@ -3404,13 +3576,16 @@ class AccountsView(SavesAsYouGo, Vertical):
                 row.close_rename()
         self.post_message(AccountsChanged())
 
-    def begin_claude_sign_in(self, slot: int | str | None, *, agent: str | None = None) -> None:
+    def begin_claude_sign_in(
+        self, slot: int | str | None, *, agent: str | None = None, sign_in: str | None = None
+    ) -> None:
         """Open Claude Code on ``slot`` (a fresh slot when ``None``; ``codex:5`` names one of two
         agents' accounts in one number) in a pane, watched.
 
         ``agent`` is whose fresh slot ``None`` makes, Claude Code's when ``None``: ``codex``
         opens ``codex login --device-auth`` in a new Codex slot. An existing slot is its own
-        agent's, whatever is passed.
+        agent's, whatever is passed. ``sign_in`` names a fresh slot's way to sign in, of an
+        agent with several (``AgentAccounts.sign_ins``).
 
         *Add* and *Log in* both come here. A slot still holding a login — an
         expired or rejected token, a Codex ``auth.json`` ``codex login`` replaces — is
@@ -3421,12 +3596,12 @@ class AccountsView(SavesAsYouGo, Vertical):
         refresh the token at once, which is the new login), off the UI thread
         (:data:`LOGIN_OPEN_WORKER`): on macOS it is a Keychain read.
         """
-        opening = self.login.account if self.login is not None else self._login_opening
-        if opening is not None:
-            self._notice(f"a sign-in for {self._name_of(opening)} is already open below", "warn")
+        if self._sign_in_is_open():
             return
         try:
-            account = accounts_service.begin_sign_in(slot, agent=agent or core.AGENT)
+            account = accounts_service.begin_sign_in(
+                slot, agent=agent or core.AGENT, sign_in=sign_in
+            )
         except accounts_service.AccountsError as exc:
             self._notice(f"✗ {exc}", "error")
             self.post_message(SignInAbandoned())
@@ -3481,7 +3656,7 @@ class AccountsView(SavesAsYouGo, Vertical):
         self.login = _ClaudeLogin(account, window.pane_id, server, fresh, since)
         header = Text()
         header.append(f"Logging in to {self._name_of(account)}", style="bold")
-        prompt = _sign_in_prompt(account.agent)
+        prompt = _sign_in_prompt(account)
         header.append(
             f"{prompt} This pane closes by itself once the login is recorded; "
             f"{self.escape_key.upper()} hands focus back to the sidebar.",
@@ -3585,15 +3760,12 @@ class AccountsView(SavesAsYouGo, Vertical):
         row = self.row_for(account)
         if row is not None:
             row.show(row.status, None, trend=row.trend)
+        then = " — wiring its hooks…" if core.takes_hooks(account.agent) else ""
         if login.fresh:
             name = core.kind(account.agent).noun
-            self._notice(
-                f"✓ Added {name} account {account.slot}: {email} — wiring its hooks…", "ok"
-            )
+            self._notice(f"✓ Added {name} account {account.slot}: {email}{then}", "ok")
         else:
-            self._notice(
-                f"✓ {self._name_of(account)} signed in as {email} — wiring its hooks…", "ok"
-            )
+            self._notice(f"✓ {self._name_of(account)} signed in as {email}{then}", "ok")
         self.run_worker(
             lambda: _complete_landed(account),
             name=COMPLETE_WORKER,
@@ -3607,11 +3779,17 @@ class AccountsView(SavesAsYouGo, Vertical):
             status = worker.result
             name = self._name_of(status.account)  # the record handed back carries no alias
             who = status.identity.email if status.identity else name
-            hooks = "hooks installed" if status.hooks_installed else "hooks NOT installed"
-            self._notice(f"✓ {name}: {who} · {hooks}", "ok" if status.hooks_installed else "warn")
+            hooks = " · hooks installed" if status.hooks_installed else " · hooks NOT installed"
+            if not core.takes_hooks(status.account.agent):
+                hooks = ""
+            self._notice(f"✓ {name}: {who}{hooks}", "ok" if status.hooks_installed else "warn")
             if status.detail:
                 self._notice(status.detail, "warn")
-            self.post_message(SignInLanded(status.account.slot, self._ref_of(status.account)))
+            account = status.account
+            waits = core.needs_opt_in(account) and not core.auto_selectable(account)
+            self.post_message(
+                SignInLanded(account.slot, self._ref_of(account), held=account if waits else None)
+            )
         elif state is WorkerState.ERROR:
             self._notice(_hooks_did_not_install(worker.error, self._completing), "warn")
             self.post_message(SignInAbandoned())

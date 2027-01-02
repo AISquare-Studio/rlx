@@ -129,6 +129,7 @@ class Calls:
         self.project_id = project_id
         self.paused: list[tuple[str, str, str | None, str | None]] = []
         self.restarted: list[tuple[str, str, str | None, tuple[int, int] | None]] = []
+        self.pressed: list[fleet_service.PersonsPress | None] = []
 
     def pause_agent(
         self,
@@ -154,8 +155,10 @@ class Calls:
         *,
         size: tuple[int, int] | None = None,
         agent_id: str | None = None,
+        press: fleet_service.PersonsPress | None = None,
         **_: object,
     ) -> fleet_service.RestartReceipt:
+        self.pressed.append(press)
         self.restarted.append((project.id, label, agent_id, size))
         rows = self.script.get(project.id, [])
         row = next(r for r in rows if r.agent.id == agent_id)
@@ -785,6 +788,87 @@ def test_a_restart_asked_of_a_paused_rows_view_resumes_it_without_asking(
 
     assert drive(go) is False
     assert [(call[1], call[2]) for call in calls.restarted] == [("coder-auth", CODER)]
+
+
+def _runs_still(tmp_path: Path, script: Script) -> None:
+    """One that is paused by the files in use and runs in a window they know nothing of."""
+    row = one_coder(tmp_path, script, "paused")
+    marked = {"runs_unlisted": True, "detail": fleet_service.RUNS_UNLISTED_DETAIL}
+    script["prj_a"] = [script["prj_a"][0], row.model_copy(update=marked)]
+
+
+@pytest.mark.parametrize("size", [(120, 40), (80, 24)])
+@pytest.mark.parametrize("by", ["the header", "its menu"])
+def test_one_that_runs_in_a_window_from_before_has_restart_in_place_of_stop_and_resume(
+    tmp_path: Path, script: Script, calls: Calls, size: tuple[int, int], by: str
+) -> None:
+    """A Stop took it off every page, with no way back but a terminal (tester 25484)."""
+    _runs_still(tmp_path, script)
+    settings_service.stop_asking_first("restart")
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], str, str, int]:
+        app = fleet_app(pilot)
+        if by == "the header":
+            view = await open_view(pilot, app, CODER)
+            offered, said = shown_buttons(view), pane_said(view)[1]
+            await press(pilot, view, "restart")
+        else:
+            await settle(app)
+            menu = await right_click(pilot, app, CODER)
+            entries = menu.query_one(OptionList)
+            offered = [str(entry.prompt) for entry in entries.options]
+            said = ""
+            await choose(pilot, app, menu, "Restart")
+        box = app.screen
+        assert isinstance(box, ConfirmActionScreen), "asked, though Restart does not ask any more"
+        question = " ".join(str(box.query_one("#restart-question", Static).render()).split())
+        ticks = len(box.query(Checkbox))
+        assert calls.restarted == [], "nothing before the yes"
+        box.query_one("#restart-confirm", Button).press()
+        await settle(app)
+        return offered, said, question, ticks
+
+    offered, said, question, ticks = drive(go, size=size)
+    if by == "the header":
+        assert offered == ["Restart"]
+        assert "Restart closes that window" in said and "Resume" not in said
+    else:
+        assert not [word for word in offered if "Stop" in word or "Resume" in word], offered
+    assert question.startswith("Restart coder-auth?") and "window from before" in question
+    assert fleet_service.WHAT_WAS_SAID_SINCE in question, "it may be the only copy"
+    assert "tasks stay its own" in question
+    assert ticks == 0, "no everyday question: nothing to tick away"
+    assert [(call[1], call[2]) for call in calls.restarted] == [("coder-auth", CODER)]
+    [pressed] = calls.pressed
+    assert pressed is not None and pressed.ends_unlisted
+
+
+def test_no_other_press_ends_a_window_from_before(
+    tmp_path: Path, script: Script, calls: Calls
+) -> None:
+    one_coder(tmp_path, script, "paused")
+
+    async def go(pilot: Pilot[None]) -> None:
+        await press(pilot, await open_view(pilot, fleet_app(pilot), CODER), "resume")
+
+    drive(go)
+    [pressed] = calls.pressed
+    assert pressed is not None and not pressed.ends_unlisted
+
+
+def test_x_opens_no_stop_box_for_one_that_runs_in_a_window_from_before(
+    tmp_path: Path, script: Script
+) -> None:
+    _runs_still(tmp_path, script)
+
+    async def go(pilot: Pilot[None]) -> bool:
+        app = fleet_app(pilot)
+        await open_view(pilot, app, CODER)
+        await pilot.press("x")
+        await settle(app)
+        return isinstance(app.screen, StopAgentScreen)
+
+    assert drive(go) is False
 
 
 def test_the_menus_stop_is_the_stop_box_and_rename_the_rows_field(

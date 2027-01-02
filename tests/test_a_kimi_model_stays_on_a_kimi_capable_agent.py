@@ -262,24 +262,24 @@ def _refused(project: ProjectInfo, tmux: FakeTmux) -> str:  # noqa: F811
     return said
 
 
-def test_with_no_kimi_account_a_kimi_model_is_refused_naming_both_ways_to_add_one(
+def test_with_no_kimi_account_a_kimi_model_is_refused_naming_how_to_add_one(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     codex_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No Kimi account at all: refused before a window opens, naming both ways to add one
-    (and the opt-in a new Kimi-backed slot needs), rather than run the model on work, an
-    Anthropic account, or on the beta agent."""
+    """No Kimi account at all: refused before a window opens, naming how to add a Kimi Code one
+    and the opt-in it needs, rather than run the model on work, an Anthropic account. Never
+    Claude Code on a Kimi key, which rlx offers no more (0.10.8)."""
     _home(monkeypatch, kimi_backed="none")
     said = _refused(project, tmux)
     assert said.startswith(
-        "'k3.1-pro' is a Kimi model, and no enabled account here runs one: Claude Code runs it "
-        "on a Kimi-backed slot, Kimi Code CLI (experimental) on a slot of its own — add one ("
+        "'k3.1-pro' is a Kimi model, and no enabled account here runs one: add a Kimi Code "
+        "account (rlx accounts add --agent kimi, then rlx accounts enable <slot>), or name "
+        "another model"
     ), said
-    for way in ("accounts add --kimi", "accounts enable <slot>", "accounts add --agent kimi"):
-        assert way in said, way
+    assert "--kimi" not in said
 
 
 @pytest.mark.parametrize(
@@ -352,7 +352,7 @@ def test_a_kimi_model_never_runs_on_an_anthropic_account_whichever_rung_names_it
 
     assert (
         f"slot {work.slot} is not a Kimi account, and 'k3.1-pro' is a Kimi model: it runs on a "
-        "Kimi-backed Claude Code slot or a Kimi Code CLI one, never on another provider's account"
+        "Kimi account alone"
     ) in str(refused.value)
     _nothing_spawned(tmux, before)
     with pytest.raises(accounts_service.ModelElsewhere):
@@ -411,8 +411,7 @@ def test_a_kimi_model_never_runs_on_codex_whichever_rung_names_it(
         fleet_service.role_agent(project, "coder", model=KIMI_MODEL, **asked)
     said = str(refused.value)
     assert said.startswith(
-        "Codex does not run Kimi models ('k3.1-pro'): Claude Code runs one on a Kimi-backed "
-        "slot, Kimi Code CLI (experimental) on its own"
+        "Codex does not run Kimi models ('k3.1-pro'), Kimi Code does — pass --agent kimi"
     ), said
     with pytest.raises(FleetError) as spawned:
         fleet_service.spawn(project, "coder", worktree=False, model=KIMI_MODEL, **asked)

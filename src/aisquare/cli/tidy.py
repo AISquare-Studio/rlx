@@ -42,6 +42,7 @@ def plan_json(plan: tidy_service.Plan) -> dict[str, Any]:
         "dry_run": True,
         "bytes": plan.bytes,
         "paths": [_item(item) for item in plan.items],
+        "whose": {str(path): said for path, said in plan.whose.items()},
         "kept": [_kept(kept) for kept in plan.kept],
         "counts": plan.counts(),
         "branches": [{"repo": str(repo), "branch": branch} for repo, branch in plan.branches],
@@ -55,13 +56,21 @@ def report_json(report: tidy_service.Report) -> dict[str, Any]:
     return {
         "dry_run": False,
         "freed_bytes": report.bytes,
-        "freed": [_item(item) for item in report.freed],
+        "freed": [
+            {**_item(item), **({"made_anew": True} if item.path in report.anew else {})}
+            for item in report.freed
+        ],
         "not_freed": [{**_item(item), "why": why} for item, why in report.not_freed],
         "kept": [_kept(kept) for kept in report.kept],
         "branches_deleted": [
             {"repo": str(repo), "branch": branch} for repo, branch in report.branches_deleted
         ],
     }
+
+
+def _freed_said(report: tidy_service.Report, path: Path) -> str:
+    shown = paths.shown(path)
+    return f"{shown}  ({tidy_service.MADE_ANEW})" if path in report.anew else shown
 
 
 def _paths_table(rows: list[tuple[str, str, str]], header: tuple[str, str, str]) -> Table:
@@ -84,6 +93,12 @@ def _print_reasons(title: str, rows: list[tuple[str, str, str]]) -> None:
     for rule, where, why in rows:
         console.print(f"  {rule}  {where}", markup=False)
         console.print(f"      {why}", markup=False)
+
+
+def _path_said(plan: tidy_service.Plan, path: Path) -> str:
+    """``path``, with whose it is where only a number names it (DK1)."""
+    whose = plan.of(path)
+    return paths.shown(path) + (f"  ({whose})" if whose is not None else "")
 
 
 def _print_kept(kept: list[tidy_service.Kept]) -> None:
@@ -130,7 +145,7 @@ def tidy(
             markup=False,
         )
         if plan.items:
-            rows = [(i.rule, size(i.bytes), paths.shown(i.path)) for i in plan.items]
+            rows = [(i.rule, size(i.bytes), _path_said(plan, i.path)) for i in plan.items]
             console.print(_paths_table(rows, ("RULE", "SIZE", "PATH")), markup=False)
         for repo, branch in plan.branches:
             console.print(f"branch {branch} in {paths.shown(repo)} would go", markup=False)
@@ -150,7 +165,7 @@ def tidy(
         markup=False,
     )
     if report.freed:
-        rows = [(i.rule, size(i.bytes), paths.shown(i.path)) for i in report.freed]
+        rows = [(i.rule, size(i.bytes), _freed_said(report, i.path)) for i in report.freed]
         console.print(_paths_table(rows, ("RULE", "SIZE", "PATH")), markup=False)
     _print_reasons(
         "not freed:", [(i.rule, paths.shown(i.path), why) for i, why in report.not_freed]

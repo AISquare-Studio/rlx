@@ -362,6 +362,7 @@ NOT_ON_THE_PHONE: dict[str, str] = {
     "services/diagnostics.py::_experimental_check": "a doctor row; the phone shows none",
     "services/service_tray.py::why_no_tray": "the tray's",
     "services/tray.py::terminal_argv": "the tray's Open rlx",
+    "core/experimental.py::<module>": "what an agent's box in Settings says; in no refusal",
     "core/experimental.py::remote_off": "the CLI's refusal while Remote is off: a phone is "
     "served only while it is on",
     "core/spawn.py::<module>": "a seam's description (test_spawn_seams), not a sentence",

@@ -1569,11 +1569,12 @@ def test_a_launch_links_a_slot_made_after_the_part_was_turned_on(
     assert "now shares the plain claude's skills" in result.stderr
 
 
-def _kill_guard() -> dict[str, Any]:
-    """The hook every Claude Code fleet launch carries in its ``--settings`` (PK1)."""
+def _every_launchs() -> dict[str, Any]:
+    """What every Claude Code fleet launch carries in its ``--settings``: rlx's kill guard's hook
+    (PK1), and Claude Code's switch for its "Teach auto mode" question (TA1)."""
     adapter = get_adapter("claude-code")
     assert isinstance(adapter, ClaudeCodeAdapter)
-    return adapter.kill_guard_settings()
+    return {**adapter.kill_guard_settings(), "skillOverrides": {"auto-mode-setup": "off"}}
 
 
 def test_memory_on_every_launch_carries_the_shared_directory_for_its_project(
@@ -1600,7 +1601,7 @@ def test_memory_on_every_launch_carries_the_shared_directory_for_its_project(
         assert settings == {
             "skillListingMaxDescChars": 1,
             "autoMemoryDirectory": str(want),
-            **_kill_guard(),
+            **_every_launchs(),
         }
         assert sharing.memory_key(Path.cwd()).endswith("-work-repo")
     # The operator's own --settings wins over both, and the launch says why.
@@ -1615,7 +1616,7 @@ def test_memory_on_every_launch_carries_the_shared_directory_for_its_project(
     assert argv.count("--settings") == 1
     assert json.loads(argv[argv.index("--settings") + 1]) == {
         "autoMemoryDirectory": str(want),
-        **_kill_guard(),
+        **_every_launchs(),
     }
 
 
@@ -1633,11 +1634,11 @@ def test_memory_off_adds_nothing_to_a_launch(
     assert argv.count("--settings") == 1
     assert json.loads(argv[argv.index("--settings") + 1]) == {
         "skillListingMaxDescChars": 1,
-        **_kill_guard(),
+        **_every_launchs(),
     }
     runner.invoke(app, ["launch", "manager", "--account", "3"])
     argv = launched["argv"]
-    assert json.loads(argv[argv.index("--settings") + 1]) == _kill_guard()
+    assert json.loads(argv[argv.index("--settings") + 1]) == _every_launchs()
 
 
 def test_the_first_memory_enable_merges_every_slots_memory_without_overwriting(

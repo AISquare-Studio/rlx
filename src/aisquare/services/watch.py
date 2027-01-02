@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import signal
 import stat
@@ -48,9 +49,9 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
-from aisquare.core import atomic, locking, selfcli
+from aisquare.core import atomic, home_away, locking, selfcli
 from aisquare.core import program as prog
 from aisquare.core.config import WatchSettings, load_config
 from aisquare.core.spawn import untraced_env
@@ -68,6 +69,17 @@ SOURCE_TIMEOUT = 60.0
 """Seconds an operator's source command may run in one tick."""
 DETACHED_SESSION = "asq-watch"
 """The tmux session ``watch --detach`` runs the watcher in, on the fleet's own server."""
+OLD_ENDS_WITHIN = 3600.0
+"""Seconds a watcher that takes over waits for the one before it, which ends between two looks."""
+TAKES_OVER_WITHIN = 10.0
+"""Seconds :func:`renew` looks on as the new watcher starts."""
+LEFT_SAID = "watch:left-said"
+"""``team_meta``: the watcher, and the release, that :func:`renew_at_the_apps_start` told of."""
+COMES_BACK = "watch:comes-back"
+"""``team_meta``: the detached watcher that *Restart agents* or *Quit rlx and stop agents* took down
+with the agents, until one runs again (:func:`start_again`): its pid."""
+
+_log = logging.getLogger(__name__)
 
 _sleep: Callable[[float], None] = time.sleep
 
@@ -199,19 +211,21 @@ class Watcher:
             return store.list_projects()
 
     def needs(self, now: datetime) -> list[WatchItem]:
+        from aisquare.services import fleet as fleet_service
         from aisquare.services import remote_needs
 
         sources = (
             self._needs_sources() if self._needs_sources else remote_needs.live_needs_sources()
         )
-        found = remote_needs.scan_needs_you(
-            sources,
-            now=now,
-            dismissed=remote_needs.load_needs_dismissals(),
-            first_seen=self.first_seen,
-            failing=self.failing,
-            kept=self.kept,
-        )
+        with fleet_service.one_answer_per_server():
+            found = remote_needs.scan_needs_you(
+                sources,
+                now=now,
+                dismissed=remote_needs.load_needs_dismissals(),
+                first_seen=self.first_seen,
+                failing=self.failing,
+                kept=self.kept,
+            )
         self.kept = list(found)
         return [
             WatchItem(
@@ -234,12 +248,14 @@ class Watcher:
     def stale(self, now: datetime) -> list[WatchItem]:
         if not self._stale:
             return []
+        from aisquare.services import fleet as fleet_service
         from aisquare.services.captain import queue
 
         sources = queue.StoreSources()
         projects = sources.projects()
         cursors = {p.id: sources.latest_seq(p.id) for p in projects}  # no events re-read
-        seen = queue.observe(sources, cursors=cursors, now=now)
+        with fleet_service.one_answer_per_server():
+            seen = queue.observe(sources, cursors=cursors, now=now)
         items = []
         for o in seen.observations:
             if o.kind != "stale":
@@ -430,6 +446,9 @@ class Watcher:
             undelivered: set[str] = set()
             for project_id, to, found in _lines(by_project, undelivered, notes):
                 try:
+                    if to == THE_PERSON:
+                        _tell_the_person(project_id, found)
+                        continue
                     path = _write_detail(project_id, found, now)
                     report.files[project_id] = path
                     if _deliver(project_id, found, path, to) and project_id not in report.nudged:
@@ -483,6 +502,10 @@ class Watcher:
                     for done in autostop.reap_finished(autostop.every_project())
                     if done.stopped
                 ]
+            with contextlib.suppress(Exception):  # nor does a merged task's agent leaving (AR1)
+                from aisquare.services import retire
+
+                retire.retire_waiting_agents()
             with contextlib.suppress(Exception):  # nor does a wake (AS1)
                 from aisquare.services import autostop
 
@@ -814,7 +837,8 @@ def _lines(
 ) -> Iterator[tuple[str, managers.Address | None, list[WatchItem]]]:
     """Each line one tick writes: its project, whom it is for, and its items. One a project,
     for its manager (``None``); in a project with several (MM1), one for each manager that has
-    news, and one for what is no one manager's. A project whose managers could not be read
+    news, and one for what is no one manager's; what is about a manager itself goes to another
+    (:func:`_instead_of_itself`). A project whose managers could not be read
     goes to ``undelivered``: new again at the next tick."""
     for project_id, found in by_project.items():
         lines: dict[object, tuple[managers.Address | None, list[WatchItem]]] = {}
@@ -822,7 +846,9 @@ def _lines(
             with store_session() as store:
                 several = len(store.manager_boards(project_id)) > 1
                 for item in found:
-                    to = _whose(store, item) if several else None
+                    to = _instead_of_itself(store, item)
+                    if to is None and several:
+                        to = _whose(store, item)
                     lines.setdefault(repr(to), (to, []))[1].append(item)
         except Exception as exc:
             undelivered |= {item.id for item in found}
@@ -830,6 +856,40 @@ def _lines(
             continue
         for to, items in lines.values():
             yield project_id, to, items
+
+
+THE_PERSON: Final = managers.Address("")
+"""Whom a line of :func:`_lines` is for that no agent can read."""
+
+
+def _instead_of_itself(store: ContextStore, item: WatchItem) -> managers.Address | None:
+    """Who is told of ``item`` instead, where it is about the one agent its line would go to, a
+    manager or Bossman: one that is lost, stopped or cannot be woken reads no line, and nobody
+    else heard of it (NW2). Bossman for a manager, where he runs, else the person. ``None`` for
+    any other item."""
+    label = str(item.detail.get("agent") or "")
+    row = store.fleet_agent_by_label(item.project_id, label, live_only=False) if label else None
+    if row is not None and row.is_bossman:
+        return THE_PERSON
+    if row is None or not row.is_manager or row.ended_at is not None:
+        return None  # of a manager that ended, the next one in its seat reads it
+    for_him = store.fleet_agent_by_label(item.project_id, BOSSMAN, live_only=True)
+    if for_him is not None and for_him.is_bossman:
+        return managers.Address(BOSSMAN, PROJECT_BOARD)
+    return THE_PERSON
+
+
+def _tell_the_person(project_id: str, items: Sequence[WatchItem]) -> None:
+    """One human-only line for each of ``items`` (:data:`THE_PERSON`) that no need shows already."""
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services import team as team_service
+
+    with store_session() as store:
+        seated = store.fleet_managers(project_id)
+    board = fleet_service.board_of_row(seated[-1]) if seated else project_id
+    for item in items:
+        if not item.id.startswith("needs:"):
+            team_service.hook_notice(board, f"watch: {item.summary}")
 
 
 def _whose(store: ContextStore, item: WatchItem) -> managers.Address:
@@ -849,8 +909,6 @@ def _whose(store: ContextStore, item: WatchItem) -> managers.Address:
         row = max(named, key=lambda row: row.created_at, default=None)
     if row is not None and row.manager is not None:
         return managers.for_one(row.manager)
-    if row is not None and row.is_bossman:
-        return managers.Address(BOSSMAN, PROJECT_BOARD)  # its person's to see to, no manager's
     return managers.no_ones(store, item.project_id)
 
 
@@ -891,6 +949,15 @@ class AlreadyWatching(RuntimeError):
     """Another watcher holds this home's lock; the message names it."""
 
 
+class HomeLeft(RuntimeError):
+    """The home :func:`run` watches is not there any more, or is another one (``home_away.Watch``):
+    why. The command waits for it and starts anew."""
+
+
+class EndedAsItStarted(RuntimeError):
+    """The new watcher ended before it held the lock; the message has its last words."""
+
+
 def running_pid() -> int | None:
     """The pid of the watcher running for this home, or ``None``: one holds the lock. ``-1``
     for a holder that left no pid file. ``flock`` is per open file, so asking from this
@@ -914,18 +981,70 @@ def running_pid() -> int | None:
         os.close(fd)
 
 
+def _take_over(fd: int, old: int) -> None:
+    """Hold the lock ``fd`` after the watcher ``old``, which is asked to stop and finishes the look
+    it is on first. ``TimeoutError`` where another took its place, or it has not ended within
+    :data:`OLD_ENDS_WITHIN`."""
+    if running_pid() == old:
+        with contextlib.suppress(OSError):
+            os.kill(old, signal.SIGTERM)
+    until = time.monotonic() + OLD_ENDS_WITHIN
+    while True:
+        try:
+            return locking.acquire(fd, wait_s=0)
+        except TimeoutError:
+            if running_pid() not in (old, -1, None) or time.monotonic() >= until:
+                raise
+        _sleep(0.2)
+
+
+def _window_of(pid: int) -> str | None:
+    """The pane in which the detached watcher ``pid`` runs: asked while it does, as tmux names no
+    process for a window whose program ended."""
+    from aisquare.services import fleet as fleet_service
+
+    with contextlib.suppress(Exception):
+        server = fleet_service.server(fleet_service.settings())
+        for each in server.windows_or_raise(DETACHED_SESSION):
+            if not each.dead and server.pane_pid(each.pane_id) == pid:
+                return each.pane_id
+    return None
+
+
+def _close_the_old_window(pane_id: str) -> None:
+    """Close the window of the watcher before this one, which rlx's tmux keeps after its end."""
+    from aisquare.services import fleet as fleet_service
+
+    with contextlib.suppress(Exception):
+        server = fleet_service.server(fleet_service.settings())
+        for _ in range(50):  # up to 5 s: it let go of the lock just before it ends
+            facts = server.pane_facts(pane_id)
+            if facts is None:
+                return
+            if facts.dead:
+                return server.kill_window(pane_id)
+            _sleep(0.1)
+
+
 def run(
     *,
     interval: float | None = None,
     on_tick: Callable[[TickReport], None],
     on_error: Callable[[str], None] = lambda said: None,
+    after: int | None = None,
 ) -> None:
     """The watcher's loop, holding this home's lock for its whole life; returns on
-    SIGTERM or SIGINT. Raises :class:`AlreadyWatching`."""
+    SIGTERM or SIGINT. ``after``: in the place of the watcher with that pid, which is asked to
+    stop (:func:`renew`). Raises :class:`AlreadyWatching`."""
     watch_dir().mkdir(parents=True, exist_ok=True)
+    home = home_away.Watch()  # as it is before any wait for the lock
     fd = locking.open_lock_file(lock_path())
+    before = _window_of(after) if after is not None else None
     try:
-        locking.acquire(fd, wait_s=0)
+        if after is None:
+            locking.acquire(fd, wait_s=0)
+        else:
+            _take_over(fd, after)
     except TimeoutError as exc:
         os.close(fd)
         pid = running_pid()
@@ -933,6 +1052,10 @@ def run(
             f"a watcher already runs for this home (pid {pid})"
             + prog.shell_advice(f": `{prog.word()} watch --status`")
         ) from exc
+    gone = home.left()
+    if gone is not None:  # the lock is the old home's: nothing of another one is this one's
+        os.close(fd)
+        raise HomeLeft(gone)
     stop = False
     kept = KeptOpen()
 
@@ -946,9 +1069,14 @@ def run(
         pid_path().write_text(str(os.getpid()), encoding="utf-8")
         with contextlib.suppress(ValueError):  # not the main thread (tests)
             signal.signal(signal.SIGTERM, stopping)
+        if before is not None:
+            _close_the_old_window(before)
         watcher = Watcher()
         every = interval or watcher.settings.interval_seconds
         while not stop:
+            left = home.left()
+            if left is not None:
+                raise HomeLeft(left)
             kept.keep()  # every other process's look at the store then costs no file events
             try:
                 on_tick(watcher.tick())
@@ -960,7 +1088,7 @@ def run(
                 waited += 1.0
     finally:
         kept.close()
-        for path in (pid_path(), release_path()):
+        for path in (pid_path(), release_path()) if home.left() is None else ():
             with contextlib.suppress(OSError):
                 path.unlink()
         os.close(fd)
@@ -968,8 +1096,9 @@ def run(
 
 def detach() -> int:
     """Start the watcher in a window of the fleet's private tmux server (session
-    :data:`DETACHED_SESSION`), so it outlives this shell; its pid. Raises
-    :class:`AlreadyWatching`."""
+    :data:`DETACHED_SESSION`), so it outlives this shell; its pid, or -1 for one that is not up
+    within 5 s and may be yet. Raises :class:`AlreadyWatching`, and :class:`EndedAsItStarted`,
+    its window closed."""
     from aisquare.services import fleet as fleet_service
 
     pid = running_pid()
@@ -979,8 +1108,9 @@ def detach() -> int:
             + prog.shell_advice(f": `{prog.word()} watch --status`")
         )
     config = fleet_service.settings()
-    fleet_service.open_window(  # the one way a window opens at the fleet's socket
-        fleet_service.server(config),
+    server = fleet_service.server(config)
+    window = fleet_service.open_window(  # the one way a window opens at the fleet's socket
+        server,
         DETACHED_SESSION,
         name="watch",
         cwd=Path.home(),
@@ -991,6 +1121,14 @@ def detach() -> int:
         pid = running_pid()
         if pid is not None:
             return pid
+        facts = server.pane_facts(window.pane_id)
+        if (facts is None or facts.dead) and running_pid() is None:  # else it lost to another
+            said: list[str] = []
+            with contextlib.suppress(Exception):  # gone already, its window with it
+                rows = [row.strip() for row in server.screen_text(window.pane_id)]
+                said = [row for row in rows if row and not row.startswith(fleet_service._DEAD_PANE)]
+                server.kill_window(window.pane_id)
+            raise EndedAsItStarted(": ".join(["it ended as it started", *said[-1:]]))
         _sleep(0.1)
     return -1
 
@@ -1006,7 +1144,43 @@ def stop_detached() -> int | None:
             os.kill(pid, signal.SIGTERM)
     with contextlib.suppress(Exception):
         fleet_service.server(fleet_service.settings()).kill_session(DETACHED_SESSION)
+    with contextlib.suppress(Exception), store_session() as store:
+        store.delete_meta(COMES_BACK)  # stopped on purpose, since rlx was quit too
     return pid
+
+
+def note_that_it_runs() -> None:
+    """Before the stop of every agent, which takes the detached watcher's window down with theirs:
+    it comes back with them. Not one in a terminal of the person's, which runs on. Never raises."""
+    with contextlib.suppress(Exception):
+        pid = running_pid()
+        if pid is not None and _window_of(pid) is not None:
+            with store_session() as store:
+                store.set_meta(COMES_BACK, str(pid))
+
+
+def noted_to_run() -> str | None:
+    with store_session() as store:
+        return store.get_meta(COMES_BACK)
+
+
+def start_again(noted: str) -> None:
+    """Start a watcher of this release in the place of ``noted``, which the stop of every agent took
+    down, unless one runs, or it was stopped on purpose meanwhile (:func:`stop_detached`). Raises
+    where none is seen to start: the next start of rlx tries again."""
+    until = time.monotonic() + TAKES_OVER_WITHIN
+    while str(running_pid()) == noted and _window_of(int(noted)) is None:
+        if time.monotonic() > until:
+            raise TimeoutError("the one before it has not ended yet")
+        _sleep(0.1)  # its window is gone, and it ends
+    if running_pid() is None:
+        if noted_to_run() != noted:
+            return
+        with contextlib.suppress(AlreadyWatching):  # another start was first
+            if detach() == -1:
+                raise TimeoutError("it is not up yet, after 5 s")
+    with store_session() as store:
+        store.delete_meta(COMES_BACK, expected=noted)
 
 
 def _release_of(pid: int | None) -> str | None:
@@ -1040,6 +1214,93 @@ def restart_detached() -> int:
     return detach()
 
 
+def renew() -> str | None:
+    """At the start of the app and of the service: a detached watcher that an older release started
+    gives its place to one of this release. A process keeps the code it started with, so an update
+    reached it only when somebody restarted it. The line for the person where rlx leaves it as it
+    is, saying what to do; ``None`` where there is nothing to say. Never raises.
+
+    The new one stands in a window of its own beside the old before that is asked to stop
+    (:func:`_take_over`). So rlx's tmux server never loses its last window, which would end it,
+    and one that does not start leaves the old one at work. Left alone: a watcher of this release
+    or a newer one, one that a person runs in a terminal, and, from an SSH login on a Mac, any."""
+    try:
+        return _renew()
+    except Exception:
+        _log.warning("the watcher of an older release was not looked at", exc_info=True)
+        return None
+
+
+def _renew() -> str | None:
+    from aisquare.core import login_session
+    from aisquare.services import fleet as fleet_service
+
+    found = watch_status()
+    if found.pid is None or not found.older_than(__version__):
+        return None
+    runs = f"The fleet watcher still runs {found.left_on(__version__)}"
+    config = fleet_service.settings()
+    server = fleet_service.server(config)
+    standing = [each for each in server.windows_or_raise(DETACHED_SESSION) if not each.dead]
+    if found.pid not in [server.pane_pid(each.pane_id) for each in standing]:
+        if running_pid() != found.pid:
+            return None  # another start has replaced it since
+        return f"{runs}, in a terminal of your own: stop it there and start it again"
+    takes_over = f"watch-{found.pid}"  # by its name: the session has other homes' watchers too
+    if takes_over in [each.name for each in standing]:
+        return None  # another start opened it
+    if login_session.remote_session() is True:
+        return f"{runs}. Over SSH rlx leaves it as it is: open rlx at the Mac, which restarts it"
+    failed = f"{runs}, as a new one did not start: restart it from the Doctor"
+    try:
+        window = fleet_service.open_window(
+            server,
+            DETACHED_SESSION,
+            name=takes_over,
+            cwd=Path.home(),
+            command=selfcli.argv_for(["watch", "--take-over", str(found.pid)]),
+            config=config,
+        )
+    except Exception:
+        _log.warning("no window for the new watcher", exc_info=True)
+        return failed
+    until = time.monotonic() + TAKES_OVER_WITHIN
+    while time.monotonic() < until:
+        if running_pid() not in (found.pid, -1, None):
+            return None
+        facts = server.pane_facts(window.pane_id)
+        if (facts is None or facts.dead) and running_pid() == found.pid:
+            _log.warning("the new watcher ended as it started")
+            server.kill_window(window.pane_id)
+            return failed
+        _sleep(0.2)
+    return None  # it stands there, and waits for the look that the old one is on
+
+
+def a_start_replaces(found: Status, version: str) -> bool:
+    """Whether a start of rlx ``version`` puts a watcher of its own in the place of ``found``, the
+    running one (:func:`renew`): an older one, in the window that rlx opened for it. An SSH login
+    is the caller's to ask of. Never raises."""
+    return found.pid is not None and found.older_than(version) and _window_of(found.pid) is not None
+
+
+def renew_at_the_apps_start() -> str | None:
+    """:func:`renew`, and its line once for each watcher and release, for the app to say: the
+    service has nobody to tell, and the Doctor's row says it for as long as it is so."""
+    said = renew()
+    if said is None:
+        return None
+    mine = f"{running_pid()} {__version__}"
+    try:
+        with store_session() as store:
+            if store.get_meta(LEFT_SAID) == mine:
+                return None
+            store.set_meta(LEFT_SAID, mine)
+    except Exception:
+        _log.debug("whether the watcher was told of is not known", exc_info=True)
+    return said
+
+
 @dataclass(frozen=True)
 class Status:
     pid: int | None
@@ -1058,6 +1319,15 @@ class Status:
         if self.release is None:
             return "an older rlx"
         return None if self.release == version else release_name(self.release)
+
+    def older_than(self, version: str) -> bool:
+        """Whether the running watcher's release is one before ``version``: a start of rlx puts one
+        of its own in its place (:func:`renew`). One that recorded none is from before 0.10.6."""
+        from aisquare.services import install_route
+
+        if self.pid is None or self.pid < 0:
+            return False
+        return self.release is None or install_route.is_newer(version, self.release) is True
 
     def age(self, now: datetime | None = None) -> timedelta | None:
         if self.last_scan_at is None:

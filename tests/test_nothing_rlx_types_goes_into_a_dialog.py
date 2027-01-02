@@ -1727,13 +1727,15 @@ def test_the_guard_reads_each_agents_input_with_that_agents_own_reader(agent: st
     assert screen.paste_chip is chip
 
 
-def test_kimi_codes_chip_is_its_own_input_and_no_other_agents() -> None:
-    """Kimi Code 2.9.0's box showing ``[paste #1 +60 lines]`` for a 60-line kickoff is its own
-    input, holding that paste, as its own screen reads it; without its chip it is not, and
-    neither Claude Code's nor Codex's screen reads it so."""
+@pytest.mark.parametrize("chip", ["[paste #1 +60 lines]", "[paste #1 1321 chars]"])
+def test_kimi_codes_chip_is_its_own_input_and_no_other_agents(chip: str) -> None:
+    """Kimi Code 2.9.0's box showing ``[paste #1 +60 lines]`` for a 60-line kickoff, or ``[paste
+    #1 1321 chars]`` for one long paragraph (#1044), is its own input, holding that paste, as its
+    own screen reads it; without its chip it is not, and neither Claude Code's nor Codex's screen
+    reads it so."""
     import dataclasses
 
-    [shot] = [s for s in KIMI_KICKOFF["screens"] if s.get("box", "").startswith("[paste #")]
+    [shot] = [s for s in KIMI_KICKOFF["screens"] if s.get("box") == chip]
     rows, pasted = shot["rows"], shot["pasted"]
     kimi = pane_screen._screen(_row("kimi"))
     assert kimi is not None

@@ -57,7 +57,7 @@ from aisquare.models import (
 
 MARK = " (beta)"
 EXPERIMENTAL = " (experimental)"
-"""Native Kimi Code's mark: experimental in 0.10.6, behind its switch (KM1)."""
+"""The mark of an agent behind a switch of its own, opencode's."""
 
 HEAD_SPAWN = [
     ("(role's: Claude Code)", ""),
@@ -74,7 +74,7 @@ HEAD_ACCOUNTS_CLAUDE_ONLY = (
     "✓ Claude Code 2.1.266 · /opt/bin/claude\n"
     "slot  label         signed in as   plan  hooks  directory                     \n"
     "1     plain claude  1@example.com  max   ✓      /h/.aisquare/claude-accounts/1\n"
-    "add one: rlx accounts add [--agent codex] · open one: rlx accounts run <slot> · "
+    "add one: rlx accounts add [--agent codex | kimi] · open one: rlx accounts run <slot> · "
     "the Accounts page in rlx does both\n"
 )
 HEAD_ACCOUNTS_BOTH = (
@@ -83,7 +83,7 @@ HEAD_ACCOUNTS_BOTH = (
     "slot  agent        label         signed in as   plan  hooks  directory                     \n"
     "1     Claude Code  plain claude  1@example.com  max   ✓      /h/.aisquare/claude-accounts/1\n"
     "2     Codex        account 2     2@example.com  max   ✓      /h/.aisquare/claude-accounts/2\n"
-    "add one: rlx accounts add [--agent codex] · open one: rlx accounts run <slot> · "
+    "add one: rlx accounts add [--agent codex | kimi] · open one: rlx accounts run <slot> · "
     "the Accounts page in rlx does both\n"
 )
 HEAD_AGENTS_LIST = (
@@ -125,7 +125,7 @@ HEAD_ACCOUNTS_ADD_HELP = """\
  in the slot's own ``CODEX_HOME``. Either way the slot's hooks are connected after.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --agent             AGENT  Whose account: claude-code (the default) or codex.                    │
+│ --agent             AGENT  Whose account: claude-code (the default), codex or kimi.              │
 │ --verbose   -v             Enable verbose output.                                                │
 │ --quiet     -q             Suppress non-essential output.                                        │
 │ --json                     Emit machine-readable JSON on stdout. Put --json before the           │
@@ -212,11 +212,11 @@ def test_claude_code_and_codex_are_stable_in_their_own_adapters() -> None:
 def test_the_spawn_and_settings_agent_pickers_read_as_the_head() -> None:
     picking = SimpleNamespace(_role_agent=lambda role, binary: "claude-code")
     spawn = SpawnDialog._agent_options(picking, "coder", "")  # type: ignore[arg-type]
-    # Codex's row too, byte for byte; Kimi Code's after them, experimental (KB1, #110; KM1).
-    assert spawn == [*HEAD_SPAWN, ("Kimi Code (experimental)", "kimi")]
+    # Codex's row too, byte for byte; Kimi Code's after them, with no mark since 0.10.8 (KM1).
+    assert spawn == [*HEAD_SPAWN, ("Kimi Code", "kimi")]
     on_codex = SimpleNamespace(_role_agent=lambda role, binary: "codex")
     assert SpawnDialog._agent_options(on_codex, "coder", "")[0][0] == "(role's: Codex)"  # type: ignore[arg-type]
-    assert app_settings._agent_choices() == [*HEAD_SETTINGS, ("Kimi Code (experimental)", "kimi")]
+    assert app_settings._agent_choices() == [*HEAD_SETTINGS, ("Kimi Code", "kimi")]
 
 
 def test_doctors_rows_read_as_the_head(
@@ -251,8 +251,8 @@ def test_aisquare_accounts_reads_as_the_head_with_codex_or_without(
     printed: Callable[..., str],
 ) -> None:
     """A machine without Codex: the head's lines exactly, the last naming the agents
-    ``accounts add`` takes, Codex among them (SMOKE14, seq 11065). With Codex's accounts too:
-    the head's install lines and table, byte for byte."""
+    ``accounts add`` takes, Codex among them (SMOKE14, seq 11065) and Kimi Code since 0.10.8.
+    With Codex's accounts too: the head's install lines and table, byte for byte."""
     alone = AccountsOverview(
         claude=CLAUDE, accounts=[_status(1, "claude-code")], installs={"claude-code": CLAUDE}
     )
@@ -310,13 +310,13 @@ def _agent_helps() -> dict[str, str]:
 #: with no mark since 0.10.1; ``captain since`` (a fleet agent's label), ``hook event`` (the
 #: adapter a hook was installed by) and ``hook held`` (a confined session's), which only a hook
 #: passes, choose none, and read as the head.
-#: Kimi Code follows them, marked: it ships experimental (KB1, #110; KM1).
-AGENTS = "claude-code, codex, kimi (experimental)"
+#: Kimi Code follows them, with no mark since 0.10.8 (KM1).
+AGENTS = "claude-code, codex, kimi"
 NOW_AGENT_HELPS = {
     "init": f"Agent to connect ({AGENTS}); repeat for several.",
     "launch": f"Coding agent family ({AGENTS}).",
-    "accounts default": HEAD_AGENT_HELPS["accounts default"],
-    "accounts add": HEAD_AGENT_HELPS["accounts add"],
+    "accounts default": "Whose account: claude-code (the default), codex or kimi.",
+    "accounts add": "Whose account: claude-code (the default), codex or kimi.",
     "team spawn": f"Coding agent family ({AGENTS}).",
     "team bind": f"Coding agent family ({AGENTS}).",
     "fleet spawn": f"Coding agent family ({AGENTS}).",
@@ -338,7 +338,7 @@ def test_every_agent_options_help_names_codex_and_claude_code_with_no_mark() -> 
     assert helps == NOW_AGENT_HELPS
     for path, said in helps.items():
         assert f"codex{MARK}" not in said and f"claude-code{MARK}" not in said, path
-        assert said.count(EXPERIMENTAL) == said.count("kimi"), path  # its mark alone
+        assert EXPERIMENTAL not in said, path
         assert "codex" in said or said == HEAD_AGENT_HELPS[path], path
 
 
@@ -373,21 +373,22 @@ BROWSER_OPTION_ROWS = [
 ]
 
 
-#: ``accounts add --kimi`` (rc/kimi A1): a Claude Code account on a Kimi Code subscription, and
-#: ``--ergo`` (EG2): one on Amazon Ergo through Amazon Bedrock. Their lines of the page's text,
-#: after the head's, and their options' rows, after ``--browser``: the rows a Claude Code user
-#: finds there besides Codex's. Compared word for word (their metavars widen the page's metavar
-#: column, so no head row keeps its exact spacing).
-KIMI_DOC_LINES = [
-    " --kimi makes a Claude Code slot that runs on a Kimi Code subscription instead, from its",
-    " Console key; --ergo one that runs on Amazon Ergo on Bedrock, from a Bedrock API key: no",
-    " session is opened, and --json is honoured.",
+#: ``--ergo`` (EG2): a Claude Code account on Amazon Ergo through Amazon Bedrock; ``--kimi`` with
+#: ``--slot``: a new key for one on a Kimi key, none of which is added since 0.10.8. What the page's
+#: text says after the head's first lines, and their options' rows, after ``--browser``: the rows a
+#: Claude Code user finds there besides Codex's. Compared word for word (their metavars widen the
+#: page's metavar column, so no head row keeps its exact spacing).
+DOC_LINES = [
+    " Claude Code's first session signs in; --agent codex runs codex login in the slot's own",
+    " CODEX_HOME, and --agent kimi runs kimi login in its own KIMI_CODE_HOME. Either way the",
+    " slot's hooks are connected after. --ergo makes a Claude Code slot that runs on Amazon Ergo",
+    " on Bedrock instead, from a Bedrock API key: no session is opened, and --json is honoured.",
 ]
 KIMI_OPTION_ROWS = [
-    # Each kind on another provider's key opens with its name and its beta mark (0.10.5).
-    "│ --kimi     Kimi Code (beta): a Claude Code account backed by your Kimi Code subscription.",
-    "│ Asks for the Kimi Code Console key (hidden), checks it with Kimi, and makes a slot whose",
-    "│ Claude Code runs on Kimi. Again later: replaces that slot's key in place.",
+    "│ --kimi     With --slot: replace the key of an account that runs Claude Code on a Kimi key.",
+    "│ Asks for the new Kimi Code Console key (hidden) and checks it with Kimi first. For a new",
+    "│ account use --agent kimi.",
+    # A kind on another provider's key opens with its name and its beta mark (0.10.5).
     "│ --ergo Amazon Ergo (beta): a Claude Code account on Amazon Ergo, billed to your AWS",
     "│ account. Asks for an Amazon Bedrock API key (hidden; long-term, from the Bedrock console),",
     "│ checks it with Bedrock, and makes a slot whose Claude Code runs on Ergo through rlx's own",
@@ -396,14 +397,15 @@ KIMI_OPTION_ROWS = [
     "│ bedrock:CallWithBearerToken.",
     "│ --key-file PATH --kimi, --ergo: read the key from this file (`-`: from stdin) instead of",
     "│ asking.",
-    "│ --region REGION --kimi: global (kimi.ai) or china (kimi.com), found by trying both when",
-    "│ not given. --ergo: the AWS Region the Bedrock key was made in (default us-west-2).",
-    "│ --model MODEL --kimi: the model the slot pins: k3.1-pro (the default, 256K context) or",
+    "│ --region REGION --agent kimi, and --kimi: global (kimi.ai) or china (kimi.com); --kimi",
+    "│ tries both when not given. --ergo: the AWS Region the Bedrock key was made in (default",
+    "│ us-west-2).",
+    "│ --model MODEL --kimi: the model the slot pins from now on: k3.1-pro (256K context) or",
     "│ k3.1-pro[1m] (1M context, Pro plans and up). --ergo: its inference profile, global (any",
     "│ commercial Region, the default) or us (US Regions only, 10% more).",
     "│ --slot SLOT --kimi, --ergo: the account whose key (and region or model) to replace in",
     "│ place.",
-    "│ --new --kimi, --ergo: add another such account beside the one there is.",
+    "│ --new --ergo: add another such account beside the one there is.",
 ]
 
 
@@ -426,17 +428,18 @@ def test_the_accounts_add_help_page_reads_as_the_head_but_for_codexs_browser() -
     # line ends in its border, so it is compared whole), and Codex's --browser after --agent.
     head = [line.rstrip() for line in HEAD_ACCOUNTS_ADD_HELP.rstrip("\n").splitlines()]
     now = [line.rstrip() for line in result.output.rstrip("\n").splitlines()]
-    # Kimi's options widen the metavar column, so the page is compared word for word under
-    # either typer: the head's, Kimi's and Ergo's lines after its text, Codex's --browser after
-    # --agent and Kimi's options after it. --agent's row too: no mark (0.10.0 drew one).
+    # The keys' options widen the metavar column, so the page is compared word for word under
+    # either typer: the head's, its text as it names Kimi Code and Ergo now, Codex's --browser
+    # after --agent and the keys' options after it. --agent's row too: no mark (0.10.0 drew one).
+    text = next(i for i, line in enumerate(head) if "first session signs in" in line)
     text_end = next(i for i, line in enumerate(head) if "hooks are connected after" in line)
     agent = next(i for i, line in enumerate(head) if "--agent  " in line)
     # Its text without the literal double backquotes the head printed (RP3c tester, seq 12455):
     # the same words, as a person reads them.
     head = [line.replace("``", "") for line in head]
     expected = [
-        *head[: text_end + 1],
-        *KIMI_DOC_LINES,
+        *head[:text],
+        *DOC_LINES,
         *head[text_end + 1 : agent + 1],
         *BROWSER_OPTION_ROWS,
         *KIMI_OPTION_ROWS,
@@ -540,14 +543,12 @@ def test_the_persona_export_dialogs_rows_read_as_the_head(
         "claude_project": str(repo / ".claude" / "skills" / "pair"),
         "codex_project": str(repo / ".agents" / "skills" / "pair"),
     }
-    # Kimi Code's rows after each kind's, experimental (KB1, #110; KM1).
+    # Kimi Code's rows after each kind's (KB1, #110; KM1).
     where["kimi_user"] = str(agent_core.home() / ".kimi-code" / "skills" / "pair")
     where["kimi_project"] = str(repo / ".kimi-code" / "skills" / "pair")
     rows = [*HEAD_EXPORT]
-    rows.insert(
-        2, ("export-personal-kimi", "Kimi Code (experimental) personal skills — {kimi_user}")
-    )
-    rows.append(("export-project-kimi", "Kimi Code (experimental) project skills — {kimi_project}"))
+    rows.insert(2, ("export-personal-kimi", "Kimi Code personal skills — {kimi_user}"))
+    rows.append(("export-project-kimi", "Kimi Code project skills — {kimi_project}"))
     head = [(ident, label.format(**where)) for ident, label in rows]
     if not in_a_repo:  # no project's root: the personal rows alone (R27)
         head = [(ident, label) for ident, label in head if "-project-" not in ident]

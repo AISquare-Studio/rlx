@@ -2082,6 +2082,7 @@ class ContextStore(Protocol):
     def board_sessions(self, project_id: str, ids: Collection[str]) -> list[TeamSession]: ...
     def session_name_rows(self, project_id: str, ids: Collection[str]) -> list[SessionNameRow]: ...
     def session_ids_called(self, project_id: str, names: Collection[str]) -> set[str]: ...
+    def every_session_id(self) -> set[str]: ...
     def update_session(
         self,
         session_id: str,
@@ -2114,6 +2115,11 @@ class ContextStore(Protocol):
     ) -> set[str]: ...
     def checking(self, session_id: str) -> list[str]: ...
     def note_checking(self, session_id: str, task_id: str) -> None: ...
+    def sessions_of_fleet_agent(self, agent_id: str) -> list[str]: ...
+    def tasks_written_to(
+        self, project_id: str, session_ids: Collection[str], kinds: Collection[str]
+    ) -> set[tuple[str, str]]: ...
+    def tasks_said_merged(self, project_id: str, task_ids: Collection[str]) -> set[str]: ...
     def team_tasks(
         self, project_id: str, *, status: TaskStatus | None = None
     ) -> list[TeamTask]: ...
@@ -3241,7 +3247,7 @@ class SqliteStore:
             "ON CONFLICT (id) DO UPDATE SET forgotten_at = NULL",
             (
                 project.id,
-                str(project.root),
+                str(paths.as_known(project.root)),
                 project.root.name or str(project.root),
                 json.dumps(project.linked_repos),
                 _now_iso(),
@@ -3296,7 +3302,7 @@ class SqliteStore:
             "codename = COALESCE(project.codename, excluded.codename)",
             (
                 project.id,
-                str(project.root),
+                str(paths.as_known(project.root)),
                 project.root.name or str(project.root),
                 json.dumps(project.linked_repos),
                 now,
@@ -4074,6 +4080,26 @@ class SqliteStore:
             )
             for row in rows
         ]
+
+    def every_session_id(self) -> set[str]:
+        """Every session id this home knows, of every project, a purged one's fleet rows too:
+        the boards' sessions, the fleet rows' own (:data:`FLEET_SESSION` too), and those a row
+        held before a ``/clear`` (:data:`FLEET_HELD`). For whoever has only what follows from
+        an id, and must know that it follows from one alone (``services.tidy``, DK1)."""
+        rows = self._conn.execute(
+            "SELECT id FROM team_session "
+            "UNION SELECT session_id FROM fleet_agent WHERE session_id IS NOT NULL "
+            "UNION SELECT substr(key, ?) FROM team_meta WHERE key >= ? AND key < ? "
+            "UNION SELECT value FROM team_meta WHERE key >= ? AND key < ?",
+            (
+                len(FLEET_HELD) + 1,
+                FLEET_HELD,
+                _just_past(FLEET_HELD),
+                FLEET_SESSION,
+                _just_past(FLEET_SESSION),
+            ),
+        ).fetchall()
+        return {str(row[0]) for row in rows}
 
     def session_ids_called(self, project_id: str, names: Collection[str]) -> set[str]:
         """Every session of the project a board could call by one of ``names``, and maybe a
@@ -6023,6 +6049,66 @@ class SqliteStore:
             return []
         return [task for task in tasks if isinstance(task, str)] if isinstance(tasks, list) else []
 
+    def sessions_of_fleet_agent(self, agent_id: str) -> list[str]:
+        """Every session the agent of the fleet row ``agent_id`` has run as: the row's own, those
+        it left for another (a ``/clear``, a hand-over: :data:`FLEET_HELD`), and those of every
+        row that shares one of them, which a restart or a wake makes on the session it resumes.
+        What it wrote on the board before is under those."""
+        rows = self._conn.execute(
+            "WITH RECURSIVE named (row_id, session) AS ("
+            "SELECT id, COALESCE(session_id, (SELECT value FROM team_meta "
+            "WHERE key = 'fleet-session:' || fleet_agent.id)) FROM fleet_agent "
+            "UNION ALL SELECT value, substr(key, ?) FROM team_meta WHERE key >= ? AND key < ?), "
+            "ran (row_id) AS (SELECT ? UNION SELECT other.row_id FROM ran "
+            "JOIN named AS mine ON mine.row_id = ran.row_id "
+            "JOIN named AS other ON other.session = mine.session) "
+            "SELECT DISTINCT session FROM named JOIN ran USING (row_id) "
+            "WHERE session IS NOT NULL ORDER BY session",
+            (len(FLEET_HELD) + 1, FLEET_HELD, _just_past(FLEET_HELD), agent_id),
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def tasks_written_to(
+        self, project_id: str, session_ids: Collection[str], kinds: Collection[str]
+    ) -> set[tuple[str, str]]:
+        """Each task any of ``session_ids`` wrote a line of one of ``kinds`` on, with that kind:
+        one look at the board's lines, however many tasks it has."""
+        sessions, asked = sorted(set(session_ids)), sorted(set(kinds))
+        found: set[tuple[str, str]] = set()
+        for start in range(0, len(sessions), 500):  # well under SQLite's bound on parameters
+            chunk = sessions[start : start + 500]
+            found |= {
+                (str(row[0]), str(row[1]))
+                for row in self._conn.execute(
+                    "SELECT DISTINCT task_id, kind FROM team_event "
+                    "WHERE project_id = ? AND task_id IS NOT NULL "
+                    f"AND session_id IN ({', '.join('?' * len(chunk))}) "
+                    f"AND kind IN ({', '.join('?' * len(asked))})",
+                    (project_id, *chunk, *asked),
+                ).fetchall()
+            }
+        return found
+
+    def tasks_said_merged(self, project_id: str, task_ids: Collection[str]) -> set[str]:
+        """Those of ``task_ids`` that were closed as merged (``task done --merged``, which its
+        ``task_done`` line keeps) and not taken up again since (:data:`_ANOTHER_ROUND`): a second
+        round is another pull request."""
+        asked = sorted(set(task_ids))
+        merged: set[str] = set()
+        for start in range(0, len(asked), 500):  # well under SQLite's bound on parameters
+            chunk = asked[start : start + 500]
+            for row in self._conn.execute(
+                "SELECT task_id, kind, meta FROM team_event WHERE project_id = ? "
+                f"AND kind IN ('task_done', {', '.join('?' * len(_ANOTHER_ROUND))}) "
+                f"AND task_id IN ({', '.join('?' * len(chunk))}) ORDER BY seq",
+                (project_id, *_ANOTHER_ROUND, *chunk),
+            ).fetchall():
+                if row["kind"] in _ANOTHER_ROUND:
+                    merged.discard(str(row["task_id"]))
+                elif row["meta"] and json.loads(row["meta"]).get("merged") is True:
+                    merged.add(str(row["task_id"]))
+        return merged
+
     def note_checking(self, session_id: str, task_id: str) -> None:
         """Record that ``task next`` handed ``session_id`` the task ``task_id`` to check
         (:data:`CHECKING`): the latest :data:`_CHECKING_KEPT` of them."""
@@ -6372,7 +6458,7 @@ class SqliteStore:
                 agent.pane_id,
                 agent.session_id,
                 agent.id,
-                str(agent.cwd),
+                str(paths.as_known(agent.cwd)),
                 int(agent.worktree),
                 agent.task_id,
                 agent.spawned_by,
@@ -7607,10 +7693,11 @@ class SqliteStore:
         return [str(row["project_id"]) for row in rows]
 
     def projects_to_tend(self) -> list[str]:
-        """The projects the net under several managers visits (``fleet.tend_managers``), by id:
-        those with more than one open manager board, one whose last manager wraps up, one where
-        a manager's end was cut off (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may have left
-        it the only one, and one whose Bossman runs (``services.bossman``)."""
+        """The projects in which the net (``fleet.tend_managers``) has more to do than to wake a
+        manager, as it does wherever one runs, by id: those with more than one open manager
+        board, one whose last manager wraps up, one where a manager's end was cut off
+        (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may have left it the only one, and one
+        whose Bossman runs (``services.bossman``)."""
         ends = (
             "SELECT fleet_agent.project_id FROM team_meta JOIN fleet_agent "
             "ON fleet_agent.session_id = substr(team_meta.key, ?) "
@@ -8478,6 +8565,7 @@ _SESSION_META_KINDS: tuple[str, ...] = (
     "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
     "net-wait", "checking", "prompts", "told", "wrap-up", "wrap-up-tried", "wrap-up-held",
     "wrap-up-worker", "wrap-up-ends", "wrap-up-quits", "stop-now", "names_told",
+    "nudge_deferred", "wake_counted", "esc",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
@@ -8486,7 +8574,9 @@ the row moved on (:data:`FLEET_HELD`), its turn that failed on the network (NR1,
 ``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), its newest prompts, back
 to a person's (:data:`PROMPTS`), what other agents told it that has not come yet (:data:`TOLD`),
 what a manager's end keeps of it and of its agents (``services.wrap_up``), and which names of the
-roles it was last told (NT1, ``team._names_told``)."""
+roles it was last told (NT1, ``team._names_told``), a wake held back for it
+(``fleet.NUDGE_DEFERRED``), its last one that was counted (``team._first_to_count``) and when a
+person last ended its turn with Esc (``team.ESC``)."""
 
 PROMPTS = "prompts:"
 """The ``team_meta`` key ``prompts:<session id>``: the session's newest prompts since one that a
@@ -8519,10 +8609,17 @@ claims what it checks, so its ``relevant`` board read nothing of the task until 
 itself: the coder's new head and the reviewer's FAIL went by unseen. It goes with the session
 (:data:`_SESSION_META_KINDS`)."""
 
+_ANOTHER_ROUND = ("task_reopened", "task_claimed", "task_review", "task_blocked", "task_released")
+"""The lines that say a task closed as merged is worked on again. ``task review`` and ``task
+block`` are taken on a done task, with no reopen before."""
+
 _CHECKING_KEPT = 8
 """How many of a session's :data:`CHECKING` tasks are kept: one is its own, and a pool tester
 goes through a few in a session."""
 
+FLEET_SESSION = "fleet-session:"
+"""The key prefix a fleet row's launch binds its session under, by the row's id, where the row's
+own column does not say it."""
 FLEET_HELD = "fleet-held:"
 """The ``team_meta`` key ``fleet-held:<session id>``: the id of the fleet row that session was
 before the row moved to another (a ``/clear``, a hand-over:
@@ -8577,18 +8674,25 @@ _FLEET_META: tuple[str, ...] = (
     "autostop-woken:",
     "fleet-left:",
     "first-prompt:",
+    "failed-start:",
+    "told-by:",
+    "reads-on:",
     "fleet-session:",
     "fleet-stopped:",
     "launch-refused:",
 )
 """The ``team_meta`` keys kept per fleet row as ``<prefix><agent id>``: what a spawn's first
-message was given as (``services.fleet.FIRST_PROMPT_META``), that the row is an auto-stopped
+message was given as (``services.fleet.FIRST_PROMPT_META``), why its agent ended before its
+session started (``services.delivery.failed_start``), who sent the messages it took last
+(``services.fleet._TOLD_BY``), how far the session it took the place of had read
+(``services.team.reads_on``), that the row is an auto-stopped
 agent's, woken (``services.fleet.AUTO_WOKEN``), the commit its worktree was left on
 (``services.fleet.LEFT_ON``), the row's session binding, the mark the stop that ended the row
 took (``services.fleet._end_store_ended``) and the reason of the launch record's refusal its
 board was last told (``services.fleet._say_refused``). They go with the row
 (:func:`_fleet_meta_terms`): nothing else expires an ``autostop-woken:``, ``fleet-left:``,
-``first-prompt:``, ``fleet-stopped:`` or ``launch-refused:`` key."""
+``first-prompt:``, ``failed-start:``, ``told-by:``, ``reads-on:``, ``fleet-stopped:`` or
+``launch-refused:`` key."""
 
 _PROJECT_META: tuple[str, ...] = (
     "signal/{}/*", "nudge-owed:{}", "broker-refused:{}:*", "wrap-up/{}/*", "answered/{}/*",

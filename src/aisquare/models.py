@@ -378,8 +378,8 @@ class AccountProvider(BaseModel):
 
     @property
     def label(self) -> str:
-        """``Kimi Code``, ``Amazon Ergo``: the kind's name (``claude_provider.Provider.label``);
-        its name for one the table has no row for."""
+        """``Claude Code on Kimi``, ``Amazon Ergo``: the kind's name
+        (``claude_provider.Provider.label``); its name for one the table has no row for."""
         from aisquare.core.agent_adapters import claude_provider
 
         found = claude_provider.provider_row(self.name)
@@ -387,9 +387,9 @@ class AccountProvider(BaseModel):
 
     @property
     def shown(self) -> str:
-        """``Amazon Ergo (beta)``, ``Kimi Code (beta)``: the kind as the add menu names it, how a
-        picker names a slot of it (``claude_provider.Provider.shown``: ``Kimi Code key (beta)``
-        beside native Kimi Code); its name for one the table has no row for."""
+        """``Amazon Ergo (beta)``, ``Claude Code on Kimi (beta)``: how a picker names a slot of
+        the kind (``claude_provider.Provider.shown``); its name for one the table has no row
+        for."""
         from aisquare.core.agent_adapters import claude_provider
 
         found = claude_provider.provider_row(self.name)
@@ -533,6 +533,8 @@ class UsageSpend(BaseModel):
     unpriced: int = 0
     """Requests this month whose model the price table has no row for: counted out of the
     figures, said beside them."""
+    counted: bool = Field(default=False, exclude_if=lambda value: value is False)
+    """The agent's own count, taken as it ran (opencode's), and no estimate of rlx's."""
 
     @property
     def said(self) -> str:
@@ -971,6 +973,24 @@ class ClaudeAccountStatus(BaseModel):
     refused: PlanRefusal | None = Field(default=None, exclude_if=lambda value: value is None)
     """Why a Kimi Code CLI login's workspace has no Kimi Code, and the fix
     (``SlotProfile.refused``); ``None`` otherwise, which a dump leaves out."""
+    pays_per_use: bool = Field(default=False, exclude_if=lambda value: value is False)
+    """An account of an agent that signs in to several providers (opencode's) is paid for by
+    use: no plan, no limit to show. A dump leaves it out of every other."""
+
+
+class SignIn(BaseModel):
+    """One way to sign in to an account (``AgentAccounts.sign_ins``)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    """What ``accounts add --provider`` takes, and the slot remembers."""
+    label: str
+    """What a person picks: ``OpenCode account``, ``Anthropic key``."""
+    args: tuple[str, ...]
+    """As ``AgentAccounts.sign_in_args``."""
+    steps: str
+    """As ``AgentAccounts.sign_in_steps``."""
 
 
 class ClaudeInstall(BaseModel):
@@ -979,6 +999,9 @@ class ClaudeInstall(BaseModel):
     installed: bool
     binary: str | None = None
     version: str | None = None
+    too_old: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Why rlx starts nothing on it: a release older than the oldest it drives
+    (``core.agents.too_old``). A dump leaves it out where there is none."""
 
 
 class AccountsOverview(BaseModel):
@@ -988,6 +1011,9 @@ class AccountsOverview(BaseModel):
     accounts: list[ClaudeAccountStatus] = Field(default_factory=list)
     installs: dict[str, ClaudeInstall] = Field(default_factory=dict)
     """Every agent with account slots, by adapter id — Claude Code's is ``claude`` too."""
+    own: list[ClaudeAccount] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The person's own homes that rlx starts no agent on (``AgentAccounts.plain_runs``:
+    opencode's), where there is one. A dump leaves them out where there is none."""
 
 
 # --- Collective Intelligence: the vocabularies both layers share --------------
@@ -2414,10 +2440,16 @@ class LaunchSpec(BaseModel):
     really ends. A fork mints its own. ``None`` on a spec recorded before it: the next
     spawn mints one."""
     took_over: str | None = None
-    """The session a FRESH hand-over took its claims from (``spawn(takes_over=…)``): its row
-    starts on that session and leaves it for its own, and never ran it, so none of its turns is
-    this agent's (``store.session_runs``). Per launch, never replayed. ``None`` for every other
-    launch, and on a spec recorded before it."""
+    """The session that the agent ran as before this launch, which began another: the one a FRESH
+    hand-over took its claims from (``spawn(takes_over=…)``), or that of one that had ended
+    (``spawn(follows=…)``). This launch never ran it, so none of its turns is this one's
+    (``store.session_runs``). Per launch, never replayed. ``None`` for every other launch, and on
+    a spec recorded before it."""
+    asked_by: str | None = None
+    """Who asked for the agent first, as its first start's ``FleetAgent.spawned_by`` said, on every
+    start that brings it back: a restart, a resume, a move to another account or model, whoever made
+    it, where ``spawned_by`` names that one (``services.questions.asked_for_by``). ``None`` on a
+    first start, and on a spec recorded before it."""
 
 
 class FleetAgent(BaseModel):
@@ -2573,11 +2605,19 @@ class FleetAgentStatus(BaseModel):
     run on where no client reaches it. Its state is ``unknown`` whatever its board says, and
     its pane id is no pane of its own there: that server numbers its panes from ``%0``
     again."""
+    runs_unlisted: bool = Field(default=False, exclude=True)
+    """A paused, exited or lost row whose agent runs all the same, in a window that the files of
+    rlx in use know nothing of: the person went on from other files while it ran (HM1,
+    ``services.fleet.running_unlisted``). It is never resumed beside itself; the app offers
+    *Restart* alone, which ends it there first. Left out of every dump, as :attr:`done` is."""
     done: bool = Field(default=False, exclude=True)
     """A ``paused`` row auto-stop parked because its agent had finished (AS1,
-    ``services.fleet.auto_parked``): shown dim, ``✓ done · wakes when told`` (its ``detail``),
+    ``services.fleet.auto_parked``): shown dim, ``✓ done · #12 in review`` (its ``detail``),
     not as a pause the owner asked for. Left out of every dump, as :attr:`handover_failed`
     is: its ``detail`` says it in ``fleet ls --json`` and Remote's payload."""
+    done_closed: bool = Field(default=False, exclude=True)
+    """With :attr:`done`: its task has closed since, so nothing wakes it by itself
+    (``services.fleet.wake_refusal``). Left out of every dump, as above."""
     handover_failed: bool = Field(default=False, exclude=True)
     """A row whose session is at its usage limit, its automatic hand-over failed and no reset
     to resume at (``team.handover_failed``, #104): it puts the needs-you mark on its card. Left

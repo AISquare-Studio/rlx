@@ -33,7 +33,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import agents, experimental
+from aisquare.core import agents
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import get_adapter, kimi_asks, kimi_config
 from aisquare.core.agent_adapters.types import PermissionIntent
@@ -69,6 +69,21 @@ KIMI_SCREENS = {
     for shown in json.loads(
         (Path(__file__).parent / "fixtures" / "agent_screens" / "kimi.json").read_text("utf-8")
     )["not_dialogs"]
+}
+KIMI_DIALOGS = {
+    shown["what"]: shown
+    for shown in json.loads(
+        (Path(__file__).parent / "fixtures" / "agent_screens" / "kimi.json").read_text("utf-8")
+    )["dialogs"]
+}
+#: 2.12.0's, a suggestion and each draft it could be taken for (``kimi_suggestion.json``).
+SUGGESTION_SCREENS = {
+    shown["what"]: shown
+    for shown in json.loads(
+        (Path(__file__).parent / "fixtures" / "agent_screens" / "kimi_suggestion.json").read_text(
+            "utf-8"
+        )
+    )["screens"]
 }
 K31 = "kimi-code/k3.1-pro"
 K28 = "kimi-code/kimi-for-coding"
@@ -231,10 +246,10 @@ def test_a_configured_model_and_the_users_last_pick_win_over_the_default(
 ) -> None:
     """``[agents.models.kimi]`` over the last pick, the last pick over the default: the order
     every agent that keeps its own models has, K3.1 Pro under all of it. The pick here is an
-    alias of the user's own: the memory keeps no id with a ``/`` in it
-    (``harness.clean_model_id``, as before), so a ``kimi-code/…`` alias picked for one spawn
-    is that spawn's alone."""
+    alias of the user's own; a ``kimi-code/…`` one is kept as well."""
     account = _account(K31, K28, "kimi-code/k3.1-pro-highspeed")
+    model_memory.remember(model="kimi-code/k3.1-pro-highspeed", agent="kimi")
+    assert model_memory.remembered(agent="kimi").model == "kimi-code/k3.1-pro-highspeed"
     model_memory.remember(model="house-k28", agent="kimi")
     assert model_memory.remembered(agent="kimi").model == "house-k28"
 
@@ -632,83 +647,28 @@ def test_a_model_someone_chose_is_never_left_out_for_its_home(
     assert "lists no model" not in said
 
 
-# --- the experimental switch: the defaults with it on, a plain refusal with it off ------------
+# --- a reviewer's window -----------------------------------------------------------------------
 
 
-def test_with_the_switch_on_a_reviewers_window_carries_its_read_only_mark_and_the_switch(
+def test_a_reviewers_window_carries_its_read_only_mark_and_a_coders_none(
     tmux: FakeTmux,  # noqa: F811
     kimi_on_path: Path,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A spawn adds two things of Kimi Code's to its window's environment, each its own: the
-    read-only mark its hook reads, and the switch the window's own ``launch`` reads when it
-    was set for this shell alone. Without the first a reviewer writes; without the second
-    its window's ``launch`` refuses the agent the spawn had just allowed."""
-    monkeypatch.setenv(experimental.KIMI_ENV, "1")
-
+    """The mark its hook reads: without it a reviewer writes."""
     reviewer, env, _ = _spawned(project, tmux, role="reviewer")
-
-    assert (env[READ_ONLY], env[experimental.KIMI_ENV]) == ("1", "1")
+    assert env[READ_ONLY] == "1"
     assert (_modes(reviewer), _models(reviewer)) == (["--auto"], [K31])
     coder, env, _ = _spawned(project, tmux)
-    assert READ_ONLY not in env and env[experimental.KIMI_ENV] == "1"
+    assert READ_ONLY not in env
     assert (_modes(coder), _models(coder)) == (["--auto"], [K31])
 
 
-@pytest.mark.parametrize("role", ["coder", "reviewer"])
-def test_with_the_switch_off_a_kimi_spawn_is_refused_with_the_hint_and_no_window_starts(
-    tmux: FakeTmux,  # noqa: F811
-    kimi_on_path: Path,  # noqa: F811
-    claude_on_path: Path,  # noqa: F811
-    project: ProjectInfo,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-    role: str,
-) -> None:
-    """Off is how it ships. Nothing of the new defaults is reached: no model asked of a home,
-    no read-only mark, no window."""
-    account = _account(K31, K28)
-    monkeypatch.setenv(experimental.KIMI_ENV, "0")
-
-    with pytest.raises(fleet_service.FleetError) as refused:
-        fleet_service.spawn(project, role, agent="kimi", worktree=False, account=str(account.slot))
-
-    assert experimental.kimi_off() in str(refused.value)
-    assert tmux.spawned == []
-
-
-def test_with_the_switch_off_settings_and_a_launch_by_hand_say_so_and_start_nothing(
-    fake_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from aisquare.cli.ui.views.app_settings import launch_line
-
-    monkeypatch.setenv(experimental.KIMI_ENV, "0")
-    execute = Mock()
-    monkeypatch.setattr(import_module("aisquare.cli.launch"), "_exec", execute)
-
-    line = launch_line("reviewer", "kimi", FleetRoleSettings()).plain
-    launched = CliRunner().invoke(app, ["launch", "reviewer", "--agent", "kimi"])
-
-    # Settings says what the spawn would: its refusal, with how to turn the agent on. Never
-    # the flags of a spawn that will not happen, and never "not an agent this version knows".
-    assert line == f"  reviewer → Kimi Code: refused at spawn — {experimental.kimi_off()}", line
-    assert launched.exit_code != 0
-    assert "experimental.kimi" in "".join(launched.output.split())
-    execute.assert_not_called()
-
-
 @pytest.mark.parametrize("tool", ["Write", "Edit"])
-def test_with_the_switch_off_a_reviewer_still_running_is_still_refused_its_writes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
-) -> None:
-    """Turning the switch off stops nothing that runs. Its hook goes on answering for it, and
-    a read-only agent's file-writing tools stay refused."""
+def test_a_read_only_agents_file_writing_tools_are_refused(tmp_path: Path, tool: str) -> None:
     home = _home(tmp_path, "auto")
-    monkeypatch.setenv(experimental.KIMI_ENV, "0")
-
     said = _refused(kimi_asks.decide(_write(tool), home, environ={READ_ONLY: "1"}))
-
     assert said.startswith(f"Not run. rlx started this agent read-only, so its {tool} tool")
 
 
@@ -793,6 +753,44 @@ def test_a_plain_tell_to_a_waiting_kimi_code_agent_is_typed_its_box_never_read_a
     assert (agent.pane_id, "paste", "carry on with the tests") in tmux.typed
     assert (agent.pane_id, "key", "Enter") in tmux.typed
     assert guarded == [False], "the typing lease alone, never Claude Code's box reader"
+
+
+@pytest.mark.parametrize(
+    ("shown", "why"),
+    [
+        ("dark: the same words typed", "its input box holds unsent text, which an Enter would"),
+        (
+            "its approval panel for a command (Always Ask)",
+            "a dialog of its own is open, where an Enter would answer for you",
+        ),
+    ],
+)
+def test_a_held_tell_says_whether_a_draft_or_a_dialog_holds_it(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    kimi_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    shown: str,
+    why: str,
+) -> None:
+    """Its hooks say waiting, its box is not empty: a person's half-typed line was called a
+    dialog (the tester's walk of KM1). Nothing is typed in either case."""
+    on = _account(K31, K28)
+    spawned = fleet_service.spawn(
+        project, "coder", agent="kimi", worktree=False, account=str(on.slot)
+    ).agent
+    agent = spawned.model_copy(update={"session_id": "ses_kimi_told"})
+    with store_session() as store:
+        store.upsert_fleet_agent(agent)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "kimi")
+    tmux.screens[agent.pane_id] = list({**KIMI_DIALOGS, **SUGGESTION_SCREENS}[shown]["rows"])
+    tmux.typed.clear()
+
+    told = fleet_service.tell(project, agent.label, "carry on")
+
+    assert told.typed == "no" and why in told.how, told
+    assert tmux.typed == []
 
 
 def test_a_line_the_typing_step_itself_refuses_is_a_tell_refused_too(

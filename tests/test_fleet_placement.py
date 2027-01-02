@@ -129,6 +129,10 @@ ACTS: dict[str, dict[str, str]] = {
             "answered, when its place or its row could not be recorded"
         ),
         "_activity_times": "`list-panes -a`: every pane of a server, no pane or session named",
+        "_with_late_statuses": (
+            "`run-shell -b true`, a child for the server to see the end of: no pane or session "
+            "named, on the server `_observe` has just read; each pane is asked by its record"
+        ),
         "_server_at": "`.at(path)`: an `_Address`'s path, minted from a record (MINTS)",
         "_unreached": "a socket probe at the path a placed row's launch record holds",
         "_refuse_unless_gone": "a socket probe at the path a placed row's launch record holds",
@@ -254,6 +258,9 @@ MINTS: dict[tuple[str, str], str | None] = {
     # session of today's server, its command naming a launch record whose starting process is
     # gone (`launch_seal.starter_gone`). The store only ever spares one.
     ("_windows_of", "PlacedPane"): "window.pane_id",
+    # A window opened from other files of rlx than those in use (HM1), in an `asq-` session tmux
+    # lists: no record here can name it, and the store only ever spares one.
+    ("_unlisted_windows", "PlacedPane"): "window.pane_id",
     ("PlacedPane.holding_session", "PlacedSession"): "session_id",
     ("_listed_session", "PlacedSession"): "name",
     ("_address", "_Address"): None,

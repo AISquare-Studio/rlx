@@ -22,6 +22,7 @@ from aisquare.core.agent_adapters.claude_screen import (
     modal_showing,
     picker_opened,
     prompt_showing,
+    question_asked,
     raised_dialog,
     shown_rows,
     suspended_showing,
@@ -39,6 +40,7 @@ from aisquare.core.agent_adapters.types import (
     AgentMark,
     AgentModelList,
     AgentScreen,
+    AgentStart,
     AgentTranscript,
     BadEffortError,
     CompactCommand,
@@ -49,6 +51,7 @@ from aisquare.core.agent_adapters.types import (
     InstallRoute,
     LastingInstall,
     LaunchPart,
+    MessageDoor,
     NativeChoice,
     PermissionArgs,
     PermissionIntent,
@@ -57,6 +60,7 @@ from aisquare.core.agent_adapters.types import (
     PromptRecord,
     ReleaseStage,
     SandboxWrites,
+    SessionCopy,
     SessionFlags,
     SkillDirs,
     Vocabulary,
@@ -184,6 +188,13 @@ KILL_GUARD_WITHHELD = (
 #: fraction above 0) cut the first request by 41 tokens on Claude Code 2.1.309; this, 2,121.
 SKILL_NAMES_SETTINGS = '{"skillListingMaxDescChars": 1}'
 
+#: Keeps Claude Code's offer to teach auto mode about your environment from coming up
+#: (``claude_screen.TEACH_AUTO_MODE``), and its ``/auto-mode-setup`` with it: Claude Code's own
+#: switch for both (its docs, auto-mode-config). In a launch's ``--settings`` it adds to the
+#: person's ``skillOverrides`` and takes none away (measured on 2.1.358). The offer stood in
+#: agents' windows for hours, their messages waiting behind it (TA1).
+NO_TEACH_AUTO_MODE_SETTINGS = '{"skillOverrides": {"auto-mode-setup": "off"}}'
+
 
 #: The npm package Claude Code ships in, whose native build npm links from its ``bin/``.
 _NPM_PACKAGE = "@anthropic-ai/claude-code"
@@ -268,6 +279,7 @@ class ClaudeCodeAdapter:
     #: ``C-_`` took back the text just typed, and ``C-z`` printed "Claude Code is
     #: suspended" and stopped reading its prompt until a ``SIGCONT``.
     undo_key: str | None = "C-_"
+    follows_colours: bool = False
     accounts = ClaudeCodeAccounts(SHARE_PARTS, ClaudeSharedMemory())
     plugin = ClaudeCodePlugin()
     mcp_registration = ClaudeCodeMcp()
@@ -283,6 +295,7 @@ class ClaudeCodeAdapter:
         modal_on_screen=modal_showing,
         unhooked_dialog=raised_dialog,
         picker_on_screen=picker_opened,
+        question_on_screen=question_asked,
         suspended_on_screen=suspended_showing,
         background_on_screen=background_tasks,
         shown_on_screen=shown_rows,
@@ -439,6 +452,9 @@ class ClaudeCodeAdapter:
             return paths.expand_user(Path(value))
         return home / self.home_name
 
+    def upgrade_hint(self, binary: str) -> str:
+        return self.install_hint
+
     def layout_version(self, binary: str) -> str | None:
         """From the install layout, never ``claude --version``: the native installer links
         ``claude`` to ``…/share/claude/versions/<version>`` (the target's name IS the
@@ -474,6 +490,7 @@ class ClaudeCodeAdapter:
         group (:func:`command_entry`)."""
         return command_entry(spec, command)
 
+    message_door: MessageDoor | None = None  # a message is typed at its prompt
     #: Claude Code runs every hook its settings files hold: no trust to record.
     hook_trust: AgentHookTrust | None = None
 
@@ -801,7 +818,9 @@ class ClaudeCodeAdapter:
         (:meth:`kill_guard_settings`, PK1), in one ``--settings``, unless ``args`` already
         carry ``--settings``, which is never merged blindly (P1 WS-1, #280): then both are
         withheld, with a note each, and the deny rules alone stand. ``[fleet] kill_guard =
-        false`` leaves the guard out, and its deny rules (``harness.denied_for``). A launch at
+        false`` leaves the guard out, and its deny rules (``harness.denied_for``). In the same
+        ``--settings``, :data:`NO_TEACH_AUTO_MODE_SETTINGS`, unless ``[fleet]
+        close_teach_auto_mode`` is off. A launch at
         ultracode effort (``effort``, as ``team spawn`` resolves it, or ``--effort`` in
         ``args``) keeps ``Workflow``: ultracode IS xhigh plus workflow orchestration, which
         the default deny would have turned off without a word (review of #311). For a
@@ -834,6 +853,8 @@ class ClaudeCodeAdapter:
                 settings.update(json.loads(SKILL_NAMES_SETTINGS))
             if fleet.kill_guard:
                 settings.update(self.kill_guard_settings())
+            if fleet.close_teach_auto_mode:
+                settings.update(json.loads(NO_TEACH_AUTO_MODE_SETTINGS))
             flags += ["--settings", settings_json(settings)] if settings else []
         return harness.ToolPolicy(
             args=flags, notes=notes, denied=sorted(denied), skill_listing=listing, applied=True
@@ -869,6 +890,9 @@ class ClaudeCodeAdapter:
 
     def default_model(self, home: Path | None = None) -> str | None:
         return None  # its own default
+
+    def held_back(self, folder: Path, home: Path) -> tuple[str, ...]:
+        return ()  # it asks whether to trust a folder itself
 
     def default_intent(self, role: str) -> PermissionIntent | None:
         return None  # every agent's (``PermissionIntent.for_role``)
@@ -960,6 +984,18 @@ class ClaudeCodeAdapter:
         resume = self.resume_args(native_session_id, transcript_path)
         return ForkArgs((*resume, "--fork-session"), mints_id=True)
 
+    def copy_session(
+        self,
+        native_session_id: str,
+        *,
+        source: Path,
+        target: Path,
+        cwd: Path,
+        binary: str,
+        env: Mapping[str, str],
+    ) -> SessionCopy | None:
+        return None
+
     def adoptable(self, args: Sequence[str]) -> str | None:
         """A word that runs ``claude`` (``types.executable_name``: a path, a Windows shim) and
         a session flag (``session_flags``: ``--resume``/``-r``, ``--session-id``) followed by
@@ -1005,9 +1041,12 @@ class ClaudeCodeAdapter:
         file.write_text(json.dumps(settings), encoding="utf-8")
         return LaunchPart(("--settings", str(file)))
 
+    def launch_line(self, argv: list[str], env: dict[str, str], *, home: Path) -> AgentStart:
+        return AgentStart(argv)
+
     def unattended_env(self) -> Mapping[str, str]:
-        """No session-rating survey (``How is Claude doing this session?``), which drew in the
-        captain's pane mid-conversation, where nothing may type and no phone can answer."""
+        """No session-rating survey (``How is Claude doing this session?``): it stands above the
+        input box until a person answers it, and nothing may type there meanwhile."""
         return MappingProxyType({"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"})
 
     def account_move_env(self) -> Mapping[str, str]:

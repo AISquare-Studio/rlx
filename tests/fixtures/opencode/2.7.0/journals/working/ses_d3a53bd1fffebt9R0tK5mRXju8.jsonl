@@ -1,0 +1,12 @@
+{"type":"open","timestamp":"2026-12-30T06:38:50.596Z","v":1,"session":"ses_d3a53bd1fffebt9R0tK5mRXju8","cwd":"/work/repo","pid":70470,"opencode":"2.7.0","parent":"ses_working"}
+{"type":"queued","timestamp":"2026-12-30T06:38:50.595Z","n":1,"id":"msg_2c5ac42e20026BfzmgsWSuRSk7","item":{"kind":"prompt","text":"You are a subagent spawned by another session.\n[[bash echo from-the-child]]"}}
+{"type":"turn","timestamp":"2026-12-30T06:38:50.598Z","n":2,"state":"began"}
+{"type":"prompt","timestamp":"2026-12-30T06:38:50.602Z","n":4,"id":"msg_2c5ac42e20026BfzmgsWSuRSk7","text":"You are a subagent spawned by another session.\n[[bash echo from-the-child]]"}
+{"type":"call","timestamp":"2026-12-30T06:38:50.633Z","n":9,"id":"toolu_native_648467042897208","step":"msg_2c5ac42eb001kVCltKi0iuYEkL","name":"shell","input":{"command":"echo from-the-child","description":"native fixture"}}
+{"type":"job","timestamp":"2026-12-30T06:38:50.933Z","id":"sh_2c5ac43150013z3LSgVGIgHeHc","kind":"shell","state":"completed","title":"echo from-the-child"}
+{"type":"result","timestamp":"2026-12-30T06:38:50.933Z","n":11,"id":"toolu_native_648467042897208","ok":true,"text":"from-the-child\n"}
+{"type":"step","timestamp":"2026-12-30T06:38:50.944Z","n":12,"id":"msg_2c5ac42eb001kVCltKi0iuYEkL","model":"stand/native-fixture","agent":"explore","finish":"tool-calls","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"text","timestamp":"2026-12-30T06:38:50.968Z","n":16,"step":"msg_2c5ac4445001mg5CTudp5xa4L9","text":"native fixture done"}
+{"type":"step","timestamp":"2026-12-30T06:38:50.978Z","n":18,"id":"msg_2c5ac4445001mg5CTudp5xa4L9","model":"stand/native-fixture","agent":"explore","finish":"stop","tokens":{"input":1200,"output":30,"reasoning":0,"cache_read":0,"cache_write":0},"cost":0.0015,"rates":{"input":1,"output":10}}
+{"type":"turn","timestamp":"2026-12-30T06:38:50.980Z","n":19,"state":"ended"}
+{"type":"closed","timestamp":"2026-12-30T06:38:57.290Z"}

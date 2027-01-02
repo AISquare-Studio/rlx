@@ -412,7 +412,9 @@ def running_agents() -> Counted:
 
     live, roots = lifecycle.running_fleet_tally()
     stopped = come_back.waiting_roots()
-    home = {str(paths.aisquare_home().resolve())}  # the captain's, none of the person's projects
+    # The captain's, none of the person's projects: by the path it has and the one it had.
+    here = paths.aisquare_home().resolve()
+    home = {str(here), str(paths.as_known(here))}
     return Counted(
         list(live),
         len(set(roots) - home),

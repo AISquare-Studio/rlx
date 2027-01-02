@@ -58,7 +58,6 @@ from aisquare.services import adopt as adopt_service
 from aisquare.services import delivery
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
-from aisquare.services.captain import screen as pane_screen
 from aisquare.services.claude_accounts import SIGN_IN_SESSION
 from aisquare.services.watch import DETACHED_SESSION
 
@@ -693,7 +692,8 @@ def adopt(
     And the fleet's admission (``fleet.ask_admission``, with ``press``, the person's press of
     *Adopt*, AD1): asked after it, the agent was quit first, and a hold left it stopped and
     not adopted. Held, ``fleet.BusyHeld`` as it is (the page offers *Spawn anyway*); refused
-    otherwise, :class:`PaneRefused` saying so. Either way nothing is typed: it runs on. Held
+    otherwise, :class:`PaneRefused` saying so. So is the question about the project's own code
+    (``adopt.settle_before_the_quit``). Either way nothing is typed: it runs on. Held
     or refused after all once it has quit (the spawn checks again: the machine busy since,
     the cap reached, memory short), :class:`PaneRefused` says it quit, and where its
     conversation can be adopted from."""
@@ -708,9 +708,10 @@ def adopt(
         )
     _refuse_unless_at_its_prompt(now, fresh, srv)
     try:
+        adopt_service.settle_before_the_quit(fresh, press)
         fleet_service.ask_admission(fresh.project, role, press=press)
-    except fleet_service.BusyHeld:
-        raise  # said in the person's words by the page, with Spawn anyway
+    except (fleet_service.BusyHeld, fleet_service.ProjectAsked):
+        raise  # said in the person's words by the page, with Spawn anyway; or asked there
     except fleet_service.FleetError as exc:
         raise PaneRefused(
             f"{exc} — nothing was quit: {fresh.agent_label} runs on in {now.where}"
@@ -762,7 +763,7 @@ def _refuse_unless_at_its_prompt(pane: Pane, plan: adopt_service.PanePlan, srv: 
         lines = list(srv.capture(pane.pane_id).lines)  # with its escapes: a dim placeholder
     except TmuxError as exc:
         raise PaneRefused(f"{pane.where}'s screen could not be read: {exc}") from exc
-    screen = pane_screen.strip_escapes(lines)
+    screen = reader.plain(lines)
     asking = reader.modal(screen)
     if asking is not None:
         raise PaneRefused(

@@ -188,8 +188,8 @@ def test_tracing_on_a_kimi_launch_keeps_kimis_routing_and_says_so_in_one_dim_lin
     assert "--session-id" not in kimi_argv, "an untraced launch is not pinned"
     lines = [line for line in on_kimi.output.splitlines() if line.startswith("explainability:")]
     assert lines == [
-        f"explainability: tracing is not on a Kimi Code account — account {kimi.slot} runs on "
-        "Kimi Code (api.kimi.ai), not through the proxy; launching untraced"
+        f"explainability: tracing is not on a Kimi account — account {kimi.slot} runs on "
+        "Kimi (api.kimi.ai), not through the proxy; launching untraced"
     ]
     # The control: the same config traces the Anthropic slot through the proxy.
     assert on_anthropic.exit_code == 0, _said(on_anthropic)
@@ -214,7 +214,7 @@ def test_wire_session_refuses_a_kimi_slot_before_any_other_check() -> None:
     )
 
     assert not wiring.traced and wiring.env == {}
-    assert wiring.reason.startswith("tracing is not on a Kimi Code account")
+    assert wiring.reason.startswith("tracing is not on a Kimi account")
 
 
 def test_explainability_env_refuses_to_print_a_proxy_for_a_shell_on_a_kimi_slot(
@@ -232,7 +232,7 @@ def test_explainability_env_refuses_to_print_a_proxy_for_a_shell_on_a_kimi_slot(
     result = CliRunner().invoke(app, ["explainability", "env", "coder", "--session-id", "s1"])
 
     assert result.exit_code == 1
-    assert "tracing is not on a Kimi Code account" in _said(result)
+    assert "tracing is not on a Kimi account" in _said(result)
     assert "export ANTHROPIC_BASE_URL" not in result.stdout
 
 
@@ -259,7 +259,7 @@ def test_remote_control_stands_aside_on_a_kimi_slot_and_says_so(
     assert on_kimi.exit_code == 0 and on_anthropic.exit_code == 0, _said(on_kimi)
     assert "--remote-control" not in kimi_argv
     assert (
-        f"remote control: account {kimi.slot} runs on Kimi Code (api.kimi.ai), and Claude Code "
+        f"remote control: account {kimi.slot} runs on Kimi (api.kimi.ai), and Claude Code "
         "refuses Remote Control behind any host but the Anthropic API — not turned on"
     ) in _said(on_kimi)
     assert "--remote-control" in anthropic_argv, "the control: Anthropic's slot takes it"
@@ -289,7 +289,7 @@ def test_auto_mode_stands_aside_on_a_kimi_slot_for_accept_edits_and_says_so(
     at = kimi_argv.index("--permission-mode")
     assert kimi_argv[at + 1] == "acceptEdits" and "auto" not in kimi_argv
     assert (
-        f"accounts: account {kimi.slot} runs on Kimi Code (api.kimi.ai), and Claude Code's auto "
+        f"accounts: account {kimi.slot} runs on Kimi (api.kimi.ai), and Claude Code's auto "
         "mode has each action checked on Anthropic's own server — launching in acceptEdits mode "
         "instead"
     ) in _said(on_kimi)
@@ -376,7 +376,9 @@ def test_accounts_run_on_a_kimi_slot_passes_accept_edits_and_keeps_a_named_mode(
     kimi = _kimi(_claude("kimi@example.com"))
     anthropic = _claude("anthropic@example.com")
     monkeypatch.setattr(
-        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+        service,
+        "install",
+        lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude", too_old=None),
     )
     execs: list[list[str]] = []
     monkeypatch.setattr(
@@ -407,7 +409,7 @@ def test_accounts_run_on_a_kimi_slot_passes_accept_edits_and_keeps_a_named_mode(
         ["/opt/bin/claude"],
     ]
     assert (
-        f"accounts: account {kimi.slot} runs on Kimi Code (api.kimi.ai), and Claude Code's auto "
+        f"accounts: account {kimi.slot} runs on Kimi (api.kimi.ai), and Claude Code's auto "
         "mode has each action checked on Anthropic's own server — launching in acceptEdits mode "
         "instead"
     ) in _said(on_kimi)
@@ -424,7 +426,9 @@ def test_accounts_run_onto_an_anthropic_slot_from_a_kimi_pane_leaves_the_kimi_ro
     rest of the environment as it was."""
     anthropic = _claude("anthropic@example.com")
     monkeypatch.setattr(
-        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+        service,
+        "install",
+        lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude", too_old=None),
     )
     envs: list[dict[str, str]] = []
     monkeypatch.setattr(
@@ -444,7 +448,7 @@ def test_accounts_run_onto_an_anthropic_slot_from_a_kimi_pane_leaves_the_kimi_ro
     assert [name for name in routing if name in env] == []
     assert env["AISQUARE_TEST_KEEP_ME"] == "kept"
     assert (
-        "accounts: this environment carries a Kimi Code session's routing — not passing "
+        "accounts: this environment carries a Kimi session's routing — not passing "
         "ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_OPUS_MODEL, CLAUDE_CODE_SUBAGENT_MODEL, "
         "CLAUDE_CODE_EFFORT_LEVEL to an Anthropic account"
     ) in _said(result)
@@ -461,7 +465,9 @@ def test_accounts_run_keeps_an_operators_gateway_whose_model_alias_reads_as_kimi
     URL (the test above); this shell has none, and keeps them all."""
     anthropic = _claude("anthropic@example.com")
     monkeypatch.setattr(
-        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+        service,
+        "install",
+        lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude", too_old=None),
     )
     envs: list[dict[str, str]] = []
     monkeypatch.setattr(
@@ -490,7 +496,7 @@ def test_removing_a_kimi_slot_a_role_was_bound_to_names_it_by_its_key(
     machine: Path,  # noqa: F811
 ) -> None:
     """A Kimi slot has no email to stand in for it, so the binding is cleared, as for a slot
-    that never signed in; the note names what it was, a Kimi Code key account, not a slot
+    that never signed in; the note names what it was, an account on a Kimi key, not a slot
     that "had no login" (board #31254)."""
     from aisquare.services import settings as settings_service
 
@@ -503,7 +509,7 @@ def test_removing_a_kimi_slot_a_role_was_bound_to_names_it_by_its_key(
     left = load_config().team.profiles.get("coder")
     assert left is None or left.account is None
     assert (
-        f"role coder was bound to slot {kimi.slot}, a Kimi Code key account — the account "
+        f"role coder was bound to slot {kimi.slot}, an account on a Kimi key — the account "
         "binding is cleared"
     ) in notes
     assert not any("had no login" in note for note in notes)
@@ -569,7 +575,7 @@ def test_a_kimi_launch_carries_no_shell_login_and_no_tracing_header(
         assert name not in env, f"{name} reached a Kimi launch"
     said = _said(result)
     assert (
-        f"accounts: account {kimi.slot} runs on Kimi Code (api.kimi.ai) — not passing "
+        f"accounts: account {kimi.slot} runs on Kimi (api.kimi.ai) — not passing "
         "ANTHROPIC_BASE_URL from this environment to it"
     ) in said
     assert SHELL_ANTHROPIC_KEY not in said and "ws-test-secret" not in said
@@ -600,7 +606,7 @@ def test_a_launch_in_a_kimi_pane_that_chooses_no_account_still_carries_no_shell_
     assert "ANTHROPIC_API_KEY" not in env and "ANTHROPIC_AUTH_TOKEN" not in env
     said = _said(result)
     assert (
-        f"accounts: account {kimi.slot} runs on Kimi Code (api.kimi.ai) — not passing "
+        f"accounts: account {kimi.slot} runs on Kimi (api.kimi.ai) — not passing "
         "ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN from this environment to it"
     ) in said
     assert SHELL_ANTHROPIC_KEY not in said and "shell-test-token" not in said
@@ -631,7 +637,7 @@ def test_a_launch_from_a_kimi_pane_onto_an_anthropic_account_drops_kimis_routing
     assert result.exit_code == 0, _said(result)
     env = launched.call_args.args[2]
     assert not {name for name in inherited if name in env}, "a Kimi pane's routing went along"
-    assert "carries a Kimi Code session's routing — not passing ANTHROPIC_BASE_URL" in _said(result)
+    assert "carries a Kimi session's routing — not passing ANTHROPIC_BASE_URL" in _said(result)
 
 
 def test_a_window_of_a_tmux_server_a_kimi_pane_started_drops_kimis_routing(
@@ -672,7 +678,7 @@ def test_a_window_of_a_tmux_server_a_kimi_pane_started_drops_kimis_routing(
     launched_env = launched.call_args.args[2]
     assert not set(kept) & set(launched_env), "the Kimi pane's routing reached an Anthropic launch"
     assert FAKE_KIMI_KEY not in launched_env.values()
-    assert "carries a Kimi Code session's routing — not passing ANTHROPIC_MODEL" in _said(result)
+    assert "carries a Kimi session's routing — not passing ANTHROPIC_MODEL" in _said(result)
 
 
 def test_an_operators_own_gateway_on_an_anthropic_launch_is_left_alone(
@@ -728,11 +734,11 @@ def test_fleet_switch_from_a_kimi_slot_to_an_anthropic_one_is_refused_before_any
             fleet.switch(project, agent.label, to=str(anthropic.slot), fresh=fresh)
         said = str(refused.value)
         assert said.startswith(
-            f"cannot switch {agent.label!r}: it runs on Kimi Code (account {kimi.slot}) and "
+            f"cannot switch {agent.label!r}: it runs on Kimi (account {kimi.slot}) and "
             f"account {anthropic.slot} is an Anthropic account: a session cannot move between "
             "model providers"
         ), said
-        assert "Switch it to another Kimi Code account" in said
+        assert "Switch it to another Kimi account" in said
         assert said.endswith("— nothing was changed")
 
     assert tmux.killed == [] and len(tmux.spawned) == spawned, "nothing stopped, nothing started"
@@ -822,7 +828,7 @@ def test_a_session_whose_kimi_slot_was_removed_still_reads_as_kimis(
 
     said = str(refused.value)
     assert said.startswith(
-        f"cannot switch {agent.label!r}: it runs on Kimi Code (slot {kimi.slot}, since removed) "
+        f"cannot switch {agent.label!r}: it runs on Kimi (slot {kimi.slot}, since removed) "
         f"and account {anthropic.slot} is an Anthropic account: a session cannot move between "
         "model providers"
     ), said
@@ -843,10 +849,10 @@ def test_removing_a_kimi_slot_a_fleet_agent_runs_on_is_refused_unless_forced(
     key; ``--force`` removes it and names the agents left without it. The rows are from every
     project, so each stop and reap it advises names its own: a bare fleet command acts on the
     active project, where it would stop another project's agent of the same label (tester on
-    #97, B1). An Anthropic slot is removed as before, live agent or not (review R1, S4)."""
+    #97, B1). An Anthropic slot is refused the same way, for its sign-in."""
     kimi, anthropic = _kimi_and_anthropic(monkeypatch)
     agent, _ = _running(project, kimi.slot, tmp_path)
-    _running(project, anthropic.slot, tmp_path)
+    on_anthropic, _ = _running(project, anthropic.slot, tmp_path)
     other_root = tmp_path / "other"
     other_root.mkdir()
     subprocess.run(["git", "init", "-q", str(other_root)], check=True)
@@ -863,7 +869,7 @@ def test_removing_a_kimi_slot_a_fleet_agent_runs_on_is_refused_unless_forced(
     assert refused.exit_code != 0
     said = " ".join(_said(refused).split())
     assert (
-        f"account {kimi.slot} (slot {kimi.slot}) runs on Kimi Code and the fleet's agents "
+        f"account {kimi.slot} (slot {kimi.slot}) runs on Kimi and the fleet's agents "
         f"{agent.label}, {elsewhere.label} still run on it: removing it deletes its key, so "
         "their next request fails — stop them first, or reap them if their window is gone"
     ) in said, said  # several agents are "they" (one is "it": the next test)
@@ -889,8 +895,17 @@ def test_removing_a_kimi_slot_a_fleet_agent_runs_on_is_refused_unless_forced(
     )
     assert not key.exists() and not kimi.config_dir.exists()
     plain = runner.invoke(app, ["accounts", "remove", str(anthropic.slot)])
-    assert plain.exit_code == 0, _said(plain)
-    assert "ran on it" not in _said(plain)
+    assert plain.exit_code != 0 and anthropic.config_dir.is_dir()
+    said = " ".join(_said(plain).split())
+    assert (
+        f"account {anthropic.slot} (slot {anthropic.slot}) is in use: the fleet's agent "
+        f"{on_anthropic.label} still runs on it: removing it takes its sign-in and its sessions "
+        "away — stop it first, or reap it if its window is gone"
+    ) in said, said
+    with store_session() as store:
+        store.end_fleet_agent(on_anthropic.id, ended_by="stopped")
+    gone = runner.invoke(app, ["accounts", "remove", str(anthropic.slot)])
+    assert gone.exit_code == 0 and "ran on it" not in _said(gone), _said(gone)
 
 
 def test_the_removal_refusal_gives_its_fleet_commands_at_a_shell_and_none_in_the_app(
@@ -943,7 +958,7 @@ def test_fleet_switch_from_an_anthropic_slot_to_a_kimi_one_is_refused(
     kimi, anthropic = _kimi_and_anthropic(monkeypatch)
     agent, _transcript = _running(project, anthropic.slot, tmp_path)
 
-    with pytest.raises(FleetError, match="is a Kimi Code account: a session cannot move"):
+    with pytest.raises(FleetError, match="is a Kimi account: a session cannot move"):
         fleet.switch(project, agent.label, to=str(kimi.slot))
 
     assert tmux.killed == []
@@ -1046,7 +1061,7 @@ def test_a_switch_with_no_to_off_a_removed_kimi_slot_goes_to_the_other_kimi_slot
         ran_on=ran_on,
     )
     assert crossed.account is None and crossed.notes, crossed
-    assert f"it runs on Kimi Code (slot {kimi.slot}, since removed)" in crossed.notes[-1]
+    assert f"it runs on Kimi (slot {kimi.slot}, since removed)" in crossed.notes[-1]
     # A limit mark on the only other Kimi slot leaves nowhere to go, as the chooser reads it.
     service.remember_limit(other.slot, "five_hour", datetime.now(tz=UTC) + timedelta(hours=3))
     assert not service.somewhere_to_hand_over(kimi.slot, agent=core.AGENT, ran_on=ran_on)
@@ -1079,7 +1094,7 @@ def test_a_spawn_onto_a_kimi_slot_refuses_an_anthropic_model_before_its_window_o
         fleet.spawn(project, "coder", worktree=False, account=str(kimi.slot), **asked)
 
     assert str(refused.value).startswith(
-        f"slot {kimi.slot} runs on Kimi Code (k3.1-pro): 'claude-opus-5-5' is not a Kimi model"
+        f"slot {kimi.slot} runs on Kimi (k3.1-pro): 'claude-opus-5-5' is not a Kimi model"
     ), refused.value
     assert len(tmux.spawned) == spawned
     with store_session() as store:
@@ -1364,7 +1379,7 @@ def test_a_restart_onto_another_providers_account_starts_fresh_and_says_why(
     assert "--resume" not in command and str(transcript) not in command
     assert _flag(command, "--account") == str(anthropic.slot)
     assert (
-        "the session ran on Kimi Code and the account it moves to is Anthropic's: a session does "
+        "the session ran on Kimi and the account it moves to is Anthropic's: a session does "
         "not move between model providers — the replacement starts fresh with a hand-off prompt"
     ) in receipt.notes
 
@@ -1591,7 +1606,7 @@ def test_persona_imports_manager_engine_says_which_provider_failed(
     with pytest.raises(persona_import.EngineUnavailable) as failed:
         _REAL_MANAGER("a persona", condense=False)
 
-    assert f"on account {kimi.slot} runs on Kimi Code (api.kimi.ai)" in str(failed.value)
+    assert f"on account {kimi.slot} runs on Kimi (api.kimi.ai)" in str(failed.value)
 
 
 def test_persona_imports_api_engine_in_a_kimi_panes_environment_refuses_and_sends_kimi_nothing(
@@ -1660,10 +1675,10 @@ def test_persona_imports_api_engine_in_a_kimi_panes_environment_refuses_and_send
 
     assert heard == []
     named = (
-        "api engine: this environment carries a Kimi Code session's routing "
+        "api engine: this environment carries a Kimi session's routing "
         f"({claude_provider.BASE_URL_VAR}, ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_OPUS_MODEL, "
         "CLAUDE_CODE_SUBAGENT_MODEL, ANTHROPIC_API_KEY) — not calling the Anthropic API from it, "
-        "which would send its Anthropic credentials to Kimi Code"
+        "which would send its Anthropic credentials to Kimi"
     )
     api_only, auto = refusals
     assert api_only.reasons == [named]
@@ -1817,7 +1832,7 @@ def test_the_provider_answers_from_the_marker_and_nothing_else(
     anthropic = core.create_account()
 
     routed = account_provider.of_account(kimi)
-    assert routed is not None and (routed.label, routed.host) == ("Kimi Code", "api.kimi.com")
+    assert routed is not None and (routed.label, routed.host) == ("Kimi", "api.kimi.com")
     assert account_provider.of_account(anthropic) is None
     assert account_provider.of_slot(core.AGENT, kimi.slot) == routed
     assert account_provider.of_slot(core.AGENT, None) is None  # the plain home

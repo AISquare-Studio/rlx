@@ -345,7 +345,7 @@ def resets(view: AccountsView, slot: int) -> dict[str, str]:
 
 
 async def add_account_of(pilot: Pilot[None], kind: str) -> None:
-    """Add an account of ``kind`` (an agent's id, or ``account_menus.KIMI_KEY``) as a person does:
+    """Add an account of ``kind`` (an agent's id, or ``account_menus.ERGO``) as a person does:
     open *+ Add account*'s ▾ and choose its entry (#106)."""
     from textual.widgets import OptionList
 
@@ -1951,7 +1951,7 @@ def _script_claude_sign_in(
     )
     account.config_dir.mkdir(parents=True)
 
-    def begin(slot: int | str | None, *, agent: str = core.AGENT) -> ClaudeAccount:
+    def begin(slot: int | str | None, *, agent: str = core.AGENT, **_: Any) -> ClaudeAccount:
         seen["begin"] = slot
         return account
 

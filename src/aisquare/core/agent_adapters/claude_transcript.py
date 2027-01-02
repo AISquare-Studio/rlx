@@ -64,6 +64,7 @@ from aisquare.core.agent_adapters.types import (
     AnswerKey,
     AnswerKind,
     CallAsk,
+    EndedTurn,
     FactKind,
     HoldsOpen,
     TranscriptFact,
@@ -243,6 +244,9 @@ class ClaudeTranscript:
         from aisquare.core import transcripts
 
         return transcripts.activity_since(file, offset)
+
+    def ended_turn(self, file: Path) -> EndedTurn | None:
+        return None  # its hooks come in order, each waited for
 
     def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
         """As the prompt's own record says (:func:`_who_began`). One that began a turn and does

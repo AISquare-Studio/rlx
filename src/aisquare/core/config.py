@@ -212,14 +212,17 @@ class ExperimentalSettings(BaseModel):
     ``AISQUARE_EXPERIMENTAL_REMOTE``). ``true`` and ``false`` are a choice made, kept by a
     reset as ``[service]`` is, so an off is never turned back on behind the person's back.
 
-    ``kimi``: native Kimi Code CLI agents. Off, agent pickers and account lists omit them and
-    an explicit request refuses with how to turn them on. Claude Code accounts on Kimi keys
-    are independent of this switch. ``AISQUARE_EXPERIMENTAL_KIMI`` wins either way.
+    ``opencode``: native opencode agents. Off, agent pickers and account lists omit them and an
+    explicit request refuses with how to turn them on. ``AISQUARE_EXPERIMENTAL_OPENCODE`` wins
+    either way.
+
+    No field for an agent that left (``core.experimental.OUTGROWN``: ``kimi``, until 0.10.8):
+    a file that holds its key loads whatever the key says, and a save keeps it.
     """
 
     captain: bool = False
     remote: bool | None = None
-    kimi: bool = False
+    opencode: bool = False
 
 
 class RoleLaunchProfile(BaseModel):
@@ -1020,7 +1023,8 @@ class FleetSettings(BaseModel):
     ``.git/info/exclude``; ``disable_native_agent_teams`` exports
     ``CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=0`` into fleet launches so a manager
     cannot spawn help the sidebar cannot see; ``max_continuations_per_hour`` caps
-    how often the manager's Stop hook may keep it going on new board events;
+    how often the manager's Stop hook may keep it going on new board events, and how
+    often any other agent is kept going on, or woken for, a note addressed to it;
     ``deny_tools`` are the Claude Code tools every role launches without
     (:data:`FLEET_DENY_TOOLS` by default), wherever it starts.
 
@@ -1089,7 +1093,8 @@ class FleetSettings(BaseModel):
     message, the Remote's paste — beside the input box itself, which none of them types
     into while it holds a draft. ``deliver_notes_at_turn_end`` lets a non-manager agent's
     ``Stop`` hook hand it the notes addressed to it, so a note sent while it worked reaches
-    it at the end of that turn instead of waiting for a prompt that may never come.
+    it at the end of that turn instead of waiting for a prompt that may never come. Off, a
+    note does not wake an agent that waits either (``team.wake_for_notes``).
 
     ``quiet_compact_*`` is the manager's quiet-point compaction (P1 WS-4, #281): a manager
     idle at its prompt, with no decision pending and a fresh state file, whose context is
@@ -1155,6 +1160,15 @@ class FleetSettings(BaseModel):
     as an agent starts: one already running keeps what it started with. Its role still tells it to
     stop processes by PID. Only the owner turns it off (``services.settings``), never an agent,
     whose ``config reset`` puts it back on."""
+    close_teach_auto_mode: bool = True
+    """Whether rlx keeps Claude Code's question "Teach auto mode about your environment?" away
+    from its agents, and closes it unanswered where it comes up all the same (Claude Code's own
+    switch in an agent's launch settings, ``ClaudeCodeAdapter.tool_policy``). Off, it stays up in
+    an agent's window until you answer it."""
+    manager_answers_minutes: float = Field(default=10.0, ge=0, allow_inf_nan=False)
+    """How long a question in the window of an agent that a manager started is that manager's to
+    answer, with a no and how to go on, before you hear of it (``services.questions``). At once
+    where no manager can. ``0``: every question is yours at once."""
 
 
 class AgentModelDefault(BaseModel):

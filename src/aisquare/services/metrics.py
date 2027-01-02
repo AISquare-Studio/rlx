@@ -57,7 +57,7 @@ from aisquare.models import (
 )
 
 if TYPE_CHECKING:
-    from aisquare.core.agent_adapters.types import TurnsScan
+    from aisquare.core.agent_adapters.types import PriceTable, TurnsScan
 
 
 def baseline_turn(
@@ -554,16 +554,22 @@ def price_lists_with_cost(costs: Mapping[str, float]) -> list[tuple[dict[str, st
     """:func:`_price_lists` of ``costs``' models (each model's list-price dollars), each list
     with the dollars of the models its table prices: ``metrics stats`` dates its cost by the
     list that priced the most of it. A model its table prices off another list (an Amazon
-    Ergo profile at Bedrock's, ``PriceTable.own_list``) is that list's, never the agent's."""
-    from aisquare.core.agent_adapters import adapters
+    Ergo profile at Bedrock's, ``PriceTable.own_list``) is that list's, never the agent's;
+    one whose agent says itself what it cost (``PriceTable.reports``) is that agent's alone.
+    Every agent registered is asked: one switched off since still cost what it did."""
+    from aisquare.core.agent_adapters import registered
 
     lists: dict[tuple[str, str, str], float] = {}
-    for adapter in adapters():
-        table = adapter.price_table
-        if table is None:
-            continue
+    tables = [(adapter, table) for adapter in registered() if (table := adapter.price_table)]
+    rows = {name for _, table in tables for name in table.prices}
+
+    def told_by(table: PriceTable, name: str) -> bool:
+        return name not in rows and table.reports is not None and table.reports(name)
+
+    told = {name for name in costs if any(told_by(table, name) for _, table in tables)}
+    for adapter, table in tables:
         for name, cost in costs.items():
-            if table.canonical(name) in table.prices:
+            if told_by(table, name) if name in told else table.canonical(name) in table.prices:
                 listed = table.list_of(name, adapter.label)
                 lists[listed] = lists.get(listed, 0.0) + cost
     return [

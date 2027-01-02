@@ -1,0 +1,344 @@
+{
+ "about": "opencode 2.7.0's journals as rlx's own plugin wrote them (opencode_plugin/journal.js), recorded by tests/capture_opencode.py on the loopback stand-in, whose every answer is billed 1200 tokens in and 30 out at $1 and $10 a million; each moment is its first lines.",
+ "moments": {
+  "permission": {
+   "rollout": "../opencode/2.7.0/journals/asking/ses_asking.jsonl",
+   "lines": 20,
+   "expect": {
+    "newest": "assistant_tool",
+    "pending": [
+     [
+      "toolu_native_648469397346541",
+      "shell",
+      "tool"
+     ]
+    ],
+    "mark": "echo refused"
+   }
+  },
+  "question": {
+   "rollout": "../opencode/2.7.0/journals/asking/ses_asking.jsonl",
+   "lines": 52,
+   "expect": {
+    "newest": "assistant_tool",
+    "pending": [
+     [
+      "toolu_native_648485609365458",
+      "question",
+      "question"
+     ]
+    ],
+    "options": 2
+   }
+  },
+  "interrupted": {
+   "rollout": "../opencode/2.7.0/journals/asking/ses_asking.jsonl",
+   "lines": 24,
+   "expect": {
+    "newest": "interrupted",
+    "pending": []
+   }
+  },
+  "asked": {
+   "rollout": "../opencode/2.7.0/journals/talking/ses_talking.jsonl",
+   "lines": 13,
+   "expect": {
+    "newest": "assistant_text",
+    "pending": [],
+    "last_text_end": "native fixture heard you: ok"
+   }
+  }
+ },
+ "usage": [
+  {
+   "what": "commands and a file asked for, one refused, two questions: ten answers and the title, which is no step; the first edit comes with the seventh request",
+   "rollout": "../opencode/2.7.0/journals/asking/ses_asking.jsonl",
+   "expect": {
+    "models": {
+     "stand/native-fixture": {
+      "requests": 11,
+      "input": 13200,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0,
+      "cache_read": 0,
+      "output": 330,
+      "priced": true,
+      "cost_usd": 0.0165
+     }
+    },
+    "tools": {
+     "shell": 3,
+     "write": 1,
+     "question": 2
+    },
+    "injected_chars": 0,
+    "first_edit": {
+     "edited": true,
+     "tokens": 8610,
+     "tool_calls": 3
+    }
+   }
+  },
+  {
+   "what": "a conversation compacted: its summary is a request of its own, and a turn stopped in mid-answer is billed nothing",
+   "rollout": "../opencode/2.7.0/journals/talking/ses_talking.jsonl",
+   "expect": {
+    "models": {
+     "stand/native-fixture": {
+      "requests": 5,
+      "input": 6000,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0,
+      "cache_read": 0,
+      "output": 150,
+      "priced": true,
+      "cost_usd": 0.0075
+     }
+    },
+    "tools": {},
+    "injected_chars": 0,
+    "first_edit": {
+     "edited": false,
+     "tokens": 6150,
+     "tool_calls": 0
+    }
+   }
+  },
+  {
+   "what": "a subagent, a script that runs a command and a background command, closed and opened again: the subagent's own requests are in its journal",
+   "rollout": "../opencode/2.7.0/journals/working/ses_working.jsonl",
+   "expect": {
+    "models": {
+     "stand/native-fixture": {
+      "requests": 9,
+      "input": 10800,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0,
+      "cache_read": 0,
+      "output": 270,
+      "priced": true,
+      "cost_usd": 0.0135
+     }
+    },
+    "tools": {
+     "subagent": 1,
+     "execute": 1,
+     "shell": 2
+    },
+    "injected_chars": 0,
+    "first_edit": {
+     "edited": false,
+     "tokens": 11070,
+     "tool_calls": 4
+    }
+   }
+  },
+  {
+   "what": "rlx's start pack, the board's news with a prompt and a turn kept going",
+   "rollout": "../opencode/2.7.0/journals/steered/ses_steered.jsonl",
+   "expect": {
+    "models": {
+     "stand/native-fixture": {
+      "requests": 4,
+      "input": 4800,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0,
+      "cache_read": 0,
+      "output": 120,
+      "priced": true,
+      "cost_usd": 0.006
+     }
+    },
+    "tools": {
+     "write": 1
+    },
+    "injected_chars": 158,
+    "first_edit": {
+     "edited": true,
+     "tokens": 1230,
+     "tool_calls": 0
+    }
+   }
+  }
+ ],
+ "turn_end": [
+  {
+   "what": "a turn that left a command running in the background",
+   "rollout": "../opencode/2.7.0/journals/working/ses_working.jsonl",
+   "lines": 42,
+   "turn_end": 42,
+   "expect": {
+    "background": [
+     "sh_2c5ac50cf001oHq0S54MLd7hfA"
+    ],
+    "begun": false
+   }
+  },
+  {
+   "what": "that opencode closed and another opened on the session: its command is gone with it",
+   "rollout": "../opencode/2.7.0/journals/working/ses_working.jsonl",
+   "lines": 44,
+   "turn_end": 42,
+   "expect": {
+    "background": [],
+    "begun": false
+   }
+  },
+  {
+   "what": "a prompt there",
+   "rollout": "../opencode/2.7.0/journals/working/ses_working.jsonl",
+   "lines": 46,
+   "turn_end": 42,
+   "expect": {
+    "background": [],
+    "begun": true
+   }
+  },
+  {
+   "what": "a turn whose subagent still works",
+   "rollout": "../opencode/2.7.0/journals/working/ses_working.jsonl",
+   "lines": 13,
+   "turn_end": 13,
+   "expect": {
+    "background": [
+     "ses_d3a53bd1fffebt9R0tK5mRXju8"
+    ],
+    "begun": false
+   }
+  },
+  {
+   "what": "the turn its answer began",
+   "rollout": "../opencode/2.7.0/journals/working/ses_working.jsonl",
+   "lines": 16,
+   "turn_end": 13,
+   "expect": {
+    "background": [],
+    "begun": true
+   }
+  },
+  {
+   "what": "a turn rlx kept going",
+   "rollout": "../opencode/2.7.0/journals/steered/ses_steered.jsonl",
+   "lines": 17,
+   "turn_end": 15,
+   "expect": {
+    "background": [],
+    "begun": true
+   }
+  }
+ ],
+ "facts": [
+  {
+   "what": "six prompts: a command allowed, one refused (which stops the turn, no Esc of its own), one allowed for good, a file written, a question answered and one dismissed",
+   "rollout": "../opencode/2.7.0/journals/asking/ses_asking.jsonl",
+   "expect": [
+    [
+     "p",
+     "text"
+    ],
+    [
+     "p",
+     "text"
+    ],
+    [
+     "d",
+     ""
+    ],
+    [
+     "p",
+     "text"
+    ],
+    [
+     "p",
+     "text"
+    ],
+    [
+     "e",
+     "/work/repo/new.txt"
+    ],
+    [
+     "p",
+     "text"
+    ],
+    [
+     "p",
+     "text"
+    ],
+    [
+     "i",
+     ""
+    ]
+   ]
+  },
+  {
+   "what": "two prompts in one turn, one stopped with Esc, and what a command of the person's own put before the model after a compaction",
+   "rollout": "../opencode/2.7.0/journals/talking/ses_talking.jsonl",
+   "expect": [
+    [
+     "p",
+     "text"
+    ],
+    [
+     "p",
+     "text"
+    ],
+    [
+     "p",
+     "text"
+    ],
+    [
+     "i",
+     ""
+    ],
+    [
+     "p",
+     "notice"
+    ]
+   ]
+  },
+  {
+   "what": "a subagent's answer that opened a turn",
+   "rollout": "../opencode/2.7.0/journals/working/ses_working.jsonl",
+   "expect": [
+    [
+     "p",
+     "text"
+    ],
+    [
+     "p",
+     "notice"
+    ],
+    [
+     "p",
+     "text"
+    ],
+    [
+     "p",
+     "text"
+    ],
+    [
+     "p",
+     "text"
+    ]
+   ]
+  },
+  {
+   "what": "a prompt with the board's news beside it, a file written, and a turn rlx kept going",
+   "rollout": "../opencode/2.7.0/journals/steered/ses_steered.jsonl",
+   "expect": [
+    [
+     "p",
+     "text"
+    ],
+    [
+     "e",
+     "/work/repo/kept.txt"
+    ],
+    [
+     "c",
+     ""
+    ]
+   ]
+  }
+ ]
+}

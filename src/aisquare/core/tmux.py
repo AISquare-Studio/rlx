@@ -1869,6 +1869,16 @@ class TmuxServer:
                 panes.setdefault(parts[0], set()).add(parts[1])
         return panes
 
+    def pane_terminals_or_raise(self) -> set[str]:
+        """The terminal each pane on this server is (``/dev/ttys004``). As
+        :meth:`live_panes_or_raise` where there is no server, or no answer."""
+        completed = self._runner(self.argv("list-panes", "-a", "-F", "#{pane_tty}"), None)
+        if completed.returncode != 0:
+            if _ABSENT.search(completed.stderr):
+                return set()
+            raise TmuxError(completed.stderr.strip() or "tmux list-panes could not be reached")
+        return {line for line in completed.stdout.splitlines() if line}
+
     def list_windows(self, session: str) -> list[WindowInfo]:
         """Every window (one pane each) of ``session``; empty when it does not exist."""
         completed = self._runner(
@@ -2345,6 +2355,11 @@ class TmuxServer:
         the claim that refused it, as tmux holds it, when not. One process, as a resize."""
         said = self.run(*resize_unless_owned_command(pane_id, width, height, owner_pid, gone))
         return said.strip() or None
+
+    def name_colours(self, pane_id: str, ground: str, ink: str) -> None:
+        """Have the pane's own ground and text be ``ground`` and ``ink`` (``#rrggbb``): what
+        tmux tells a program that asks, and, from 3.6, one that wants to hear of a change."""
+        self.run("set-option", "-p", "-t", pane_id, "window-style", f"bg={ground},fg={ink}")
 
     def claim_size(self, pane_id: str, owner: SizeOwner, width: int, height: int) -> None:
         """Name ``owner`` as the asq that sizes the pane's window (:data:`SIZE_OWNER_OPTION`),
