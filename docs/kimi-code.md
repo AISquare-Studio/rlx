@@ -50,6 +50,7 @@ rlx's own, rlx runs its Kimi agents there, all on that one login and its quota:
 ```sh
 kimi login                       # if you haven't signed in yet; --region mainland-cn for kimi.com
 rlx agents connect kimi          # rlx's hooks, in that home's config.toml: a launch needs them
+rlx accounts enable -3           # -3 is your own login: lets rlx pick it by itself
 ```
 
 **3. Check it, and start an agent:**
@@ -425,11 +426,12 @@ own files keep their line endings, and a file rlx made (`config.toml` when conne
   yourself.
 - **Folder trust.** A fleet launch trusts the agent's folder for it, so Kimi Code doesn't ask.
 - **Its suggestions.** Since 2.12.0 Kimi Code suggests your next prompt, faint, in its empty input
-  box, and asks the model for one after every turn. rlx turns that off where it starts Kimi Code,
-  because nobody sits there to take it: it writes `prompt_prediction = { enabled = false }` into the
-  account's `config.toml`. To have the suggestions, change that line to `true` rather than add a
-  `[prompt_prediction]` section, which the file may not hold twice. rlx keeps your word for it, and
-  doesn't take a suggestion for something you typed.
+  box, and asks the model for one after every turn. In the accounts you add in rlx, rlx turns that
+  off, because nobody sits there to take it: it writes `prompt_prediction = { enabled = false }` into
+  the account's `config.toml`. To have the suggestions, change that line to `true` and take rlx's
+  comment off its end, as the line is then yours and stays. Don't add a `[prompt_prediction]`
+  section, which the file may not hold twice. In your own `~/.kimi-code` rlx leaves the suggestions
+  as they are. It never takes one for something you typed.
 - **Kimi's own instructions.** From 2.12.0 on, where you signed in with a Kimi account, Kimi's server
   may send instructions for the model that take the place of the ones built into Kimi Code. rlx
   leaves that as it is. To turn it off, put `cloud_instructions = false` at the top of the account's

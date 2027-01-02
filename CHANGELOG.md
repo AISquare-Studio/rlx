@@ -62,11 +62,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Kimi Code's own suggestion no longer keeps messages out.** Since 2.12.0 Kimi Code suggests your
   next prompt in its empty input box. rlx took that for something you had typed, so a message to the
   agent became a board note, and the agent did not leave when it was stopped. rlx now tells the two
-  apart. It also turns the suggestions off in the agents it starts, as each one costs a request to
-  the model after every turn; the [guide](docs/kimi-code.md) says how to have them.
+  apart. In the Kimi Code accounts you add in rlx it also turns the suggestions off, as each one costs
+  a request to the model after every turn; the [guide](docs/kimi-code.md) says how to have them. Your
+  own `~/.kimi-code` keeps them.
 - **A Kimi Code agent's turn no longer hangs when rlx is updated at that moment.** A prompt sent in
   the instant in which the `rlx` program was being replaced could leave Kimi Code 2.9.0 in a turn
   that never ended. This holds from the first update after this one.
+- **Your own Kimi Code login can be enabled.** For a login that you made with `kimi login`, *Enable*
+  and `rlx accounts enable` ended in an error, and rlx never picked it by itself. rlx now keeps your
+  choice in its own folder and writes nothing into `~/.kimi-code` for it.
 - **Every account that waits for you to enable it says so.** Only an account on another provider's
   key was marked in `rlx accounts`, and none on the Accounts page. Now each says *not enabled* on the
   page, and `(auto off)` with the command that enables it in `rlx accounts`.
