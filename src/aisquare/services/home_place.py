@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -557,7 +558,9 @@ def _start_on_what_is_there(text: str, away: home_away.Away, *, sure: bool) -> S
     changed = home_away.what_changed(place.folder, place, mark)
     if changed is not None and not sure:
         raise PlaceUnsure(changed)
-    write_mark(place.folder, replace(mark, computer=disks.computer_id()))
+    # Agents that went on from other files meanwhile may still run (``Mark.put_back``).
+    now = datetime.now(UTC).isoformat()
+    write_mark(place.folder, replace(mark, computer=disks.computer_id(), put_back=now))
     disk = disks.disk_of(place.folder)
     volume = disks.volume_id(disk) if disk is not None else None
     write_place(replace(place, count=mark.count, volume=volume))

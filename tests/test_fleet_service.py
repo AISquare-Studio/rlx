@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -307,7 +308,9 @@ class FakeTmux(TmuxServer):
                 its = [one for one in self.spawned if one["pane_id"] == pane]
                 if pane not in self.facts or not its:
                     raise TmuxError(f"can't find pane: {pane}")
-                return f"{its[-1]['command']}\n"
+                command = its[-1]["command"]
+                assert isinstance(command, list)
+                return f"{shlex.join(command)}\n"
         if list(args) != ["list-panes", "-a", "-F", fleet_service._ACTIVITY_FORMAT]:
             raise AssertionError(f"the fake tmux was asked to really run: {list(args)}")
         if not self.running:

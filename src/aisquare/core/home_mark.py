@@ -42,8 +42,8 @@ class Mark:
     older: tuple[str, ...] = ()
     """The folders it has left on its way, as far as they may be there still."""
     put_back: str | None = None
-    """The moment the person went on from these files, which the home had left: agents that were
-    in them may still run, started from the files that were in use until then."""
+    """The moment the person went on from these files, which were not in use until then: agents
+    that were in them may still run, started from the files that were."""
 
 
 @dataclass(frozen=True)

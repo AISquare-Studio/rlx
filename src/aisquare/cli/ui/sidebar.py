@@ -287,15 +287,6 @@ alive and parked (#146), not gone. The fleet's own set, which Stop and ``--all``
 a third copy of it could count as alive what they leave, or the reverse (review of #266,
 round 3)."""
 STOP_STATES: frozenset[str] = ALIVE_STATES | {"exited", "paused"}
-
-
-def may_stop(status: FleetAgentStatus) -> bool:
-    """Whether *Stop* is offered for ``status``, here and on every other page. Not for an agent
-    that runs in a window these files know nothing of: a Stop took it off every page, and its
-    *Restart* ends it there and goes on with it (HM1)."""
-    return status.state in STOP_STATES and not status.runs_unlisted
-
-
 """Where **Stop** is offered — the agent view's button and the sidebar's ``x`` ask
 this one constant, never a copy of it: a process to stop (``ALIVE_STATES``), or an
 exited agent's dead window — `remain-on-exit` keeps it for the last screen, and Stop
@@ -303,6 +294,13 @@ on the ◌ row removes it, which takes the row off the listing (``fleet stop`` o
 ended row, #138). A ✗ lost row has neither: it is ``fleet reap``'s business. A ‖ paused
 agent's Stop ends its pause for good: its kept claims go back to the board, and
 ``fleet resume`` leaves it (``fleet stop`` of a paused agent)."""
+
+
+def may_stop(status: FleetAgentStatus) -> bool:
+    """Whether *Stop* is offered for ``status``, here and on every other page. Not for an agent
+    that runs in a window these files know nothing of: a Stop took it off every page, and its
+    *Restart* ends it there and goes on with it (HM1)."""
+    return status.state in STOP_STATES and not status.runs_unlisted
 
 
 class AddProject(Message):

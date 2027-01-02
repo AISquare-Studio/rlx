@@ -196,7 +196,7 @@ class UseOlder(ModalScreen[bool]):
             )
             yield Static(
                 "Agents that run now keep running as they are. rlx does not start them a second "
-                "time: stop one first, and it goes on from these files."
+                "time: restart one, and it goes on from these files."
             )
             said = Static("", id="older-said", classes="said")
             said.display = False

@@ -211,11 +211,15 @@ If the disk does not come back, the app's page offers two ways on:
   accounts again.
 
 Agents that ran when the disk went keep running, in windows that the files you go on from know nothing
-of. rlx starts none of them a second time. It names each one and the way on, and so does Doctor: stop
-it, which ends it in its window, then restart it, and it goes on with its conversation.
+of. rlx starts none of them a second time. It names each one and the way on, and so does Doctor. In the
+app that is Restart, which closes that window and starts the agent here, with its tasks. In a terminal
+it is `rlx fleet stop` and then `rlx fleet restart`: a stop puts its tasks back on the board.
+The agent goes on from its conversation as these files have it, which is how it was when they were
+last used. What was said since may be only in that window: let it write down first what you still need.
 
-Neither touches the disk. To go back to what is on it later, quit rlx, put the `~/.rlx` you have then
-aside under another name, and run `rlx move-home --to` with that disk.
+Neither touches the disk. To go back to what is on it later, quit rlx and stop its agents, put the
+`~/.rlx` you have then aside under another name, and run `rlx move-home --to` with that disk. An agent
+that still runs then is not started a second time either.
 
 rlx uses only the files that were there. Another rlx's folder, an older copy, or a copy of the disk is
 never taken without a word: it says what is different, and asks where that may be right.

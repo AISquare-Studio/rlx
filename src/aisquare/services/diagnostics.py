@@ -3565,9 +3565,10 @@ def _check_file_events() -> DoctorCheck | None:
 
 def _check_running_unlisted() -> DoctorCheck | None:
     """``agents from before``: those that rlx lists as down and that run all the same, in windows
-    opened from other files of rlx: the person went on from older files while they ran (HM1).
-    Each by its name, and the way on. ``None`` (no row) where there is none, or none can be
-    told."""
+    opened from other files of rlx: the person went on from other files while they ran (HM1).
+    Each by its name, and the way on; then those that are not started because a window has their
+    name, and which window it is. ``None`` (no row) where there is none, or none can be told."""
+    from aisquare.core import shell_line
     from aisquare.services import fleet as fleet_service
     from aisquare.services import project as project_service
 
@@ -3578,19 +3579,39 @@ def _check_running_unlisted() -> DoctorCheck | None:
         return None
     if not found:
         return None
-    named = ", ".join(f"{row.label} on {project.root.name}" for project, row in found)
-    one = len(found) == 1
-    project, row = found[0]
+    sure = [each for each in found if each.certain]
+    left = ". ".join(
+        f"{each.row.label} on {each.project.root.name} is not started while {each.window} runs: "
+        "it is from before these files were used, and rlx cannot tell what is in it"
+        for each in found
+        if not each.certain
+    )
+    first = (sure or found)[0]
+    label, project = first.row.label, first.project
+    if not sure:
+        return _warn(
+            name,
+            left,
+            f"`{shell_line.command_line(first.shows)}` shows the window {label}: end what runs "
+            "there, then start the agent again",
+            ui_fix=f"End what runs in {first.window}, then start {label} again",
+        )
+    named = ", ".join(f"{each.row.label} on {each.project.root.name}" for each in sure)
+    one = len(sure) == 1
     return _warn(
         name,
         f"{named} still run{'s' if one else ''} in {'a window' if one else 'windows'} from before "
         f"these files were used. rlx lists {'it' if one else 'them'} as not running, and starts "
-        f"{'it' if one else 'none'} a second time",
-        f"`{project_service.fleet_command('stop', project, row.label)}` ends "
+        f"{'it' if one else 'none'} a second time" + (f". {left}" if left else ""),
+        f"`{project_service.fleet_command('stop', project, label)}` ends "
         f"{'it' if one else 'the first'} there and puts its tasks back on the board, then "
-        f"`{project_service.fleet_command('restart', project, row.label)}` goes on with its "
-        "conversation",
-        ui_fix="Open the agent and press Restart: it ends there, and its conversation goes on here",
+        f"`{project_service.fleet_command('restart', project, label)}` goes on from its "
+        f"conversation as these files have it. {fleet_service.WHAT_WAS_SAID_SINCE}",
+        ui_fix=(
+            "Open the agent and press Restart: it ends there, and goes on here from its "
+            "conversation as these files have it. What was said since may be only in that window: "
+            "let it write down first what you still need"
+        ),
     )
 
 

@@ -901,8 +901,8 @@ and the owner's own Resume still brings it back (``fleet.restart``)."""
 
 
 RESTART_ENDS_IT = (
-    "Restart closes that window, and it goes on here with the same conversation. Its tasks stay "
-    "its own."
+    "Restart closes that window, and it goes on here from its conversation as these files have it. "
+    f"{fleet_service.WHAT_WAS_SAID_SINCE}. Its tasks stay its own."
 )
 """What *Restart* does with an agent that runs in a window these files know nothing of."""
 

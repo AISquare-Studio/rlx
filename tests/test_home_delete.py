@@ -484,6 +484,7 @@ def test_new_accounts_go_on_above_the_old_ones_after_a_crash_behind_the_switch(
     rlx("move-home", "--to", str(disk))
     whole(fleet.home)
     assert fleet.home.resolve() == disk.resolve() / "rlx-home", "the way back to the disk"
+    assert home_mark.put_back_at(fleet.home) is not None, "agents of the other files may run"
 
 
 def test_taken_back_by_hand_on_a_full_disk_the_home_is_opened_once_there_is_room(

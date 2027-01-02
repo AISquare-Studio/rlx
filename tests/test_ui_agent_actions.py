@@ -835,7 +835,8 @@ def test_one_that_runs_in_a_window_from_before_has_restart_in_place_of_stop_and_
     else:
         assert not [word for word in offered if "Stop" in word or "Resume" in word], offered
     assert question.startswith("Restart coder-auth?") and "window from before" in question
-    assert "the same conversation" in question and "tasks stay its own" in question
+    assert fleet_service.WHAT_WAS_SAID_SINCE in question, "it may be the only copy"
+    assert "tasks stay its own" in question
     assert ticks == 0, "no everyday question: nothing to tick away"
     assert [(call[1], call[2]) for call in calls.restarted] == [("coder-auth", CODER)]
     [pressed] = calls.pressed

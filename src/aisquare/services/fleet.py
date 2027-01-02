@@ -388,6 +388,17 @@ class RunsUnlisted(FleetError):
     (:func:`_unlisted_windows`). Nothing was started or stopped."""
 
 
+class TmuxSilent(FleetError):
+    """tmux has windows and did not say what runs in them, in files of rlx that a person put back
+    (:func:`_unlisted_windows`): an agent of theirs may run there, so none is started or ended."""
+
+
+TMUX_SILENT = (
+    "tmux did not answer, so rlx cannot tell whether it still runs in a window from before these "
+    "files were used. Nothing was started or ended: try again"
+)
+
+
 class BeingHandedOver(FleetError):
     """A restart or a switch of an agent another hand-over is moving (:func:`_in_hand_over`).
     Nothing was done, and it passes by itself."""
@@ -10315,7 +10326,8 @@ def _refuse_a_second_copy(
             raise _already_back(project, label, live)
     row_id = but or brings
     if _was_there_before(row_id):
-        found = _unlisted_of(project, label, _conversation_of(session_id, row_id))
+        its_own = _conversation_of(session_id, row_id)
+        found = _unlisted_of(project, label, its_own, _unlisted_windows())
         if found is not None:
             raise _runs_unlisted(project, label, *found)
 
@@ -10327,11 +10339,33 @@ class _Unlisted:
     pane: PlacedPane
     session: PlacedSession
     name: str
-    command: str
+    conversation: str | None
+    """The one it was started on, where that is certain (:func:`_conversation_launched`)."""
 
     def runs(self, conversation: Collection[str]) -> bool:
         """Whether it was started on that conversation: it is that agent for certain then."""
-        return any(one in self.command for one in conversation)
+        return self.conversation is not None and self.conversation in conversation
+
+
+def _conversation_launched(command: str) -> str | None:
+    """The conversation that a fleet window whose command is ``command`` was started on, read
+    from its launch line as its own agent names one
+    (``explainability.conversation_run_by``). ``None`` where that is not certain: for a fork
+    above all, whose line names the conversation it is of."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    own = _the_windows_own_options(words)
+    if own is None:
+        return None
+    args = words[words.index("launch") + len(own) + 2 :]  # after its `--`
+    agent, binary = option_values(own, "--agent"), option_values(own, "--command")
+    if agent:
+        adapter = recorded_adapter(agent[-1])
+    else:
+        adapter = adapter_for_binary(binary[-1]) if binary else None
+    return None if adapter is None else explainability_service.conversation_run_by(adapter, args)
 
 
 def _conversation_of(session_id: str | None, row_id: str | None) -> frozenset[str]:
@@ -10346,13 +10380,17 @@ def _conversation_of(session_id: str | None, row_id: str | None) -> frozenset[st
 def _unlisted_windows() -> list[_Unlisted]:
     """The windows of the fleet that were opened from other files of rlx than these: no launch
     record here names them, and no row. Asked only in files that were put back
-    (:func:`_was_there_before`)."""
+    (:func:`_was_there_before`). :class:`TmuxSilent` where a server is there and does not say."""
     config = settings()
     windows = []
-    with contextlib.suppress(TmuxError):  # a server that does not answer opens no window either
+    try:
         for address in _shutdown_sockets([], config):
             for session in _swept_sessions(_server_at(address, config), address, config, skip=()):
-                windows += [(session, one) for one in session.panes() if not one.dead]
+                windows += [(session, one) for one in session.panes_or_raise() if not one.dead]
+    except TmuxUnavailable:
+        return []  # no tmux, so no window: a start says so in its own words
+    except TmuxError as exc:
+        raise TmuxSilent(TMUX_SILENT) from exc
     if not windows:
         return []
     known = [
@@ -10376,8 +10414,14 @@ def _unlisted_windows() -> list[_Unlisted]:
         ):
             continue
         pane = PlacedPane(session.address, window.pane_id, _now(), config, window.server_started)
-        with contextlib.suppress(TmuxError):  # it closed meanwhile
-            found.append(_Unlisted(pane, session, window.name, pane.start_command()))
+        try:
+            command = pane.start_command()
+        except TmuxError as exc:
+            with contextlib.suppress(TmuxError):
+                if pane.facts_or_raise() is None:
+                    continue  # it closed meanwhile
+            raise TmuxSilent(TMUX_SILENT) from exc
+        found.append(_Unlisted(pane, session, window.name, _conversation_launched(command)))
     return found
 
 
@@ -10399,14 +10443,14 @@ def _was_there_before(row_id: str | None) -> bool:
 
 
 def _unlisted_of(
-    project: ProjectInfo, label: str, conversation: Collection[str]
+    project: ProjectInfo, label: str, conversation: Collection[str], unlisted: Sequence[_Unlisted]
 ) -> tuple[_Unlisted, bool] | None:
     """The unlisted window that runs ``label``'s agent, and whether that is certain: it was
-    started on its conversation. Else it only has the agent's name, in its project's session.
+    started on its conversation. Else it only has the agent's name, in its project's session, and
+    names no other conversation or one these files do not know.
 
     ``None`` while a start of it is under way, whose window stands for a moment before its
     record says where: of two starts at once the write lets one through (:func:`_write_row`)."""
-    unlisted = _unlisted_windows()
     if not unlisted:
         return None
     for start in launch_seal.written_since(_now() - A_START_TAKES):
@@ -10425,18 +10469,20 @@ def _unlisted_of(
 
 
 def running_unlisted(rows: Iterable[FleetAgent]) -> frozenset[str]:
-    """The ids of those of ``rows`` that are down by these files and run all the same, for
-    certain, in a window opened from other files of rlx: what a listing marks
+    """The ids of those of ``rows`` that run, for certain, in a window opened from other files of
+    rlx: what a listing marks of those that are down by these
     (``FleetAgentStatus.runs_unlisted``) and doctor names. Nothing is asked where there can be
     none (:func:`_was_there_before`)."""
     since = home_mark.put_back_at(paths.aisquare_home())
     if since is None:
         return frozenset()
-    down = [row for row in rows if row.ended_at is not None and row.created_at < since]
-    unlisted = _unlisted_windows() if down else []
+    before = [row for row in rows if row.created_at < since]
+    unlisted = []
+    with contextlib.suppress(TmuxSilent):  # a listing says what is certain
+        unlisted = _unlisted_windows() if before else []
     names = {one.name for one in unlisted}
     found = set()
-    for row in down:
+    for row in before:
         # The record is read for the agent's own id, and only where the name says it may be it.
         ids = _conversation_of(row.session_id, row.id if row.label in names else None)
         if any(one.runs(ids) for one in unlisted):
@@ -10444,14 +10490,48 @@ def running_unlisted(rows: Iterable[FleetAgent]) -> frozenset[str]:
     return frozenset(found)
 
 
-def agents_running_unlisted() -> list[tuple[ProjectInfo, FleetAgent]]:
-    """:func:`running_unlisted` of every project, each with its project."""
-    if home_mark.put_back_at(paths.aisquare_home()) is None:
+@dataclass(frozen=True)
+class RunsFromBefore:
+    """An agent that is down by these files, and a window opened from others that runs it, or
+    that may: it has the agent's name, and rlx cannot tell what is in it."""
+
+    project: ProjectInfo
+    row: FleetAgent
+    certain: bool
+    window: str
+    """Which window it is, in words."""
+    shows: list[str]
+    """The command that shows it."""
+
+
+def agents_running_unlisted() -> list[RunsFromBefore]:
+    """What doctor says of every project: :func:`running_unlisted`, and the agents that are not
+    started because a window has their name."""
+    since = home_mark.put_back_at(paths.aisquare_home())
+    if since is None:
         return []
     with store_session() as store:
-        heads = [(store.get_project(row.project_id), row) for row in store.fleet_label_heads()]
-    found = running_unlisted([row for _, row in heads])
-    return [(project, row) for project, row in heads if project is not None and row.id in found]
+        heads = [
+            (store.get_project(row.project_id), row)
+            for row in store.fleet_label_heads()
+            if row.created_at < since
+        ]
+    unlisted = _unlisted_windows() if heads else []
+    said = []
+    for project, row in heads:
+        if project is None:
+            continue
+        its_own = _conversation_of(row.session_id, row.id)
+        found = _unlisted_of(project, row.label, its_own, unlisted)
+        if found is not None and (found[1] or row.ended_at is not None):
+            one, certain = found
+            shows = one.session.attach_command()
+            said.append(RunsFromBefore(project, row, certain, _its_window(one), shows))
+    return said
+
+
+def _its_window(one: _Unlisted) -> str:
+    return f"the window {one.name} of the tmux session {one.session.name}"
 
 
 def _runs_unlisted(
@@ -10464,21 +10544,32 @@ def _runs_unlisted(
             f"started a second time. {_way_on_from_unlisted(project, label)}"
         )
     way = prog.shell_advice(
-        f": `{shell_line.command_line(found.session.attach_command())}` shows it", app=""
+        f"`{shell_line.command_line(found.session.attach_command())}` shows it",
+        app=f"It is {_its_window(found)}",
     )
     return RunsUnlisted(
         f"{label} was not started: a window with that name runs in this project's fleet, from "
-        f"before these files were used, and rlx cannot tell what is in it. End it there first{way}"
+        f"before these files were used, and rlx cannot tell what is in it. {way}. End what runs "
+        f"there first, then start {label} again"
     )
+
+
+WHAT_WAS_SAID_SINCE = (
+    "What was said since may be only in that window: let it write down first what you still need"
+)
+"""What a person has to know before an agent that runs in a window from before is ended: these
+files have its conversation as it was when they were last used. The folder of every account but the
+first is in rlx's own files, and what runs may hold the only copy of the rest."""
 
 
 def _way_on_from_unlisted(project: ProjectInfo, label: str) -> str:
     return prog.shell_advice(
         f"`{project_service.fleet_command('stop', project, label)}` ends it there and puts its "
         "tasks back on the board, then "
-        f"`{project_service.fleet_command('restart', project, label)}` goes on with its "
-        "conversation",
-        app="Press Restart on that agent: it ends there, and its conversation goes on here",
+        f"`{project_service.fleet_command('restart', project, label)}` goes on from its "
+        f"conversation as these files have it. {WHAT_WAS_SAID_SINCE}",
+        app="Press Restart on that agent: it ends there, and goes on here from its conversation "
+        f"as these files have it. {WHAT_WAS_SAID_SINCE}",
     )
 
 
@@ -10489,22 +10580,31 @@ AN_END_TAKES_S = 10.0
 def _end_its_unlisted_window(
     project: ProjectInfo, label: str, *, agent_id: str | None, actor: str | None
 ) -> FleetAgent | None:
-    """:func:`stop` of an agent that is down by these files and still runs in a window they do not
-    name: that window closed, when it runs the agent's conversation for certain. The row, or
-    ``None`` when there was none to close. Only for the person: an agent ends no window that is
-    on no record."""
+    """:func:`stop` of an agent that runs in a window these files do not name: that window closed,
+    when it runs the agent's conversation for certain. The row, when it had ended and that was all
+    there was to stop; ``None`` where the stop goes on with the row as with any other. Only for the
+    person: an agent ends no window that is on no record."""
     with store_session() as store:
-        if store.fleet_agent_by_label(project.id, label) is not None:
-            return None
+        live = store.fleet_agent_by_label(project.id, label)
         row = (
-            store.fleet_agent_by_label(project.id, label, live_only=False)
+            live or store.fleet_agent_by_label(project.id, label, live_only=False)
             if agent_id is None
             else store.get_fleet_agent(agent_id)
         )
-        if row is None or row.ended_at is None or not _the_owners(actor, store):
+        if row is None or not _the_owners(actor, store):
             return None
+        if live is not None and live.id != row.id:
+            return None  # another agent has the label now
+    return row if _end_unlisted(row) and row.ended_at is not None else None
+
+
+def _end_unlisted(row: FleetAgent) -> bool:
+    """End every window that runs ``row``'s conversation for certain and that these files know
+    nothing of, and wait for its program to end; whether there was one. The person's yes is the
+    caller's to have."""
     if not _was_there_before(row.id):
-        return None
+        return False
+    label = row.label
     its_own = _conversation_of(row.session_id, row.id)
     runs = [one for one in _unlisted_windows() if one.runs(its_own)]
     for one in runs:
@@ -10522,7 +10622,7 @@ def _end_its_unlisted_window(
                     "wait for it to end, then stop it again"
                 )
             _sleep(0.05)
-    return row if runs else None
+    return bool(runs)
 
 
 def _already_back(project: ProjectInfo, label: str, live: FleetAgent) -> AlreadyBack:
@@ -13955,9 +14055,11 @@ _KEY_SAID = MappingProxyType({"Escape": "Esc"})
 RECENTLY_ENDED = timedelta(hours=24)
 
 PAUSED_DETAIL = "no process; its claims, worktree and session wait for fleet resume"
-RUNS_UNLISTED_DETAIL = "still runs in a window from before these files were used"
 """A paused agent's ``detail`` (:func:`_derive`): its claims, label, worktree and transcript
 are kept, and no process runs."""
+RUNS_UNLISTED_DETAIL = "still runs in a window from before these files were used"
+"""The ``detail`` of an agent that is down by these files and runs all the same
+(``FleetAgentStatus.runs_unlisted``)."""
 PAUSED_LEFT = "paused — fleet resume brings it back"
 """Why a Restart all, and the restart of the agents an update lost (``restart_leaves``), leave
 a paused agent. A Stop all and a ``fleet pause`` leave it by its state, ``paused``, as they
@@ -14607,7 +14709,8 @@ def _statuses(
         else status
         for status in statuses
     ]
-    running_still = running_unlisted([s.agent for s in statuses if s.state == "paused"])
+    down = [status.agent for status in statuses if status.state in ("paused", "exited", "lost")]
+    running_still = running_unlisted(down)
     statuses = [
         status.model_copy(update={"runs_unlisted": True, "detail": RUNS_UNLISTED_DETAIL})
         if status.agent.id in running_still
@@ -22532,7 +22635,7 @@ def restart(
     # stopped. One already down that starts fresh begins a conversation of its own.
     resumes = agent.session_id if agent.ended_at is None or not fresh else None
     if press is not None and press.ends_unlisted:
-        _end_its_unlisted_window(project, agent.label, agent_id=agent.id, actor=spawned_by)
+        _end_unlisted(agent)
     _refuse_a_second_copy(project, agent.label, resumes, but=agent.id)
     if before_stop is not None:
         before_stop()
