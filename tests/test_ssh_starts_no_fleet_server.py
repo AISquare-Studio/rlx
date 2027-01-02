@@ -357,7 +357,8 @@ def test_from_ssh_a_claude_code_spawn_with_no_server_is_still_refused(
 
     said = str(refused.value)
     assert said.startswith(f"not started: {fleet_service.SSH_START_REFUSAL}"), said
-    assert said.endswith("; a Codex agent can start it from here"), said
+    able = "; a Codex agent or a Kimi Code agent can start it from here"
+    assert said.endswith(able), said
     assert not tmux.running and tmux.spawned == [], "no server, no window"
 
 

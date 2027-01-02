@@ -11,7 +11,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import shlex
 import subprocess
 import sys
 import tomllib
@@ -161,7 +160,7 @@ def test_a_hook_whose_rlx_is_away_for_a_moment_is_no_hooks_no(tmp_path: Path) ->
     hooks = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))["hooks"]
     assert {hook["event"] for hook in hooks} >= {"SessionStart", "UserPromptSubmit", "Stop"}
     for hook in hooks:
-        program, *args = shlex.split(hook["command"])
+        program, *args = agents._split_command(hook["command"])  # as its shell splits it
         module = args.index("-m")
         assert program == sys.executable and args[module + 1] == "aisquare", hook
         assert "-P" in args[:module], "a project's own aisquare folder is never run"
@@ -172,10 +171,14 @@ def test_a_hook_whose_rlx_is_away_for_a_moment_is_no_hooks_no(tmp_path: Path) ->
     assert get_adapter("kimi").hook_entry(spec, wrapped)["command"] == wrapped, "a module already"
 
     prompt = next(hook for hook in hooks if hook["event"] == "UserPromptSubmit")
-    program, *args = shlex.split(prompt["command"])
+    ours = agents.quote_hook_word(sys.executable)
+    assert prompt["command"].startswith(f"{ours} ")
+    line = (
+        f"{ours} -S{prompt['command'].removeprefix(ours)}"  # -S: no site-packages, so no aisquare
+    )
     env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
-    away = subprocess.run(  # -S: no site-packages, so no aisquare
-        [program, "-S", *args], cwd=tmp_path, env=env, capture_output=True, timeout=60
+    away = subprocess.run(  # by the system's shell, as Kimi Code runs it: cmd.exe on Windows
+        line, shell=True, cwd=tmp_path, env=env, capture_output=True, timeout=60
     )
     assert away.returncode == 1 and b"No module named aisquare" in away.stderr
 

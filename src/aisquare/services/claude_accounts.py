@@ -1776,6 +1776,8 @@ def set_default(
         and project is None
         and (not core.auto_selectable(account) or core.enabled_before(account))
     )
+    if opt_in and account is not None:
+        _refuse_a_damaged_mark(account)  # before the order is written, which would stay changed
     try:
         with store_session() as store:
             # The row must exist before it can be the default.
@@ -1924,10 +1926,25 @@ def _opt_in(account: ClaudeAccount, on: bool) -> None:
     except (OSError, ValueError) as exc:
         raise AccountsError(f"slot {account.slot}'s marker cannot be written ({exc})") from exc
     if on and not recorded and core.needs_opt_in(account):
-        marker = claude_provider._marker(account)
-        # Without its marker a slot rlx made is no account any more; the plain home's is made anew.
-        cure = "" if account.managed else "; delete that file, then enable the account again"
-        raise AccountsError(f"slot {account.slot} is not enabled: {marker} is damaged{cure}")
+        raise _damaged_mark(account)
+
+
+def _damaged_mark(account: ClaudeAccount) -> AccountsError:
+    marker = claude_provider._marker(account)
+    # Without its marker a slot rlx made is no account any more; the plain home's is made anew.
+    cure = "" if account.managed else "; delete that file, then enable the account again"
+    return AccountsError(f"slot {account.slot} is not enabled: {marker} is damaged{cure}")
+
+
+def _refuse_a_damaged_mark(account: ClaudeAccount) -> None:
+    """Refuse what would enable ``account`` where its marker holds no JSON object (:func:`_opt_in`
+    could not record it). One that is not there yet, or cannot be read, is the write's to say."""
+    try:
+        claude_provider.read_marker(claude_provider._marker(account))
+    except OSError:
+        return
+    except ValueError as exc:
+        raise _damaged_mark(account) from exc
 
 
 def hooks_missing_note(account: ClaudeAccount) -> str | None:

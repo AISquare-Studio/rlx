@@ -44,7 +44,7 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePath, PureWindowsPath
@@ -186,6 +186,46 @@ def _as_compared(shown: Any, sep: str = os.sep) -> Any:
 #: A run of spaces: a table pads its columns to their widest cell, and a path's length is the
 #: test's.
 _PADDING = re.compile(r" {2,}")
+
+
+#: What changed on purpose since Kimi Code is there without a switch (KM1), on a machine with Claude
+#: Code accounts alone too, and no figure among it. ``accounts add`` takes that agent, so the hint
+#: ``accounts list --usage`` ends with names it: as rc said it, and as it is.
+ADD_HINT = (
+    "add one: rlx accounts add [--agent codex] · open one: rlx accounts run <slot> · "
+    "the Accounts page in rlx does both",
+    "add one: rlx accounts add [--agent codex | kimi] · open one: rlx accounts run <slot> · "
+    "the Accounts page in rlx does both",
+)
+#: And its JSON says of that agent, as of every other one, whether it is installed: not here.
+NO_KIMI_CODE = {"kimi": {"installed": False, "binary": None, "version": None}}
+
+
+def with_kimi_code_offered(recorded: dict[str, Any]) -> dict[str, Any]:
+    """``recorded`` (one machine's answers) with :data:`ADD_HINT`'s one line as it is now, and
+    :data:`NO_KIMI_CODE` last among the JSON's installs, and nothing else."""
+
+    def said(surface: str, change: Callable[[list[str]], list[str]]) -> dict[str, Any]:
+        was = recorded[surface]
+        return {surface: {**was, "answer": {**was["answer"], "out": change(was["answer"]["out"])}}}
+
+    def hint(out: list[str]) -> list[str]:
+        was, now = ADD_HINT
+        assert out.count(was) == 1, "the recording holds rc's line once"
+        return [now if line == was else line for line in out]
+
+    def installs(out: list[str]) -> list[str]:
+        (line,) = out
+        told = json.loads(line)
+        assert json.dumps(told) == line and "kimi" not in told["installs"]
+        told["installs"].update(NO_KIMI_CODE)
+        return [json.dumps(told)]
+
+    return {
+        **recorded,
+        **said("accounts list --usage", hint),
+        **said("--json accounts list --usage", installs),
+    }
 
 
 def _lines(text: str, tmp: PurePath, real: str | None = None) -> list[str]:
@@ -666,7 +706,9 @@ def test_with_claude_code_accounts_alone_every_figure_shown_is_rcs(
 
     # rc's sidebar rows with the marks IC1 drew since (``tests.ic1_marks``): its figures and
     # words are compared, and its emoji were redrawn on purpose.
+    # Kimi Code is offered since (:func:`with_kimi_code_offered`).
     recorded = as_drawn_now({**_recorded()[name], **_recorded(SHOWN_106)[name]})
+    recorded = with_kimi_code_offered(recorded)
     assert sorted(shown_now) == sorted(recorded)
     for key, answer in shown_now.items():
         assert _as_compared(answer) == _as_compared(recorded[key]), key
