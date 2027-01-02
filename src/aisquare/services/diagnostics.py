@@ -3581,22 +3581,30 @@ def _check_running_unlisted() -> DoctorCheck | None:
         return None
     sure = [each for each in found if each.certain]
     left = ". ".join(
-        f"{each.row.label} on {each.project.root.name} is not started while {each.window} runs: "
-        "it is from before these files were used, and rlx cannot tell what is in it"
+        f"{each.label} on {each.project.root.name} "
+        + (
+            f"runs in {each.window}, from before these files were used, and is not in them"
+            if each.row is None
+            else f"is not started while {each.window} runs: it is from before these files were "
+            "used, and rlx cannot tell what is in it"
+        )
         for each in found
         if not each.certain
     )
     first = (sure or found)[0]
-    label, project = first.row.label, first.project
+    label, project = first.label, first.project
     if not sure:
         return _warn(
             name,
             left,
             f"`{shell_line.command_line(first.shows)}` shows the window {label}: end what runs "
-            "there, then start the agent again",
-            ui_fix=f"End what runs in {first.window}, then start {label} again",
+            "there once you need it no more. Until then no agent is started under that name",
+            ui_fix=(
+                f"End what runs in {first.window} once you need it no more. Until then no agent "
+                "is started under that name"
+            ),
         )
-    named = ", ".join(f"{each.row.label} on {each.project.root.name}" for each in sure)
+    named = ", ".join(f"{each.label} on {each.project.root.name}" for each in sure)
     one = len(sure) == 1
     return _warn(
         name,

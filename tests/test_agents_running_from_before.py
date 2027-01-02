@@ -25,12 +25,13 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.cli.ui import home_gone
 from aisquare.cli.ui.views import fleet_bulk
-from aisquare.core import home_mark, launch_seal, paths, procs, program
+from aisquare.core import home_mark, launch_seal, orchestrator, paths, procs, program
+from aisquare.core import tmux as tmux_core
 from aisquare.core.agent_adapters import _ADAPTERS
 from aisquare.core.agent_adapters.types import AgentAdapter
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxTimedOut
-from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.models import FleetAgent, ProjectInfo, TeamTask
 from aisquare.services import (
     diagnostics,
     home_change,
@@ -38,10 +39,11 @@ from aisquare.services import (
     home_migration,
     one_model,
     revive,
+    team,
 )
 from aisquare.services import fleet as fleet_service
 from tests import test_a_restart_never_makes_a_second_copy as copies
-from tests.test_fleet_service import FakeTmux, _add_task, _coder, _two_slots_with_usage
+from tests.test_fleet_service import FakeTmux, _add_task, _coder, _events, _two_slots_with_usage
 
 tmux = copies.tmux
 clock = copies.clock
@@ -211,6 +213,61 @@ def test_the_app_s_restart_ends_it_there_and_it_goes_on_with_its_conversation_an
     assert task is not None and task.claimed_by == was.session_id, "its task stayed its own"
 
 
+@pytest.fixture
+def tells_its_end(
+    tmux: FakeTmux, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[FleetAgent], None]:
+    """An agent's window tells these files of its end as it closes, as Claude Code does when its
+    terminal goes: from a window whose row they do not have."""
+    real = tmux.kill_window
+
+    def as_its_window_closes(was: FleetAgent) -> None:
+        its_own = copies._windows(tmux, was.session_id or "")
+
+        def kill(pane_id: str) -> None:
+            real(pane_id)
+            if pane_id in its_own:
+                with monkeypatch.context() as its_env:
+                    its_env.setenv(orchestrator.FLEET_AGENT_ENV_VAR, "agt_of_the_other_files")
+                    team.hook_session_end(was.session_id or "", project.root)
+
+        monkeypatch.setattr(tmux, "kill_window", kill)
+
+    return as_its_window_closes
+
+
+def _task(task_id: str) -> TeamTask:
+    with store_session() as store:
+        task = store.get_task(task_id)
+    assert task is not None
+    return task
+
+
+def test_its_task_is_never_up_for_grabs_while_it_is_restarted(
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    with_a_task: tuple[FleetAgent, str],
+    tells_its_end: Callable[[FleetAgent], None],
+) -> None:
+    was, task_id = with_a_task
+    tells_its_end(was)
+    _restarted_in_the_app(project, was.label)
+    copies._one_copy(tmux, project, was)
+    task = _task(task_id)
+    assert (task.status, task.claimed_by) == ("doing", was.session_id)
+    assert _events(project, "task_released") == [], "not for a moment"
+
+
+def test_an_end_that_no_restart_asked_for_puts_its_task_back_on_the_board(
+    project: ProjectInfo, with_a_task: tuple[FleetAgent, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person types its exit in the old window: a real end."""
+    was, task_id = with_a_task
+    monkeypatch.setenv(orchestrator.FLEET_AGENT_ENV_VAR, "agt_of_the_other_files")
+    team.hook_session_end(was.session_id or "", project.root)
+    assert _task(task_id).status == "todo"
+
+
 def _restarted_from_other_files(
     tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, its_row: str
 ) -> FleetAgent:
@@ -227,6 +284,8 @@ def _restarted_from_other_files(
         cwd=tmp_path,
         command=_launched("--resume", was.session_id or ""),
     )
+    if its_row == "unknown":  # it was the only one, so tmux ended with its window and began anew
+        tmux.started = datetime.now(UTC) + timedelta(hours=1)
     home_change._is_the_home_again(
         paths.aisquare_home(), home_mark.Mark(id="this-home", left="2027-01-01"), None
     )
@@ -244,18 +303,60 @@ def test_back_on_the_disk_s_files_one_stop_ends_it_and_it_starts_well(
     assert copies._one_copy(tmux, project, was).session_id == was.session_id
 
 
-@pytest.mark.parametrize("its_row", ["lost", "exited"])
+@pytest.mark.parametrize("its_row", ["lost", "exited", "unknown"])
 def test_back_on_the_disk_s_files_it_is_restarted_there_and_runs_once(
-    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, its_row: str
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    its_row: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(tmux_core, "boot_id", lambda: "b00t-1")
+    if its_row == "unknown":
+        tmux.started = datetime.now(UTC)
     was = _restarted_from_other_files(tmux, project, tmp_path, its_row)
     [row] = fleet_service.list_agents(project, live_only=False)
-    assert row.runs_unlisted and row.state in (its_row, "exited")
+    assert row.runs_unlisted and row.state == its_row
     with pytest.raises(fleet_service.RunsUnlisted):
         fleet_service.restart(project, was.label, press=fleet_service.PersonsPress())
     yes = fleet_service.PersonsPress(ends_unlisted=True)
     fleet_service.restart(project, was.label, press=yes)
     assert copies._one_copy(tmux, project, was).session_id == was.session_id
+
+
+def test_back_on_the_disk_s_files_its_task_is_its_own_again(
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    tells_its_end: Callable[[FleetAgent], None],
+) -> None:
+    was = _restarted_from_other_files(tmux, project, tmp_path, "lost")
+    task_id = _claimed(project, was)
+    tells_its_end(was)
+    yes = fleet_service.PersonsPress(ends_unlisted=True)
+    done = fleet_service.restart(project, was.label, press=yes)
+    task = _task(task_id)
+    assert (task.status, task.claimed_by) == ("doing", was.session_id)
+    assert not [note for note in done.notes if "its task" in note]
+
+
+def test_a_task_that_somebody_else_claimed_meanwhile_stays_theirs(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = copies._agent(project, tmp_path, label="other")
+    was = _restarted_from_other_files(tmux, project, tmp_path, "lost")
+    task_id = _claimed(project, was)
+
+    def claims_it() -> None:
+        with store_session() as store:
+            until = datetime.now(UTC) + timedelta(hours=1)
+            assert store.claim_task(task_id, other.session_id or "", until)
+
+    copies._meanwhile(monkeypatch, "_respawn", claims_it)
+    yes = fleet_service.PersonsPress(ends_unlisted=True)
+    done = fleet_service.restart(project, was.label, press=yes)
+    assert _task(task_id).claimed_by == other.session_id
+    assert [note for note in done.notes if "claimed by another agent meanwhile" in note]
 
 
 def test_a_plain_press_ends_no_window(
@@ -458,7 +559,6 @@ def test_only_a_fork_of_it_runs_so_it_is_started_and_nothing_is_ended(
     _go_on_from_older_files(project, tmp_path, forked_and_ended)
     ended = list(tmux.killed)
     assert not any(row.runs_unlisted for row in fleet_service.list_agents(project))
-    assert diagnostics._check_running_unlisted() is None
     assert copies._restart(project, was.label).started.session_id == was.session_id
     assert tmux.killed == ended
 
@@ -531,8 +631,13 @@ def test_one_that_began_another_conversation_since_is_neither_started_nor_ended(
     with pytest.raises(fleet_service.RunsUnlisted) as in_app:
         copies._restart(project, was.label)
     assert where in str(in_app.value) and "`" not in str(in_app.value)
-    fleet_service.stop(project, was.label)
+    with pytest.raises(fleet_service.RunsUnlisted, match="was not stopped"):
+        fleet_service.stop(project, was.label)
+    said = CliRunner().invoke(app, ["fleet", "stop", was.label, "--project", project.id])
+    assert said.exit_code != 0 and f"stopped {was.label} " not in said.output
     assert [pane for pane, facts in tmux.facts.items() if not facts.dead] == runs
+    tmux.kill_window(runs[0])
+    fleet_service.stop(project, was.label)
 
 
 def test_an_agent_of_that_name_in_another_project_is_in_nobodys_way(
@@ -749,13 +854,123 @@ def test_a_window_that_a_start_cut_off_left_is_in_nobodys_way_in_any_other_home(
     assert started.pane_id != left.pane_id and started.session_id == was.session_id
 
 
-def test_a_new_agent_in_files_that_were_put_back_asks_nothing(
+def test_an_agent_started_since_is_looked_for_in_no_other_window(
     tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, looked: list[Any]
 ) -> None:
     _go_on_from_older_files(project, tmp_path)
     new = _coder(project, label="new")
     copies._restart(project, new.label)
     assert looked == [] and len(copies._live(project)) == 1
+
+
+TREES = ".aisquare-worktrees"
+
+
+def _one_these_files_do_not_know(
+    tmux: FakeTmux, project: ProjectInfo, label: str, *, tree: str | None = None, of: str = ""
+) -> str:
+    """An agent's window that was opened from other files; its pane."""
+    session = fleet_service.session_name(fleet_service._stored_codename(project.id) or "")
+    folder = project.root / TREES / (tree or label)
+    folder.mkdir(parents=True, exist_ok=True)
+    window = tmux.spawn_window(session + of, name=label, cwd=folder, command=_launched())
+    return window.pane_id
+
+
+@pytest.fixture
+def unknown_ones(tmux: FakeTmux, project: ProjectInfo, tmp_path: Path) -> list[str]:
+    """Three that these files know nothing of: two by name, one also by the worktree it is in."""
+    copies._agent(project, tmp_path, label="first")
+    _go_on_from_older_files(project, tmp_path)
+    return [
+        _one_these_files_do_not_know(tmux, project, "coder-1"),
+        _one_these_files_do_not_know(tmux, project, "coder-2", of="-2"),
+        _one_these_files_do_not_know(tmux, project, "renamed", tree="coder-3"),
+    ]
+
+
+@pytest.mark.parametrize("worktree", [False, True])
+def test_a_new_agent_takes_no_name_of_one_these_files_do_not_know(
+    project: ProjectInfo, unknown_ones: list[str], worktree: bool
+) -> None:
+    new = _coder(project, worktree=worktree)
+    assert new.label == "coder-4"
+    if worktree:
+        assert new.cwd == project.root / TREES / "coder-4"
+
+
+def test_nor_does_a_fork(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, unknown_ones: list[str]
+) -> None:
+    source = copies._agent(project, tmp_path, label="source")
+    shutil.rmtree(project.root / TREES)  # a fork passes over those folders anyway
+    assert fleet_service.hand_off(project, source.label).started.agent.label == "coder-4"
+
+
+@pytest.mark.parametrize(
+    ("name", "why"),
+    [
+        ("coder-1", "a window with that name runs"),
+        ("coder-2", "a window with that name runs"),
+        ("coder-3", "an agent runs in the worktree of that name"),
+    ],
+)
+def test_the_name_given_for_a_new_agent_is_refused_with_the_reason(
+    tmux: FakeTmux, project: ProjectInfo, unknown_ones: list[str], name: str, why: str
+) -> None:
+    opened = len(tmux.spawned)
+    with pytest.raises(fleet_service.RunsUnlisted, match=why) as refused:
+        _coder(project, label=name)
+    assert "or give the new agent another name" in str(refused.value)
+    assert len(tmux.spawned) == opened and len(copies._live(project)) == 0
+
+
+def test_no_second_manager_beside_one_these_files_do_not_know(
+    tmux: FakeTmux, project: ProjectInfo, unknown_ones: list[str]
+) -> None:
+    _one_these_files_do_not_know(tmux, project, "manager")
+    with pytest.raises(fleet_service.RunsUnlisted) as refused:
+        fleet_service.spawn(project, "manager")
+    assert "another name" not in str(refused.value), "it has no other"
+
+
+def test_doctor_names_those_windows(project: ProjectInfo, unknown_ones: list[str]) -> None:
+    row = diagnostics._check_running_unlisted()
+    assert row is not None and row.status == "warn"
+    for name in ("coder-1", "coder-2", "renamed"):
+        assert f"{name} on {project.root.name} runs in the window {name} of" in row.detail
+    fleet_service.stop(project, "first")
+    row = diagnostics._check_running_unlisted()
+    assert row is not None and row.fix is not None
+    assert "attach" in row.fix and "fleet stop" not in row.fix, "nothing here stops those"
+    assert row.ui_fix is not None and "`" not in row.ui_fix
+
+
+def test_another_project_s_window_and_a_person_s_own_are_in_nobodys_way(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    copies._agent(project, tmp_path, label="first")
+    _go_on_from_older_files(project, tmp_path)
+    codename = fleet_service._stored_codename(project.id) or ""
+    other = tmp_path / "other"
+    other.mkdir()
+    theirs = orchestrator.team_project(other)
+    with store_session() as store:
+        store.onboard_project(theirs)
+        store.set_codename(theirs.id, f"{codename}-2")
+    _one_these_files_do_not_know(tmux, project, "coder-1", of="-2")
+    session = fleet_service.session_name(codename)
+    tmux.spawn_window(session, name="coder-1", cwd=project.root, command=["zsh"])
+    assert _coder(project).label == "coder-1"
+
+
+def test_a_home_that_never_went_back_asks_tmux_nothing_for_a_new_agent(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copies._agent(project, tmp_path, label="first")
+    _one_these_files_do_not_know(tmux, project, "coder-1")
+    monkeypatch.setattr(fleet_service, "_unlisted_windows", lambda: pytest.fail("it asked"))
+    assert _coder(project).label == "coder-1"
 
 
 def test_an_agent_whose_record_cannot_be_read_is_listed_all_the_same(

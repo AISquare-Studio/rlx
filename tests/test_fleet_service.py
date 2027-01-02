@@ -321,6 +321,11 @@ class FakeTmux(TmuxServer):
                 command = its[-1]["command"]
                 assert isinstance(command, list)
                 return f"{shlex.join(command)}\n"
+            case ["display-message", "-p", "-t", pane, "#{pane_start_path}"]:
+                its = [one for one in self.spawned if one["pane_id"] == pane]
+                if pane not in self.facts or not its:
+                    raise TmuxError(f"can't find pane: {pane}")
+                return f"{its[-1]['cwd']}\n"
         if list(args) != ["list-panes", "-a", "-F", fleet_service._ACTIVITY_FORMAT]:
             raise AssertionError(f"the fake tmux was asked to really run: {list(args)}")
         if not self.running:

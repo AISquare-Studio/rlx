@@ -8124,6 +8124,10 @@ def _a_late_end(
     (:func:`_from_an_earlier_window`). It is the end of the process that resume
     replaced, and the live session is not its to end.
 
+    A window opened from other files of rlx (HM1) names a row that these do not have. Its
+    process's end is ``parked`` while a restart that closes it holds the hand-over's mark, and a
+    real end at any other time.
+
     Fail-open towards RELEASING, as the rest of this section: a row that cannot be read,
     or a process that cannot be told (tmux not answering, no window named), is an end
     like any other.
@@ -8136,6 +8140,8 @@ def _a_late_end(
             if _from_an_earlier_window(store, row, session.id):
                 return "predecessor"
             return "predecessor" if _pane_holds(row, session.agent) is False else None
+        if session.state == HANDOVER_STATE and _window_of_other_files(store):
+            return "parked"
         if _window_row_of(store, session.id) is None:
             return None  # not a process the fleet started for this session: a real end
         if (
@@ -8162,6 +8168,13 @@ def _from_an_earlier_window(store: ContextStore, live: FleetAgent, session_id: s
     that is not its own, at worst until the row's own end releases."""
     earlier = _window_row_of(store, session_id)
     return earlier is not None and earlier.id != live.id and earlier.ended_at is not None
+
+
+def _window_of_other_files(store: ContextStore) -> bool:
+    """Whether this hook's window names a fleet row that these files of rlx do not have: it was
+    opened from others, before the person went on from these (``home_mark.Mark.put_back``)."""
+    named = orchestrator.env_fleet_agent()
+    return named is not None and store.get_fleet_agent(named) is None
 
 
 def _window_row_of(store: ContextStore, session_id: str) -> FleetAgent | None:

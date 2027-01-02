@@ -211,7 +211,8 @@ If the disk does not come back, the app's page offers two ways on:
   accounts again.
 
 Agents that ran when the disk went keep running, in windows that the files you go on from know nothing
-of. rlx starts none of them a second time. It names each one and the way on, and so does Doctor. In the
+of. rlx starts none of them a second time, and a new agent takes none of their names. Doctor names
+each one and the way on, also one that was made after these files were last used. In the
 app that is Restart, which closes that window and starts the agent here, with its tasks. In a terminal
 it is `rlx fleet stop` and then `rlx fleet restart`: a stop puts its tasks back on the board.
 The agent goes on from its conversation as these files have it, which is how it was when they were

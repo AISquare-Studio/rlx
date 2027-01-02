@@ -292,12 +292,16 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
                     if _may_be_back(store, row):
                         waiting.append(session_id)  # what it was told in it is not read yet
                     continue  # else stopped or reaped since: nothing of it is in the list
-            if need or since is not None:
-                why = str(need) if need else str(since)
+            why, stays = (str(need), True) if need else (since, False)
+            if why is None and row.id in fleet.running_unlisted([row]):
+                # Parked by these files, and at work in a window from before them (HM1): that
+                # one is closed only by its person, asked about it.
+                why, stays = f"it {fleet.RUNS_UNLISTED_DETAIL}", True
+            if why is not None:
                 kept.append((row.label, why))
                 if mark.said.get(session_id) != why:
                     news.append((row.label, why))
-                if need:
+                if stays:
                     waiting.append(runs_as)
                     said[runs_as] = why
                 continue
