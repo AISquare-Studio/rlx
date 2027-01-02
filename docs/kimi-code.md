@@ -838,6 +838,10 @@ It can't be added again: rlx offers Kimi Code instead. If you only want agents o
   0.10.8 leaves that setting in your config as it was. It reads it for one thing: an account that
   you enabled in 0.10.6 or 0.10.7 is still picked by itself only where the setting is `true`. Once
   you enable the account in 0.10.8, the setting no longer matters.
+  With Kimi Code 2.12.0 or newer, both take its suggestion of your next prompt for something you
+  typed. A message to an agent that shows one becomes a note on the board and does not wake it. Press
+  Enter in its window, which only clears the suggestion, and send the message again. An account you
+  added in rlx has the suggestions off there too, once 0.10.8 has started an agent on it.
 - **0.10.5 and older** don't know Kimi Code. Run `rlx agents disconnect kimi` before you go back:
   rlx's check stays in Kimi Code's own config otherwise, and with no rlx that knows it, Kimi Code
   refuses every Bash, Write and Edit call, in the sessions you start yourself too. If you already
