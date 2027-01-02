@@ -289,7 +289,12 @@ START_TIMEOUT = 120.0
 :data:`PROMPT_TIMEOUT` only a dialog stops the wait, which needs the human. Claude Code
 2.1.300 started within a second here even resuming a 67 MB transcript, or with an MCP
 server that never answered (measured), so this is a slow machine's margin, the receipt's
-delay only when the agent is neither started nor at a dialog."""
+delay only when the agent is neither started nor at a dialog.
+
+Also how long a kickoff waits for an agent whose own box rlx reads for it (Kimi Code's:
+:func:`_input_box_of`) while it has drawn nothing. Kept to :data:`PROMPT_TIMEOUT` a start that took
+longer left the kickoff untyped, or typed before its TUI was there and lost: its prompt drawn,
+ready and empty, and the task never started (KM1, forced with a start 25 s late)."""
 
 ACTIVITY_WINDOW = timedelta(seconds=5)
 """Output within this window reads as ``working`` for an agent the board cannot
@@ -12869,7 +12874,8 @@ def _type_prompt(
     screen (``AgentScreen.start_dialog_mark``). Past :data:`PROMPT_TIMEOUT` a SINGLE-LINE prompt
     is typed anyway and the receipt says so — a slow start must not turn into a
     hang, and one line sits harmlessly in the pty's input buffer until the
-    agent reads it.
+    agent reads it. An agent whose box is read for its kickoff alone (Kimi Code's) is given
+    :data:`START_TIMEOUT` to come up, as Claude Code's start is: its box says when it is there.
 
     A multi-line prompt does not: ``paste-buffer -p`` brackets a paste only
     "if the application has requested bracketed paste mode" (tmux 3.7c's own
@@ -12959,6 +12965,9 @@ def _type_prompt(
             guard=guard,
         )
     deadline = _monotonic() + PROMPT_TIMEOUT
+    patient = box is not None and box.ready_on_screen is None  # its box, for its kickoff alone
+    timeout = START_TIMEOUT if patient else PROMPT_TIMEOUT
+    up_by = _monotonic() + timeout
     ready = False
     while True:
         try:
@@ -12975,7 +12984,7 @@ def _type_prompt(
         if _agent_running(facts.current_command) or facts.history_size > 0:
             ready = True
             break
-        if _monotonic() >= deadline:
+        if _monotonic() >= up_by:
             break
         _sleep(_POLL_INTERVAL)
     if ready:
@@ -12984,6 +12993,8 @@ def _type_prompt(
             _sleep(_PROMPT_SETTLE)
         if _at_a_start_dialog(pane, adapter):
             # Up, and as quiet as at its prompt: the dialog's answer is the human's.
+            if patient:  # it may have been long in coming up
+                deadline = _monotonic() + PROMPT_TIMEOUT
             while _at_a_start_dialog(pane, adapter):
                 if _monotonic() >= deadline:
                     if _past_trust_prompt(pane, notes, folder=folder, to=to, wait=False):
@@ -13005,12 +13016,12 @@ def _type_prompt(
         # Past the trust question and the Security notes: each is drawn where the box would
         # be, and the box comes only once it is answered.
         if box is not None and not _at_input_box(
-            pane, box, notes, done, folder=folder, to=to, who=who
+            pane, box, notes, done, folder=folder, to=to, who=who, patient=patient
         ):
             return "no", None
     elif "\n" in prompt:
         notes.append(
-            f"the agent did not come up within {PROMPT_TIMEOUT:.0f} s and the prompt has "
+            f"the agent did not come up within {timeout:.0f} s and the prompt has "
             "several lines — NOT typed: tmux brackets a paste only for an application that "
             "asked for bracketed paste, and the launcher has not, so each line would arrive "
             f"as its own message. Send it once the agent is up: {_send_it_later(*to)}"
@@ -13033,9 +13044,7 @@ def _type_prompt(
                 f"the `!`: {_send_it_later(*to)}"
             )
             return "no", None
-        notes.append(
-            f"the agent did not come up within {PROMPT_TIMEOUT:.0f} s — prompt typed anyway"
-        )
+        notes.append(f"the agent did not come up within {timeout:.0f} s — prompt typed anyway")
     return _typed_prompt(
         pane,
         prompt,
@@ -13274,6 +13283,7 @@ def _at_input_box(
     to: tuple[ProjectInfo, str],
     wait: bool = True,
     who: str = "Claude Code",
+    patient: bool = False,
 ) -> bool:
     """Whether Claude Code is at its input box, with no dialog over it, ready for the prompt:
     waited for (bounded). The one wait for the box a typed prompt is given (P0-W0, #32 L3).
@@ -13294,8 +13304,13 @@ def _at_input_box(
     not show is typed as before. Without ``wait``, one look, and only a dialog refuses (the
     agent not up yet: its pty's buffer takes the line). Read off the pane its launch record
     places (:meth:`PlacedPane.captured`).
+
+    ``patient``: the wait is counted from the first thing the agent draws (:func:`_undrawn`),
+    :data:`START_TIMEOUT` in all at the most. A start that takes its time is waited for, and a
+    release whose box rlx cannot read costs :data:`PROMPT_TIMEOUT`, no more.
     """
-    deadline = _monotonic() + (PROMPT_TIMEOUT if wait else 0.0)
+    began = _monotonic()
+    deadline = began + (PROMPT_TIMEOUT if wait else 0.0)
     pressed = 0
     pressed_on: list[str] | None = None
     pressed_at = 0.0
@@ -13325,8 +13340,10 @@ def _at_input_box(
         if pressed and not notes_up:
             (notes if done is None else done).append(f"pressed Enter past {SECURITY_NOTES}")
             pressed, pressed_on = 0, None  # said once: the notes are not drawn again
-        # The agent's screen reads rows as `capture-pane -p` gives them, escapes stripped.
-        plain = pane_screen.strip_escapes(lines)
+        plain = screen.plain(lines)  # as the agent's own readers take them
+        if patient:
+            patient = _undrawn(plain)
+            deadline = min(began + START_TIMEOUT, _monotonic() + PROMPT_TIMEOUT)
         modal = None if notes_up else screen.modal(plain)
         if not notes_up and modal is None and screen.ready(plain):
             return True
@@ -13355,11 +13372,20 @@ def _at_input_box(
                     )
                     return False
                 notes.append(
-                    f"{who} did not draw its input box within {PROMPT_TIMEOUT:.0f} s "
+                    f"{who} did not draw its input box within {_monotonic() - began:.0f} s "
                     "— prompt typed anyway"
                 )
             return True
         _sleep(_POLL_INTERVAL)
+
+
+def _undrawn(lines: list[str]) -> bool:
+    """Whether the agent in a fleet pane has drawn nothing yet: the screen is blank, or ends with
+    the last words its launcher prints before the agent takes over (``cli.launch``:
+    ``Launching … as coder on the … board…``), which a narrow pane wraps."""
+    shown = " ".join(line.strip() for line in lines if line.strip())
+    last = shown.rfind("Launching ")
+    return not shown or (last >= 0 and shown.find("…", last) == len(shown) - 1)
 
 
 SECURITY_NOTES = "Claude Code's first-run Security notes screen"
@@ -13895,7 +13921,7 @@ def _started_on_its_screen(pane: PlacedPane, adapter: AgentAdapter) -> bool:
     (:func:`_dialog_on_its_screen`) and its state still decide. ``False`` for a screen tmux will
     not give; never raises."""
     try:
-        rows = pane_screen.strip_escapes(pane.captured())
+        rows = screen_of(adapter).plain(pane.captured())
     except TmuxError:
         return False
     return screen_of(adapter).drawn(rows)
@@ -15462,8 +15488,12 @@ def tell(
                     "no",
                     noted(
                         f"its hooks say waiting, but its pane is not at {adapter.label}'s "
-                        "empty prompt (a dialog of its own is open, where an Enter would "
-                        "answer for you"
+                        "empty prompt ("
+                        + (
+                            "its input box holds unsent text, which an Enter would send"
+                            if _holds_unsent_text(pane, screen_of(adapter))
+                            else "a dialog of its own is open, where an Enter would answer for you"
+                        )
                         + prog.shell_advice(
                             f": `{project_service.fleet_command('attach', project)}`"
                         )
@@ -15825,10 +15855,21 @@ def _at_its_prompt(
     if adapter is None or not reads:
         return True
     try:
-        screen = pane.screen()
+        screen = screen_of(adapter).rows_now(pane.screen, pane.captured)
     except TmuxError:
         return False
     return screen_of(adapter).at_empty_prompt(screen)
+
+
+def _holds_unsent_text(pane: PlacedPane, screen: AgentScreen) -> bool:
+    """Whether its input box, where its reader knows one (``AgentScreen.composer_on_screen``),
+    holds text that nobody has sent. Never raises."""
+    if screen.composer_on_screen is None:
+        return False
+    with contextlib.suppress(TmuxError):
+        rows = screen.rows_now(pane.screen, pane.captured)
+        return bool((screen.composer_on_screen(rows) or "").strip())
+    return False
 
 
 TURN_END_WAIT = 5.0
@@ -16829,7 +16870,7 @@ def role_agent(
       and may cross (f163791d).
     - A Kimi model, which two agents claim, has its own rung (``agent_adapters.model_runner``,
       decision 105): Claude Code on an enabled Kimi-backed slot first; Kimi Code CLI
-      (experimental) where the default agent is it or only a slot of its own is enabled;
+      where the default agent is it or only a slot of its own is enabled;
       ``ValueError`` naming both ways to add one where neither is, and where Codex is named.
     A ``replay`` names its agent and asks no rung of these. What the Spawn dialog's Agent field
     names (``(role's: …)``) and its label reads (:func:`launch_default`): asked another way,
@@ -18127,7 +18168,7 @@ def _exit_withheld(pane: PlacedPane, agent: FleetAgent) -> str | None:
     if adapter is None or not screen_of(adapter).reads_empty_prompt:
         return None
     try:
-        screen = pane.screen()
+        screen = screen_of(adapter).rows_now(pane.screen, pane.captured)
     except TmuxError:
         return None
     if screen_of(adapter).at_empty_prompt(screen):
@@ -18286,7 +18327,8 @@ def _dismissed(pane: PlacedPane, agent: FleetAgent, withheld: str) -> tuple[str 
     while True:
         _sleep(_POLL_INTERVAL)
         try:
-            if screen_of(adapter).at_empty_prompt(pane.screen()):
+            rows = screen_of(adapter).rows_now(pane.screen, pane.captured)
+            if screen_of(adapter).at_empty_prompt(rows):
                 return pressed, None
         except TmuxError:
             break

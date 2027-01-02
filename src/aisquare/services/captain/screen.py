@@ -88,6 +88,14 @@ def strip_escapes(lines: Sequence[str]) -> list[str]:
     return rows
 
 
+def plain(agent: FleetAgent, lines: Sequence[str]) -> list[str]:
+    """``agent``'s rows (``lines``, as captured) as plain text, what it suggests in its own empty
+    input left out (``AgentScreen.plain``); :func:`strip_escapes` for one this install does not
+    know."""
+    screen = _screen(agent)
+    return strip_escapes(lines) if screen is None else screen.plain(lines)
+
+
 def _screen(agent: FleetAgent) -> AgentScreen | None:
     """How ``agent``'s own agent reads its screen (``AgentAdapter.screen``, its defaults where
     it declares none); ``None`` for one this install does not know."""
@@ -114,7 +122,7 @@ def prompt_showing(agent: FleetAgent, lines: Sequence[str]) -> ScreenPrompt | No
         return None
     if screen.doubted_on_screen is not None and screen.doubted_on_screen(lines):
         return None
-    return read(strip_escapes(lines))
+    return read(screen.plain(lines))
 
 
 def pane_as_text(agent: FleetAgent, lines: Sequence[str]) -> PaneText:
@@ -241,21 +249,21 @@ def ready(agent: FleetAgent, lines: Sequence[str]) -> bool:
     """Whether ``agent``'s pane shows its prompt drawn with no turn running at it, so a typed
     line lands as a prompt (``AgentScreen.ready``)."""
     screen = _screen(agent)
-    return screen is not None and screen.ready(strip_escapes(lines))
+    return screen is not None and screen.ready(screen.plain(lines))
 
 
 def drawn(agent: FleetAgent, lines: Sequence[str]) -> bool:
     """Whether ``agent``'s pane shows its prompt drawn, a turn running at it or not
     (``AgentScreen.drawn``)."""
     screen = _screen(agent)
-    return screen is not None and screen.drawn(strip_escapes(lines))
+    return screen is not None and screen.drawn(screen.plain(lines))
 
 
 def modal_showing(agent: FleetAgent, lines: Sequence[str]) -> str | None:
     """What ``agent``'s pane shows that text must not be typed into, in the owner's words
     (``AgentScreen.modal``), or ``None``."""
     screen = _screen(agent)
-    return screen.modal(strip_escapes(lines)) if screen is not None else None
+    return screen.modal(screen.plain(lines)) if screen is not None else None
 
 
 def reads_unhooked_dialogs(agent: FleetAgent) -> bool:
@@ -336,8 +344,8 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = 
     With its prompt drawn, what sits above it is its transcript, which may quote a menu, and
     nothing below a drawn prompt is a dialog. A blank screen shows nothing to answer.
     """
-    rows = strip_escapes(lines)
     screen = _screen(agent)
+    rows = strip_escapes(lines) if screen is None else screen.plain(lines)
     if screen is not None:
         said = screen.modal(rows)
         if said is not None:

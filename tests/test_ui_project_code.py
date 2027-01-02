@@ -343,7 +343,8 @@ def test_a_refusal_in_the_app_names_the_box(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("aisquare.core.program._in_app", True)
     said = experimental.agent_off(experimental.OPENCODE)
     assert said.endswith("turn it on in Settings ▸ App settings ▸ Experimental")
-    assert experimental.kimi_off().endswith("[experimental] kimi = true in config.toml")
+    boxless = experimental.AgentSwitch("AISQUARE_EXPERIMENTAL_MADE_UP", "the made-up agent")
+    assert experimental.agent_off(boxless).endswith("[experimental] made_up = true in config.toml")
 
 
 def test_the_agents_rows_are_whole_at_80x24(slots: list[ClaudeAccount]) -> None:  # noqa: F811

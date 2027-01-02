@@ -24,7 +24,7 @@ from textual.widgets import Button, Input, OptionList, Select, Static
 
 from aisquare.cli.ui import provider_dialog
 from aisquare.cli.ui.account_menus import ERGO
-from aisquare.cli.ui.kimi_dialog import KimiAddScreen
+from aisquare.cli.ui.kimi_dialog import KimiKeyScreen
 from aisquare.cli.ui.provider_dialog import ADD_ANOTHER, ErgoAddScreen, KeySlot, added_words
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.core import claude_accounts as core
@@ -299,7 +299,9 @@ class KimiHost(App[None]):
     """The Kimi box, which says its words through the same ``ProviderAddScreen._say``."""
 
     def on_mount(self) -> None:
-        self.push_screen(KimiAddScreen([]))
+        self.push_screen(
+            KimiKeyScreen([KeySlot(8, "account 8", "global", "k3.1-pro")], replacing=8)
+        )
 
 
 @pytest.mark.parametrize(

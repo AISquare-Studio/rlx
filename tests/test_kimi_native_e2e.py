@@ -73,6 +73,7 @@ from aisquare.models import ClaudeAccount, FleetAgent, TeamTask
 from aisquare.services import claude_accounts as accounts
 from aisquare.services import fleet, team
 from aisquare.services.remote_server import build_app
+from tests.kimi_waiting import WAITING, waiting_reason
 from tests.remote_kit_helpers import base, make_client, make_runtime, unlock
 from tests.test_claude_native import Stub, Turn
 from tests.test_kimi_cli_accounts import _sign_in
@@ -124,22 +125,6 @@ STEPS: dict[str, str] = {
 }
 """Each step, as what the owner sees: the order the scenario runs them in."""
 
-
-@dataclass(frozen=True)
-class Waiting:
-    step: str
-    landed: Callable[[], bool] | None
-    """Whether the pull request is in this checkout (``None``: the scenario sees it land)."""
-
-
-WAITING: dict[str, Waiting] = {
-    "#119": Waiting(
-        "the hand-over resumes the same Kimi Code session on the other slot (KB4's carry), "
-        "where step 7 sees a fresh brief",
-        None,
-    ),
-}
-"""What a pull request still in review adds to the scenario once it lands, by its number."""
 
 _TAKEN_OVER = re.compile(r"You are (\S+), taking over from a previous session")
 _ITS_TASK = re.compile(r"Your task: .*?\((tsk_\w+)\)")
@@ -258,15 +243,20 @@ class Page:
         return shown
 
 
+NOT_A_FAILURE = (KeyboardInterrupt, SystemExit, pytest.skip.Exception, pytest.exit.Exception)
+"""What ends a step and is no failure of it."""
+
+
 @contextmanager
 def step(run: Run, name: str) -> Iterator[None]:
     """One step of :data:`STEPS`: on a failure, which it was, what the owner should have seen,
-    and every agent's pane."""
+    and every agent's pane. A skip, or an end of the whole run, is pytest's own and no failure of
+    the step (#1042)."""
     number = list(STEPS).index(name) + 1
     try:
         yield
     except BaseException as exc:
-        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+        if isinstance(exc, NOT_A_FAILURE):
             raise
         raise AssertionError(
             f"step {number} of {len(STEPS)} failed, {name}: {STEPS[name]}\n{exc}\n{run.panes()}"
@@ -345,6 +335,7 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
             )
             row = receipt.agent
             label, pane = row.label, row.pane_id
+            acked_by_then = kit.row(label).first_prompt == "acked"
             assert row.agent == AGENT, row
             assert row.account_slot in {slot.slot for slot in run.slots}, receipt.notes
             launched = kit.until(
@@ -359,8 +350,11 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
         with step(run, "kickoff"):
             kit.until(lambda: kit.row(label).first_prompt == "acked", 120, "its kickoff", pane)
             # #117 (#856 part 1): the kickoff waited for Kimi Code's prompt, was read back off its
-            # input box, and was acknowledged; the receipt says so.
-            assert (receipt.prompt_typed, receipt.prompt_acked) == ("yes", True), receipt.notes
+            # input box, and was acknowledged; the receipt says so. It is written after a minute at
+            # most (``delivery.RE_PRESS``, ``LAST_WAIT``): a turn that starts later than that, on a
+            # machine this busy, is in the row alone (#1042).
+            assert receipt.prompt_typed == "yes", receipt.notes
+            assert receipt.prompt_acked or not acked_by_then, receipt.notes
             sid = kit.until(lambda: kit.row(label).session_id, 60, "its session", pane)
             first = kit.until(lambda: kit.turns() or None, 60, "the kickoff's turn", pane)[0]
             assert task.id in first.said and TITLE in first.said, first.said
@@ -501,7 +495,8 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
                     "the slot's managed:kimi-code provider names a host that is not Kimi's: "
                     "nothing was sent"
                 ), read
-            asked = [path for path in stub.gets if path.endswith(("/usages", "/me"))]
+            # Kimi Code may read its own usage: what counts is what rlx asks (#1042).
+            asked = [path for path in stub.rlx_gets if path.endswith(("/usages", "/me"))]
             assert not asked, asked
 
         with step(run, "reviewer"):
@@ -557,12 +552,6 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
     assert FAKE_KEY not in json.dumps([turn.said for turn in kit.turns()])
 
 
-def waiting_reason(pull: str) -> str:
-    """The skip of the step that waits for ``pull`` (:data:`WAITING`): the one reason
-    ``tests/run_kimi_native.py --no-skips`` takes, on that test alone."""
-    return f"waits for {pull}: {WAITING[pull].step}"
-
-
 @pytest.mark.parametrize("pull", list(WAITING))
 def test_a_step_still_in_review_waits_for_its_pull_request(pull: str) -> None:
     """A step whose pull request is in review skips, naming it, until it lands; landed, this
@@ -571,7 +560,3 @@ def test_a_step_still_in_review_waits_for_its_pull_request(pull: str) -> None:
     if waiting.landed is not None and waiting.landed():
         pytest.fail(f"{pull} has landed: add its step to the scenario: {waiting.step}")
     pytest.skip(waiting_reason(pull))
-
-
-WAITING_TEST = test_a_step_still_in_review_waits_for_its_pull_request.__name__
-"""The test whose skips CI's runner takes (``tests/run_kimi_native.waiting_skips``)."""

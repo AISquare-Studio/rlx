@@ -23,7 +23,7 @@ import sqlite3
 import sys
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import AbstractContextManager, suppress
+from contextlib import AbstractContextManager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -5774,6 +5774,7 @@ def hook_notification(
     message: str | None,
     *,
     notification_type: str | None = None,
+    over: Callable[[ContextStore], bool] | None = None,
 ) -> None:
     """A Claude Code notification: ring the bell only for what needs a human (#153).
 
@@ -5787,6 +5788,10 @@ def hook_notification(
     family, a sub-agent finishing, an unknown type) is a feed line for the
     human board, no state change — and, like the bell, never part of an agent's
     delta or a manager's wake-up (:data:`HUMAN_BOARD_KINDS`).
+
+    ``over`` says, in the one write transaction that flips the row, whether the turn that asked
+    has ended: then nothing is written (``services.agent_events``, for an agent whose hooks land
+    out of order).
     """
     if not orchestrator.team_enabled():
         return
@@ -5812,7 +5817,9 @@ def hook_notification(
             # that follows release the claims the replacement was to inherit (review
             # of #163, round 2) — as `hook_stop` and `hook_stop_failure` keep it too.
             return
-        if store.mark_attention(session.id):
+        with nullcontext() if over is None else store.transaction():
+            asks = not (over is not None and over(store)) and store.mark_attention(session.id)
+        if asks:
             _emit(
                 store,
                 session.project_id,

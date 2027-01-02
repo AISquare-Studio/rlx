@@ -13,18 +13,24 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from aisquare.cli.app import app
 from aisquare.cli.ui.views.welcome import claude_text
 from aisquare.core import agents as agent_core
+from aisquare.core import claude_accounts
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.agent_adapters import kimi as kimi_adapter
 from aisquare.core.agent_adapters.types import older_than_least
+from aisquare.core.config import RoleLaunchProfile, load_config, save_config
 from aisquare.models import CheckStatus, DoctorCheck
 from aisquare.services import diagnostics
+from aisquare.services import settings as settings_service
 from aisquare.services.first_run import ClaudeState
 
 KIMI = get_adapter("kimi")
@@ -68,6 +74,7 @@ def test_a_kimi_older_than_its_floor_warns_with_its_install_route(
     version: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A shell's fix is the agent's own install command; asq's names its page (R13)."""
+    claude_accounts.create_account("kimi")
     _installed(monkeypatch, kimi=_npm_install(tmp_path, "kimi", version))
     row = _version_rows()["kimi-version"]
     assert row.status is CheckStatus.warn
@@ -75,6 +82,74 @@ def test_a_kimi_older_than_its_floor_warns_with_its_install_route(
     assert row.fix == f"Upgrade it: {KIMI.install_hint}"
     assert row.ui_fix is not None and KIMI.install_page in row.ui_fix
     assert KIMI.install_hint not in row.ui_fix
+
+
+@pytest.mark.parametrize("by", ["nothing", "an account", "the default", "a role", "a connection"])
+def test_an_old_kimi_is_to_mend_only_where_this_home_uses_kimi_code(
+    by: str, fake_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person's own install, which nothing told rlx of, is theirs: said, and ok."""
+    _installed(monkeypatch, kimi=_npm_install(tmp_path, "kimi", "2.8.0"))
+    if by == "an account":
+        claude_accounts.create_account("kimi")
+    elif by == "the default":
+        settings_service.set_value("agents.default", "kimi")
+    elif by == "a role":
+        config = load_config()
+        config.team.profiles["tester"] = RoleLaunchProfile(agent="kimi")
+        save_config(config)
+    elif by == "a connection":
+        (fake_home / ".kimi-code").mkdir()
+        agent_core.set_connected("kimi", True, fake_home / ".kimi-code")
+    row = _version_rows()["kimi-version"]
+    assert row.detail.startswith("Kimi Code 2.8.0 is too old — rlx drives 2.9.0 or newer")
+    if by == "nothing":
+        assert row.status is CheckStatus.ok and row.detail.endswith("; nothing here runs on it")
+    else:
+        assert row.status is CheckStatus.warn, by
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="install.sh is a POSIX shell script")
+def test_an_old_kimi_rlx_was_never_told_of_does_not_end_the_installer_with_exit_2(
+    isolated_home: Path, fake_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """install.sh's own end (its doctor step, its summary and its exit) over the doctor's own answer
+    on such a machine, with what this machine itself is short of left out of both answers."""
+    from tests.test_install_script_functions import base_path, sh, stub_dir
+
+    def answer() -> dict[str, dict[str, str]]:
+        said = CliRunner().invoke(app, ["--json", "doctor"])
+        return {row["name"]: row for row in json.loads(said.stdout)}
+
+    def ends(rows: dict[str, dict[str, str]], name: str) -> subprocess.CompletedProcess[str]:
+        kept = [row for key, row in rows.items() if key not in short]
+        said = tmp_path / f"{name}.json"
+        said.write_text(json.dumps(kept), encoding="utf-8")
+        stub = stub_dir(tmp_path, name, "aisquare", "rlx", body=f"cat '{said}'")
+        return sh(
+            "DRY_RUN=0; WANT_PROJECT=1; PROJECT_DIR=/p; UNEXPECTED=0; CHOSEN_EXTRAS=; "
+            'run_doctor; summary; echo "UNEXPECTED=$UNEXPECTED"; handoff',
+            path=f"{stub}:{base_path(tmp_path)}",
+            no_terminal=True,
+        )
+
+    _installed(monkeypatch)
+    short = {name for name, row in answer().items() if row["status"] != "ok"}
+    assert "kimi-version" not in short
+    own = fake_home / ".kimi-code"
+    own.mkdir()
+    (own / "config.toml").write_text('default_model = "theirs"\n', encoding="utf-8")
+    _installed(monkeypatch, kimi=_npm_install(tmp_path, "kimi", "2.8.0"))
+
+    rows = answer()
+    assert {name for name, row in rows.items() if row["status"] != "ok"} <= short
+    never_told = ends(rows, "never-told")
+    assert never_told.returncode == 0, never_told.stdout + never_told.stderr
+    assert "UNEXPECTED=0" in never_told.stdout and "kimi" not in never_told.stdout
+
+    claude_accounts.create_account("kimi")
+    used = ends(answer(), "used")
+    assert used.returncode == 2 and "kimi-version" in used.stdout, used.stdout + used.stderr
 
 
 def test_a_kimi_whose_version_cannot_be_read_is_not_called_old(

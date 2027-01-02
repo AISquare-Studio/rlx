@@ -20,7 +20,7 @@ from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import Button, OptionList, Select, Static
 
-from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY
+from aisquare.cli.ui.account_menus import ERGO
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.cli.ui.views.accounts import AccountsTable, AccountsView
 from aisquare.core import claude_accounts as core
@@ -85,6 +85,9 @@ CODEX_THREE = _reading(
     _window(WEEK_WINDOW, 7, timedelta(days=5, hours=1)),
     fetched_at=datetime.now(tz=UTC) - timedelta(hours=3, minutes=5),  # its last turn's
 )
+KIMI_CODE = "kimi"
+"""Kimi Code the agent, not :func:`_kimi`'s Claude Code slot on a Kimi key."""
+
 KIMI_FOUR = _reading(
     _window(SESSION_WINDOW, 20, timedelta(hours=2, minutes=5)),
     _window(MONTH_WINDOW, 35, timedelta(days=18, hours=16)),
@@ -107,7 +110,7 @@ def _codex(slot: int, email: str) -> ClaudeAccountStatus:
 
 
 def _kimi(slot: int, tier: str = "Kimi Ultra") -> ClaudeAccountStatus:
-    """A Kimi-backed Claude Code slot as ``describe`` reads one: ``Kimi Code key`` for its
+    """A Kimi-backed Claude Code slot as ``describe`` reads one: ``Claude Code on Kimi`` for its
     login, its region for the organisation, its tier from ``/me`` for its plan."""
     account = ClaudeAccount(
         slot=slot, config_dir=Path(f"/h/.aisquare/claude-accounts/{slot}"), managed=True
@@ -115,7 +118,7 @@ def _kimi(slot: int, tier: str = "Kimi Ultra") -> ClaudeAccountStatus:
     return ClaudeAccountStatus(
         account=account,
         label=core.label(account),
-        identity=ClaudeIdentity(email="Kimi Code key", organization="global"),
+        identity=ClaudeIdentity(email="Claude Code on Kimi", organization="global"),
         signed_in=True,
         subscription=tier,
         hooks_installed=True,
@@ -152,7 +155,7 @@ CLAUDE_ONLY = _overview(
 )
 CLAUDE_AND_KIMI = _overview(*CLAUDE_ONLY.accounts, _kimi(4))
 EVERY_AGENT = _overview(*CLAUDE_ONLY.accounts, _codex(3, "codex@example.com"), _kimi(4))
-KIMI_ONLY = _overview(_kimi(4, tier="Kimi Code"))
+KIMI_ONLY = _overview(_kimi(4, tier="Kimi"))
 
 
 def _text_of(widget: Widget) -> str:
@@ -218,11 +221,11 @@ def _reset(after: timedelta) -> str:
 MENU = """\
 ✓ ✻  Claude Code         2.1.266 · /opt/bin/claude · the default
   >_ Codex               0.162.1 · /opt/bin/codex
-  ✻  Kimi Code (beta)    Claude Code on a Kimi Code Console key
+  ⬢  Kimi Code           not installed · install it from https://www.kimi.com/code
   ✻  Amazon Ergo (beta)  Claude Code on an Amazon Bedrock API key"""
-"""The add button's ▾ on every machine here: each kind, whatever the accounts are, Kimi Code
-and Amazon Ergo with their beta mark (0.10.5), but Kimi Code the agent, which none of these
-machines has (decision 103), so the Kimi-key entry reads as before."""
+"""The add button's ▾ on every machine here: each kind, whatever the accounts are, Amazon Ergo with
+its beta mark (0.10.5). None of these machines has Kimi Code, listed all the same, as Codex is, with
+where to get it; and none offers a Claude Code account on a Kimi key (0.10.8)."""
 
 
 def test_a_claude_only_machine_reads_as_before_with_two_line_rows_and_no_month() -> None:
@@ -259,7 +262,7 @@ Log in again Disable
 ↑ ↓ 2  two@example.com          ▮▮▮▯▯ 64%        ▮▮▮▮▯ 71%  —          max 20x    \
 Log in again Disable Remove
                                 ↻ 48m            ↻ 2d 4h
-↑ ↓ 4  Kimi Code key            ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra \
+↑ ↓ 4  Claude Code on Kimi      ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra \
 Replace key  Disable Remove
        beta                     ↻ 2h 05m                    ↻ 18d 16h"""
     )
@@ -283,7 +286,7 @@ Log in again Disable Remove
 ↑ ↓ 3  >_ codex@example.com     ▮▮▯▯▯ 42% · 3h   ▯▯▯▯▯ 7%   —          plus       \
 Log in again Disable Remove
                                 ↻ 1h 50m         ↻ 5d 1h
-↑ ↓ 4  ✻  Kimi Code key         ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra \
+↑ ↓ 4  ✻  Claude Code on Kimi   ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra \
 Replace key  Disable Remove
           beta                  ↻ 2h 05m                    ↻ 18d 16h"""
 
@@ -295,7 +298,7 @@ EVERY_AGENT_NARROW = """\
                              ↻ 48m            ↻ 2d 4h
 ↑ ↓ >_ codex@example.com     ▮▮▯▯▯ 42% · 3h   ▯▯▯▯▯ 7%   —          plus       ⋯
                              ↻ 1h 50m         ↻ 5d 1h
-↑ ↓ ✻  Kimi Code key         ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra ⋯
+↑ ↓ ✻  Claude Code on Kimi   ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra ⋯
        beta                  ↻ 2h 05m                    ↻ 18d 16h"""
 """At 120 columns: the names keep their whole column, and each row's buttons fold into its ⋯
 (the owner's pick); the number is in the name's tooltip."""
@@ -317,13 +320,13 @@ def test_claude_codex_and_kimi_read_alike_whole_and_narrow() -> None:
 
 
 def test_a_kimi_only_machine() -> None:
-    """Its tier unread yet (no ``/me`` answer): the plan says the brand, ``Kimi Code``."""
+    """Its tier unread yet (no ``/me`` answer): the plan says ``Kimi`` alone."""
     table, fleet, menu = _snapshot(KIMI_ONLY)
     assert (
         table
         == """\
 ↑ ↓ #  account                  session used     week used  month used plan
-↑ ↓ 4  Kimi Code key            ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Code  \
+↑ ↓ 4  Claude Code on Kimi      ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi       \
 Replace key  Disable Remove
        beta                     ↻ 2h 05m                    ↻ 18d 16h"""
     )
@@ -334,7 +337,7 @@ Replace key  Disable Remove
         narrow
         == """\
 ↑ ↓ account                  session used     week used  month used plan
-↑ ↓ Kimi Code key            ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Code  ⋯
+↑ ↓ Claude Code on Kimi      ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi       ⋯
     beta                     ↻ 2h 05m                    ↻ 18d 16h"""
     )
 
@@ -391,7 +394,7 @@ def test_a_tier_past_ultra_reads_whole_on_the_rows_second_line() -> None:
         table
         == """\
 ↑ ↓ #  account                  session used     week used  month used plan
-↑ ↓ 4  Kimi Code key            ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi       \
+↑ ↓ 4  Claude Code on Kimi      ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi       \
 Replace key  Disable Remove
        beta                     ↻ 2h 05m                    ↻ 18d 16h  Allegretto"""
     )
@@ -449,7 +452,7 @@ Log in       Disable Remove
 ↑ ↓ 3  >_ codex@example.com     ▮▮▯▯▯ 42% · 3h   ▯▯▯▯▯ 7%   —          plus       \
 Log in again Disable Remove
                                 ↻ 1h 50m         ↻ 5d 1h
-↑ ↓ 4  ✻  Kimi Code key         ! Kimi refused the key                 Kimi Ultra \
+↑ ↓ 4  ✻  Claude Code on Kimi   ! Kimi refused the key                 Kimi Ultra \
 Replace key  Disable Remove
           beta"""
     )
@@ -468,7 +471,7 @@ Replace key  Disable Remove
 
 ↑ ↓ >_ codex@example.com     ▮▮▯▯▯ 42% · 3h   ▯▯▯▯▯ 7%   —          plus       ⋯
                              ↻ 1h 50m         ↻ 5d 1h
-↑ ↓ ✻  Kimi Code key         ! Kimi refused the key   Replace key   Kimi Ultra ⋯
+↑ ↓ ✻  Claude Code on Kimi   ! Kimi refused the key   Replace key   Kimi Ultra ⋯
        beta"""
     )
 
@@ -478,7 +481,7 @@ def test_the_narrow_rows_menu_holds_its_action_and_replace_key_opens_the_kimi_bo
 ) -> None:
     """A narrow row's ⋯: its action and its arranging buttons. A Kimi row's *Replace key*
     opens the Kimi box chosen on that account, never a sign-in; the inline fix does too."""
-    from aisquare.cli.ui.kimi_dialog import KimiAddScreen
+    from aisquare.cli.ui.kimi_dialog import KimiKeyScreen
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -500,14 +503,14 @@ def test_the_narrow_rows_menu_holds_its_action_and_replace_key_opens_the_kimi_bo
         await pilot.press("enter")  # the Kimi row's first entry: Replace key
         await settle(app)
         box = app.screen
-        seen["box"] = isinstance(box, KimiAddScreen) and box._replacing is not None
+        seen["box"] = isinstance(box, KimiKeyScreen) and box._replacing is not None
         seen["chosen"] = box.query_one("#kimi-target", Select).value if seen["box"] else None
         seen["login"] = view.login
         await pilot.press("escape")
         await settle(app)
         await pilot.click("#account-fix-4")
         await settle(app)
-        seen["inline"] = isinstance(app.screen, KimiAddScreen)
+        seen["inline"] = isinstance(app.screen, KimiKeyScreen)
         return seen
 
     seen = drive(go, overview=broken)
@@ -517,25 +520,23 @@ def test_the_narrow_rows_menu_holds_its_action_and_replace_key_opens_the_kimi_bo
     assert seen["inline"]
 
 
-def test_without_claude_code_its_entry_and_kimis_say_how_to_install_it() -> None:
-    """Kimi runs on Claude Code: without it both entries link Claude Code's install page (a
-    command asq names none, R13); *+ Add account* and the Kimi entry say it on the page and
+def test_without_claude_code_its_entry_and_ergos_say_how_to_install_it() -> None:
+    """Amazon Ergo runs on Claude Code: without it both entries link Claude Code's install page
+    (a command asq names none, R13); *+ Add account* and the Ergo entry say it on the page and
     make nothing."""
     install = "install it from https://code.claude.com/docs/en/setup"
     missing = AccountsOverview(claude=ClaudeInstall(installed=False), installs={})
     kinds = {entry.kind: entry for entry in accounts_view.account_kinds(missing)}
-    assert list(kinds) == [core.AGENT, CODEX, KIMI_KEY, ERGO]
-    assert not kinds[core.AGENT].installed and not kinds[KIMI_KEY].installed
-    assert not kinds[ERGO].installed
+    assert list(kinds) == [core.AGENT, CODEX, KIMI_CODE, ERGO]
+    assert not kinds[core.AGENT].installed and not kinds[ERGO].installed
     assert kinds[core.AGENT].detail == f"not installed · {install}"
-    assert kinds[KIMI_KEY].detail == f"needs Claude Code · {install}"
     assert kinds[ERGO].detail == f"needs Claude Code · {install}"
 
     async def go(pilot: Pilot[None]) -> list[tuple[str, object, object]]:
         app = fleet_app(pilot)
         view = await open_accounts(pilot)
         seen: list[tuple[str, object, object]] = []
-        for add in (lambda: pilot.click("#claude-add"), lambda: add_account_of(pilot, KIMI_KEY)):
+        for add in (lambda: pilot.click("#claude-add"), lambda: add_account_of(pilot, ERGO)):
             view.query_one("#accounts-notice", Static).update("")
             await add()
             await settle(app)
@@ -545,20 +546,12 @@ def test_without_claude_code_its_entry_and_kimis_say_how_to_install_it() -> None
     said = f"Claude Code is not installed — {install}, then add the account again"
     for words, screen, login in drive(go, overview=missing):
         assert words == said and core.INSTALL_COMMAND not in words
-        assert screen != "KimiAddScreen" and login is None
+        assert screen != "ErgoAddScreen" and login is None
 
 
-KIMI_CODE = "kimi"
-"""Kimi Code the agent (rc/kimi-cli's third agent, opt-in): not the menu's :data:`KIMI_KEY`."""
-
-
-def test_kimi_code_the_agent_is_listed_beside_the_kimi_key_entry_only_where_offered() -> None:
-    """The rc/kimi-0.10.3 sync into rc/kimi-cli: Kimi Code the agent is an opt-in agent, so
-    the add button's ▾ lists it only where the frame offers it (its ``installs``: installed or
-    with a slot, decision 103), and a machine without it reads as before, 0.10.5's Amazon Ergo
-    entry last. Beside it the entry
-    for Claude Code on a Kimi key keeps an id no agent has (:data:`KIMI_KEY`), so the menu never
-    holds one id twice, and choosing the agent never opens the Kimi box."""
+def test_kimi_code_is_listed_on_every_machine_and_says_where_to_get_it() -> None:
+    """Before the page's first frame, on a machine whose frame says nothing of it, installed and
+    not: as Codex is. Choosing it where it is missing says so and makes nothing."""
 
     def kinds_of(overview: AccountsOverview | None) -> list[str]:
         return [entry.kind for entry in accounts_view.account_kinds(overview)]
@@ -566,29 +559,26 @@ def test_kimi_code_the_agent_is_listed_beside_the_kimi_key_entry_only_where_offe
     def offering(found: ClaudeInstall) -> AccountsOverview:
         return CLAUDE_ONLY.model_copy(update={"installs": {**INSTALLS, KIMI_CODE: found}})
 
-    assert kinds_of(None) == kinds_of(CLAUDE_ONLY) == [core.AGENT, CODEX, KIMI_KEY, ERGO]
+    there = offering(ClaudeInstall(installed=True, binary="/opt/bin/kimi", version="2.9.0"))
+    missing = offering(ClaudeInstall(installed=False))
+    for overview in (None, CLAUDE_ONLY, there, missing):
+        assert kinds_of(overview) == [core.AGENT, CODEX, KIMI_CODE, ERGO]
 
-    installed = offering(ClaudeInstall(installed=True, binary="/opt/bin/kimi", version="2.9.0"))
-    kinds = {entry.kind: entry for entry in accounts_view.account_kinds(installed)}
-    assert list(kinds) == [core.AGENT, CODEX, KIMI_CODE, KIMI_KEY, ERGO]
+    kinds = {entry.kind: entry for entry in accounts_view.account_kinds(there)}
     assert kinds[KIMI_CODE].installed and kinds[KIMI_CODE].detail == "2.9.0 · /opt/bin/kimi"
-
-    # Offered for a slot of its own, not installed: dim, with its install page (R13: no command).
     hint = accounts_view.install_hint(KIMI_CODE)
-    slot_only = offering(ClaudeInstall(installed=False))
-    kinds = {entry.kind: entry for entry in accounts_view.account_kinds(slot_only)}
-    assert list(kinds) == [core.AGENT, CODEX, KIMI_CODE, KIMI_KEY, ERGO]
+    kinds = {entry.kind: entry for entry in accounts_view.account_kinds(missing)}
     assert not kinds[KIMI_CODE].installed
     assert kinds[KIMI_CODE].detail == f"not installed · {hint}"
 
-    async def go(pilot: Pilot[None]) -> tuple[str, object, object]:
+    async def go(pilot: Pilot[None]) -> tuple[str, object]:
         app = fleet_app(pilot)
         view = await open_accounts(pilot)
         await add_account_of(pilot, KIMI_CODE)
         await settle(app)
-        return notice(view), type(app.screen).__name__, view.login
+        return notice(view), view.login
 
-    words, screen, login = drive(go, overview=slot_only)
+    words, login = drive(go, overview=missing)
     label = core.agent_label(KIMI_CODE)
     assert words == f"{label} is not installed — {hint}, then add the account again"
-    assert screen != "KimiAddScreen" and login is None
+    assert login is None

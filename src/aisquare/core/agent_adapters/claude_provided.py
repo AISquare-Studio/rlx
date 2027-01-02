@@ -100,7 +100,7 @@ def enabled_note(account: ClaudeAccount) -> str | None:
         return f"it runs on {core.agent_label(account.agent)}, and is now in automatic selection"
     if provider.name == provider_core.KIMI:
         return claude_kimi.ENABLED_NOTE
-    return f"it runs on {provider.label}, and is now in automatic selection"
+    return f"it runs on {provider.spec.service}, and is now in automatic selection"
 
 
 def is_provider_model(model: str | None) -> bool:

@@ -1,5 +1,5 @@
 {
- "about": "Kimi Code 2.9.0's input box under a kickoff's paste, as `capture-pane -p` gives it, measured for task #117 (KB1R) the way tests/capture_kimi_screens.py measures (#112): a window a fleet window's size (120x40, the fleet's own tmux config), its home as a fleet launch leaves it (KimiAdapter.fleet_settings, the launch's variables: no folder-trust question), its model the native suite's loopback stub (a fake key, no account), every proxy a closed loopback port. Each paste is a bracketed `paste-buffer -p`, as the fleet types a prompt. `box` is what sits in its input box (kimi_screen.composer_text); `pasted` the text pasted. A paste of a few lines sits there a row each; a long one is drawn as its chip, `[paste #N +M lines]`, and its Enter sends it whole. The last screen is the race #117 is about: a kickoff pasted and entered as the process starts, before its prompt is drawn, is lost: 8 s later the box is empty and no session was made. Paths sanitized: the workspace is /work/repo.",
+ "about": "Kimi Code 2.9.0's input box under a kickoff's paste, as `capture-pane -p` gives it, measured for task #117 (KB1R) the way tests/capture_kimi_screens.py measures (#112): a window a fleet window's size (120x40, the fleet's own tmux config), its home as a fleet launch leaves it (KimiAdapter.fleet_settings, the launch's variables: no folder-trust question), its model the native suite's loopback stub (a fake key, no account), every proxy a closed loopback port. Each paste is a bracketed `paste-buffer -p`, as the fleet types a prompt. `box` is what sits in its input box (kimi_screen.composer_text); `pasted` the text pasted. A paste of a few lines sits there a row each; a long one is drawn as its chip, `[paste #N +M lines]`, and its Enter sends it whole. The last screen is the race #117 is about: a kickoff pasted and entered as the process starts, before its prompt is drawn, is lost: 8 s later the box is empty and no session was made. Paths sanitized: the workspace is /work/repo. The one-paragraph kickoff (#1044) was measured the same way on 1 January 2027, in a Linux container with no network: at most 10 lines and over 1,000 characters, it is drawn as `[paste #N M chars]`; 2.12.0 draws the same.",
  "version": "2.9.0",
  "screens": [
   {
@@ -168,6 +168,35 @@
     "                                                                                                context: 1% (1.2k/256k)"
    ],
    "box": ""
+  },
+  {
+   "what": "a one-paragraph kickoff pasted, before its Enter: its chip",
+   "rows": [
+    "",
+    " ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮",
+    " │                                                                                                                    │",
+    " │  ▐█▛█▛█▌  Welcome to Kimi Code!                                                                                    │",
+    " │  ▐█████▌  Send /help for help information.                                                                         │",
+    " │                                                                                                                    │",
+    " │  Directory: /work/repo                                                                                             │",
+    " │  Session:                                                                                                          │",
+    " │  Model:     native-fixture                                                                                         │",
+    " │  Version:   2.9.0                                                                                                  │",
+    " │                                                                                                                    │",
+    " ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+    "",
+    "   No session yet — one will be created on your first message.",
+    "   tmux extended-keys-format is xterm. Kimi Code works best with csi-u. Add `set -g extended-keys-format csi-u` to",
+    " ~/.tmux.conf and restart tmux.",
+    "",
+    " ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮",
+    " │ > [paste #1 1321 chars]                                                                                            │",
+    " ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+    " Never Ask  native-fixture thinking  /work/repo  master    shift+enter: newline | ctrl+c: cancel",
+    "                                                                                                   context: 0% (0/256k)"
+   ],
+   "box": "[paste #1 1321 chars]",
+   "pasted": "rlx starts this agent on one long paragraph, as a person writes a brief in one go, with no line break in it at all, and waits until the agent has taken it. rlx starts this agent on one long paragraph, as a person writes a brief in one go, with no line break in it at all, and waits until the agent has taken it. rlx starts this agent on one long paragraph, as a person writes a brief in one go, with no line break in it at all, and waits until the agent has taken it. rlx starts this agent on one long paragraph, as a person writes a brief in one go, with no line break in it at all, and waits until the agent has taken it. rlx starts this agent on one long paragraph, as a person writes a brief in one go, with no line break in it at all, and waits until the agent has taken it. rlx starts this agent on one long paragraph, as a person writes a brief in one go, with no line break in it at all, and waits until the agent has taken it. rlx starts this agent on one long paragraph, as a person writes a brief in one go, with no line break in it at all, and waits until the agent has taken it. rlx starts this agent on one long paragraph, as a person writes a brief in one go, with no line break in it at all, and waits until the agent has taken it. rlx starts this agent on one long paragraph, as a person writes a brief i"
   },
   {
    "what": "a kickoff pasted and entered at launch, 8 s later: lost",

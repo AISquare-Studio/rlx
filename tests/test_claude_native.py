@@ -264,6 +264,9 @@ class Stub(ThreadingHTTPServer):
         self.gets: list[str] = []
         """Every path asked with a ``GET``, in order. Not ``asked``: the Kimi suite's
         ``KimiService`` keeps the configs it is asked for there when a test gives it one."""
+        self.rlx_gets: list[str] = []
+        """Those of them rlx asked itself, by its ``User-Agent`` (``claude_kimi.request_headers``):
+        the agent under test asks for its own."""
         self.refuse_next = threading.Event()
         """Set: the next main-loop request is refused with Kimi's quota 429 (``[[quota]]``)."""
 
@@ -312,7 +315,10 @@ class _Messages(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         with self.server.lock:
-            self.server.gets.append(self.path.split("?", 1)[0])
+            path = self.path.split("?", 1)[0]
+            self.server.gets.append(path)
+            if (self.headers.get("user-agent") or "").startswith("aisquare-cli/"):
+                self.server.rlx_gets.append(path)
         self._send(404, b"{}")
 
     def do_POST(self) -> None:

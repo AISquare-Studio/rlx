@@ -1,6 +1,6 @@
 """The Accounts page's provider box: a Claude Code account on another provider's key, as a box.
 
-``accounts add --kimi`` and ``accounts add --ergo`` as one box each, opened from the add
+``accounts add --kimi --slot`` and ``accounts add --ergo`` as one box each, opened from the add
 button's ▾ (Kimi Code, Amazon Ergo) or a provider row's *Replace key* (#106). Both are
 :class:`ProviderAddScreen`: what the key is for (while an account of that provider exists), the
 key, typed hidden, the provider's own pins beside each other, a status line, *Add* and
@@ -14,7 +14,7 @@ one's, nor a rotated key make a second account. Choosing an account shows its pi
 re-key keeps unless they are changed here. The key is held in the field alone until the add:
 never shown, logged or kept here.
 
-Kimi Code's box is ``ui.kimi_dialog.KimiAddScreen`` (its region and model). Amazon Ergo's is
+Kimi's box is ``ui.kimi_dialog.KimiKeyScreen`` (its region and model). Amazon Ergo's is
 :class:`ErgoAddScreen` here: the AWS Region the Bedrock API key was made in, and the inference
 profile (global, or US only).
 """
@@ -148,6 +148,9 @@ class ProviderAddScreen(ModalScreen[Any]):
     """The status line while the key is checked."""
     NO_KEY: ClassVar[str] = ""
     """The status line for *Add* with no key typed."""
+    ADDS: ClassVar[bool] = True
+    """Whether the box adds an account too. ``False`` for one that only replaces the key of an
+    account there is (Kimi's, since 0.10.8): its button says so, and it never makes a slot."""
 
     def __init__(
         self, existing: Sequence[KeySlot] | None = None, *, replacing: int | None = None
@@ -200,12 +203,14 @@ class ProviderAddScreen(ModalScreen[Any]):
         with Vertical():
             yield Static(self.intro(), classes="picker-header")
             if self._existing:  # its prompt is its label: the box fits 80x24 with it
+                choices = [(one.words, str(one.slot)) for one in self._existing]
+                if self.ADDS:
+                    choices.append((f"Add another {self.short} account", ADD_ANOTHER))
                 target: Select[str] = Select(
-                    [
-                        *((one.words, str(one.slot)) for one in self._existing),
-                        (f"Add another {self.short} account", ADD_ANOTHER),
-                    ],
-                    prompt="Choose: replace an account's key, or add another",
+                    choices,
+                    prompt="Choose: replace an account's key, or add another"
+                    if self.ADDS
+                    else "Choose the account whose key to replace",
                     allow_blank=True,
                     # A row's Replace key: that account, chosen, and shown. Set after the
                     # constructor, the value took but the Select kept showing its prompt.
@@ -221,7 +226,8 @@ class ProviderAddScreen(ModalScreen[Any]):
                 yield from self.pins(self._replacing)
             yield Static("", id=self._part_id("status"), classes="provider-status")
             with Horizontal(classes="picker-buttons"):
-                yield Button("Add", id=self._part_id("add"), variant="primary")
+                does = "Add" if self.ADDS else "Replace"
+                yield Button(does, id=self._part_id("add"), variant="primary")
                 yield Button("Cancel", id=self._part_id("cancel"))
 
     def on_mount(self) -> None:
@@ -273,6 +279,9 @@ class ProviderAddScreen(ModalScreen[Any]):
                 self._say("Choose what this key is for first.", refused=True)
                 return
             slot = None if target == ADD_ANOTHER else str(target)
+        if slot is None and not self.ADDS:  # the account was removed while the page was open
+            self._say("That account is gone: there is no key to replace.", refused=True)
+            return
         key = self.query_one(f"#{self._part_id('key')}", Input).value
         if not key.strip():
             self._say(self.NO_KEY, refused=True)
@@ -291,7 +300,7 @@ class ProviderAddScreen(ModalScreen[Any]):
             self.dismiss(event.worker.result)
         elif event.state in (WorkerState.ERROR, WorkerState.CANCELLED):
             self.query_one(f"#{self._part_id('add')}", Button).disabled = False
-            self._say(f"✗ {failure_words(event.worker.error)}", refused=True)
+            self._say(f"✗ {failure_words(event.worker.error, adds=self.ADDS)}", refused=True)
 
     def _say(self, text: str, *, refused: bool = False) -> None:
         """``text`` on the box's status line: a refusal in the theme's own error ink (its CSS's
@@ -389,16 +398,16 @@ class ErgoAddScreen(ProviderAddScreen):
         )
 
 
-def failure_words(error: BaseException | None) -> str:
+def failure_words(error: BaseException | None, *, adds: bool = True) -> str:
     """What a box says of a failed add: the service's own words for what it knows (a key the
     provider refused, or the plan it took the key on, the provider out of reach, no Claude
     Code, a bridge that would not start), the error's for anything else."""
     if isinstance(error, provider_slots.KeyRejected | provider_slots.PlanRefused):
-        return f"{error}. Nothing was added."
+        return f"{error}. Nothing was {'added' if adds else 'changed'}."
     if isinstance(error, (accounts_service.AccountsError, provider_core.ModelRefused)):
         return str(error)
     if error is None:
-        return "the add was cancelled; nothing was added"
+        return f"it was cancelled; nothing was {'added' if adds else 'changed'}"
     return f"{type(error).__name__}: {error}"
 
 

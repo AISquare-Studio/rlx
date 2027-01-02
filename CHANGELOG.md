@@ -8,6 +8,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Kimi Code is there without a switch.** [Kimi Code](https://www.kimi.com/code/), Kimi's own
+  coding agent, runs beside Claude Code and Codex like them: in Spawn, in *+ Add account*, on the
+  Accounts page, in the sidebar and in `rlx doctor`. Where the `kimi` program is missing, rlx says
+  where to get it. It was an experiment that you had to turn on, and now needs no setting. A home
+  where it was off gains the offer and nothing else, and rlx picks a Kimi Code account by itself
+  only once you enable it, as before: until then its row says *not enabled*. If you enabled one in an
+  earlier rlx and then turned Kimi Code off, the account waits for you in the same way: press
+  *Enable* on its row, or run `rlx accounts enable <slot>`, to have rlx pick it by itself again. The
+  same holds if you turned Kimi Code on with
+  `AISQUARE_EXPERIMENTAL_KIMI` alone. What came with the setting is
+  there for everyone. The sidebar says every agent's accounts in one line, such as
+  `● Accounts: ✻3 58% >_1 70%`, and in words when you hover over it. Spawn lists every agent's
+  accounts, each with its agent's mark, and the one you pick brings its agent. The
+  [guide](docs/kimi-code.md) has the rest.
 - **opencode agents (experimental, off until you turn it on).** rlx runs
   [opencode](https://opencode.ai) agents beside Claude Code and Codex. Install opencode, 2.7.0 or
   newer, turn it on in Settings ▸ App settings ▸ Experimental or with `rlx config set
@@ -27,8 +41,51 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   yes once, with *Take back* beside it, and Settings lists them all. The
   [guide](docs/opencode.md) has the rest.
 
+### Changed
+
+- **Claude Code on a Kimi key is no longer offered: Kimi Code takes its place.** *+ Add account* has
+  no entry for it, and `rlx accounts add --kimi` names `rlx accounts add --agent kimi` instead. An
+  account you have stays as it is: it runs, is picked and is resumed as before, you can replace its
+  key (*Replace key*, or `rlx accounts add --kimi --slot <slot>`) and remove it. It is now called
+  *Claude Code on Kimi*, so that you can tell it from Kimi Code.
+
 ### Fixed
 
+- **A long first prompt in one paragraph starts a Kimi Code agent.** Over 1,000 characters in at
+  most ten lines, it stayed unsent in the agent's input box, and every later message to that agent
+  became a board note. rlx now knows how Kimi Code shows such a text, sends it, and still never
+  sends a long text that you pasted there yourself. (#1044)
+- **A Kimi Code agent that starts slowly still gets its task.** On a busy machine Kimi Code can take
+  longer than 20 seconds to draw its prompt. rlx gave up then: the agent stood at an empty prompt,
+  its first message was never sent, and its task never began. rlx now waits up to two minutes, as it
+  does for Claude Code.
+- **Kimi Code's own suggestion no longer keeps messages out.** Since 2.12.0 Kimi Code suggests your
+  next prompt in its empty input box. rlx took that for something you had typed, so a message to the
+  agent became a board note, and the agent did not leave when it was stopped. rlx now tells the two
+  apart. In the Kimi Code accounts you add in rlx it also turns the suggestions off, as each one costs
+  a request to the model after every turn; the [guide](docs/kimi-code.md) says how to have them. Your
+  own `~/.kimi-code` keeps them.
+- **A Kimi Code agent's turn no longer hangs when rlx is updated at that moment.** A prompt sent in
+  the instant in which the `rlx` program was being replaced could leave Kimi Code 2.9.0 in a turn
+  that never ended. This holds from the first update after this one.
+- **Your own Kimi Code login can be enabled.** For a login that you made with `kimi login`, *Enable*
+  and `rlx accounts enable` ended in an error, and rlx never picked it by itself. rlx now keeps your
+  choice in its own folder and writes nothing into `~/.kimi-code` for it.
+- **Every account that waits for you to enable it says so.** Only an account on another provider's
+  key was marked in `rlx accounts`, and none on the Accounts page. Now each says *not enabled* on the
+  page, and `(auto off)` with the command that enables it in `rlx accounts`.
+- **An old Kimi Code of your own is no fault of rlx's setup.** Where nothing in rlx uses Kimi Code,
+  `rlx doctor` says that the installed release is too old for rlx, and no longer warns of it.
+- **A Kimi Code agent whose turn is over no longer shows as working or needing you.** An answer
+  that reached rlx after the turn had failed, for example on a used-up quota, or after you stopped
+  it with Esc, put the agent back to *working* for good, and an approval request could leave *needs
+  you* on an agent that only waited for its next prompt. (#1040)
+- **Welcome no longer announces a question that Kimi Code does not ask.** It said that Kimi Code
+  asks whether you trust the folder, and after the start it told you to answer that. rlx tells Kimi
+  Code so itself, as it starts one.
+- **A company proxy's refusal is no longer taken for Kimi's.** When something between you and Kimi
+  answered a 403 of its own, `rlx doctor --live` said that Kimi had accepted the key. It now says
+  that nothing is known of the key, and quotes only words that are Kimi's. (#1041)
 - **An account an agent works on is not taken away under it.** `rlx accounts remove`, and Remove on
   the Accounts page, refuse while an agent of the fleet runs on the account, and name the agent. It
   was so for Kimi and Ergo accounts only. `--force` removes it all the same.
