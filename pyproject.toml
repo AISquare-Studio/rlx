@@ -48,7 +48,7 @@ dependencies = [
   # CLI was ported to it; 0.30 may be another. Move the cap once the CLI tests pass on it.
   # tests/test_dependency_bounds.py and tests/test_typer_is_capped_below_0_30.py fail if
   # this cap goes.
-  "typer>=0.26.8,<0.30",
+  "typer>=0.26.8,<0.32",
   "rich>=14.3",  # rich.cells.split_graphemes (cli/ui/terminal) exists from 14.3.0
   "pydantic>=2.13.4",
   "tomli-w>=1.2.0",
