@@ -166,6 +166,10 @@ def test_a_hook_whose_rlx_is_away_for_a_moment_is_no_hooks_no(tmp_path: Path) ->
         assert "-P" in args[:module], "a project's own aisquare folder is never run"
         assert ("-E" in args[:module]) == (kimi_asks.HOOK in args), hook
 
+    wrapped = f"{sys.executable} -P tap.py log -m aisquare hook agent-event --agent kimi"
+    spec = next(spec for spec in kimi.KimiAdapter().capabilities.hooks if spec.event == "Stop")
+    assert get_adapter("kimi").hook_entry(spec, wrapped)["command"] == wrapped, "a module already"
+
     prompt = next(hook for hook in hooks if hook["event"] == "UserPromptSubmit")
     program, *args = shlex.split(prompt["command"])
     env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}

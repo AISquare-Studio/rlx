@@ -1032,14 +1032,18 @@ def _as_dicts(settings: Mapping[str, Any]) -> dict[str, Any]:
 
 def _by_module(command: str, hook: str) -> str:
     """``command`` (``<aisquare> hook <hook> …``) with this interpreter's ``-m aisquare`` as its
-    program (:meth:`KimiAdapter.hook_entry`); as it was where it names no such hook."""
+    program (:meth:`KimiAdapter.hook_entry`); as it was where it names no such hook, or, but for
+    :data:`ASKS_HOOK`'s, runs the module already."""
     from aisquare.core import selfcli
     from aisquare.core.agents import quote_hook_word
 
     head, said, tail = command.rpartition(f" hook {hook}")
     if not said or not head:
         return command
-    invoke = selfcli.isolated_argv_for if hook == kimi_asks.HOOK else selfcli.argv_for
+    asks = hook == kimi_asks.HOOK
+    if not asks and head.endswith(" -m aisquare"):
+        return command
+    invoke = selfcli.isolated_argv_for if asks else selfcli.argv_for
     return " ".join(quote_hook_word(word) for word in invoke([])) + said + tail
 
 
