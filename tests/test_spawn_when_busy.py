@@ -402,8 +402,10 @@ module with an agent menu's Restart, which is."""
 
 def _presses_built(text: str) -> list[tuple[int, bool]]:
     """Every ``PersonsPress`` built in ``text`` (a module's source), however it is named, with
-    its line and whether it can ask for *Spawn anyway*: any argument but ``via`` (``anyway=``,
-    positional, ``**`` spread), or a ``replace(..., anyway=...)`` of one."""
+    its line and whether it can ask for *Spawn anyway*: any argument but ``via`` and
+    ``ends_unlisted`` (``anyway=``, positional, ``**`` spread), or a ``replace(..., anyway=...)``
+    of one. ``ends_unlisted`` is the yes to another question (HM1: closing the window an agent
+    still runs in), and passes no hold."""
     found: list[tuple[int, bool]] = []
     for node in ast.walk(ast.parse(text)):
         if not isinstance(node, ast.Call):
@@ -411,7 +413,9 @@ def _presses_built(text: str) -> list[tuple[int, bool]]:
         func = node.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
         if name == "PersonsPress":
-            anyway = bool(node.args) or any(k.arg != "via" for k in node.keywords)
+            anyway = bool(node.args) or any(
+                k.arg not in ("via", "ends_unlisted") for k in node.keywords
+            )
             found.append((node.lineno, anyway))
         elif name == "replace" and any(k.arg == "anyway" for k in node.keywords):
             found.append((node.lineno, True))
@@ -425,6 +429,8 @@ def test_the_scan_finds_a_press_built_any_way() -> None:
     assert _presses_built("fleet_service.PersonsPress(True)") == [(1, True)]
     assert _presses_built("PersonsPress()") == [(1, False)]
     assert _presses_built("x = 1\nPersonsPress(via='rlx app')") == [(2, False)]
+    assert _presses_built("PersonsPress(via='rlx app', ends_unlisted=True)") == [(1, False)]
+    assert _presses_built("PersonsPress(ends_unlisted=True, anyway=True)") == [(1, True)]
     assert _presses_built("PersonsPress(**asked)") == [(1, True)]
     assert _presses_built("PersonsPress(anyway=False)") == [(1, True)]
     assert _presses_built("dataclasses.replace(press, anyway=True)") == [(1, True)]
