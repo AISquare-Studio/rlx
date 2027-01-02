@@ -409,8 +409,8 @@ class TmuxSilent(FleetError):
 
 
 TMUX_SILENT = (
-    "tmux did not answer, so rlx cannot tell whether it still runs in a window from before these "
-    "files were used. Nothing was started or ended: try again"
+    "tmux did not answer, so rlx cannot tell what still runs in windows from before these files "
+    "were used. Nothing was started or ended: try again"
 )
 
 
@@ -1351,6 +1351,12 @@ class PlacedPane:
         return self.server().run(
             "display-message", "-p", "-t", self.pane_id, "#{pane_start_command}"
         )
+
+    def start_folder(self) -> Path | None:
+        """The folder tmux opened it in (``#{pane_start_path}``), ``None`` for a tmux that does
+        not say. Raises ``TmuxError`` as the tmux call does."""
+        said = self.server().run("display-message", "-p", "-t", self.pane_id, "#{pane_start_path}")
+        return Path(said.rstrip("\n")) if said.strip() else None
 
     def erase(self, typed: str) -> None:
         """Take back ``typed``, read unsent in the agent's input box, one Backspace for each
@@ -3303,6 +3309,7 @@ def _fork_label(
     store: ContextStore,
     trees: Path | None,
     codename: str | None,
+    unlisted: Collection[str] = (),
 ) -> str:
     """The label a FORK takes: ``wanted``, or the next ``<role>-<n>``, that NOTHING holds.
 
@@ -3342,6 +3349,8 @@ def _fork_label(
         if holder is not None:
             state = "a live agent" if holder.ended_at is None else "an agent that has ended"
             return f"it is the label of {state} ({holder.id})"
+        if label in unlisted:
+            return "an agent runs under it in a window from before these files were used"
         if trees is None:
             return None
         if (trees / label).exists():
@@ -8018,6 +8027,25 @@ def spawn(
         board_and_hub if board_and_hub is not None else _spawn_board_and_hub(project, role, hub)
     )
     use_worktree = role_config.worktree if worktree is None else worktree
+    # A name, and the worktree named for it, that an agent has in a window from before these files
+    # were used (HM1): passed over, and refused where the person gave it or a role has no other.
+    unlisted = (
+        _names_unlisted_windows_have(project, project.root / config.worktree_dir)
+        if brings_back is None
+        else {}
+    )
+    only_name = _fixed_label(role, label, manager=manager)
+    its_name = only_name or label
+    if its_name is not None and its_name in unlisted:
+        another = "" if only_name is not None else ", or give the new agent another name"
+        raise _runs_unlisted(
+            project,
+            its_name,
+            unlisted[its_name],
+            certain=False,
+            then=f"start {its_name}{another}",
+        )
+    held |= set(unlisted)
     with store_session() as store:
         task = _task_for(store, board, task_id)
         resolved_task_id = task.id if task is not None else None
@@ -8038,6 +8066,7 @@ def spawn(
                 store=store,
                 trees=project.root / config.worktree_dir if use_worktree else None,
                 codename=observed,
+                unlisted=unlisted,
             )
         else:
             # A new tree's place is held where a relabelled agent still works in it; a
@@ -10565,6 +10594,10 @@ class _Unlisted:
     name: str
     conversation: str | None
     """The one it was started on, where that is certain (:func:`_conversation_launched`)."""
+    agents: bool
+    """Whether an agent was launched in it, as the fleet launches one."""
+    folder: Path | None
+    """The folder it was opened in: an agent's worktree, where it has one."""
 
     def runs(self, conversation: Collection[str]) -> bool:
         """Whether it was started on that conversation: it is that agent for certain then."""
@@ -10639,14 +10672,51 @@ def _unlisted_windows() -> list[_Unlisted]:
             continue
         pane = PlacedPane(session.address, window.pane_id, _now(), config, window.server_started)
         try:
-            command = pane.start_command()
+            command, folder = pane.start_command(), pane.start_folder()
         except TmuxError as exc:
             with contextlib.suppress(TmuxError):
                 if pane.facts_or_raise() is None:
                     continue  # it closed meanwhile
             raise TmuxSilent(TMUX_SILENT) from exc
-        found.append(_Unlisted(pane, session, window.name, _conversation_launched(command)))
+        conversation = _conversation_launched(command)
+        agents = "launch" in command.split()
+        found.append(_Unlisted(pane, session, window.name, conversation, agents, folder))
     return found
+
+
+def _unlisted_in(project_id: str, unlisted: Sequence[_Unlisted]) -> list[_Unlisted]:
+    """Those of ``unlisted`` in the tmux sessions of the project's fleet: by its codename, and by
+    the number a second session of that name gets (:func:`_new_session_window`), where that is
+    not another project's codename."""
+    codename = _stored_codename(project_id)
+    if codename is None or not unlisted:
+        return []
+    with store_session() as store:
+        others = {session_name(one) for one in store.codenames_in_use() if one != codename}
+    its = re.compile(rf"{re.escape(session_name(codename))}(-\d+)?")
+    return [
+        one
+        for one in unlisted
+        if its.fullmatch(one.session.name) and one.session.name not in others
+    ]
+
+
+def _names_unlisted_windows_have(project: ProjectInfo, trees: Path) -> dict[str, _Unlisted]:
+    """The names a new agent of ``project`` may not take, each with the window that has it: an
+    agent at work in a window from before these files were used has its label, and the worktree
+    under ``trees`` that is named for it. These files know nothing of one that was made after
+    them, and a new agent took its name and sat in its worktree, on its branch. Nothing is asked
+    but in files that were put back."""
+    if home_mark.put_back_at(paths.aisquare_home()) is None:
+        return {}
+    names: dict[str, _Unlisted] = {}
+    for one in _unlisted_in(project.id, _unlisted_windows()):
+        if not one.agents:
+            continue
+        names[one.name] = one
+        if one.folder is not None and _same_dir(one.folder.parent, trees):
+            names.setdefault(one.folder.name, one)
+    return names
 
 
 def _was_there_before(row_id: str | None) -> bool:
@@ -10684,10 +10754,8 @@ def _unlisted_of(
     for one in unlisted:
         if one.runs(conversation):
             return one, True
-    codename = _stored_codename(project.id)
-    named = session_name(codename) if codename is not None else None
-    for one in unlisted:
-        if one.name == label and one.session.name == named:
+    for one in _unlisted_in(project.id, unlisted):
+        if one.name == label:
             return one, False
     return None
 
@@ -10717,10 +10785,12 @@ def running_unlisted(rows: Iterable[FleetAgent]) -> frozenset[str]:
 @dataclass(frozen=True)
 class RunsFromBefore:
     """An agent that is down by these files, and a window opened from others that runs it, or
-    that may: it has the agent's name, and rlx cannot tell what is in it."""
+    that may: it has the agent's name, and rlx cannot tell what is in it. Or one that these files
+    do not know at all (``row`` ``None``), as it was made after them."""
 
     project: ProjectInfo
-    row: FleetAgent
+    label: str
+    row: FleetAgent | None
     certain: bool
     window: str
     """Which window it is, in words."""
@@ -10729,8 +10799,9 @@ class RunsFromBefore:
 
 
 def agents_running_unlisted() -> list[RunsFromBefore]:
-    """What doctor says of every project: :func:`running_unlisted`, and the agents that are not
-    started because a window has their name."""
+    """What doctor says of every project: :func:`running_unlisted`, the agents that are not
+    started because a window has their name, and those in windows from before that these files do
+    not know at all."""
     since = home_mark.put_back_at(paths.aisquare_home())
     if since is None:
         return []
@@ -10740,8 +10811,9 @@ def agents_running_unlisted() -> list[RunsFromBefore]:
             for row in store.fleet_label_heads()
             if row.created_at < since
         ]
-    unlisted = _unlisted_windows() if heads else []
-    said = []
+        projects = store.list_projects()
+    unlisted = _unlisted_windows()
+    said, told = [], set()
     for project, row in heads:
         if project is None:
             continue
@@ -10749,8 +10821,14 @@ def agents_running_unlisted() -> list[RunsFromBefore]:
         found = _unlisted_of(project, row.label, its_own, unlisted)
         if found is not None and (found[1] or row.ended_at is not None):
             one, certain = found
+            told.add(one.pane)
             shows = one.session.attach_command()
-            said.append(RunsFromBefore(project, row, certain, _its_window(one), shows))
+            said.append(RunsFromBefore(project, row.label, row, certain, _its_window(one), shows))
+    for project in projects if unlisted else ():
+        for one in _unlisted_in(project.id, unlisted):
+            if one.agents and one.pane not in told:
+                shows = one.session.attach_command()
+                said.append(RunsFromBefore(project, one.name, None, False, _its_window(one), shows))
     return said
 
 
@@ -10759,9 +10837,16 @@ def _its_window(one: _Unlisted) -> str:
 
 
 def _runs_unlisted(
-    project: ProjectInfo, label: str, found: _Unlisted, certain: bool
+    project: ProjectInfo,
+    label: str,
+    found: _Unlisted,
+    certain: bool,
+    *,
+    done: str = "started",
+    then: str | None = None,
 ) -> RunsUnlisted:
-    """The refusal to start ``label`` beside ``found``: which agent, and the way on."""
+    """The refusal to start ``label`` beside ``found``, or to call it stopped (``done``): which
+    agent, and the way on (``then``, once what runs there has ended)."""
     if certain:
         return RunsUnlisted(
             f"{label} still runs in a window from before these files were used, so it was not "
@@ -10771,10 +10856,15 @@ def _runs_unlisted(
         f"`{shell_line.command_line(found.session.attach_command())}` shows it",
         app=f"It is {_its_window(found)}",
     )
+    runs = (
+        "a window with that name runs in this project's fleet"
+        if found.name == label
+        else "an agent runs in the worktree of that name"
+    )
     return RunsUnlisted(
-        f"{label} was not started: a window with that name runs in this project's fleet, from "
-        f"before these files were used, and rlx cannot tell what is in it. {way}. End what runs "
-        f"there first, then start {label} again"
+        f"{label} was not {done}: {runs}, from before these files were used, and rlx cannot "
+        f"tell what is in it. {way}. End what runs there first, then "
+        f"{then or f'start {label} again'}"
     )
 
 
@@ -10819,7 +10909,21 @@ def _end_its_unlisted_window(
             return None
         if live is not None and live.id != row.id:
             return None  # another agent has the label now
-    return row if _end_unlisted(row) and row.ended_at is not None else None
+    if _end_unlisted(row):
+        return row if row.ended_at is not None else None
+    if _was_there_before(row.id) and not _runs_where_its_record_says(row):
+        its_own = _conversation_of(row.session_id, row.id)
+        found = _unlisted_of(project, row.label, its_own, _unlisted_windows())
+        if found is not None:  # only its name fits: it may run on there, so it is not stopped
+            raise _runs_unlisted(
+                project, row.label, *found, done="stopped", then=f"stop {row.label} again"
+            )
+    return None
+
+
+def _runs_where_its_record_says(row: FleetAgent) -> bool:
+    placed = resolve_place(row)
+    return isinstance(placed, Placed) and _pane_alive(placed.pane)
 
 
 def _end_unlisted(row: FleetAgent) -> bool:
@@ -10847,6 +10951,63 @@ def _end_unlisted(row: FleetAgent) -> bool:
                 )
             _sleep(0.05)
     return bool(runs)
+
+
+def _end_unlisted_for_its_restart(
+    project: ProjectInfo, agent: FleetAgent, session: TeamSession | None, notes: list[str]
+) -> list[TeamTask]:
+    """:func:`_end_unlisted` for the restart a person said yes to, and the tasks ``agent`` has
+    claimed, which are its own again once it is back (:func:`_its_own_again`).
+
+    The program in that window tells these files of its end as the window closes. Marked as a
+    hand-over's, that end leaves the claims for the one that comes back; unmarked it put them on
+    the board a second before the start, where anybody takes them."""
+    if session is None:
+        _end_unlisted(agent)
+        return []
+    with store_session() as store:
+        doing = store.team_tasks(_board_of_row(agent), status="doing")
+    _mark_handing_over(project, agent, session, "restart", agent.label)
+    try:
+        _end_unlisted(agent)
+    finally:
+        left = _unmark_handing_over(session)
+        if left is not None:
+            notes.append(left)
+    return [task for task in doing if task.claimed_by == session.id]
+
+
+def _its_own_again(live: FleetAgent, tasks: Sequence[TeamTask]) -> list[str]:
+    """Claim for ``live`` each of ``tasks`` that its end put back on the board all the same, and
+    say which somebody else has claimed since."""
+    notes = []
+    lease = _now() + timedelta(minutes=orchestrator.lease_minutes())
+    for task in tasks:
+        said = f"its task “{task.title}” was claimed by another agent meanwhile"
+        try:
+            with store_session() as store:
+                now = store.get_task(task.id)
+                if now is None or now.status not in ("todo", "doing"):
+                    continue  # finished, or dropped
+                if now.status == "doing" and now.claimed_by in (live.session_id, task.claimed_by):
+                    continue
+                free = now.status == "todo" and live.session_id is not None
+                if free and store.claim_task(task.id, live.session_id or "", lease):
+                    _team()._emit(
+                        store,
+                        task.project_id,
+                        "task_claimed",
+                        task.title,
+                        session_id=live.session_id,
+                        task_id=task.id,
+                    )
+                    continue
+                if now.status == "todo" and live.session_id is None:
+                    said = f"its task “{task.title}” is on the board again: tell it to claim it"
+        except Exception as exc:
+            said = f"its task “{task.title}” could not be claimed for it again ({exc})"
+        notes.append(said)
+    return notes
 
 
 def _already_back(project: ProjectInfo, label: str, live: FleetAgent) -> AlreadyBack:
@@ -14966,7 +15127,11 @@ def _statuses(
         else status
         for status in statuses
     ]
-    down = [status.agent for status in statuses if status.state in ("paused", "exited", "lost")]
+    down = [
+        status.agent
+        for status in statuses
+        if status.state in ("paused", "exited", "lost") or status.held
+    ]
     running_still = running_unlisted(down)
     statuses = [
         status.model_copy(update={"runs_unlisted": True, "detail": RUNS_UNLISTED_DETAIL})
@@ -22937,8 +23102,9 @@ def restart(
     # Another agent on its conversation, under any label (#1014): said before this one is
     # stopped. One already down that starts fresh begins a conversation of its own.
     resumes = agent.session_id if agent.ended_at is None or not fresh else None
+    its_tasks: list[TeamTask] = []
     if press is not None and press.ends_unlisted:
-        _end_unlisted(agent)
+        its_tasks = _end_unlisted_for_its_restart(project, agent, session, notes)
     _refuse_a_second_copy(project, agent.label, resumes, but=agent.id)
     if before_stop is not None:
         before_stop()
@@ -23128,6 +23294,7 @@ def restart(
             nudge_manager(project.id, reason=f"{label} exited", board=_board_of_row(agent))
         raise
     notes.extend(more)
+    notes += _its_own_again(receipt.agent, its_tasks)
     typed = receipt.prompt_typed
     how = _how_started(resumed, typed=typed, brief=onto is not None)
     onto_named = f" onto {claude_accounts_core.agent_label(onto)}" if onto is not None else ""
