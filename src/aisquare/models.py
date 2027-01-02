@@ -2599,6 +2599,11 @@ class FleetAgentStatus(BaseModel):
     run on where no client reaches it. Its state is ``unknown`` whatever its board says, and
     its pane id is no pane of its own there: that server numbers its panes from ``%0``
     again."""
+    runs_unlisted: bool = Field(default=False, exclude=True)
+    """A ``paused`` row whose agent runs all the same, in a window that the files of rlx in use
+    know nothing of: the person went on from older files while it ran (HM1,
+    ``services.fleet.running_unlisted``). It is never resumed beside itself; the app offers
+    *Restart* alone, which ends it there first. Left out of every dump, as :attr:`done` is."""
     done: bool = Field(default=False, exclude=True)
     """A ``paused`` row auto-stop parked because its agent had finished (AS1,
     ``services.fleet.auto_parked``): shown dim, ``✓ done · #12 in review`` (its ``detail``),

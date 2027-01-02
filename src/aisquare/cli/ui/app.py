@@ -241,9 +241,11 @@ from aisquare.cli.ui.views.agent import (
     RESTART_WORKER,
     AgentRestarted,
     AgentView,
+    RestartUnlisted,
     open_view,
     pausable,
     pause_question,
+    restart_press,
     restart_question,
     said_held_restart,
     said_paused,
@@ -5123,6 +5125,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         )
         self.push_screen(menu, chosen)
 
+    def on_restart_unlisted(self, event: RestartUnlisted) -> None:
+        """*Restart…* on a project's page, of a manager that runs in a window these files know
+        nothing of: as its row's menu restarts it."""
+        self._agent_action(event.status, RESTART)
+
     def _rename_from_menu(self, agent_id: str) -> None:
         refusal = self.sidebar.open_agent_rename(agent_id)
         if refusal is not None:
@@ -5147,9 +5154,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             ask_first(self, pause_box, lambda: self._menu_start(agent, AGENT_PAUSE))
         elif kind == RESTART:
             restart_box: ConfirmActionScreen[bool] = ConfirmActionScreen(
-                RESTART, restart_question(status)
+                RESTART, restart_question(status), always=status.runs_unlisted
             )
-            ask_first(self, restart_box, lambda: self._menu_start(agent, RESTART))
+            press = restart_press(status)
+            ask_first(self, restart_box, lambda: self._menu_start(agent, RESTART, press=press))
 
     def _menu_start(
         self, agent: FleetAgent, kind: str, *, press: fleet_service.PersonsPress | None = None

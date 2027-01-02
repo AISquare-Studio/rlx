@@ -287,6 +287,15 @@ alive and parked (#146), not gone. The fleet's own set, which Stop and ``--all``
 a third copy of it could count as alive what they leave, or the reverse (review of #266,
 round 3)."""
 STOP_STATES: frozenset[str] = ALIVE_STATES | {"exited", "paused"}
+
+
+def may_stop(status: FleetAgentStatus) -> bool:
+    """Whether *Stop* is offered for ``status``, here and on every other page. Not for an agent
+    that runs in a window these files know nothing of: a Stop took it off every page, and its
+    *Restart* ends it there and goes on with it (HM1)."""
+    return status.state in STOP_STATES and not status.runs_unlisted
+
+
 """Where **Stop** is offered — the agent view's button and the sidebar's ``x`` ask
 this one constant, never a copy of it: a process to stop (``ALIVE_STATES``), or an
 exited agent's dead window — `remain-on-exit` keeps it for the last screen, and Stop
@@ -4871,6 +4880,6 @@ class Sidebar(Vertical):
         for statuses in agents.values():
             for status in statuses:
                 if status.agent.id == agent_id:
-                    if status.state in STOP_STATES:
+                    if may_stop(status):
                         self.post_message(StopAgent(status.agent.project_id, agent_id))
                     return

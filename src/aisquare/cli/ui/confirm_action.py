@@ -87,9 +87,11 @@ class ConfirmActionScreen(ModalScreen[ResultT], Generic[ResultT]):
     """The action's button, never the tick first in the box: Enter acts. The app's ``*`` focused
     the first focusable, the tick, and Enter ticked it (review of #477, M1)."""
 
-    def __init__(self, kind: str, question: Text | None = None) -> None:
+    def __init__(self, kind: str, question: Text | None = None, *, always: bool = False) -> None:
         super().__init__()
         self.kind = kind
+        self.always = always
+        """Asked whatever *Don't ask again* says, and without that tick: no everyday question."""
         self._question = question if question is not None else Text()
         self.saved_ui: UiSettings | None = None
         """``[ui]`` as *Don't ask again* saved it, once it has; ``None`` until then."""
@@ -114,7 +116,8 @@ class ConfirmActionScreen(ModalScreen[ResultT], Generic[ResultT]):
         with Vertical():
             yield Static(self.question(), classes="picker-header", id=f"{self.kind}-question")
             yield Static(id=f"{self.kind}-status", classes="picker-note")
-            yield Checkbox("Don't ask again", False, id=self.dont_ask_id, classes="dont-ask")
+            if not self.always:
+                yield Checkbox("Don't ask again", False, id=self.dont_ask_id, classes="dont-ask")
             with Horizontal(classes="picker-buttons"):
                 yield Button(
                     self.verb(),
@@ -147,7 +150,9 @@ class ConfirmActionScreen(ModalScreen[ResultT], Generic[ResultT]):
         """Ticked at the action's button: the kind joins ``[ui] dont_ask``, once, and the shell
         is told (``UiSettingsChanged``), as App settings shows the reset's line from it. An
         unreadable file is left as it is, and the action goes on regardless."""
-        if self.saved_ui is not None or not self.query_one(f"#{self.dont_ask_id}", Checkbox).value:
+        if self.always or self.saved_ui is not None:
+            return
+        if not self.query_one(f"#{self.dont_ask_id}", Checkbox).value:
             return
         verb = verb_of(self.kind)
         try:
@@ -177,7 +182,7 @@ class ConfirmActionScreen(ModalScreen[ResultT], Generic[ResultT]):
 def ask_first(app: App[Any], screen: ConfirmActionScreen[Any], then: Callable[[], object]) -> bool:
     """``then`` once ``screen`` is confirmed, or at once when its kind does not ask
     (``[ui] dont_ask``, read now). Whether the box was shown."""
-    if not settings_service.asks_first(screen.kind):
+    if not screen.always and not settings_service.asks_first(screen.kind):
         then()
         return False
 

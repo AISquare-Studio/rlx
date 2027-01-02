@@ -13,15 +13,17 @@ from __future__ import annotations
 import re
 import shutil
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.cli.ui import home_gone
+from aisquare.cli.ui.views import fleet_bulk
 from aisquare.core import home_mark, launch_seal, paths, procs, program
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
@@ -152,7 +154,8 @@ def test_no_way_starts_an_agent_that_still_runs_a_second_time(
     assert len(tmux.spawned) == opened, "no window was opened"
     for text in said:
         label = next(one for one in LABELS if one in text)
-        assert f"{label} still runs in a window from before these files were used" in text
+        assert "still runs in a window from before these files were used" in text
+        assert "puts its tasks back on the board" in text
         for verb in ("stop", "restart"):
             ref = (re.escape(project.id), r"[a-z]+-[a-z]+")
             assert re.search(rf"fleet {verb} --project ({'|'.join(ref)}) {label}`", text), text
@@ -163,8 +166,105 @@ def test_the_app_says_it_with_its_own_buttons(
 ) -> None:
     monkeypatch.setattr(program, "in_app", lambda: True)
     for text in (*_one_by_one(project), *_fleet_resume(project)):
-        assert text.endswith("Stop ends it there, then Restart goes on with its conversation")
+        assert text.endswith(
+            "Press Restart on that agent: it ends there, and its conversation goes on here"
+        )
         assert "`" not in text and "rlx fleet" not in text
+
+
+def _claimed(project: ProjectInfo, agent: FleetAgent) -> str:
+    task = _add_task(project, "merge the queue")
+    with store_session() as store:
+        until = datetime.now(UTC) + timedelta(hours=1)
+        assert store.claim_task(task.id, agent.session_id or "", until)
+    return task.id
+
+
+@pytest.fixture
+def with_a_task(tmux: FakeTmux, project: ProjectInfo, tmp_path: Path) -> tuple[FleetAgent, str]:
+    agent = copies._agent(project, tmp_path, label=LABELS[0])
+    task_id = _claimed(project, agent)
+    _go_on_from_older_files(project, tmp_path)
+    return agent, task_id
+
+
+def test_the_app_s_restart_ends_it_there_and_it_goes_on_with_its_conversation_and_task(
+    tmux: FakeTmux, project: ProjectInfo, with_a_task: tuple[FleetAgent, str]
+) -> None:
+    was, task_id = with_a_task
+    [old] = copies._windows(tmux, was.session_id or "")
+    yes = fleet_service.PersonsPress(ends_unlisted=True)
+    fleet_service.restart(project, was.label, agent_id=was.id, press=yes)
+    back = copies._one_copy(tmux, project, was)
+    assert old in tmux.killed and back.pane_id != old and back.session_id == was.session_id
+    with store_session() as store:
+        task = store.get_task(task_id)
+    assert task is not None and task.claimed_by == was.session_id, "its task stayed its own"
+
+
+def test_a_plain_press_ends_no_window(
+    tmux: FakeTmux, project: ProjectInfo, left_running: list[FleetAgent]
+) -> None:
+    with pytest.raises(fleet_service.RunsUnlisted):
+        fleet_service.restart(project, LABELS[0], press=fleet_service.PersonsPress())
+    _each_runs_once(tmux, left_running)
+
+
+def test_the_listing_marks_them_and_only_them(
+    tmux: FakeTmux, project: ProjectInfo, left_running: list[FleetAgent]
+) -> None:
+    _coder(project, label="new")
+    marked = {
+        row.agent.label: (row.runs_unlisted, row.detail)
+        for row in fleet_service.list_agents(project)
+    }
+    assert {label: said[0] for label, said in marked.items()} == {
+        LABELS[0]: True,
+        LABELS[1]: True,
+        "new": False,
+    }
+    assert marked[LABELS[0]][1] == "still runs in a window from before these files were used"
+    fleet_service.stop(project, LABELS[0])
+    assert [row.agent.label for row in fleet_service.list_agents(project) if row.runs_unlisted] == [
+        LABELS[1]
+    ]
+
+
+def test_a_listing_of_any_other_home_looks_for_none(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copies._agent(project, tmp_path, label=LABELS[0])
+    fleet_service.bulk("pause", projects=[project])
+
+    def never() -> list[Any]:
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(fleet_service, "_unlisted_windows", never)
+    assert [row.state for row in fleet_service.list_agents(project)] == ["paused"]
+    assert fleet_service.agents_running_unlisted() == []
+
+
+def test_the_question_before_a_resume_says_who_is_left_and_the_answer_says_it_once(
+    project: ProjectInfo, left_running: list[FleetAgent], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(program, "in_app", lambda: True)
+    plan = fleet_service.bulk_plan("resume", projects=[project])
+    asked = fleet_bulk.plan_text(plan).plain
+    assert fleet_bulk.WILL_RESUME not in asked
+    assert asked.count("still runs in a window from before") == len(LABELS)
+
+    toasts: list[str] = []
+    node = SimpleNamespace(notify=lambda text, **_: toasts.append(text))
+    report = fleet_service.bulk(
+        "resume",
+        projects=[project],
+        shown=plan,
+        on_receipt=lambda receipt: fleet_bulk.agent_toast(cast(Any, node), receipt, "resume"),
+    )
+    assert toasts == [], "each is in the summary, which comes right after"
+    for label in LABELS:
+        assert fleet_bulk.summary_text(report).count(f"{label} (") == 1
+    assert fleet_service.is_paused(project)
 
 
 def test_stopped_and_started_again_it_is_an_agent_like_any_other(
@@ -293,7 +393,7 @@ def test_doctor_names_each_and_its_way_on(
     for label in LABELS:
         assert f"{label} on {project.root.name}" in row.detail
     assert row.fix is not None and "fleet stop" in row.fix and "fleet restart" in row.fix
-    assert row.ui_fix is not None and "Stop" in row.ui_fix and "`" not in row.ui_fix
+    assert row.ui_fix is not None and "press Restart" in row.ui_fix and "`" not in row.ui_fix
     for label in LABELS:
         fleet_service.stop(project, label)
     assert diagnostics._check_running_unlisted() is None

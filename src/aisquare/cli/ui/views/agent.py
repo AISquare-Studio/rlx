@@ -26,9 +26,11 @@ UI thread; the shell's next frame is what repaints, never an optimistic guess.
 
 **Pause** (R17) sits before Stop while the agent has a process, and a paused row shows
 **Resume** in its place, with Restart hidden (restarting a paused row IS its resume): ``[ Pause
-][ Stop ][ Restart ]``, paused ``[ Resume ][ Stop ]``. Pause is ``fleet_service.pause_agent``,
-pinned to the row: it exits the agent and keeps its task, worktree and session. The captain's
-row offers none: the captain is run by its own switch. Pause and Restart ask first in the box
+][ Stop ][ Restart ]``, paused ``[ Resume ][ Stop ]``, and ``[ Restart ]`` alone for one that runs
+in a window these files know nothing of (``FleetAgentStatus.runs_unlisted``). Pause is
+``fleet_service.pause_agent``, pinned to the row: it exits the agent and keeps its task, worktree
+and session. The captain's row offers none: the captain is run by its own switch. Pause and
+Restart ask first in the box
 every agent action shares (``cli/ui/confirm_action.py``), unless its *Don't ask again* was
 ticked for that kind; Resume never asks, as it loses nothing. An agent's ⋯ menu in the sidebar
 runs the same presses (:meth:`AgentView.act`) when this view is open. A paused agent has no
@@ -65,9 +67,9 @@ from aisquare.cli.ui.project_code import ask_and_press_again
 from aisquare.cli.ui.sidebar import (
     BADGE_KEEP,
     STATE_CHIP,
-    STOP_STATES,
     SUSPENDED_WORD,
     StopAgent,
+    may_stop,
     persona_badge,
     row_name,
     says_suspended,
@@ -898,6 +900,27 @@ DONE_CLOSED_WORDS = (
 and the owner's own Resume still brings it back (``fleet.restart``)."""
 
 
+RESTART_ENDS_IT = (
+    "Restart closes that window, and it goes on here with the same conversation. Its tasks stay "
+    "its own."
+)
+"""What *Restart* does with an agent that runs in a window these files know nothing of."""
+
+
+def restart_press(status: FleetAgentStatus) -> fleet_service.PersonsPress:
+    """The press of a *Restart* whose question (:func:`restart_question`) was answered yes."""
+    return fleet_service.PersonsPress(via=RESTART_VIA, ends_unlisted=status.runs_unlisted)
+
+
+class RestartUnlisted(Message):
+    """A project's page asks for the *Restart* of its manager, which runs in a window these files
+    know nothing of: the shell asks the person and does it, as for a row's own menu."""
+
+    def __init__(self, status: FleetAgentStatus) -> None:
+        super().__init__()
+        self.status = status
+
+
 def pane_words(status: FleetAgentStatus) -> str:
     """What the view of ``status`` shows where its pane was, when it shows none
     (:func:`shown_pane`).
@@ -910,6 +933,8 @@ def pane_words(status: FleetAgentStatus) -> str:
     an exited agent's ``(exited N)``, a window killed under the view ``(pane gone)``. One
     auto-stop parked once it finished: :data:`DONE_WORDS`, or :data:`DONE_CLOSED_WORDS` once its
     task has closed (AS1)."""
+    if status.runs_unlisted:
+        return f"It {fleet_service.RUNS_UNLISTED_DETAIL}. {RESTART_ENDS_IT}"
     if status.done:
         return DONE_CLOSED_WORDS if status.done_closed else DONE_WORDS
     if status.state == "paused":
@@ -944,6 +969,12 @@ def pause_question(status: FleetAgentStatus, own: int | None = None) -> Text:
 def restart_question(status: FleetAgentStatus) -> Text:
     """The Restart box's question: of a running agent, or of one with no process to end."""
     running = status.state in _STOPPABLE
+    if status.runs_unlisted:
+        text = Text("Restart ")
+        text.append(status.agent.label, style="bold")
+        text.append("?\n")
+        text.append(f"It {fleet_service.RUNS_UNLISTED_DETAIL}. {RESTART_ENDS_IT}", style="dim")
+        return text
     text = Text("Restart " if running else "Start ")
     text.append(status.agent.label, style="bold")
     text.append("?\n" if running else " again?\n")
@@ -1383,7 +1414,7 @@ class AgentView(Vertical):
         stay greyed with no way to retry it.
         """
         busy = self._busy()
-        paused = self.status.state == "paused"
+        paused = self.status.state == "paused" and not self.status.runs_unlisted
         pause = self.query_one("#agent-pause", Button)
         pause.display = self._pausable()
         pause.disabled = busy
@@ -1393,7 +1424,7 @@ class AgentView(Vertical):
         resume.disabled = busy
         resume.tooltip = "Start it again where it was: same role, task, worktree and account"
         stop = self.query_one("#agent-stop", Button)
-        stop.display = self.status.state in STOP_STATES
+        stop.display = may_stop(self.status)
         stop.disabled = busy
         # What the stop types is asked of the service (`exit_command_for`, the call
         # `fleet stop` types), never spelled here: a future agent's own command (#60).
@@ -1408,7 +1439,8 @@ class AgentView(Vertical):
         restart = self.query_one("#agent-restart", Button)
         restart.display = not paused
         restart.disabled = busy
-        self._restart_words = "Restart" if self.status.state in _STOPPABLE else "Restart (resume)"
+        running = self.status.state in _STOPPABLE or self.status.runs_unlisted
+        self._restart_words = "Restart" if running else "Restart (resume)"
         restart.label = self._restart_words
         restart.tooltip = (
             "Start it again under this label — same role, task, worktree, account and "
@@ -1563,11 +1595,14 @@ class AgentView(Vertical):
 
     def _ask_restart(self) -> None:
         status = self.status
-        if status.state == "paused":
+        if status.state == "paused" and not status.runs_unlisted:
             self._start_restart(status.agent)
             return
-        box: ConfirmActionScreen[bool] = ConfirmActionScreen(RESTART, restart_question(status))
-        ask_first(self.app, box, lambda: self._start_restart(status.agent))
+        box: ConfirmActionScreen[bool] = ConfirmActionScreen(
+            RESTART, restart_question(status), always=status.runs_unlisted
+        )
+        press = restart_press(status)
+        ask_first(self.app, box, lambda: self._start_restart(status.agent, press=press))
 
     def _start_pause(self, agent: FleetAgent) -> None:
         if self._busy() or not whole(self):  # gone, with its project, while the box was up

@@ -3587,11 +3587,10 @@ def _check_running_unlisted() -> DoctorCheck | None:
         f"these files were used. rlx lists {'it' if one else 'them'} as not running, and starts "
         f"{'it' if one else 'none'} a second time",
         f"`{project_service.fleet_command('stop', project, row.label)}` ends "
-        f"{'it' if one else 'the first'} there, then "
+        f"{'it' if one else 'the first'} there and puts its tasks back on the board, then "
         f"`{project_service.fleet_command('restart', project, row.label)}` goes on with its "
         "conversation",
-        ui_fix="Open the agent and press Stop, which ends it there, then Restart, which goes on "
-        "with its conversation",
+        ui_fix="Open the agent and press Restart: it ends there, and its conversation goes on here",
     )
 
 
