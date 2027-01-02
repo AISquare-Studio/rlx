@@ -2251,7 +2251,8 @@ def wake_for_notes(row: FleetAgent) -> bool:
 
 ESC: Final = "esc:"
 """``team_meta`` ``esc:<session id>``: when a person last ended its turn with Esc, where its agent
-reports that (Codex and Kimi Code do, Claude Code does not)."""
+reports that (Codex and Kimi Code do, Claude Code does not), or a look saw its question closed
+(``questions.look``)."""
 
 
 def ended_with_esc(store: ContextStore, session_id: str) -> None:

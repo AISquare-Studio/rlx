@@ -26870,6 +26870,11 @@ def _nudge_one(
         woken = datetime.fromisoformat(last) if last is not None else None
         if missed and woken is not None and woken > pending.now.created_at:
             return False  # one was sent, or is held, since that news was written
+        written = pending.now.created_at
+        if missed and prompted and written <= prompted and now - prompted < AFTER_ESC:
+            # That prompt's hook hands it the news, a moment after it is marked; of a long page
+            # the rest comes at the turn's end. Asked again where an Esc kept it from coming.
+            return False
         if woken is not None and now - woken < NUDGE_DEBOUNCE:
             # A wake was just taken. Until its prompt comes, that prompt will read this news:
             # held, for the tickers to send if none does (they drop it once one has). After
