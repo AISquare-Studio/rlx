@@ -45,7 +45,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -970,10 +970,12 @@ def _settle_behind_a_crash() -> None:
 
 def _is_the_home_again(here: Path, mark: Mark, place: Place | None) -> None:
     """``here``, which was left, is the home: counted above the one that was, whose accounts keep
-    their numbers, and whose small file is kept under another name."""
+    their numbers, and whose small file is kept under another name. Agents started from that one
+    may still run, so the moment is written down (``fleet._was_there_before``)."""
     count = max(mark.count, 0 if place is None else place.count) + 1
     numbers = max(mark.numbers_from, 0 if place is None else place.highest + 1)
-    write_mark(here, replace(mark, left=None, count=count, numbers_from=numbers))
+    now = datetime.now(UTC).isoformat()
+    write_mark(here, replace(mark, left=None, count=count, numbers_from=numbers, put_back=now))
     home_place.set_the_record_aside(place)
 
 

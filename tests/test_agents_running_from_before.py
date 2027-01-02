@@ -22,10 +22,17 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.cli.ui import home_gone
-from aisquare.core import launch_seal, paths, procs, program
+from aisquare.core import home_mark, launch_seal, paths, procs, program
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
-from aisquare.services import diagnostics, home_forecast, home_migration, one_model, revive
+from aisquare.services import (
+    diagnostics,
+    home_change,
+    home_forecast,
+    home_migration,
+    one_model,
+    revive,
+)
 from aisquare.services import fleet as fleet_service
 from tests import test_a_restart_never_makes_a_second_copy as copies
 from tests.test_fleet_service import FakeTmux, _add_task, _coder, _two_slots_with_usage
@@ -46,6 +53,7 @@ def _go_on_from_older_files(
     project: ProjectInfo, tmp_path: Path, meanwhile: Callable[[], None] = lambda: None
 ) -> None:
     """The home as it was while everything was paused, in place of the one its agents run on."""
+    was = home_mark.Mark(id="this-home", left="2027-01-01")
     home, older = paths.aisquare_home(), tmp_path / "older"
     fleet_service.bulk("pause", projects=[project])
     shutil.copytree(home, older, symlinks=True)
@@ -53,6 +61,19 @@ def _go_on_from_older_files(
     meanwhile()
     shutil.rmtree(home)
     shutil.copytree(older, home, symlinks=True)
+    home_change._is_the_home_again(home, was, None)
+
+
+@pytest.fixture(params=["never moved", "put back"])
+def files(request: pytest.FixtureRequest) -> Callable[[], None]:
+    """What the person did with rlx's files before an agent of theirs is started again."""
+
+    def put_back() -> None:
+        home_change._is_the_home_again(
+            paths.aisquare_home(), home_mark.Mark(id="this-home", left="2027-01-01"), None
+        )
+
+    return put_back if request.param == "put back" else lambda: None
 
 
 @pytest.fixture
@@ -252,15 +273,16 @@ def test_one_that_began_another_conversation_since_is_neither_started_nor_ended(
 
 
 def test_an_agent_of_that_name_in_another_project_is_in_nobodys_way(
-    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, files: Callable[[], None]
 ) -> None:
     was = copies._agent(project, tmp_path, label=LABELS[0])
     fleet_service.bulk("pause", projects=[project])
     tmux.spawn_window(
         "asq-somebody-else", name=was.label, cwd=tmp_path, command=["rlx", "launch", "coder"]
     )
+    files()
     copies._restart(project, was.label)
-    copies._one_copy(tmux, project, was)
+    assert copies._one_copy(tmux, project, was).id != was.id
 
 
 def test_doctor_names_each_and_its_way_on(
@@ -297,7 +319,7 @@ def test_the_page_says_before_the_yes_that_agents_run_on(tmp_path: Path) -> None
     assert "Agents that run now keep running as they are" in said
 
 
-# --- a home where nothing was moved: no start is ever refused for it ------------------------------
+# --- a healthy start is never refused, in files that were put back or in any other ----------------
 
 
 def _the_restart(project: ProjectInfo, was: FleetAgent) -> None:
@@ -351,7 +373,8 @@ STARTS = [
 @pytest.fixture
 def looked(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """What each look for an unlisted window found."""
-    real, found = fleet_service._unlisted_of, []
+    real = fleet_service._unlisted_of
+    found: list[Any] = []
 
     def look(*args: Any, **kwargs: Any) -> Any:
         found.append(real(*args, **kwargs))
@@ -369,6 +392,8 @@ def test_a_healthy_start_is_never_refused(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     looked: list[Any],
+    files: Callable[[], None],
+    request: pytest.FixtureRequest,
     start: Callable[[ProjectInfo, FleetAgent], None],
     closes: str,
 ) -> None:
@@ -383,8 +408,14 @@ def test_a_healthy_start_is_never_refused(
         tmux.status_lag = 3
     elif closes == "never by itself":
         tmux.honours_exit = False
+    files()
     start(project, was)
-    assert looked and not any(looked), "asked, and nothing found"
+    assert not any(looked), "nothing found"
+    put_back = home_mark.put_back_at(paths.aisquare_home()) is not None
+    assert bool(looked) == put_back, "asked only in files that were put back"
+    looked.clear()
+    copies._restart(project, was.label)
+    assert not looked, "nor there any more, once it was started well"
     here = [row for row in copies._live(project) if row.label == was.label]
     assert len(here) == 1
     running = [pane for pane in copies._windows(tmux, was.session_id or "")]
@@ -392,12 +423,17 @@ def test_a_healthy_start_is_never_refused(
 
 
 def test_rlx_brings_a_killed_agent_back_as_before(
-    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, looked: list[Any]
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    looked: list[Any],
+    files: Callable[[], None],
 ) -> None:
     dead = copies._killed(tmux, project, copies._agent(project, tmp_path))
+    files()
     assert dead.ended_at is not None
     look = revive.look_for_killed(now=dead.ended_at + timedelta(seconds=20))
-    assert look.back == 1 and looked and not any(looked)
+    assert look.back == 1 and not any(looked)
     copies._one_copy(tmux, project, dead)
 
 
@@ -412,11 +448,16 @@ def test_an_old_window_that_still_stands_is_known_by_its_record(
 
 
 def test_a_start_whose_window_is_open_and_not_yet_recorded_is_not_taken_for_one(
-    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    files: Callable[[], None],
 ) -> None:
     """Two hands at once, the second in that very moment: the write lets one through, and the
     other hears that the agent is back."""
     dead = copies._killed(tmux, project, copies._agent(project, tmp_path))
+    files()
     real = launch_seal.placed
     came: list[Any] = []
 
@@ -430,6 +471,28 @@ def test_a_start_whose_window_is_open_and_not_yet_recorded_is_not_taken_for_one(
     with pytest.raises(fleet_service.AlreadyBack):
         copies._restart(project)
     assert copies._one_copy(tmux, project, dead).id == came[0].started.id
+
+
+def test_a_window_that_a_start_cut_off_left_is_in_nobodys_way_in_any_other_home(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """rlx's own quit and restart closes it (``fleet.end_cut_off_starts``), after the start."""
+    was = copies._agent(project, tmp_path)
+    fleet_service.bulk("pause", projects=[project])
+    session = fleet_service.session_name(fleet_service._stored_codename(project.id) or "")
+    command = ["rlx", "launch", "coder", "--resume", was.session_id or ""]
+    left = tmux.spawn_window(session, name=was.label, cwd=tmp_path, command=command)
+    started = copies._restart(project, was.label).started
+    assert started.pane_id != left.pane_id and started.session_id == was.session_id
+
+
+def test_a_new_agent_in_files_that_were_put_back_asks_nothing(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, looked: list[Any]
+) -> None:
+    _go_on_from_older_files(project, tmp_path)
+    new = _coder(project, label="new")
+    copies._restart(project, new.label)
+    assert looked == [] and len(copies._live(project)) == 1
 
 
 def test_an_agent_whose_record_cannot_be_read_is_listed_all_the_same(

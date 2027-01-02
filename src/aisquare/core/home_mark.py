@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,9 @@ class Mark:
     of the one it follows, whose logins the system still keeps by their numbers."""
     older: tuple[str, ...] = ()
     """The folders it has left on its way, as far as they may be there still."""
+    put_back: str | None = None
+    """The moment the person went on from these files, which the home had left: agents that were
+    in them may still run, started from the files that were in use until then."""
 
 
 @dataclass(frozen=True)
@@ -64,7 +68,7 @@ def read_mark(home: Path) -> Mark | None:
     found = paths.read_small_object(home / paths.MARK) or {}
     which, count = found.get("id"), found.get("count")
     computer, left = found.get("computer"), found.get("left")
-    older = found.get("older")
+    older, put_back = found.get("older"), found.get("put_back")
     if not isinstance(which, str):
         return None
     return Mark(
@@ -77,7 +81,17 @@ def read_mark(home: Path) -> Mark | None:
         older=tuple(one for one in older if isinstance(one, str))
         if isinstance(older, list)
         else (),
+        put_back=put_back if isinstance(put_back, str) else None,
     )
+
+
+def put_back_at(home: Path) -> datetime | None:
+    """:attr:`Mark.put_back` of the home; ``None`` for one whose files were never put back."""
+    mark = read_mark(home)
+    try:
+        return datetime.fromisoformat(mark.put_back) if mark and mark.put_back else None
+    except ValueError:
+        return None
 
 
 def write_mark(home: Path, mark: Mark) -> None:

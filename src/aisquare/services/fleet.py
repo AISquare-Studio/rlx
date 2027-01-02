@@ -62,6 +62,7 @@ from aisquare.core import (
     event_time,
     experimental,
     harness,
+    home_mark,
     launch_seal,
     login_session,
     netcheck,
@@ -7680,7 +7681,7 @@ def spawn(
         # Before the rows are read, and with them the manager's and the tree's own refusals:
         # another restart that won is said as that, and one that died is no obstacle.
         resumes = resume.session_id if resume is not None else None
-        _refuse_a_second_copy(project, label, takes_over or resumes)
+        _refuse_a_second_copy(project, label, takes_over or resumes, brings=brings_back)
     with store_session() as store:
         known = store.get_project(project.id)
         rows = store.fleet_agents(project.id, live_only=False)
@@ -10283,20 +10284,25 @@ def _kill_unrecorded(srv: TmuxServer, pane_id: str) -> bool:
 
 
 def _refuse_a_second_copy(
-    project: ProjectInfo, label: str, session_id: str | None, *, but: str | None = None
+    project: ProjectInfo,
+    label: str,
+    session_id: str | None,
+    *,
+    but: str | None = None,
+    brings: str | None = None,
 ) -> None:
     """Raise :class:`AlreadyBack` when an agent runs that bringing ``label`` back would make a
     second copy of (#1014): the live one under ``label`` in ``project``, or the live one on
     the conversation ``session_id``, under any label. ``but`` is the row being replaced, while
-    it is live still.
+    it is live still; ``brings``, without one, the row a :func:`spawn` brings back.
 
     Asked by a restart and a switch before they stop anything, and by :func:`spawn` before it
     makes anything; two that both pass here are settled by the write (:func:`_write_row`).
     Running is what the window says, never the row alone: a row left live by an agent that is
     gone is ended here and stops nothing (:func:`_end_what_runs_no_more`).
 
-    Nor is one started beside itself in a window that no row of this store names
-    (:func:`_unlisted_windows`): :class:`RunsUnlisted`."""
+    Nor, in files that were put back, is an agent of theirs started beside itself in a window
+    that no row of this store names (:func:`_was_there_before`): :class:`RunsUnlisted`."""
     while True:  # each turn ends a live row, or is the last
         with store_session() as store:
             live = store.fleet_copy_running_as(project.id, label, session_id, but=but)
@@ -10304,9 +10310,11 @@ def _refuse_a_second_copy(
             break
         if not _end_what_runs_no_more(live, keeps=session_id):
             raise _already_back(project, label, live)
-    found = _unlisted_of(project, label, _conversation_of(session_id, but))
-    if found is not None:
-        raise _runs_unlisted(project, label, *found)
+    row_id = but or brings
+    if _was_there_before(row_id):
+        found = _unlisted_of(project, label, _conversation_of(session_id, row_id))
+        if found is not None:
+            raise _runs_unlisted(project, label, *found)
 
 
 @dataclass(frozen=True)
@@ -10333,26 +10341,15 @@ def _conversation_of(session_id: str | None, row_id: str | None) -> frozenset[st
 
 
 def _unlisted_windows() -> list[_Unlisted]:
-    """The windows on the fleet's server that were opened from other files of rlx than these: no
-    launch record here names them, and no row.
-
-    Agents that run when the disk with rlx's files goes run on. Where the person then goes on
-    from older files (``home_change.use_older``), those have each agent as the move had paused
-    it, and a resume began a second copy of every one, on one conversation (HM1)."""
+    """The windows of the fleet that were opened from other files of rlx than these: no launch
+    record here names them, and no row. Asked only in files that were put back
+    (:func:`_was_there_before`)."""
     config = settings()
-    address = _Address(config.tmux_socket)
-    srv = _server_at(address, config)
-    try:
-        every, _ = srv.every_window()
-    except TmuxError:
-        return []  # a server that does not answer opens no window either
-    windows = [
-        (session, window)
-        for session, listed in every.items()
-        if session.startswith(SESSION_PREFIX)
-        for window in listed
-        if not window.dead
-    ]
+    windows = []
+    with contextlib.suppress(TmuxError):  # a server that does not answer opens no window either
+        for address in _shutdown_sockets([], config):
+            for session in _swept_sessions(_server_at(address, config), address, config, skip=()):
+                windows += [(session, one) for one in session.panes() if not one.dead]
     if not windows:
         return []
     known = [
@@ -10375,12 +10372,27 @@ def _unlisted_windows() -> list[_Unlisted]:
             for pane_id, made, started in known
         ):
             continue
-        pane = PlacedPane(address, window.pane_id, _now(), config, window.server_started)
+        pane = PlacedPane(session.address, window.pane_id, _now(), config, window.server_started)
         with contextlib.suppress(TmuxError):  # it closed meanwhile
-            command = pane.start_command()
-            placed = _listed_session(address, session, config)
-            found.append(_Unlisted(pane, placed, window.name, command))
+            found.append(_Unlisted(pane, session, window.name, pane.start_command()))
     return found
+
+
+def _was_there_before(row_id: str | None) -> bool:
+    """Whether ``row_id`` is the row of an agent that was in these files when the person put them
+    back in the home's place (``core.home_mark.Mark.put_back``), and has not been started since:
+    a start makes a new row.
+
+    Only such an agent may run in a window these files know nothing of. Agents that run when the
+    disk with rlx's files goes run on, the older files have each as the move had paused it, and a
+    resume began a second copy of every one, on one conversation (HM1). In every other home
+    nothing is asked."""
+    since = home_mark.put_back_at(paths.aisquare_home())
+    if since is None or row_id is None:
+        return False
+    with store_session() as store:
+        row = store.get_fleet_agent(row_id)
+    return row is not None and row.created_at < since
 
 
 def _unlisted_of(
@@ -10412,16 +10424,17 @@ def _unlisted_of(
 def agents_running_unlisted() -> list[tuple[ProjectInfo, FleetAgent]]:
     """The agents that are down by these files and run all the same, for certain, in a window
     opened from other files of rlx: what doctor names."""
-    unlisted = _unlisted_windows()
-    if not unlisted:
+    since = home_mark.put_back_at(paths.aisquare_home())
+    if since is None:
         return []
-    names = {one.name for one in unlisted}
     with store_session() as store:
         down = [
             (store.get_project(row.project_id), row)
             for row in store.fleet_label_heads()
-            if row.ended_at is not None
+            if row.ended_at is not None and row.created_at < since
         ]
+    unlisted = _unlisted_windows() if down else []
+    names = {one.name for one in unlisted}
     found = []
     for project, row in down:
         # The record is read for the agent's own id, and only where the name says it may be it.
@@ -10446,8 +10459,9 @@ def _runs_unlisted(
             f"{label} still runs in a window from before these files were used, so it was not "
             f"started a second time. {way}"
         )
-    attach = shlex.join(found.session.attach_command())
-    way = prog.shell_advice(f": `{attach}` shows it", app="")
+    way = prog.shell_advice(
+        f": `{shell_line.command_line(found.session.attach_command())}` shows it", app=""
+    )
     return RunsUnlisted(
         f"{label} was not started: a window with that name runs in this project's fleet, from "
         f"before these files were used, and rlx cannot tell what is in it. End it there first{way}"
@@ -10475,6 +10489,8 @@ def _end_its_unlisted_window(
         )
         if row is None or row.ended_at is None or not _the_owners(actor, store):
             return None
+    if not _was_there_before(row.id):
+        return None
     its_own = _conversation_of(row.session_id, row.id)
     runs = [one for one in _unlisted_windows() if one.runs(its_own)]
     for one in runs:

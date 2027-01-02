@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -765,6 +765,7 @@ def test_with_the_disk_gone_for_good_the_folder_of_a_known_day_is_the_home_again
     assert notes(fleet.home) == ["before", "goes on"], "its store takes writes again"
     mark = home_mark.read_mark(fleet.home)
     assert mark is not None and mark.left is None and mark.count == highest.count + 1
+    assert home_mark.put_back_at(fleet.home) is not None, "agents of the other home may run"
     assert mark.numbers_from > highest.highest - 1 and home_mark.read_place() is None
     with pytest.raises(PlaceRefused, match="there again"):
         home_change.use_older(before)
@@ -772,11 +773,14 @@ def test_with_the_disk_gone_for_good_the_folder_of_a_known_day_is_the_home_again
 
 def test_an_older_folder_put_back_by_hand_is_opened_by_the_next_command(fleet: Fleet) -> None:
     before = fleet.move(fleet.disk("one")).before
+    assert home_mark.put_back_at(fleet.home) is None, "a move alone puts nothing back"
     fleet.home.unlink()
     before.rename(fleet.home)
     assert home_delete.is_closed(fleet.home / "rlx.db"), "control"
     done = CliRunner().invoke(app, ["status"])
     assert done.exit_code == 0, done.output
+    since = home_mark.put_back_at(fleet.home)
+    assert since is not None and abs(datetime.now(UTC) - since) < timedelta(minutes=5)
     note(fleet.home, "goes on")
     whole(fleet.home)
     assert not home_away.needs_mending()

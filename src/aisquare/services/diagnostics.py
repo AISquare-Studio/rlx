@@ -3573,8 +3573,6 @@ def _check_running_unlisted() -> DoctorCheck | None:
 
     name = "agents from before"
     try:
-        if _uncreated_home(name) is not None:
-            return None
         found = fleet_service.agents_running_unlisted()
     except Exception:  # a look that fails says nothing: the fleet's own rows say what is wrong
         return None
