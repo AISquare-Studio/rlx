@@ -203,6 +203,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   app, or of rlx's service, puts one of the new release in its place. The new one starts first, so
   where it fails the old one goes on, and rlx says so. A watcher you run in a terminal of your own is
   left alone, and so is every one while you are at the Mac over SSH: rlx says once what to do.
+- **The watcher comes back with your agents.** *Restart agents*, and *Quit rlx and stop agents*,
+  ended the one that `rlx watch --detach` had started, and nothing brought it back: no watch line,
+  and no automatic pass of Tidy, until somebody noticed. Now it starts again after the agents.
 - **`rlx watch` no longer tells a manager that it is itself gone or silent.** Such a line went to
   that manager alone, the one agent that could not read it. It goes to Bossman, where one runs, or
   to you.

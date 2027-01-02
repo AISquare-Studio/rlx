@@ -86,7 +86,7 @@ from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer, TmuxUnavailable
 from aisquare.core.workspace import project_id_for
 from aisquare.models import FleetAgent, ProjectInfo
-from aisquare.services import agent_marks, come_back, one_model, quit_words
+from aisquare.services import agent_marks, come_back, one_model, quit_words, watch
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
 from aisquare.services.come_back import Kept
@@ -560,6 +560,7 @@ def _stop_all(on_step: Step | None) -> Stopped:
         result.recorded = waiting()
         return result
     _hold_the_revives()
+    watch.note_that_it_runs()
     began = datetime.now(tz=UTC)
     result.on_tasks = _tasks_held()
     for kept in _waiting_or_none(result):
@@ -847,6 +848,17 @@ def bring_back(kept: Sequence[Kept], *, on_step: Step | None = None) -> BroughtB
     return result
 
 
+def _bring_the_watcher_back(result: BroughtBack) -> None:
+    """The detached watcher that the stop took down too (``watch.note_that_it_runs``), after the
+    agents, in the server they started. Left to the next start where none may start here."""
+    try:
+        noted = watch.noted_to_run()
+        if noted is not None and _no_start_over_ssh() is None:
+            watch.start_again(noted)
+    except Exception as exc:
+        result.left.append(("the watcher", f"{exc}; rlx's next start tries it again"))
+
+
 def _no_start_over_ssh() -> str | None:
     """Why no agent is started here, else ``None``: an SSH login on a Mac with no server of the
     fleet's running, whose start would be the SSH login's own (#20)."""
@@ -946,11 +958,13 @@ def bring_back_waiting(*, on_step: Step | None = None) -> BroughtBack | None:
     opens rlx during it), then brings back who that left on the list."""
     with contextlib.suppress(Exception):
         come_back.sweep()
-    if not waiting():
+    if not waiting() and watch.noted_to_run() is None:
         return None
     with _one_at_a_time(wait=ANOTHER_ENDS_WITHIN):
         kept = waiting()
-        return bring_back(kept, on_step=on_step) if kept else None
+        result = bring_back(kept, on_step=on_step) if kept else BroughtBack()
+        _bring_the_watcher_back(result)
+        return result if kept or result.left else None
 
 
 # --- both at once --------------------------------------------------------------------------------
@@ -1028,4 +1042,5 @@ def restart_agents(*, on_step: Step | None = None, carry_environment: bool = Fal
         stopped = _stop_all(on_step)
         with tmux_core.servers_start_with(_carried_over(held)):
             brought = bring_back(stopped.recorded, on_step=on_step)
+            _bring_the_watcher_back(brought)
     return Restarted(stopped, brought, old, server_pid() if brought.back else None)

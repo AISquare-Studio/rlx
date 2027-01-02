@@ -75,6 +75,9 @@ TAKES_OVER_WITHIN = 10.0
 """Seconds :func:`renew` looks on as the new watcher starts."""
 LEFT_SAID = "watch:left-said"
 """``team_meta``: the watcher, and the release, that :func:`renew_at_the_apps_start` told of."""
+COMES_BACK = "watch:comes-back"
+"""``team_meta``: the detached watcher that *Restart agents* or *Quit rlx and stop agents* took down
+with the agents, until one runs again (:func:`start_again`): its pid."""
 
 _log = logging.getLogger(__name__)
 
@@ -1114,7 +1117,37 @@ def stop_detached() -> int | None:
             os.kill(pid, signal.SIGTERM)
     with contextlib.suppress(Exception):
         fleet_service.server(fleet_service.settings()).kill_session(DETACHED_SESSION)
+    with contextlib.suppress(Exception), store_session() as store:
+        store.delete_meta(COMES_BACK)  # stopped on purpose, since rlx was quit too
     return pid
+
+
+def note_that_it_runs() -> None:
+    """Before the stop of every agent, which takes the detached watcher's window down with theirs:
+    it comes back with them. Not one in a terminal of the person's, which runs on. Never raises."""
+    pid = running_pid()
+    if pid is not None and _window_of(pid) is not None:
+        with contextlib.suppress(Exception), store_session() as store:
+            store.set_meta(COMES_BACK, str(pid))
+
+
+def noted_to_run() -> str | None:
+    with store_session() as store:
+        return store.get_meta(COMES_BACK)
+
+
+def start_again(noted: str) -> None:
+    """Start a watcher of this release in the place of ``noted``, which the stop of every agent took
+    down, unless one runs. Where that fails (raised), or none is seen to start, the next start of
+    rlx tries again."""
+    until = time.monotonic() + TAKES_OVER_WITHIN
+    while str(running_pid()) == noted and _window_of(int(noted)) is None:
+        if time.monotonic() > until:
+            break
+        _sleep(0.1)  # its window is gone, and it ends
+    if running_pid() is not None or detach() != -1:
+        with store_session() as store:
+            store.delete_meta(COMES_BACK, expected=noted)
 
 
 def _release_of(pid: int | None) -> str | None:
