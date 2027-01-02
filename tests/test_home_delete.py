@@ -72,6 +72,7 @@ DELETES_A_TREE = {
         "prune_reports",
         "run_command",
     },  # reports of commands
+    "services/git_clone.py": {"_remove_partial"},  # a clone that failed, in the folder it made
     "services/fresh.py": {"_clear_on_disk"},  # what the person asked to clear, in the home
     "services/home_copy.py": {"_remove_copied"},  # one thing in the copy it is making
     "services/home_delete.py": {"_remove_tree"},  # THE ONE RULE
@@ -111,7 +112,11 @@ def _uses(wanted: Callable[[ast.AST], bool]) -> dict[str, set[str]]:
 
 
 def test_what_deletes_a_whole_folder_is_known_by_name() -> None:
-    names = ("rmtree", "removedirs")
+    names = (
+        "rmtree",
+        "removedirs",
+        "remove_dir",
+    )  # the last is ``core.cachedir``'s, for any folder
 
     def deletes(node: ast.AST) -> bool:
         if isinstance(node, ast.ImportFrom):
@@ -479,6 +484,74 @@ def test_new_accounts_go_on_above_the_old_ones_after_a_crash_behind_the_switch(
     rlx("move-home", "--to", str(disk))
     whole(fleet.home)
     assert fleet.home.resolve() == disk.resolve() / "rlx-home", "the way back to the disk"
+
+
+def test_taken_back_by_hand_on_a_full_disk_the_home_is_opened_once_there_is_room(
+    fleet: Fleet,
+) -> None:
+    """Killed right behind the switch, the old folder put back before any command, and no room:
+    its store is still shut, and nothing but the move's steps says that it is to be opened."""
+    disk = fleet.disk("one")
+    assert _run_until(fleet, lambda: fleet.move(disk), 1, after=True, at="_exchange")
+    _by_hand(fleet)
+    with contextlib.closing(sqlite3.connect(fleet.home / "rlx.db", isolation_level=None)) as held:
+        home_change._close_for_good(held)
+
+    def full(store: Path) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(home_change, "open_the_store_again", full)
+        CliRunner().invoke(app, ["status"])
+        said = CliRunner().invoke(app, ["move-home"]).output
+        assert "could not be finished" in said and "disk is full" in said
+    assert home_change.read_steps() is not None and home_delete.is_closed(fleet.home / "rlx.db")
+    rlx("status")
+    note(fleet.home, "there is room again")
+    rlx("move-home")
+    assert home_change.read_steps() is None
+    whole(fleet.home)
+
+
+def test_the_copy_that_a_first_move_left_is_known_as_the_home_s_own(fleet: Fleet) -> None:
+    """A home that was never moved had no mark, and its own copy read as another rlx's."""
+    disk = fleet.disk("one")
+    assert home_mark.read_mark(fleet.home) is None, "the premise"
+    assert _run_until(fleet, lambda: fleet.move(disk), 1, after=False, at="_exchange")
+    assert "whole copy" in rlx("move-home")
+    with pytest.raises(PlaceRefused, match="holds a whole copy of rlx's files"):
+        fleet.move(disk)
+    shutil.rmtree(disk / "rlx-home")
+    fleet.move(disk)
+    whole(fleet.home)
+
+
+def test_an_old_disk_that_answers_with_an_error_does_not_stop_the_move(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pulled out in the seconds after the switch; before Python 3.14 the question raises."""
+    real = Path.is_dir
+
+    def is_dir(self: Path, **words: bool) -> bool:
+        if fleet.home.is_symlink() and self.name.startswith(".rlx-before-"):
+            raise OSError(5, "Input/output error")
+        return real(self, **words)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    changed = fleet.move(fleet.disk("one"))
+    assert changed.before_is_gone and fleet.runs, "what was paused came back"
+    assert [note for note in changed.notes if "could not be looked at" in note]
+
+
+def test_a_later_command_says_that_the_old_folder_could_not_be_looked_through(
+    fleet: Fleet,
+) -> None:
+    disk = fleet.disk("one")
+    assert _run_until(fleet, lambda: fleet.move(disk), 1, after=True, at="_exchange")
+    shutil.rmtree(fleet.older()[0])
+    said = " ".join(rlx("move-home").split())
+    assert "at the last moment could not be looked at (it is not there any more)" in said
+    assert "could not be looked at" not in rlx("status")
 
 
 def test_nothing_is_open_to_others_while_it_is_copied(fleet: Fleet) -> None:

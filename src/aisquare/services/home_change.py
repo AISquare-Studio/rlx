@@ -358,7 +358,10 @@ class _Move:
             if self._is_switched:
                 raise
             self._take_its_mark_back()
-            stays = _undo_the_move(steps)
+            try:
+                stays = _undo_the_move(steps)
+            except (OSError, sqlite3.Error):
+                stays = []  # the steps stay, and the next command takes it back
             if began and not self._part.parent.is_dir():  # its disk was pulled out
                 stays = [
                     f"A whole copy is left in {self._there}: delete it yourself"
@@ -519,7 +522,7 @@ class _Move:
             return changed
         try:
             if left is None:
-                raise home_copy.CopyFailed("it is not there any more")
+                raise home_copy.CopyFailed(_NOT_THERE)
             copy.now_at(left, changed.folder)
             own = frozenset({STORE, os.fsencode(paths.MARK)})
             changed.brought_over = copy.bring_over(copy.changed_since(but=own))
@@ -527,8 +530,7 @@ class _Move:
             _drop_listing(steps)  # a later run has nothing to bring over
         except (home_copy.CopyFailed, OSError, sqlite3.Error) as exc:
             changed.notes.append(
-                f"whether anything was written to {paths.shown(changed.before)} at the last moment "
-                f"could not be looked at ({_why_it_failed(exc)})"
+                _NOT_LOOKED_AT.format(paths.shown(changed.before), _why_it_failed(exc))
             )
         changed.notes += follow_the_folder(found.source, changed.folder)
         return changed
@@ -765,16 +767,24 @@ def _led_there(steps: Steps) -> bool:
     return place is not None and (place.id, place.count) == (steps.id, steps.count)
 
 
+_NOT_LOOKED_AT = "whether anything was written to {} at the last moment could not be looked at ({})"
+_NOT_THERE = "it is not there any more"
+
+
 def _folder_it_left(steps: Steps) -> Path | None:
     """The old folder of a move that switched, by the name it has. ``None`` once it is gone: a
     person may delete it or move it elsewhere before the move is finished, and the name it had may
-    lead to the home in use then, or be another folder's."""
+    lead to the home in use then, or be another folder's. A disk that answers with an error, pulled
+    out a moment ago, has none either."""
     for folder in (Path(steps.before), Path(steps.source)):
-        if folder.is_symlink() or not folder.is_dir() or home_delete.is_the_home_in_use(folder):
-            continue
-        mark = read_mark(folder)
-        if mark is None or (mark.id == steps.id and mark.count < steps.count):
-            return folder
+        with contextlib.suppress(OSError):
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            if home_delete.is_the_home_in_use(folder):
+                continue
+            mark = read_mark(folder)
+            if mark is None or (mark.id == steps.id and mark.count < steps.count):
+                return folder
     return None
 
 
@@ -811,14 +821,15 @@ def _is_of(mark: Mark, steps: Steps) -> bool:
 
 def _undo_the_move(steps: Steps) -> list[str]:
     """Nothing of a move that was not made: the copy goes, under either of its names, and what was
-    prepared for the switch. What of it stays, and why."""
+    prepared for the switch. What of it stays, and why. Raises where the store in use cannot be
+    opened again, before anything else is done: the steps stay then, as only they say that it is
+    still to be opened (:func:`mend`)."""
     here, before = plain_home(), Path(steps.before)
+    if steps.stage != "copying":
+        open_the_store_again(here / os.fsdecode(STORE))
     link = before if steps.way == "out" else _new_link(steps)
     if link.is_symlink():
         link.unlink()
-    if steps.stage != "copying":
-        with contextlib.suppress(sqlite3.Error):
-            open_the_store_again(here / os.fsdecode(STORE))
     stays = []
     for copy in dict.fromkeys((Path(steps.part), Path(steps.folder))):
         try:
@@ -837,9 +848,12 @@ def _undo_the_move(steps: Steps) -> list[str]:
 
 def _count_on_from(steps: Steps) -> None:
     """A whole copy stays where it is: the home gets a number above its own, so that the copy reads
-    as an older one everywhere."""
+    as an older one everywhere. One that never moved has no mark yet: without one, its own copy
+    read as another rlx's from then on."""
     mark, place = read_mark(plain_home()), read_place()
-    if mark is not None and mark.id == steps.id and mark.count <= steps.count:
+    if mark is None:
+        mark = Mark(steps.id, steps.count, _known_as(), disks.computer_id())
+    if mark.id == steps.id and mark.count <= steps.count:
         with contextlib.suppress(OSError):
             write_mark(plain_home(), replace(mark, count=steps.count + 1))
             if place is not None and place.id == steps.id:
@@ -880,8 +894,11 @@ def _tidy_up_after_a_crash(say: Say) -> bool:
             _forget_steps(steps)
             return True
         say("taking away what an earlier run had copied")
-        for line in _undo_the_move(steps):
-            say(line)
+        try:
+            for line in _undo_the_move(steps):
+                say(line)
+        except (OSError, sqlite3.Error) as exc:
+            say(_NOT_FINISHED.format(_why_it_failed(exc)))
         return True
     say("finishing the move an earlier run made")
     try:
@@ -890,7 +907,10 @@ def _tidy_up_after_a_crash(say: Say) -> bool:
         say(_NOT_FINISHED.format(_why_it_failed(exc)))
         return True
     before = _folder_it_left(steps)
-    if steps.listing and Path(steps.listing).is_file() and before is not None:
+    to_look = bool(steps.listing) and Path(steps.listing).is_file()
+    if to_look and before is None:
+        say(_NOT_LOOKED_AT.format(paths.shown(Path(steps.before)), _NOT_THERE))
+    if to_look and before is not None:
         with contextlib.suppress(home_copy.CopyFailed, OSError, sqlite3.Error):
             copy = home_copy.Copy(
                 before,
