@@ -60,8 +60,8 @@ class Routed:
 
     @property
     def label(self) -> str:
-        """``Kimi Code``, ``Amazon Ergo`` (the seam's ``SlotProvider.label``)."""
-        return self.provider.label
+        """``Kimi``, ``Amazon Ergo``: what it runs on (``claude_provider.Provider.service``)."""
+        return self.provider.spec.service
 
     @property
     def host(self) -> str:
@@ -75,7 +75,7 @@ class Routed:
         return accounts_core.label(self.account)
 
     def where(self) -> str:
-        """``account 8 runs on Kimi Code (api.kimi.ai)``, ``account 9 runs on Amazon Ergo
+        """``account 8 runs on Kimi (api.kimi.ai)``, ``account 9 runs on Amazon Ergo
         (bedrock-runtime.us-west-2.amazonaws.com)``."""
         return f"{self.name} runs on {self.label} ({self.host})"
 
@@ -132,7 +132,7 @@ def of_slot(agent: str, slot: int | None) -> Routed | None:
 
 
 def provider_name(routed: Routed | None) -> str:
-    """``Kimi Code`` / ``Amazon Ergo`` for a routed account, ``Anthropic`` for the agent's own
+    """``Kimi`` / ``Amazon Ergo`` for a routed account, ``Anthropic`` for the agent's own
     provider's."""
     return AGENT_OWN_PROVIDER if routed is None else routed.label
 
@@ -145,7 +145,7 @@ def tracing_refusal(env: Mapping[str, str] | None) -> str | None:
     if routed is None:
         return None
     return (
-        f"tracing is not on a {routed.label} account — {routed.where()}, not through the "
+        f"tracing is not on {_article(routed.label)} account — {routed.where()}, not through the "
         "proxy; launching untraced"
     )
 
@@ -583,10 +583,10 @@ def _loopback(url: str) -> bool:
 
 
 def routing_label(env: Mapping[str, str], *, inherited: Mapping[str, str] | None = None) -> str:
-    """``Kimi Code``, ``Amazon Ergo``: the provider whose routing ``env`` carries
+    """``Kimi``, ``Amazon Ergo``: the provider whose routing ``env`` carries
     (:func:`routing_provider`), Kimi's when none is told, for a line about it."""
     found = routing_provider(env, inherited=inherited)
-    return found.label if found is not None else claude_provider.LABEL
+    return found.service if found is not None else claude_provider.SERVICE
 
 
 def scrub_note(routed: Routed | None, dropped: list[str], *, label: str | None = None) -> str:
@@ -597,7 +597,7 @@ def scrub_note(routed: Routed | None, dropped: list[str], *, label: str | None =
     if routed is not None:
         return f"{routed.where()} — not passing {names} from this environment to it"
     return (
-        f"this environment carries {_article(label or claude_provider.LABEL)} session's "
+        f"this environment carries {_article(label or claude_provider.SERVICE)} session's "
         f"routing — not passing {names} to an {AGENT_OWN_PROVIDER} account"
     )
 
@@ -744,22 +744,22 @@ def _same_route(a: str, b: str) -> bool:
 
 
 def _label(key: str) -> str:
-    """``Kimi Code``, ``Amazon Ergo`` for a provider's key, else the agent's own provider as
+    """``Kimi``, ``Amazon Ergo`` for a provider's key, else the agent's own provider as
     prose names it."""
     found = claude_provider.provider_row(_name(key))
-    return found.label if found is not None else AGENT_OWN_PROVIDER
+    return found.service if found is not None else AGENT_OWN_PROVIDER
 
 
 def _route(key: str) -> str:
-    """``Kimi Code · China (kimi.com)``, ``Amazon Ergo · us-west-2 · global profile (Bedrock)``:
+    """``Kimi · China (kimi.com)``, ``Amazon Ergo · us-west-2 · global profile (Bedrock)``:
     a crossing key's provider and place as a person reads them (``Provider.place_label``);
-    the provider's label for a key with no place."""
+    the provider's name alone for a key with no place."""
     name, _, place = key.partition("@")
     found = claude_provider.provider_row(name)
     if found is None:
         return AGENT_OWN_PROVIDER
     if not place:
-        return found.label
+        return found.service
     region, _, profile = place.partition("/")
     return found.place_label(region, profile)
 

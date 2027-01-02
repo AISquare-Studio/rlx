@@ -52,8 +52,7 @@ follows it: the one picked, else the one a spawn of the role (and the Binary typ
 model it names) runs in this project (``fleet.role_agent``), which the field's *(role's: …)*
 names. Every agent's accounts are offered, each marked by its agent where they are of more
 than one, and an account preset or picked brings its own agent with it (slots are one
-ladder, and a launch refuses another agent's slot); with native Kimi Code off, only the
-followed agent's, unmarked, as 0.10.5 offered them (KM1). Only the followed agent's
+ladder, and a launch refuses another agent's slot). Only the followed agent's
 permission controls show: Claude Code's mode, or the sandbox and approval policy
 of an agent whose permissions are a sandbox (Codex). *Permission* is the one
 ``WRITE:APPROVALS`` value every agent maps to its own flags; chosen, it replaces the
@@ -579,9 +578,8 @@ def account_choice(status: ClaudeAccountStatus, mark: Text | None = None) -> str
     """``2 · me@example.com``, ``3 · work · w@example.com`` for an aliased one: the slot, then
     who it is as the Accounts page and the target picker name it (Q1), never its built-in
     ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one. A
-    provider's slot names its kind as the add menu does, a beta one with its mark
-    (``4 · Kimi Code (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``;
-    ``4 · Kimi Code key (beta)`` beside native Kimi Code, whose logins are listed by name).
+    provider's slot names its kind, a beta one with its mark (``4 · Claude Code on Kimi
+    (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``).
 
     With ``mark``, its agent's first, as the Accounts page's rows carry it
     (``views.accounts.agent_mark``: ``✻  2 · me@example.com``, ``>_ 5 · w@example.com``): for a
@@ -632,7 +630,7 @@ def start_captain(kwargs: dict[str, Any]) -> fleet_service.SpawnReceipt:
 
 def source_choice(status: FleetAgentStatus) -> str:
     """One teammate in *Continue from*: its label, state, role, task and account; and, for one
-    whose agent's experimental switch is off, that it is (``· Kimi Code is off
+    whose agent's experimental switch is off, that it is (``· opencode is off
     (experimental)``, the words a role bound to it gets in the Attach picker)."""
     agent = status.agent
     slot = f"slot {agent.account_slot}" if agent.account_slot is not None else "this shell's"
@@ -651,7 +649,7 @@ def source_refused(status: FleetAgentStatus) -> str | None:
     """Why no hand-off starts from this teammate, or ``None`` for one that may: its agent is
     one this install does not offer, so the Agent field has no such option to show. For an
     agent whose experimental switch is off, the registry's own refusal, with how to turn it
-    on (``experimental.kimi_off``); for one this build does not know, the registry's too."""
+    on (``experimental.agent_off``); for one this build does not know, the registry's too."""
     try:
         requested_adapter(status.agent.agent or DEFAULT_AGENT)
     except ValueError as exc:
@@ -1139,15 +1137,11 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         (``views.accounts.marks_shown``, the Accounts page's rule): the one picked brings its
         agent (:meth:`_account_changed`). Only ``agent``'s were listed, and an account of
         another agent's could not be found from a role whose agent it is not. None of an
-        agent this install does not offer: Kimi Code's while its
-        experimental switch is off. ``agent`` still decides whether a preset belongs.
-
-        Every agent's came with native Kimi Code: while it is off, only ``agent``'s, unmarked,
-        as 0.10.5 lists them (KM1), none while the agent is being asked."""
-        every = experimental.kimi_enabled()
+        agent this install does not offer: opencode's while its experimental switch is off.
+        ``agent`` still decides whether a preset belongs."""
         listed = [status for status in statuses if offered(status.account.agent)]
         accounts = [status.account for status in listed]
-        marked, dark = every and marks_shown(listed), self.app.current_theme.dark
+        marked, dark = marks_shown(listed), self.app.current_theme.dark
         options: list[tuple[str | Text, str]] = [(self._default_label, THIS_SHELL)]
         options += [
             (
@@ -1157,7 +1151,6 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                 accounts_core.ref_among(status.account, accounts),
             )
             for status in listed
-            if every or (agent is not None and status.account.agent == agent)
         ]
         preset = self._preset_account
         qualified = accounts_core.qualified_slot(preset or "")

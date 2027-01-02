@@ -152,6 +152,7 @@ OTHER_PROGRAMS = frozenset(
         "services/file_events.py::_ask_macos",
         "services/fleet.py::_run_native",  # `codex queue`: opencode has no such arguments
         "services/git_clone.py::_start",
+        "services/home_place.py::_refuse_by_trying",  # this Python, on a disk it tries
         "services/hooks.py::_detach",
         "services/install_route.py::exec_replace",
         "services/install_route.py::run_captured",

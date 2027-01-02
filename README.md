@@ -7,13 +7,14 @@
 
 **Tell the manager the goal. Then relax.**
 
-[rlx](https://aisquare.studio/rlx) is a manager for your AI coding agents: Claude Code and Codex.
+[rlx](https://aisquare.studio/rlx) is a manager for your AI coding agents: Claude Code, Codex and
+Kimi Code.
 
 ```sh
 curl -fsSL https://aisquare.studio/rlx/install.sh | sh
 ```
 
-- **One place for your coding agents.** Claude Code and Codex, across all your
+- **One place for your coding agents.** Claude Code, Codex and Kimi Code, across all your
   projects. Click an agent and you are in its *real* session, typing
   at it directly; nothing is relayed or re-rendered as a chat.
 - **Talk to the manager; it does the rest.** Tell it the goal in plain words.
@@ -35,16 +36,16 @@ curl -fsSL https://aisquare.studio/rlx/install.sh | sh
 
 ## Install
 
-On macOS, Linux and WSL2, the line above installs only what your machine is
-missing: uv, a Python of its own, rlx, tmux, gh, git and Claude Code, and Node for
-browser tools if you want them. It registers the git repo you run it from and
-wires your agent's hooks so every session gets its memory. On a new install it
-ends in rlx, which asks for the first repo to work on. Running it again is a
-no-op when everything is current; over an older install it upgrades rlx in place
-and keeps your projects, accounts and agents as they are, with nothing to remove
-first. For Codex too, end the line with `| sh -s -- --agent both` instead of
-`| sh` (`| sh -s -- --agent codex` for Codex alone). To read it first, it is
-`install.sh` at the root of this repository.
+On macOS, Linux and WSL2, the line above installs only what your machine is missing: uv, a Python
+of its own, rlx, tmux, gh, git and Claude Code, and Node for browser tools if you want them. It
+registers the git repo you run it from and wires your agent's hooks so every session gets its
+memory. On a new install it asks where to keep its files (Enter keeps `~/.rlx`, or name a folder,
+on [another disk](https://github.com/AISquare-Studio/rlx/blob/main/docs/home-layout.md#a-home-on-another-disk) too) and ends in rlx, which asks for the first repo
+to work on. Running it again is a no-op when everything is current; over an older install it
+upgrades rlx in place and keeps your projects, accounts and agents as they are, with nothing to
+remove first. For Codex too, end the line with `| sh -s -- --agent both` instead of `| sh`
+(`| sh -s -- --agent codex` for Codex alone). To read it first, it is `install.sh` at the root of
+this repository.
 
 That installs the latest release. To pin a release, run the `install.sh` attached to it
 on [Releases](https://github.com/AISquare-Studio/rlx/releases) (recent releases carry one): `curl -fsSL https://github.com/AISquare-Studio/rlx/releases/download/vX.Y.Z/install.sh | sh`.
@@ -60,10 +61,10 @@ A new install opens rlx on Welcome, which asks for the first git repo to work on
 
 1. **Pick a repo:** the repository you installed from is offered first, or type
    another folder.
-2. **Coding agent:** Claude Code or Codex. Connect it: Welcome links its
+2. **Coding agent:** Claude Code, Codex or Kimi Code. Connect it: Welcome links its
    install page if it is missing, and offers the sign-in if it is signed out.
-3. **Manager:** picking the repo starts its manager, and its pane opens. Answer the
-   agent's one-time question about trusting the folder there. The manager starts
+3. **Manager:** picking the repo starts its manager, and its pane opens. Claude Code
+   and Codex ask once whether you trust the folder: answer it there. The manager starts
    coders, testers and reviewers itself when there is work, each a real session.
    **Type your goal to the manager in plain words.**
 
@@ -74,7 +75,7 @@ spending tokens without losing them, *⚙ Settings ▸ Fleet ▸ Pause all…* e
 each one and keeps its task, worktree and session; *Resume all…* brings each
 back where it was.
 
-In a Claude Code or Codex pane, press `Ctrl+J` to add a line. Claude Code also
+In a Claude Code, Codex or Kimi Code pane, press `Ctrl+J` to add a line. Claude Code also
 accepts a backslash followed by `Enter`. `Shift+Enter` works when your terminal
 reports it through the kitty keyboard protocol. In Terminal.app, `Shift+Enter`
 and `Option+Enter` with *Use Option as Meta key* can submit the prompt.
@@ -121,24 +122,23 @@ When its agent's accounts are all full, it can start fresh on another agent's, w
 *One model for every agent* on the same page runs them all, in every project, on the model and
 effort you pick. Those already running switch when their turn ends, with their conversation.
 
-### Run Claude Code on your Kimi Code subscription
+### Run Kimi Code
 
-A Kimi account is a Claude Code account whose model is Kimi's (K3.1 Pro). Its agents work
-in the fleet like any other, and their requests draw on your Kimi Code membership quota,
-not an Anthropic plan:
+[Kimi Code](https://www.kimi.com/code/), Kimi's own coding agent, works in the fleet like Claude
+Code and Codex, on your Kimi membership's quota. Install it, add an account, and start an agent:
 
 ```sh
-rlx accounts add --kimi                          # asks for your Kimi Code Console key
-rlx fleet spawn coder --account <slot> --task <n>
+npm install -g @moonshot-ai/kimi-code
+rlx accounts add --agent kimi                    # signs in with Kimi Code's device code
 rlx accounts enable <slot>                       # let rlx pick it automatically too
+rlx fleet spawn coder --agent kimi --task <n>
 ```
 
 `rlx accounts usage` shows its 5-hour and monthly windows, and its tokens count as included in the
-Kimi plan. An agent never moves between Kimi and Anthropic accounts mid-conversation: a limit hands
-it over to another Kimi account you opted in (or, with `cross_agent_handover` on and those full,
-starts it fresh on another agent's account). Remote Control, explainability tracing and auto mode
-stand aside on a Kimi account (its agents run in `acceptEdits`).
-[Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has the rest.
+Kimi plan. rlx refuses an agent's force push, remote delete or merge, or asks you first where you
+start the agent in a mode that asks. That is a check, not a sandbox: keep branch protection on.
+[Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has the rest: a
+Kimi Business seat's workspace, and Claude Code on a Kimi key from an earlier rlx.
 
 ### Run Claude Code on Amazon Ergo
 
@@ -215,10 +215,10 @@ turn ends or at its next prompt.
 
 - macOS, Linux, or Windows through WSL2.
 - Python 3.11+ if you install by hand (the one-liner brings its own 3.13).
-- [Claude Code](https://claude.com/claude-code) or
-  [Codex](https://developers.openai.com/codex/cli) (0.164.0 or newer, tested
-  on 0.164.0, 0.166.0 and 0.167.0) for the agents, either or both, and
-  tmux 3.2+ for the fleet.
+- [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex/cli)
+  (0.164.0 or newer, tested on 0.164.0, 0.166.0 and 0.167.0) or
+  [Kimi Code](https://www.kimi.com/code/) (2.9.0 or newer; 2.12.0 needs Node 24.15+) for the
+  agents, one or more of them, and tmux 3.2+ for the fleet.
 - Node 22.12+, optional, for browser tools like the Chrome DevTools MCP; the one-liner
   offers both, Node and the MCP registered with Claude Code (`--with chrome-devtools`
   installs them without asking). rlx itself never runs Node.
@@ -228,7 +228,7 @@ turn ends or at its next prompt.
 
 | Page | What is in it |
 | --- | --- |
-| [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) | Run Claude Code on your Kimi Code subscription: adding the account, opting it into automatic selection, where its permission rules come from, what an agent's board commands can reach, usage, limits and cost, what stands aside, troubleshooting (auto mode, Remote Control, tracing) and what works as before (web search and fetch), and removing it |
+| [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) | Run Kimi Code agents: the install and the sign-in, a Kimi Business seat and a one-minute check of it, what an agent starts with and its permission modes, what it asks you first, and its usage and limits. Also Claude Code on a Kimi key, for an account from an earlier rlx: its key, its permission rules, what stands aside, troubleshooting and removing it |
 | [Amazon Ergo](https://github.com/AISquare-Studio/rlx/blob/main/docs/amazon-ergo.md) | Run Claude Code on Amazon Ergo through Amazon Bedrock: the key and its Region, the inference profiles, what Bedrock's refusals mean, what the account runs, usage and cost (an estimate), what stands aside, the Doctor's rows, and removing it |
 | [One model for every agent](https://github.com/AISquare-Studio/rlx/blob/main/docs/one-model.md) | One tick on the Accounts page for the model and effort of every agent: what you can pick, when a running agent switches, what wins over it, and an account that lacks the model |
 | [Usage sharing](https://github.com/AISquare-Studio/rlx/blob/main/docs/usage-telemetry.md) | Opt-in, anonymous daily counts of how rlx is used: what is collected, what never is, how to see exactly what would be sent, and how to turn it off |

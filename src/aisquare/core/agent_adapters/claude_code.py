@@ -22,6 +22,7 @@ from aisquare.core.agent_adapters.claude_screen import (
     modal_showing,
     picker_opened,
     prompt_showing,
+    question_asked,
     raised_dialog,
     shown_rows,
     suspended_showing,
@@ -187,6 +188,13 @@ KILL_GUARD_WITHHELD = (
 #: fraction above 0) cut the first request by 41 tokens on Claude Code 2.1.309; this, 2,121.
 SKILL_NAMES_SETTINGS = '{"skillListingMaxDescChars": 1}'
 
+#: Keeps Claude Code's offer to teach auto mode about your environment from coming up
+#: (``claude_screen.TEACH_AUTO_MODE``), and its ``/auto-mode-setup`` with it: Claude Code's own
+#: switch for both (its docs, auto-mode-config). In a launch's ``--settings`` it adds to the
+#: person's ``skillOverrides`` and takes none away (measured on 2.1.358). The offer stood in
+#: agents' windows for hours, their messages waiting behind it (TA1).
+NO_TEACH_AUTO_MODE_SETTINGS = '{"skillOverrides": {"auto-mode-setup": "off"}}'
+
 
 #: The npm package Claude Code ships in, whose native build npm links from its ``bin/``.
 _NPM_PACKAGE = "@anthropic-ai/claude-code"
@@ -287,6 +295,7 @@ class ClaudeCodeAdapter:
         modal_on_screen=modal_showing,
         unhooked_dialog=raised_dialog,
         picker_on_screen=picker_opened,
+        question_on_screen=question_asked,
         suspended_on_screen=suspended_showing,
         background_on_screen=background_tasks,
         shown_on_screen=shown_rows,
@@ -809,7 +818,9 @@ class ClaudeCodeAdapter:
         (:meth:`kill_guard_settings`, PK1), in one ``--settings``, unless ``args`` already
         carry ``--settings``, which is never merged blindly (P1 WS-1, #280): then both are
         withheld, with a note each, and the deny rules alone stand. ``[fleet] kill_guard =
-        false`` leaves the guard out, and its deny rules (``harness.denied_for``). A launch at
+        false`` leaves the guard out, and its deny rules (``harness.denied_for``). In the same
+        ``--settings``, :data:`NO_TEACH_AUTO_MODE_SETTINGS`, unless ``[fleet]
+        close_teach_auto_mode`` is off. A launch at
         ultracode effort (``effort``, as ``team spawn`` resolves it, or ``--effort`` in
         ``args``) keeps ``Workflow``: ultracode IS xhigh plus workflow orchestration, which
         the default deny would have turned off without a word (review of #311). For a
@@ -842,6 +853,8 @@ class ClaudeCodeAdapter:
                 settings.update(json.loads(SKILL_NAMES_SETTINGS))
             if fleet.kill_guard:
                 settings.update(self.kill_guard_settings())
+            if fleet.close_teach_auto_mode:
+                settings.update(json.loads(NO_TEACH_AUTO_MODE_SETTINGS))
             flags += ["--settings", settings_json(settings)] if settings else []
         return harness.ToolPolicy(
             args=flags, notes=notes, denied=sorted(denied), skill_listing=listing, applied=True
@@ -1032,8 +1045,8 @@ class ClaudeCodeAdapter:
         return AgentStart(argv)
 
     def unattended_env(self) -> Mapping[str, str]:
-        """No session-rating survey (``How is Claude doing this session?``), which drew in the
-        captain's pane mid-conversation, where nothing may type and no phone can answer."""
+        """No session-rating survey (``How is Claude doing this session?``): it stands above the
+        input box until a person answers it, and nothing may type there meanwhile."""
         return MappingProxyType({"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"})
 
     def account_move_env(self) -> Mapping[str, str]:

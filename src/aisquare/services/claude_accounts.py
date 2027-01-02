@@ -227,7 +227,7 @@ class AgentTooOld(ClaudeNotInstalled):
 
 
 def _shown(agent: str) -> str:
-    """``Kimi Code (experimental)``: an agent's label with its release stage's mark."""
+    """``opencode (experimental)``: an agent's label with its release stage's mark."""
     return core.agent_label(agent) + stage_mark_of(agent)
 
 
@@ -250,7 +250,7 @@ class HeldOut(NoSuchAccount):
                 f". Name {which}: --account {first}, or opt it in: {prog.word()} accounts "
                 f"enable {first}",
                 app=f". Choose {which} as the Account, or press Enable on its row on the "
-                "Accounts page",
+                "Accounts page, and rlx picks it by itself too",
             )
         )
 
@@ -471,8 +471,8 @@ def overview() -> AccountsOverview:
     "Offline" still holds: the registry is a local SQLite read. A store that
     cannot be opened costs the ARRANGEMENT (order, aliases, disabled flags)
     and never the listing — see :func:`list_accounts`. ``installs`` has every
-    agent an account can be added of here (``core.agents_to_add``: an opt-in one's, Kimi Code's,
-    only where it is installed or has a slot, and one ticked in Settings installed or not);
+    agent an account can be added of here (``core.agents_to_add``: one behind a switch, opencode,
+    only where it is installed, has a slot or is ticked in Settings);
     Claude Code's is ``claude`` too, as it always was.
 
     The registry's read and the logins' rows (:func:`describe_all`) share ONE store
@@ -942,6 +942,9 @@ def _signed_in_as(
     match read, and two are refused as ambiguous.
     """
 
+    if email == claude_provider.IDENTITY_BEFORE.lower():
+        email = claude_provider.IDENTITY.lower()
+
     def matches(account: ClaudeAccount) -> bool:
         identity = core.identity(account)
         return identity is not None and identity.email.lower() == email
@@ -1099,7 +1102,7 @@ def display_name(account: ClaudeAccount, identity: ClaudeIdentity | None) -> str
     A provider's slot with no alias is named by its kind, as the add menu names it, where its
     login's words do not say the kind: ``Amazon Ergo``, never ``Amazon Bedrock key``, the
     key it signs in with (RP3c tester, seq 12455; the Accounts page, the agent header, the
-    board and *Move to* alike, reviewer-fu2's NIT 5). ``Kimi Code key`` says it already."""
+    board and *Move to* alike, reviewer-fu2's NIT 5). ``Claude Code on Kimi`` says it already."""
     if account.alias:
         return account.alias
     if identity is not None and identity.email:
@@ -1131,7 +1134,7 @@ def name_apart(account: ClaudeAccount) -> str:
 def _kind_of_login(words: str) -> str | None:
     """The kind of provider whose slots read as ``words`` where an email would be
     (``Provider.identity``), when those words do not name it: ``Amazon Ergo`` for
-    ``Amazon Bedrock key``; ``None`` for ``Kimi Code key`` and for an email."""
+    ``Amazon Bedrock key``; ``None`` for ``Claude Code on Kimi`` and for an email."""
     for row in claude_provider.PROVIDERS.values():
         if row.identity == words and row.label not in words:
             return row.label
@@ -1768,7 +1771,13 @@ def set_default(
     # seq 31309; decision 31237 lists an explicit default), so it is opted in, as `accounts
     # enable` would, once the order says it is rank 1: a write the store refused leaves it as
     # it was (hard reviewer's N3 on #744). `accounts move <it> top` opts nothing in.
-    opt_in = account is not None and project is None and not core.auto_selectable(account)
+    opt_in = (
+        account is not None
+        and project is None
+        and (not core.auto_selectable(account) or core.enabled_before(account))
+    )
+    if opt_in and account is not None:
+        _refuse_a_damaged_mark(account)  # before the order is written, which would stay changed
     try:
         with store_session() as store:
             # The row must exist before it can be the default.
@@ -1798,9 +1807,7 @@ def set_default(
     except sqlite3.Error as exc:
         raise AccountsUnreadable(f"the accounts registry cannot be written ({exc})") from exc
     if opt_in and account is not None:
-        from aisquare.core.agent_adapters import claude_kimi
-
-        claude_kimi.set_auto(account, True)
+        _opt_in(account, True)
     return account
 
 
@@ -1891,12 +1898,7 @@ def set_disabled(ref: str, disabled: bool) -> ClaudeAccount:
     one is held out of (``core.auto_selectable``); disabling it withdraws that too."""
     account = resolve(ref)
     _take_on(account)
-    from aisquare.core.agent_adapters import claude_kimi
-
-    try:
-        claude_kimi.set_auto(account, not disabled)
-    except (OSError, ValueError) as exc:
-        raise AccountsError(f"slot {account.slot}'s marker cannot be written ({exc})") from exc
+    _opt_in(account, not disabled)
     try:
         with store_session() as store:
             _arranged(store)
@@ -1912,6 +1914,63 @@ def set_disabled(ref: str, disabled: bool) -> ClaudeAccount:
             )
     except sqlite3.Error as exc:
         raise AccountsUnreadable(f"the accounts registry cannot be written ({exc})") from exc
+
+
+def _opt_in(account: ClaudeAccount, on: bool) -> None:
+    """``claude_kimi.set_auto``, and an enable it could not record refused, naming the file: the
+    account would be called enabled, and no automatic pick would take it."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    try:
+        recorded = claude_kimi.set_auto(account, on)
+    except (OSError, ValueError) as exc:
+        raise AccountsError(f"slot {account.slot}'s marker cannot be written ({exc})") from exc
+    if on and not recorded and core.needs_opt_in(account):
+        raise _damaged_mark(account)
+
+
+def _damaged_mark(account: ClaudeAccount) -> AccountsError:
+    marker = claude_provider._marker(account)
+    # Without its marker a slot rlx made is no account any more; the plain home's is made anew.
+    cure = "" if account.managed else "; delete that file, then enable the account again"
+    return AccountsError(f"slot {account.slot} is not enabled: {marker} is damaged{cure}")
+
+
+def _refuse_a_damaged_mark(account: ClaudeAccount) -> None:
+    """Refuse what would enable ``account`` where its marker holds no JSON object (:func:`_opt_in`
+    could not record it). One that is not there yet, or cannot be read, is the write's to say."""
+    try:
+        claude_provider.read_marker(claude_provider._marker(account))
+    except OSError:
+        return
+    except ValueError as exc:
+        raise _damaged_mark(account) from exc
+
+
+def hooks_missing_note(account: ClaudeAccount) -> str | None:
+    """That no agent starts in ``account``'s home, enabled or not, until rlx's hooks are in it: a
+    home of the person's own, which no launch connects (``fleet``'s launch refuses it). At a shell
+    the command that installs them; in the app, where no page connects every such home, an account
+    of rlx's own, which its sign-in connects, and this one disabled, or a pick still takes it and
+    is refused. ``None`` where a launch has nothing to refuse."""
+    home = account.config_dir
+    if account.managed or not get_adapter(account.agent).capabilities.hooks_before_launch:
+        return None
+    if agent_core.hooks_disabled(account.agent, home) or not home.is_dir():
+        return None
+    try:
+        if agent_core.connected(account.agent, home):
+            return None
+    except Exception:  # a settings file that cannot be read holds no hooks (``core.hooks_in``)
+        pass
+    return f"rlx's hooks are not in {home}, and no agent starts there without them" + (
+        prog.shell_advice(
+            f" — run: {agents_service.config_dir_command('connect', account.agent, home)}",
+            app=". Disable this one and add "
+            f"{core.with_article(core.agent_label(account.agent))} account on the Accounts page "
+            "instead: rlx puts them in that one itself",
+        )
+    )
 
 
 def reorder(refs: Sequence[str]) -> list[ClaudeAccount]:
@@ -7050,6 +7109,29 @@ def usable_accounts(
     ]
 
 
+def enabled_before() -> list[ClaudeAccount]:
+    """The accounts enabled by a release whose agent for them still had a switch, and by no one
+    since (``core.enabled_before``): rlx picks one by itself only where that switch is on."""
+    return [account for account in _read_arranged()[0] if core.enabled_before(account)]
+
+
+def not_enabled_yet() -> list[ClaudeAccount]:
+    """The accounts a launch could run on once the person enables them (``core.needs_opt_in``):
+    new ones, signed in, their agent installed here and switched on. For the words of a launch
+    that found none; the pick stays theirs."""
+    offered = core.account_agents()
+    return [
+        account
+        for account in _read_arranged()[0]
+        if account.agent in offered
+        and not account.disabled
+        and core.needs_opt_in(account)
+        and not core.auto_selectable(account)
+        and shutil.which(get_adapter(account.agent).binary) is not None
+        and core.signed_in(account)
+    ]
+
+
 def choose_any(
     *,
     exclude: Iterable[AccountKey] = (),
@@ -8123,7 +8205,7 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
         if not force:
             if claude_provider.is_provided(account):
                 found = claude_provider.provider_of(account)
-                label = found.spec.label if found is not None else claude_provider.LABEL
+                label = found.spec.service if found is not None else claude_provider.SERVICE
                 on, loses = (
                     f"runs on {label} and",
                     f"deletes its key, so {their} next request fails",
@@ -8172,7 +8254,11 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     # Read before the key goes: a key-signed slot (Kimi Code, Amazon Ergo) is no "slot that
     # had no login".
     provider = claude_provider.provider_of(account)
-    signed_by = f"a {provider.label} key account" if provider is not None else None
+    signed_by = None
+    if provider is not None:
+        kimi = claude_provider.names_kimi(provider.name)
+        # "a Claude Code on Kimi key account" reads as no kind of account at all.
+        signed_by = "an account on a Kimi key" if kimi else f"a {provider.label} key account"
     from aisquare.services import key_denies
 
     guarding = key_denies.guard_of(account)  # kept in its folder, which is leaving
@@ -8241,7 +8327,7 @@ def _retarget_bindings(
     the operator's intent and dangles honestly: ``launch`` refuses with the
     rung named, ``doctor`` flags it, and it resolves again the day that person
     signs back in. With no email to name (a slot that never signed in, or one signed by a
-    key: ``signed_by`` says which, ``a Kimi Code key account``), the binding's account is
+    key: ``signed_by`` says which, ``an account on a Kimi key``), the binding's account is
     cleared instead. Both go through the one config writer, ``bind_role``.
     """
     # The notes, where asq shows them (Settings > Accounts' Remove notice), say *preset*, as

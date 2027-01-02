@@ -23,7 +23,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import kimi_accounts as kimi
-from aisquare.core.agent_adapters import claude_kimi, claude_provider, get_adapter
+from aisquare.core.agent_adapters import claude_kimi, get_adapter
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, FleetAgent, ProjectInfo, TeamSession, UsageCause
@@ -184,7 +184,7 @@ def test_add_takes_a_region_for_kimi_alone(fake_home: Path) -> None:
     result = runner.invoke(app, ["accounts", "add", "--region", "china"])
     assert result.exit_code != 0
     assert (
-        "--region go with --kimi only, or with --ergo (--region also with --agent kimi)"
+        "--region goes with --ergo or --kimi only (--region also with --agent kimi)"
         in result.output
     )
     result = runner.invoke(app, ["accounts", "add", "--agent", "kimi", "--region", "moon"])
@@ -344,7 +344,7 @@ def test_its_plan_reads_as_a_kimi_key_slots_does(fake_home: Path) -> None:
     accounts = KIMI.accounts
     assert accounts is not None
     assert accounts.subscription(core.create_account("kimi")) is None
-    assert accounts.subscription(_slot("one")) == claude_provider.LABEL == "Kimi Code"
+    assert accounts.subscription(_slot("one")) == KIMI.label == "Kimi Code"
     named = ("Allegretto", "Ultra", "Kimi Ultra", None)
     assert [claude_kimi.tier_label(tier) for tier in named] == [
         "Kimi Allegretto",
@@ -922,7 +922,8 @@ def test_a_kimi_slot_needs_the_owners_opt_in_and_says_so(fake_home: Path) -> Non
         service.choose(None, agent="kimi")
 
     result = CliRunner().invoke(app, ["accounts", "enable", str(slot.slot)])
-    assert result.exit_code == 0 and claude_kimi.ENABLED_NOTE in result.output, result.output
+    assert result.exit_code == 0, result.output
+    assert "it runs on Kimi Code, and is now in automatic selection" in result.output
     assert core.auto_selectable(slot) and service.auto_pickable([slot]) == [slot]
     marker = json.loads((slot.config_dir / core.MARKER).read_text(encoding="utf-8"))
     assert marker[claude_kimi.AUTO_FIELD] is True and marker["agent"] == "kimi"
@@ -931,14 +932,13 @@ def test_a_kimi_slot_needs_the_owners_opt_in_and_says_so(fake_home: Path) -> Non
     assert not core.auto_selectable(slot)
 
 
-def test_a_machine_with_no_kimi_reads_as_before_and_one_with_it_offers_it(
+def test_kimi_code_is_offered_installed_or_not_and_a_hand_over_wants_an_account_of_it(
     fake_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Decision 103: with no ``kimi`` installed and no Kimi slot, ``aisquare accounts`` lists no
-    Kimi install (nor ``--json``'s ``installs``), its last line offers no ``--agent kimi``, a
-    hand-over has nowhere on Kimi to go and the SSH refusal names no Kimi agent. Installed, each
-    offers it but the hand-over (no slot to go to); with a slot, even uninstalled, the
-    hand-over too. The accounts' ``--agent`` help never names it (drawn before any look)."""
+    """As Codex, on every machine: ``aisquare accounts`` names ``--agent kimi`` on its last line,
+    ``--json``'s ``installs`` has it, the SSH refusal and the accounts' ``--agent`` help name it.
+    Its own install's line is there once it is installed, and a hand-over once it has a slot to
+    go to, even uninstalled."""
     from aisquare.cli import accounts as accounts_cli
 
     bare = tmp_path / "bare-bin"
@@ -952,22 +952,22 @@ def test_a_machine_with_no_kimi_reads_as_before_and_one_with_it_offers_it(
         listed = json.loads(runner.invoke(app, ["--json", "accounts", "list"]).output)
         return (
             "kimi" in core.offered_agents(),
-            "Kimi Code (experimental)" in said,  # its install's line
-            "kimi (experimental)]"
-            in said,  # the last line's `[--agent codex | kimi (experimental)]`
+            "✓ Kimi Code" in said,  # its install's line
+            "[--agent codex | kimi]" in " ".join(said.split()),  # the last line
             "kimi" in listed["installs"],
             "kimi" in handoff.other_agents("codex", which=lambda binary: "/bin/x"),
             "Kimi Code agent" in fleet_service._file_login_agents(),
         )
 
     assert every == ("claude-code",)
-    assert offered() == (False, False, False, False, False, False)
+    assert offered() == (True, False, True, True, False, True)
     found = fakebin.executable_fake(bare, "kimi", posix="exit 0", windows="exit /b 0")
     assert offered() == (True, True, True, True, False, True)
     found.unlink()
+    assert offered() == (True, False, True, True, False, True)
     _slot("one")
-    assert offered() == (True, True, True, True, True, True)
-    assert "kimi" not in accounts_cli.whose_account_help()
+    assert offered() == (True, False, True, True, True, True)
+    assert "kimi" in accounts_cli.whose_account_help()
 
 
 # --- a hook names its transcript ----------------------------------------------------------------

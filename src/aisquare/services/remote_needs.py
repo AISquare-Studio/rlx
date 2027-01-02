@@ -67,6 +67,7 @@ from aisquare.models import (
     TeamEvent,
     TeamSession,
 )
+from aisquare.services import held_wakes, questions
 from aisquare.services.transcript import (
     _TAIL_NOTHING,
     PendingTool,
@@ -956,6 +957,27 @@ def _needs_unseen_item(
     )
 
 
+def _needs_held_wake_item(
+    status: FleetAgentStatus, *, project: ProjectInfo, name: str, now: datetime
+) -> NeedsItem:
+    """The card of an agent that cannot be woken (``held_wakes.with_the_person``), one each time it
+    cannot, named by its last prompt: nothing else moves while it waits. No quick answer, as a
+    draft is not to be sent unread, nor a dialog answered unseen."""
+    agent, session, detail = status.agent, status.session, status.detail or ""
+    prompted = session.prompted_at if session is not None else None
+    return _needs_item(
+        "permission",
+        f"held-wake:{agent.id}:{prompted.isoformat() if prompted is not None else '-'}",
+        project=project,
+        agent=agent,
+        reason=f"{name} can't be woken: clear its window",
+        excerpt=detail,
+        detail={"text": detail},
+        since=now,
+        push_after=now,
+    )
+
+
 _SCREEN_DIALOG_PUSH_DELAY = _TRUST_PUSH_DELAY
 """How long after a scan first saw it a dialog only the agent's screen shows waits for its
 push (:func:`_needs_screen_dialog_item`), as the folder-trust question does: one drawn at a
@@ -1227,12 +1249,16 @@ def needs_from_agent(
                 hands_over=hands_over,
             )
         ]
+    if questions.with_its_manager(status):
+        return []  # its manager's to answer for now (QM1)
     trust = _needs_trust_item(status, project=project, name=name)
     if trust is not None:
         return [trust]
     unseen = _needs_unseen_item(status, project=project, name=name)
     if unseen is not None:
         return [unseen]
+    if status.state == "attention" and (status.detail or "").startswith(held_wakes.CANT_BE_WOKEN):
+        return [_needs_held_wake_item(status, project=project, name=name, now=now)]
     pending = _needs_pending(tail, agent)
     attention = _needs_attention(status) and not _needs_on_its_screen(status)
     reader = _needs_reader(agent)
@@ -3494,7 +3520,7 @@ def _needs_snapshot(
 
     The pane of an agent whose adapter reads its empty prompt off its screen
     (:func:`_needs_screen_reader`) is read too, once it is the agent's, as plain text
-    (``TmuxServer.screen_text``, as ``AgentScreen.at_empty_prompt`` reads it; the capture
+    (``AgentScreen.rows_now``, as ``AgentScreen.at_empty_prompt`` reads it; the capture
     the phone draws keeps its escapes, and ``? for shortcuts`` came bold): what the
     predicates go by for it (:func:`_needs_screen_drawn`). One tmux would not show is
     ``screen_unread``: unknown is not an empty prompt, and the agent is one nothing here
@@ -3509,9 +3535,14 @@ def _needs_snapshot(
         and status.state not in _NEEDS_PANE_UNVOUCHED
     ):
         pane_is_agent, pane_quiet = _needs_pane_now(_needs_pane_server(status), status.agent, now)
-        if pane_is_agent and _needs_screen_reader(status) is not None:
+        if pane_is_agent and (reader := _needs_screen_reader(status)) is not None:
+            server, pane_id = _needs_pane_server(status), status.agent.pane_id
             try:
-                screen = tuple(_needs_pane_server(status).screen_text(status.agent.pane_id))
+                screen = tuple(
+                    screen_of(reader).rows_now(
+                        lambda: server.screen_text(pane_id), lambda: server.capture(pane_id).lines
+                    )
+                )
             except TmuxError as exc:
                 log.debug("remote: %s's screen could not be read: %s", status.agent.label, exc)
                 unread = True
@@ -3860,8 +3891,8 @@ def _needs_undrawn(status: FleetAgentStatus, rows: Sequence[str]) -> bool:
     of its screen: no dialog drawn for a card's keys to answer, whatever option row the
     conversation above may hold.
 
-    Read without the escapes ``capture-pane -e`` keeps (:data:`_ESCAPES`), as the fleet reads
-    them (``TmuxServer.screen_text``): Codex draws its status line and its composer styled
+    Read without the escapes ``capture-pane -e`` keeps (``AgentScreen.plain``), as the fleet
+    reads them (``AgentScreen.rows_now``): Codex draws its status line and its composer styled
     (``\x1b[2mWorking\x1b[0m``, a bold chevron), and its readers, given the rows as captured,
     found neither (measured on 0.162.1)."""
     from aisquare.core.agent_adapters import recorded_adapter
@@ -3869,7 +3900,7 @@ def _needs_undrawn(status: FleetAgentStatus, rows: Sequence[str]) -> bool:
     adapter = recorded_adapter(status.agent.agent)
     if adapter is None:
         return False
-    plain = [_ESCAPES.sub("", row) for row in rows]
+    plain = screen_of(adapter).plain(rows)
     working, idle = screen_of(adapter).working_on_screen, screen_of(adapter).idle_on_screen
     return (working is not None and working(plain)) or (idle is not None and idle(plain))
 

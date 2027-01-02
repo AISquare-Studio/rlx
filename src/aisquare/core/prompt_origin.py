@@ -7,6 +7,9 @@ Recorded on the turn's ``metric`` row (``origin``) at its ``UserPromptSubmit``, 
   claimed it: no aisquare write left a marker for its text.
 - ``tell``: a ``fleet tell`` (or the phone's) typed into a waiting agent.
 - ``spawn``: a fleet spawn's first message, on the command line or typed.
+- ``restart``: the line rlx itself gives an agent that it starts again (a restart, a resume, a
+  switch, a revive: :func:`starts_again`), and nobody's word (``services.retire``). Its sender
+  is the spawn's, and a report counts it as one (:func:`authored`).
 - ``wake``: the nudge that wakes a manager for board news (``aisquare watch``, a teammate's
   board write).
 - ``upkeep``: the quiet compaction's ``/compact`` and its resume line.
@@ -80,12 +83,13 @@ AGENT = "agent"
 TYPED = "typed"
 TELL = "tell"
 SPAWN = "spawn"
+RESTART = "restart"
 WAKE = "wake"
 UPKEEP = "upkeep"
 CONTINUATION = "continuation"
 NOTICE = "notice"
 
-KINDS = (TYPED, TELL, SPAWN, WAKE, UPKEEP, CONTINUATION, NOTICE)
+KINDS = (TYPED, TELL, SPAWN, RESTART, WAKE, UPKEEP, CONTINUATION, NOTICE)
 """Every kind, in the order a report lists them."""
 AGENT_KINDS = frozenset({WAKE, UPKEEP, CONTINUATION, NOTICE})
 """The kinds no person writes: aisquare or Claude Code composes them, so they are ``agent``
@@ -150,6 +154,7 @@ a recorded prompt.)"""
 _FLEET_AGENT_ENV = "AISQUARE_FLEET_AGENT"
 _SENDER: ContextVar[str | None] = ContextVar("prompt_origin_sender", default=None)
 _WORDS: ContextVar[tuple[tuple[str, ...], ...]] = ContextVar("prompt_origin_words", default=())
+_STARTS_AGAIN: ContextVar[str | None] = ContextVar("prompt_origin_starts_again", default=None)
 _WRITES = itertools.count()
 
 
@@ -169,8 +174,11 @@ def split_origin(origin: str) -> tuple[str, str]:
 def authored(origin: str) -> str:
     """``origin`` with ``by`` set by who authored it: one of :data:`AGENT_KINDS` is ``agent``'s
     whatever a sender wrote down (a build that took the sender's word recorded a daemon's wake as
-    ``human:wake``)."""
+    ``human:wake``). The line of an agent started again (:data:`RESTART`) is the start it is, as
+    it was counted before it was told apart."""
     by, kind = split_origin(origin)
+    if kind == RESTART:
+        kind = SPAWN
     return compose_origin(AGENT, kind) if kind in AGENT_KINDS else compose_origin(by, kind)
 
 
@@ -318,6 +326,18 @@ def persons_words(*texts: str | None) -> Iterator[None]:
         _WORDS.reset(token)
 
 
+@contextlib.contextmanager
+def starts_again(line: str | None) -> Iterator[None]:
+    """rlx wrote ``line``, the first message of an agent it starts again here: the spawn's marker
+    for it says so (:data:`RESTART`), unless a person's words are in it (:func:`persons_words`).
+    Any other text's says what it did."""
+    token = _STARTS_AGAIN.set(as_compared(line) if line is not None else None)
+    try:
+        yield
+    finally:
+        _STARTS_AGAIN.reset(token)
+
+
 _BLANK_LINE = re.compile(r"\n[^\S\n]*\n")
 
 
@@ -376,6 +396,8 @@ def mark_origin(
     marker: dict[str, object] = {"kind": kind, "by": by, "at": when.isoformat()}
     if kind not in AGENT_KINDS and are_persons(text, or_holds=kind == SPAWN):
         marker["theirs"] = True
+    elif kind == SPAWN and _STARTS_AGAIN.get() == as_compared(text):
+        marker["kind"] = RESTART
     if queued:
         marker.update(queued=True, holder=holder)
     try:

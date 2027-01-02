@@ -67,6 +67,7 @@ from aisquare.core.agent_adapters.types import (
     AnswerKind,
     BadEffortError,
     CallAsk,
+    EndedTurn,
     EventKind,
     ForkArgs,
     HoldsOpen,
@@ -475,6 +476,9 @@ class GeminiShapedTranscript:
                 if start >= offset and kind in ("user", "gemini"):
                     return True
         return False
+
+    def ended_turn(self, file: Path) -> EndedTurn | None:
+        return None  # its hooks come in order
 
     def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
         """A person: its records say nothing of who did."""

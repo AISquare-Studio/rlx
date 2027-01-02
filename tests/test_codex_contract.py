@@ -878,8 +878,8 @@ def test_every_server_of_the_operators_that_codex_would_load_is_switched_off(
 
 
 def test_only_claude_code_is_told_to_keep_a_prompt_of_its_own_out_of_an_unwatched_pane() -> None:
-    """main's captain set ``CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1``: Claude Code's rating
-    survey drew in its pane. Codex's own dialogs are kept out by its fleet settings."""
+    """Every fleet window sets ``CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1``: Claude Code's rating
+    survey draws over its box. Codex's own dialogs are kept out by its fleet settings."""
     assert dict(get_adapter("claude-code").unattended_env()) == {
         "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"
     }

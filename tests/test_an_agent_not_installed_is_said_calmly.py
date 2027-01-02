@@ -99,10 +99,12 @@ def test_the_page_says_an_agent_is_not_installed_in_its_own_ink(theme: str) -> N
     runs = drive(go, overview=_not_installed())
 
     said = "".join(text for text, _ in runs)
-    assert "Claude Code" in said and "Codex" in said and said.count("not installed") == 2, runs
+    assert all(name in said for name in ("Claude Code", "Codex", "Kimi Code")), runs
+    assert said.count("not installed") == 3, runs
     # Where to install each from, never a command to type (R13, ruled Q1).
     assert "install it from https://code.claude.com/docs/en/setup" in said
     assert "install it from https://developers.openai.com/codex/cli" in said
+    assert "install it from https://www.kimi.com/code" in said
     assert core.INSTALL_COMMAND not in said
     assert core.kind(CODEX).install_command not in said
     assert not [text for text, style in runs if style.bold], runs

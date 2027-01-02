@@ -8,11 +8,19 @@ window, at the Mac or over SSH, and:
 - **Remote** keeps serving your phone, with its ngrok link, its auto-off and its switches;
 - **usage reads** go on every minute, so every agent's status line keeps the fleet's figure and
   the before-limit hand-over has fresh readings to go on;
-- a **manager nudge** that a draft or a dialog held back goes out once the input box is clear;
+- a **wake** that a draft or a dialog held back, a manager's or that of an agent with a note to it,
+  goes out once the input box is clear, and one still held after 15 minutes is told of
+  ([who hears of it](relax-principle.md#the-kinds)). `rlx watch` alone does neither;
+- Claude Code's question **"Teach auto mode about your environment?"** in an agent's window is
+  closed within a minute, with nothing read or saved ([what rlx answers itself](relax-principle.md#never-a-need));
+- an agent's **question in its window** is told to its manager first, who may say no
+  ([when it is yours](relax-principle.md#never-a-need));
 - the **usage sweep** for *Usage & stats*, and the anonymous usage shipment (when sharing is
   on), keep running.
 
-Limit hand-overs, the watcher and the captain never needed a window, and still don't.
+Limit hand-overs, the watcher and the captain never needed a window, and still don't. As it starts, the
+service also restarts a detached watcher (`rlx watch --detach`) that an older rlx left running, as the
+app does.
 
 ## Commands
 

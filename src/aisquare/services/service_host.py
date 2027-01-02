@@ -53,7 +53,7 @@ from pathlib import Path
 from types import FrameType
 from typing import IO, TYPE_CHECKING, Any, Literal, Protocol
 
-from aisquare.core import atomic, experimental, instances, locking, paths, selfcli
+from aisquare.core import atomic, experimental, home_away, instances, locking, paths, selfcli
 from aisquare.core.version import PRODUCT_NAME, release_name
 
 # At the top, though only a start needs it: ``rlx upgrade`` starts the service again once its
@@ -128,6 +128,11 @@ PartState = Literal["ok", "off", "waiting", "error"]
 class ServiceError(Exception):
     """Something the service, or a command about it, could not do; the message is the line
     to say."""
+
+
+class HomeLeft(ServiceError):
+    """The service let go of its home, which is away or in another folder now
+    (``home_away.Watch``): it starts anew, and waits for it (:func:`wait_for_the_home`)."""
 
 
 class StillStopping(ServiceError):
@@ -886,12 +891,19 @@ class ServiceHost:
                 _log.exception("the service could not stop %s", hosted.part.name)
             hosted.health = PartHealth("off", "the service stopped")
 
-    def run_until(self, stop: threading.Event) -> None:
-        """Start the parts, tick them until ``stop`` is set, then stop them."""
+    def run_until(
+        self, stop: threading.Event, left: Callable[[], str | None] = lambda: None
+    ) -> str | None:
+        """Start the parts, tick them until ``stop`` is set or ``left`` says why the home must be
+        let go (asked before each pass), then stop them. What ``left`` said."""
         self.start_parts()
         try:
             while not stop.is_set():
+                why = left()
+                if why is not None:
+                    return why
                 stop.wait(self.tick_parts())
+            return None
         finally:
             self.stop_parts()
 
@@ -1066,6 +1078,19 @@ def _stopped_by_signals(stop: Stopping) -> Iterator[None]:
             signal.signal(signal.Signals[name], handler)
 
 
+def _renew_the_watcher() -> None:
+    """A watcher that an older release left running gives its place to one of this release
+    (``watch.renew``), off the service's own thread."""
+    from aisquare.services import watch
+
+    def renew() -> None:
+        left = watch.renew()
+        if left is not None:
+            _log.info("%s", left)  # the app says it, and the Doctor
+
+    threading.Thread(target=renew, name="watcher-renewal", daemon=True).start()
+
+
 def run_service(
     *,
     stop: threading.Event | None = None,
@@ -1076,9 +1101,12 @@ def run_service(
 
     One per home (``service.lock``), registered as the ``service`` instance past the version
     gate, its status kept in ``status.json`` while it runs and removed as it ends. Raises
-    :class:`ServiceError` when it cannot start."""
+    :class:`ServiceError` when it cannot start, and :class:`HomeLeft` once it has stopped
+    because its home went away."""
     if sys.platform == "win32":
         raise ServiceError(NOT_HERE)
+    home = home_away.Watch()
+    left: str | None = None
     stopping = stop if stop is not None else threading.Event()
 
     def stop_now(why: str) -> None:
@@ -1104,13 +1132,51 @@ def run_service(
                 },
             )
             _log.info("the %s runs: %s", SERVICE, me.label)
+            if parts is None:
+                _renew_the_watcher()
             with _stopped_by_signals(stop_now) if signals else contextlib.nullcontext():
-                host.run_until(stopping)
+                left = host.run_until(stopping, home.left)
         finally:
+            if left is not None:
+                _let_go_of_the_log()  # a line more would be written where nothing is
             with contextlib.suppress(OSError):
                 status_path().unlink(missing_ok=True)
-            registration.deregister()
+            with contextlib.suppress(OSError) if left is not None else contextlib.nullcontext():
+                registration.deregister()
             _log.info("the %s stopped", SERVICE)
+    if left is not None:
+        raise HomeLeft(left)
+
+
+HOME_LOOK_SECONDS = 10.0
+"""How often a service that waits for its home looks whether it is there."""
+
+
+def wait_for_the_home(
+    stop: threading.Event | None = None,
+    *,
+    every: float = HOME_LOOK_SECONDS,
+    signals: bool = True,
+    who: str = SERVICE,
+) -> bool:
+    """Wait while the home cannot be used (``home_away``), so the service a login starts goes on
+    by itself once the disk is connected, and the watcher too (``who``); ``False`` when it was
+    asked to stop first. Writes nothing: why it waits goes to stderr, once for each reason."""
+    away = home_away.why_no_home()
+    if away is None:
+        return True
+    stopping = stop if stop is not None else threading.Event()
+    said = None
+    with _stopped_by_signals(lambda why: stopping.set()) if signals else contextlib.nullcontext():
+        while away is not None:
+            if away.said != said:
+                said = away.said
+                with contextlib.suppress(OSError, ValueError):
+                    print(f"the {who} waits: {said}", file=sys.stderr, flush=True)
+            if stopping.wait(every):
+                return False
+            away = home_away.why_no_home()
+    return True
 
 
 # --- asking about it, starting and stopping it -------------------------------------------------
@@ -1565,6 +1631,19 @@ class _ServiceLog(logging.handlers.RotatingFileHandler):
         for fd in self._follow:
             os.dup2(stream.fileno(), fd)
 
+    def let_go(self) -> None:
+        """This process's fd 1 and 2 to nowhere, where they were this file."""
+        follow, self._follow = self._follow, ()
+        if not follow:
+            return
+        for pending in (sys.stdout, sys.stderr):
+            with contextlib.suppress(Exception):
+                pending.flush()
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        for fd in follow:
+            os.dup2(nowhere, fd)
+        os.close(nowhere)
+
     def roll_if_due(self) -> None:
         """Roll over once the file is :data:`LOG_BYTES` long, whoever wrote it: lines on fd 1
         and 2 pass no handler, which looks at the size only as it writes a record."""
@@ -1594,6 +1673,19 @@ def _is_the_file(fd: int, path: Path) -> bool:
         return os.path.samestat(os.fstat(fd), path.stat())
     except OSError:
         return False
+
+
+def _let_go_of_the_log() -> None:
+    """Write no more to ``service.log``, whose folder is gone: neither this process's log lines
+    nor its fd 1 and 2, which then go nowhere."""
+    global _service_log
+    handler, _service_log = _service_log, None
+    if handler is None:
+        return
+    logging.getLogger().removeHandler(handler)
+    with contextlib.suppress(OSError, ValueError):
+        handler.close()
+    handler.let_go()
 
 
 def log_to_file() -> None:

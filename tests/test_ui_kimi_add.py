@@ -1,7 +1,7 @@
-"""The Accounts page's Kimi box (``cli.ui.kimi_dialog``): *+ Add account*'s ▾, Kimi Code, and a
-Kimi row's *Replace key* (#106; *+ Add Kimi account* before).
+"""The Accounts page's Kimi box (``cli.ui.kimi_dialog``): *Replace key* on the row of an account
+that runs Claude Code on a Kimi key (#106). It adds none (0.10.8).
 
-The box takes the key hidden, the region and the model, and hands them to
+The box takes the new key hidden, the region and the model, and hands them to
 ``services.kimi_slots.add`` off the UI thread (scripted here: no key goes anywhere). A key
 Kimi refuses keeps the box open with the refusal; a key it takes closes it with the slot,
 and the page says so and reads its accounts again.
@@ -20,11 +20,9 @@ from textual.color import Color
 from textual.geometry import Region
 from textual.widgets import Button, Input, Select, Static
 
-from aisquare.cli.ui.account_menus import KIMI_KEY
 from aisquare.cli.ui.kimi_dialog import (
-    ADD_ANOTHER,
     FIND_REGION,
-    KimiAddScreen,
+    KimiKeyScreen,
     KimiSlot,
     added_words,
     kimi_slots_listed,
@@ -60,6 +58,13 @@ def _added(slot: int = 8, *, refreshed: bool = False) -> kimi_slots.KimiAdded:
     return kimi_slots.KimiAdded(status=status, refreshed=refreshed)
 
 
+TWO = [
+    KimiSlot(8, "account 8", "global", "k3.1-pro"),
+    KimiSlot(9, "kimi-b", "china", "k3.1-pro[1m]"),
+]
+"""The accounts on a Kimi key there are, as the page hands them to the box."""
+
+
 class Host(App[None]):
     def __init__(
         self, existing: list[KimiSlot] | None = None, *, replacing: int | None = None
@@ -70,7 +75,7 @@ class Host(App[None]):
         self.replacing = replacing
 
     def on_mount(self) -> None:
-        box = KimiAddScreen(self.existing, replacing=self.replacing)
+        box = KimiKeyScreen(self.existing, replacing=self.replacing)
         self.push_screen(box, self.answers.append)
 
 
@@ -83,19 +88,19 @@ def test_a_key_kimi_takes_closes_the_box_with_the_slot(monkeypatch: pytest.Monke
 
     def add(key: str, **kwargs: Any) -> kimi_slots.KimiAdded:
         calls.append({"key": key, **kwargs})
-        return _added()
+        return _added(refreshed=True)
 
     monkeypatch.setattr(kimi_slots, "add", add)
 
     async def run() -> list[object]:
-        app = Host()
+        app = Host(TWO, replacing=8)
         async with app.run_test() as pilot:
             screen = app.screen
-            assert isinstance(screen, KimiAddScreen)
+            assert isinstance(screen, KimiKeyScreen)
             field = screen.query_one("#kimi-key", Input)
             assert field.password  # typed hidden
-            assert screen.query_one("#kimi-region", Select).value == FIND_REGION
-            assert not screen.query("#kimi-target")  # no Kimi account yet: nothing to ask
+            assert str(screen.query_one("#kimi-add", Button).label) == "Replace"
+            screen.query_one("#kimi-region", Select).value = FIND_REGION
             screen.query_one("#kimi-model", Select).value = "k3.1-pro[1m]"
             field.value = FAKE_KEY
             await pilot.click("#kimi-add")
@@ -103,9 +108,7 @@ def test_a_key_kimi_takes_closes_the_box_with_the_slot(monkeypatch: pytest.Monke
             return app.answers
 
     answers = asyncio.run(run())
-    assert calls == [
-        {"key": FAKE_KEY, "region": None, "model": "k3.1-pro[1m]", "slot": None, "new": True}
-    ]
+    assert calls == [{"key": FAKE_KEY, "region": None, "model": "k3.1-pro[1m]", "slot": "8"}]
     (answer,) = answers
     assert isinstance(answer, kimi_slots.KimiAdded) and answer.status.account.slot == 8
 
@@ -119,10 +122,10 @@ def test_a_key_kimi_refuses_keeps_the_box_open_and_says_why(
     monkeypatch.setattr(kimi_slots, "add", add)
 
     async def run() -> tuple[str, bool, list[object]]:
-        app = Host()
+        app = Host(TWO, replacing=8)
         async with app.run_test() as pilot:
             screen = app.screen
-            assert isinstance(screen, KimiAddScreen)
+            assert isinstance(screen, KimiKeyScreen)
             screen.query_one("#kimi-region", Select).value = "china"
             screen.query_one("#kimi-key", Input).value = FAKE_KEY
             await pilot.click("#kimi-add")
@@ -133,7 +136,7 @@ def test_a_key_kimi_refuses_keeps_the_box_open_and_says_why(
             return said, still and enabled, app.answers
 
     said, open_and_ready, answers = asyncio.run(run())
-    assert "Kimi refused the key" in said and "Nothing was added" in said
+    assert "Kimi refused the key" in said and "Nothing was changed" in said
     assert FAKE_KEY not in said
     assert open_and_ready and answers == []
 
@@ -153,10 +156,10 @@ def test_a_plan_without_kimi_code_keeps_the_box_open_and_says_the_plan_never_a_n
     monkeypatch.setattr(kimi_slots, "add", add)
 
     async def run() -> tuple[str, bool, bool, list[object]]:
-        app = Host()
+        app = Host(TWO, replacing=8)
         async with app.run_test() as pilot:
             screen = app.screen
-            assert isinstance(screen, KimiAddScreen)
+            assert isinstance(screen, KimiKeyScreen)
             screen.query_one("#kimi-key", Input).value = FAKE_KEY
             await pilot.click("#kimi-add")
             await settle_page(app)
@@ -166,7 +169,7 @@ def test_a_plan_without_kimi_code_keeps_the_box_open_and_says_the_plan_never_a_n
             return _shown(status), status.has_class("-refused"), still and enabled, app.answers
 
     said, refused_ink, open_and_ready, answers = asyncio.run(run())
-    assert said.endswith(f"{plan}. Nothing was added."), said
+    assert said.endswith(f"{plan}. Nothing was changed."), said
     assert refused_ink
     for wrong in ("refused the key", "re-add", "new key", "Replace key"):
         assert wrong not in said, (wrong, said)
@@ -179,7 +182,7 @@ def test_an_empty_key_asks_kimi_nothing(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(kimi_slots, "add", lambda key, **kw: asked.append(key))
 
     async def run() -> str:
-        app = Host()
+        app = Host(TWO, replacing=8)
         async with app.run_test() as pilot:
             await pilot.click("#kimi-add")
             await pilot.pause()
@@ -209,7 +212,7 @@ def test_the_boxs_refusal_is_in_the_themes_own_error_ink(
         ]
 
     async def run() -> tuple[list[tuple[str, Style]], str, list[tuple[str, Style]]]:
-        app = Host()
+        app = Host(TWO, replacing=8)
         async with app.run_test() as pilot:
             app.theme = theme
             await pilot.pause()
@@ -219,7 +222,7 @@ def test_the_boxs_refusal_is_in_the_themes_own_error_ink(
             refused = painted(status)
             ink = app.get_css_variables()["text-error"]
             screen = app.screen
-            assert isinstance(screen, KimiAddScreen)
+            assert isinstance(screen, KimiKeyScreen)
             screen._say("Checking the key with Kimi…")  # what an add says next
             await pilot.pause()
             return refused, ink, painted(status)
@@ -239,25 +242,11 @@ def test_the_boxs_refusal_is_in_the_themes_own_error_ink(
     ), checking
 
 
-def test_the_pages_line_for_an_added_and_a_refreshed_slot() -> None:
-    """The kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6):
-    ``Kimi Code key (beta)`` beside native Kimi Code (KM1)."""
-    kind = claude_provider.KIMI_ROW.shown
-    assert added_words(_added(8)) == f"✓ added {kind} account 8 (global · k3.1-pro)"
-    refreshed = added_words(_added(8, refreshed=True))
-    assert refreshed.startswith(f"✓ replaced the key of {kind} account 8"), refreshed
-
-
-def test_the_accounts_page_opens_it_from_the_add_menus_kimi_entry() -> None:
-    """#106: one *+ Add account*, its ▾ listing Kimi Code; no button of Kimi's own."""
-
-    async def run(pilot: Any) -> tuple[bool, bool]:
-        view = await open_accounts(pilot)
-        own_button = bool(view.query("#claude-add-kimi"))
-        await add_account_of(pilot, KIMI_KEY)
-        return own_button, isinstance(pilot.app.screen, KimiAddScreen)
-
-    assert drive(run) == (False, True)
+def test_the_pages_line_names_the_kind_and_what_was_done() -> None:
+    line = added_words(_added(8, refreshed=True))
+    assert line.startswith(
+        "✓ replaced the key of Claude Code on Kimi (beta) account 8 (global · k3.1-pro)"
+    ), line
 
 
 def test_replace_key_opens_the_box_on_that_account_with_its_pins_and_sends_its_slot(
@@ -291,29 +280,16 @@ def test_replace_key_opens_the_box_on_that_account_with_its_pins_and_sends_its_s
             return (*chosen, focused)
 
     assert asyncio.run(run()) == ("9", "china", "k3.1-pro[1m]", True)
-    assert calls == [{"region": "china", "model": "k3.1-pro[1m]", "slot": "9", "new": False}]
+    assert calls == [{"region": "china", "model": "k3.1-pro[1m]", "slot": "9"}]
 
 
-# --------------------------------------------------------------------- while a Kimi account exists
-
-TWO = [
-    KimiSlot(8, "account 8", "global", "k3.1-pro"),
-    KimiSlot(9, "kimi-b", "china", "k3.1-pro[1m]"),
-]
-
-
-def test_with_kimi_accounts_the_box_asks_what_the_key_is_for_in_words(
+def test_the_box_lists_the_accounts_there_are_and_never_another(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """R1 S3: the box could not add a second Kimi account, said `--slot` and `--new`, and with
-    one Kimi account replaced its key while it said the key went to "the new account"."""
+    """Opened on none of them it asks whose key to replace, in words, and does nothing until one
+    is chosen."""
     calls: list[dict[str, Any]] = []
-
-    def add(key: str, **kwargs: Any) -> kimi_slots.KimiAdded:
-        calls.append(kwargs)
-        return _added(10)
-
-    monkeypatch.setattr(kimi_slots, "add", add)
+    monkeypatch.setattr(kimi_slots, "add", lambda key, **kwargs: calls.append(kwargs))
 
     async def run() -> tuple[list[str], str, str]:
         app = Host(TWO)
@@ -326,27 +302,36 @@ def test_with_kimi_accounts_the_box_asks_what_the_key_is_for_in_words(
             await pilot.pause()
             unchosen = _shown(screen.query_one("#kimi-status", Static))
             intro = " ".join(_shown(w) for w in screen.query(".picker-header").results(Static))
-            # The box, its question and an error line fit an 80x24 terminal, *Add* in view.
+            # The box, its question and an error line fit an 80x24 terminal, *Replace* in view.
             assert screen.query_one("#kimi-add", Button).region.bottom <= app.size.height
-            target.value = ADD_ANOTHER
-            add_button = screen.query_one("#kimi-add", Button)
-            while add_button.has_class("-active"):  # a click during the last one's press
-                await pilot.pause(0.05)  # effect is dropped by the Button, by design
-            await pilot.click("#kimi-add")
-            await settle_page(app)
             return offered, unchosen, intro
 
     offered, unchosen, intro = asyncio.run(run())
     assert offered == [
         "Replace the key of account 8 · global · k3.1-pro",
         "Replace the key of account 9 (kimi-b) · china · k3.1-pro[1m]",
-        "Add another Kimi account",
     ]
     assert "Choose what this key is for first" in unchosen and "--" not in unchosen
-    assert "new account" not in intro and "--" not in intro
-    assert calls == [
-        {"region": None, "model": claude_provider.DEFAULT_MODEL, "slot": None, "new": True}
-    ]
+    assert intro.startswith("Replace the key of a Claude Code on Kimi account"), intro
+    assert "--" not in intro and calls == []
+
+
+def test_a_box_whose_account_is_gone_makes_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Removed elsewhere while the page was open: with no slot the service would make a new
+    account, which rlx offers no more."""
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(kimi_slots, "add", lambda key, **kwargs: calls.append(kwargs))
+
+    async def run() -> str:
+        app = Host([], replacing=8)
+        async with app.run_test() as pilot:
+            app.screen.query_one("#kimi-key", Input).value = FAKE_KEY
+            await pilot.click("#kimi-add")
+            await pilot.pause()
+            return _shown(app.screen.query_one("#kimi-status", Static))
+
+    assert asyncio.run(run()) == "That account is gone: there is no key to replace."
+    assert calls == []
 
 
 def test_choosing_an_account_shows_its_pins_and_a_change_is_sent(
@@ -377,9 +362,7 @@ def test_choosing_an_account_shows_its_pins_and_a_change_is_sent(
             return shown
 
     assert asyncio.run(run()) == ("china", "k3.1-pro[1m]")
-    assert calls == [
-        {"region": "china", "model": claude_provider.DEFAULT_MODEL, "slot": "9", "new": False}
-    ]
+    assert calls == [{"region": "china", "model": claude_provider.DEFAULT_MODEL, "slot": "9"}]
 
 
 def test_re_keying_an_account_from_the_box_keeps_its_region_and_1m_pin(
@@ -396,7 +379,7 @@ def test_re_keying_an_account_from_the_box_keeps_its_region_and_1m_pin(
     monkeypatch.setattr(accounts_service, "http_get", Kimi(takes={CHINA: OTHER_KEY}))
 
     async def run() -> list[object]:
-        app = Host()  # the Kimi accounts read from disk, as before the page's first overview
+        app = Host()  # read from disk, as before the page's first overview
         async with app.run_test() as pilot:
             screen = app.screen
             screen.query_one("#kimi-target", Select).value = str(account.slot)
@@ -423,6 +406,6 @@ def test_the_page_hands_the_box_its_kimi_rows() -> None:
 
 def test_the_pages_line_says_what_was_not_done_beside_the_add() -> None:
     added = kimi_slots.KimiAdded(
-        status=_added(8).status, refreshed=False, notes=("the permissions were not merged",)
+        status=_added(8).status, refreshed=True, notes=("the permissions were not merged",)
     )
     assert added_words(added).endswith(" — the permissions were not merged")

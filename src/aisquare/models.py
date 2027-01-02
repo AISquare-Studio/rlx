@@ -378,8 +378,8 @@ class AccountProvider(BaseModel):
 
     @property
     def label(self) -> str:
-        """``Kimi Code``, ``Amazon Ergo``: the kind's name (``claude_provider.Provider.label``);
-        its name for one the table has no row for."""
+        """``Claude Code on Kimi``, ``Amazon Ergo``: the kind's name
+        (``claude_provider.Provider.label``); its name for one the table has no row for."""
         from aisquare.core.agent_adapters import claude_provider
 
         found = claude_provider.provider_row(self.name)
@@ -387,9 +387,9 @@ class AccountProvider(BaseModel):
 
     @property
     def shown(self) -> str:
-        """``Amazon Ergo (beta)``, ``Kimi Code (beta)``: the kind as the add menu names it, how a
-        picker names a slot of it (``claude_provider.Provider.shown``: ``Kimi Code key (beta)``
-        beside native Kimi Code); its name for one the table has no row for."""
+        """``Amazon Ergo (beta)``, ``Claude Code on Kimi (beta)``: how a picker names a slot of
+        the kind (``claude_provider.Provider.shown``); its name for one the table has no row
+        for."""
         from aisquare.core.agent_adapters import claude_provider
 
         found = claude_provider.provider_row(self.name)
@@ -2440,10 +2440,16 @@ class LaunchSpec(BaseModel):
     really ends. A fork mints its own. ``None`` on a spec recorded before it: the next
     spawn mints one."""
     took_over: str | None = None
-    """The session a FRESH hand-over took its claims from (``spawn(takes_over=…)``): its row
-    starts on that session and leaves it for its own, and never ran it, so none of its turns is
-    this agent's (``store.session_runs``). Per launch, never replayed. ``None`` for every other
-    launch, and on a spec recorded before it."""
+    """The session that the agent ran as before this launch, which began another: the one a FRESH
+    hand-over took its claims from (``spawn(takes_over=…)``), or that of one that had ended
+    (``spawn(follows=…)``). This launch never ran it, so none of its turns is this one's
+    (``store.session_runs``). Per launch, never replayed. ``None`` for every other launch, and on
+    a spec recorded before it."""
+    asked_by: str | None = None
+    """Who asked for the agent first, as its first start's ``FleetAgent.spawned_by`` said, on every
+    start that brings it back: a restart, a resume, a move to another account or model, whoever made
+    it, where ``spawned_by`` names that one (``services.questions.asked_for_by``). ``None`` on a
+    first start, and on a spec recorded before it."""
 
 
 class FleetAgent(BaseModel):
@@ -2599,6 +2605,11 @@ class FleetAgentStatus(BaseModel):
     run on where no client reaches it. Its state is ``unknown`` whatever its board says, and
     its pane id is no pane of its own there: that server numbers its panes from ``%0``
     again."""
+    runs_unlisted: bool = Field(default=False, exclude=True)
+    """A paused, exited or lost row whose agent runs all the same, in a window that the files of
+    rlx in use know nothing of: the person went on from other files while it ran (HM1,
+    ``services.fleet.running_unlisted``). It is never resumed beside itself; the app offers
+    *Restart* alone, which ends it there first. Left out of every dump, as :attr:`done` is."""
     done: bool = Field(default=False, exclude=True)
     """A ``paused`` row auto-stop parked because its agent had finished (AS1,
     ``services.fleet.auto_parked``): shown dim, ``✓ done · #12 in review`` (its ``detail``),

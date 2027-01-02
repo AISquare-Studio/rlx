@@ -264,6 +264,9 @@ class Stub(ThreadingHTTPServer):
         self.gets: list[str] = []
         """Every path asked with a ``GET``, in order. Not ``asked``: the Kimi suite's
         ``KimiService`` keeps the configs it is asked for there when a test gives it one."""
+        self.rlx_gets: list[str] = []
+        """Those of them rlx asked itself, by its ``User-Agent`` (``claude_kimi.request_headers``):
+        the agent under test asks for its own."""
         self.refuse_next = threading.Event()
         """Set: the next main-loop request is refused with Kimi's quota 429 (``[[quota]]``)."""
 
@@ -312,7 +315,10 @@ class _Messages(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         with self.server.lock:
-            self.server.gets.append(self.path.split("?", 1)[0])
+            path = self.path.split("?", 1)[0]
+            self.server.gets.append(path)
+            if (self.headers.get("user-agent") or "").startswith("aisquare-cli/"):
+                self.server.rlx_gets.append(path)
         self._send(404, b"{}")
 
     def do_POST(self) -> None:
@@ -1080,13 +1086,15 @@ def test_real_claude_code_launch_argv_env_and_settings_for_the_default_role(nati
     assert f"--session-id {row.session_id} " in args, args
     assert f"--name {row.label} " in args, args
     # PK1: the role's deny set and the rules against killing by name or pattern, one token;
-    # and one ``--settings``, the skill listing's size beside rlx's kill guard hook.
+    # and one ``--settings``: the skill listing's size, Claude Code's switch for its "Teach auto
+    # mode" question (TA1), and rlx's kill guard hook.
     denied = sorted({*FLEET_DENY_TOOLS, *DENY_RULES})
     assert f"--disallowedTools={' '.join(denied)} " in args, args
     assert args.count("--settings ") == 1, args
     settings, _ = json.JSONDecoder().raw_decode(args, args.index("--settings ") + 11)
     [guard] = settings.pop("hooks")["PreToolUse"]
-    assert settings == {"skillListingMaxDescChars": 1}, settings
+    switch = {"auto-mode-setup": "off"}
+    assert settings == {"skillListingMaxDescChars": 1, "skillOverrides": switch}, settings
     [hook] = guard.pop("hooks")
     assert guard == {"matcher": KILL_GUARD_MATCHER}, guard
     assert hook["command"].endswith(f"-m {KILL_GUARD_MODULE} --pid-env CLAUDE_PID"), hook

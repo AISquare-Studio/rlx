@@ -1,4 +1,4 @@
-"""Kimi Code CLI (npm ``@moonshot-ai/kimi-code``), rlx's third agent family, experimental.
+"""Kimi Code CLI (npm ``@moonshot-ai/kimi-code``), rlx's third agent family.
 
 Read on 2.9.0 (its bundle) and measured against a loopback model (``tests/test_kimi_native.py``):
 
@@ -46,7 +46,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from aisquare.core import experimental, harness, kimi_accounts, regular_files
+from aisquare.core import harness, kimi_accounts, regular_files
 from aisquare.core.agent_adapters import claude_kimi, kimi_asks, kimi_config, kimi_screen
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.types import (
@@ -184,10 +184,19 @@ LAUNCH_ENV: Mapping[str, str] = MappingProxyType(
     }
 )
 #: What a launch sets in its home's files where the operator set nothing: the feedback
-#: survey (``config.toml``) and the cache-expired dialog (``tui.toml``) are no work's, and
-#: no variable keeps them out. Each line is marked rlx's, and a disconnect takes it back out
-#: (``kimi_config.KimiHooksFile.take_back``).
-CONFIG_DEFAULTS: Mapping[str, Any] = MappingProxyType({"disable_feedback_survey": True})
+#: survey, its suggestion of the next prompt (``config.toml``) and the cache-expired dialog
+#: (``tui.toml``) are no work's, and no variable keeps them out. Each line is marked rlx's, and a
+#: disconnect takes it back out (``kimi_config.KimiHooksFile.take_back``). The suggestion, on by
+#: default since 2.12.0, is a call to the model after every turn, and nobody sits at an agent's
+#: window to take it; who sets it to ``true`` keeps it, as does a home that is the person's own
+#: (:meth:`KimiAdapter.fleet_settings`), and its box is read right either way
+#: (``kimi_screen.plain_rows``). 2.9.0 knows no such setting and passes over it.
+CONFIG_DEFAULTS: Mapping[str, Any] = MappingProxyType(
+    {
+        "disable_feedback_survey": True,
+        "prompt_prediction": MappingProxyType({"enabled": False}),
+    }
+)
 TUI_DEFAULTS: Mapping[str, Any] = MappingProxyType({"cache_expiry_hint": False})
 #: The legacy ``kimi-cli`` migration's marker: no migration prompt in a home rlx launches.
 #: One rlx made is removed again by a disconnect (``kimi_config.KimiHooksFile.take_back``).
@@ -432,8 +441,7 @@ unpriced. Keyed by ``claude_kimi.canonical_model`` (``kimi-code/k3.1-pro`` is ``
 class KimiAdapter:
     id = AGENT
     label = LABEL
-    # Experimental in 0.10.6: behind `[experimental] kimi`, off by default (KM1).
-    release_stage: ReleaseStage = "experimental"
+    release_stage: ReleaseStage = "stable"  # out of its experimental switch in 0.10.8 (KM1)
     mark: AgentMark | None = AgentMark("⬢", on_dark="#4ADE80", on_light="#15803D")
     binary = "kimi"
     home_env = HOME_ENV
@@ -459,7 +467,9 @@ class KimiAdapter:
     hook_trust: AgentHookTrust | None = None  # it runs every hook its config holds
     mcp_registration: AgentMcpRegistration | None = None  # no command of its own adds one
     hooks_file: AgentHooksFile | None = kimi_config.KimiHooksFile(
-        {CONFIG: CONFIG_DEFAULTS, TUI: TUI_DEFAULTS}, (NO_MIGRATION,)
+        {CONFIG: CONFIG_DEFAULTS, TUI: TUI_DEFAULTS},
+        (NO_MIGRATION,),
+        (kimi_accounts.PROFILE_FILE,),
     )
     home_mode: AgentHomeMode | None = KimiHomeMode()
     telemetry_reader: TelemetryReader | None = None
@@ -468,7 +478,6 @@ class KimiAdapter:
     model_flags: tuple[str, ...] = ("--model", "-m")
     effort_levels: tuple[str, ...] = ()
     capabilities = AgentCapabilities(
-        experimental=experimental.KIMI,
         hooks=(
             *(
                 HookSpec(event, GENERIC_HOOK, _TIMEOUTS.get(kind, _TIMEOUT))
@@ -482,6 +491,7 @@ class KimiAdapter:
         hooks_before_launch=True,
         approves_for_me=True,
         resumes_at_its_prompt=True,
+        launches_trusted=True,
         orders_its_turns=True,
         command_prefixes=("/", "!"),
         tool_shell_env="KIMI_CODE_SESSION_ID",
@@ -522,14 +532,17 @@ class KimiAdapter:
 
     def hook_entry(self, spec: HookSpec, command: str) -> dict[str, Any]:
         """``{"type": "command", "command", "timeout"}``, seconds: one ``[[hooks]]`` table
-        once :mod:`kimi_config` writes it. :data:`ASKS_HOOK`'s command is this interpreter's
-        ``-E -P -m aisquare`` (:func:`selfcli.isolated_argv_for`), never the console script:
+        once :mod:`kimi_config` writes it. Its program is this interpreter's ``-P -m
+        aisquare`` (:func:`selfcli.argv_for`), never the console script: a hook that ends with
+        2 is a hook's no to Kimi Code, and 2 is how Python ends on a script that is away, as
+        ours is for a moment while rlx is replaced by a newer one. 2.9.0 then never ended the
+        turn. A module that is away ends with 1, and the turn goes on.
+
+        :data:`ASKS_HOOK`'s has ``-E`` too (:func:`selfcli.isolated_argv_for`):
         ``aisquare.__main__`` runs it before the CLI is imported, as it runs before every
         Bash call, and ``-E`` keeps a ``PYTHONPATH`` the agent's work sets from naming
         another ``aisquare`` for it."""
-        if spec.command == kimi_asks.HOOK:
-            command = _lean_hook(command)
-        return command_entry(spec, command)
+        return command_entry(spec, _by_module(command, spec.command))
 
     def lasting_installs(self, home: Path) -> tuple[LastingInstall, ...]:
         """The servers of ``home``'s ``mcp.json`` that run aisquare. It has no command that
@@ -862,11 +875,17 @@ class KimiAdapter:
 
     def fleet_settings(self, home: Path, args: Sequence[str]) -> LaunchPart:
         """:data:`LAUNCH_ENV`, and :data:`CONFIG_DEFAULTS` and :data:`TUI_DEFAULTS` in its
-        home's files where the operator set none (:meth:`settings_layer`)."""
-        return LaunchPart(
-            env=dict(LAUNCH_ENV),
-            settings={CONFIG: dict(CONFIG_DEFAULTS), TUI: dict(TUI_DEFAULTS)},
-        )
+        home's files where the operator set none (:meth:`settings_layer`). Those of
+        ``config.toml`` only in a home rlx made: the person's own (``~/.kimi-code``) is the one
+        they start ``kimi`` in themselves, and there its box is read right with a suggestion in
+        it. The cache-expired dialog is kept out of either: it opens over a line sent after a
+        long rest, which is how a tell arrives."""
+        from aisquare.core import claude_accounts
+
+        settings = {TUI: _as_dicts(TUI_DEFAULTS)}
+        if claude_accounts.managed_slot(home, self.id) is not None:
+            settings = {CONFIG: _as_dicts(CONFIG_DEFAULTS), **settings}
+        return LaunchPart(env=dict(LAUNCH_ENV), settings=settings)
 
     def settings_layer(
         self,
@@ -1012,17 +1031,29 @@ class KimiAdapter:
         return None
 
 
-def _lean_hook(command: str) -> str:
-    """``command`` (``<aisquare> hook kimi-asks …``) with its program this interpreter's
-    ``-E -P -m aisquare``; as it was where it names no ``hook kimi-asks``."""
+def _as_dicts(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """``settings`` with each mapping in it a ``dict`` of its own: what JSON can write."""
+    return {
+        key: _as_dicts(value) if isinstance(value, Mapping) else value
+        for key, value in settings.items()
+    }
+
+
+def _by_module(command: str, hook: str) -> str:
+    """``command`` (``<aisquare> hook <hook> …``) with this interpreter's ``-m aisquare`` as its
+    program (:meth:`KimiAdapter.hook_entry`); as it was where it names no such hook, or, but for
+    :data:`ASKS_HOOK`'s, runs the module already."""
     from aisquare.core import selfcli
     from aisquare.core.agents import quote_hook_word
 
-    head, said, tail = command.rpartition(f" hook {kimi_asks.HOOK}")
+    head, said, tail = command.rpartition(f" hook {hook}")
     if not said or not head:
         return command
-    program = " ".join(quote_hook_word(word) for word in selfcli.isolated_argv_for([]))
-    return program + said + tail
+    asks = hook == kimi_asks.HOOK
+    if not asks and head.endswith(" -m aisquare"):
+        return command
+    invoke = selfcli.isolated_argv_for if asks else selfcli.argv_for
+    return " ".join(quote_hook_word(word) for word in invoke([])) + said + tail
 
 
 def _failure(payload: Mapping[str, Any]) -> str | None:

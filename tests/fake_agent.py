@@ -54,6 +54,7 @@ from aisquare.core.agent_adapters.types import (
     BadEffortError,
     CallAsk,
     CompactCommand,
+    EndedTurn,
     EventKind,
     ForkArgs,
     HoldsOpen,
@@ -393,6 +394,9 @@ class FakeTranscript:
                 if start >= offset and kind in ("heard", "said", "run", "pick"):
                     return True
         return False
+
+    def ended_turn(self, file: Path) -> EndedTurn | None:
+        return None  # its hooks come in order
 
     def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
         return Prompted(True)  # it writes nothing of who did

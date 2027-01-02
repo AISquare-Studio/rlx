@@ -30,6 +30,7 @@ from aisquare.core.agent_adapters.types import (
     AgentScreen,
     AgentStart,
     AgentTranscript,
+    AskedQuestion,
     BadEffortError,
     CompactCommand,
     EventKind,
@@ -956,6 +957,29 @@ def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
     return ScreenPrompt("dialog", words, None, None, whole)
 
 
+def question_asked(rows: Sequence[str]) -> AskedQuestion | None:
+    """Codex's approval view on ``rows``, which Esc answers with a no (``AgentScreen.
+    question_on_screen``, QM1), from its title down: the reason it gives stands above the command,
+    a blank row between them."""
+    lines = [row.rstrip() for row in rows]
+    prompt = screen_prompt(lines)
+    if prompt is None or prompt.shape != "chooser" or prompt.no_key is None:
+        return None
+    titled = [
+        at
+        for at, row in enumerate(lines)
+        if _APPROVAL_TITLE.match(row) or _NETWORK_TITLE.match(row.strip())
+    ]
+    if not titled:
+        return None
+    shown = tuple(row for row in lines[titled[-1] :] if row.strip())
+    options = next((at for at, row in enumerate(shown) if _FIRST_OPTION.match(row)), len(shown))
+    asks = shown[:options]
+    command = next((at for at, row in enumerate(asks) if row.lstrip().startswith("$ ")), 0)
+    said = " ".join(" ".join(shown).replace(_CHEVRON.strip(), " ").split())
+    return AskedQuestion(shown, " ".join(" ".join(asks[command:]).split()), said, prompt.no_key)
+
+
 def _dialog(rows: Sequence[str]) -> tuple[str, list[str]] | None:
     """A dialog of Codex's own on ``rows`` (:func:`dialog_on_screen`): its words, and its rows
     from them down to its key hint, each stripped, blank rows dropped; ``None`` with none."""
@@ -1137,6 +1161,7 @@ class CodexAdapter:
         screen_prompt=screen_prompt,
         input_on_screen=input_text,
         view_on_screen=view_on_screen,
+        question_on_screen=question_asked,
         mode_now=lambda rows, session: mode_now(rows, session),
     )
     capabilities = AgentCapabilities(

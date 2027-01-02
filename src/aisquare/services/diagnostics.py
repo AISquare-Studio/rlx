@@ -229,6 +229,7 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             *_optional(_check_remote_control()),
             *_check_manager_board_context(),
             # Can warn (memory below the floor, pressure at warn), so it waits with the late rows.
+            *_optional(_check_running_unlisted()),
             _check_fleet_capacity(),
             # macOS only, beside the capacity it eats into (#92): fseventsd's memory, which
             # warns from 2 GB. Absent on other platforms, and where it cannot be read.
@@ -804,38 +805,42 @@ def _config_file_kind() -> str:
         return "unreadable"
 
 
-HOME_LAYOUT_UI_FIX = "Move it with ⬆ Move rlx's home in the sidebar, once nothing runs on it"
+HOME_LAYOUT_UI_FIX = "Bring them back with ⬆ Resume your agents in the sidebar"
 """The home-layout row's fix in asq, which names no command (R13): the update row's own action
 (``cli.ui.sidebar.HOME_MOVE_ROW``), which hands off to the one-click upgrade."""
 
 
 def _check_home_layout() -> DoctorCheck | None:
-    """A home laid out before 0.10.2 that the move has not moved yet (#31): ``rlx upgrade`` moves
-    it, on the release that runs too (an upgrade from 0.10.1 is 0.10.1's code, which cannot). A
-    warning, never a failure: the old home works as it is. ``None`` for a home in the new
-    layout. Reads only (``lifecycle.planned_home_move``)."""
-    from aisquare.services import lifecycle
+    """What there is to say of how the home is laid out (#31). A move that stopped before it
+    brought back what it paused is a warning (``lifecycle.home_move_left``). A home laid out
+    before 0.10.2 is a plain fact: it works as it is, and nothing asks to move it (0.10.8).
+    ``None`` for any other. Reads only."""
+    from aisquare.services import home_change, lifecycle
 
     try:
-        move, refusal = lifecycle.planned_home_move()
+        left, _refusal = lifecycle.home_move_left()
+        layout = paths.home_layout()
     except Exception:
         return None
-    if refusal is not None:
+    if left is not None:
         return _warn(
             "home-layout",
-            f"laid out before 0.10.2, and it cannot be moved as it stands: {refusal}",
-            f"Move what is in the way aside, then run `{prog.word()} upgrade`",
-            ui_fix="Move what is in the way aside, then use ⬆ Move rlx's home in the sidebar",
+            "the home's move stopped before it resumed what it paused",
+            f"Bring it back: `{prog.word()} upgrade`",
+            ui_fix=HOME_LAYOUT_UI_FIX,
         )
-    if move is None:
-        return None
-    return _warn(
-        "home-layout",
-        f"laid out before 0.10.2 ({move})"
-        + prog.detail_advice(f": `{prog.word()} upgrade` moves it, once nothing runs on it"),
-        f"Move it: `{prog.word()} upgrade` (run it again if it installed a release)",
-        ui_fix=HOME_LAYOUT_UI_FIX,
-    )
+    part = home_change.left_by_a_crash()
+    if part is not None:
+        return _warn(
+            "home-layout",
+            f"a move of rlx's files to {part.folder} stopped, and they are where they were",
+            f"Take away what it had copied: `{prog.word()} move-home`",
+            ui_fix="The next move takes away what it had copied",
+        )
+    if layout == paths.OLD:
+        home = paths.shown(paths.aisquare_home())
+        return _ok("home-layout", f"{home} is laid out as before 0.10.2, which works as it is")
+    return None
 
 
 def _check_home_filesystem() -> DoctorCheck:
@@ -853,9 +858,11 @@ def _check_home_filesystem() -> DoctorCheck:
     unmeasured, and turning "unmeasured" into "broken" would be the mandate this
     project has been careful not to write into its own tools.
     """
-    home = paths.aisquare_home()
+    there = paths.aisquare_home()
     shape = _config_file_kind()
-    kind = filesystem_of(home)
+    kind = filesystem_of(there)
+    # A home in a folder of the person's choice is said with that folder.
+    home = f"{there} (kept in {os.path.realpath(there)})" if there.is_symlink() else str(there)
     if kind is None:
         return _ok("filesystem", f"{home} — filesystem not determined; config: {shape}")
     if kind in _TRANSLATED_FILESYSTEMS:
@@ -3556,6 +3563,66 @@ def _check_file_events() -> DoctorCheck | None:
     )
 
 
+def _check_running_unlisted() -> DoctorCheck | None:
+    """``agents from before``: those that rlx lists as down and that run all the same, in windows
+    opened from other files of rlx: the person went on from other files while they ran (HM1).
+    Each by its name, and the way on; then those that are not started because a window has their
+    name, and which window it is. ``None`` (no row) where there is none, or none can be told."""
+    from aisquare.core import shell_line
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services import project as project_service
+
+    name = "agents from before"
+    try:
+        found = fleet_service.agents_running_unlisted()
+    except Exception:  # a look that fails says nothing: the fleet's own rows say what is wrong
+        return None
+    if not found:
+        return None
+    sure = [each for each in found if each.certain]
+    left = ". ".join(
+        f"{each.label} on {each.project.root.name} "
+        + (
+            f"runs in {each.window}, from before these files were used, and is not in them"
+            if each.row is None
+            else f"is not started while {each.window} runs: it is from before these files were "
+            "used, and rlx cannot tell what is in it"
+        )
+        for each in found
+        if not each.certain
+    )
+    first = (sure or found)[0]
+    label, project = first.label, first.project
+    if not sure:
+        return _warn(
+            name,
+            left,
+            f"`{shell_line.command_line(first.shows)}` shows the window {label}: end what runs "
+            "there once you need it no more. Until then no agent is started under that name",
+            ui_fix=(
+                f"End what runs in {first.window} once you need it no more. Until then no agent "
+                "is started under that name"
+            ),
+        )
+    named = ", ".join(f"{each.label} on {each.project.root.name}" for each in sure)
+    one = len(sure) == 1
+    return _warn(
+        name,
+        f"{named} still run{'s' if one else ''} in {'a window' if one else 'windows'} from before "
+        f"these files were used. rlx lists {'it' if one else 'them'} as not running, and starts "
+        f"{'it' if one else 'none'} a second time" + (f". {left}" if left else ""),
+        f"`{project_service.fleet_command('stop', project, label)}` ends "
+        f"{'it' if one else 'the first'} there and puts its tasks back on the board, then "
+        f"`{project_service.fleet_command('restart', project, label)}` goes on from its "
+        f"conversation as these files have it. {fleet_service.WHAT_WAS_SAID_SINCE}",
+        ui_fix=(
+            "Open the agent and press Restart: it ends there, and goes on here from its "
+            "conversation as these files have it. What was said since may be only in that window: "
+            "let it write down first what you still need"
+        ),
+    )
+
+
 def _check_left_behind() -> DoctorCheck | None:
     """``left behind by agents`` (FS1): the background processes ended agents started that still
     run (``services.leftovers``), each by its program, its number and how long it has run. rlx
@@ -4071,7 +4138,7 @@ def _provider_endpoint(source: explainability_ops.RoutingSource) -> str | None:
 
 def _kimi_endpoint(source: explainability_ops.RoutingSource) -> str | None:
     """How the routing row names a URL that is Kimi Code's endpoint, never an operator's
-    gateway (docs walk, #31392): ``Kimi Code · global (kimi.ai) for account 8:
+    gateway (docs walk, #31392): ``Kimi · global (kimi.ai) for account 8:
     https://api.kimi.ai/coding/ in <its settings.json> (the slot's own endpoint)`` for a
     Kimi-backed slot's own settings; anywhere else (a Kimi session's environment handed to a
     shell) without an account, as ``Kimi's endpoint``. ``None`` for any other URL
@@ -4822,12 +4889,12 @@ def _check_code_index(cwd: Path | None = None) -> DoctorCheck:
 def _experimental_check() -> DoctorCheck:
     """``experimental: captain off, remote on``: the switches of Settings' *Experimental*
     (#46), each with what decides it when that is not the config alone; and each agent's own
-    (``AgentCapabilities.experimental``, the config's alone), ``kimi on``, while it is on.
+    (``AgentCapabilities.experimental``, the config's alone), ``opencode on``, while it is on.
 
     Ok either way: off is how each ships. While the captain or Remote is off, the row says how
-    to turn it on: by command at a shell, by Settings in rlx (R13). Native Kimi Code off, the
-    row is 0.10.5's word for word (KM1): a person who never turned it on is told of it by the
-    release notes and its guide, not by the Doctor.
+    to turn it on: by command at a shell, by Settings in rlx (R13). An agent that is off is not
+    in the row: a person who never turned it on is told of it by the release notes and its
+    guide, not by the Doctor.
     """
     captain = experimental.captain_enabled()
     remote = experimental.remote_enabled()
@@ -5594,13 +5661,35 @@ def _found_here(adapter: AgentAdapter, detected: bool) -> bool:
         return True
 
 
-def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
+def _used_here(adapter: AgentAdapter, selected: str | None) -> bool:
+    """Whether this home uses ``adapter``'s agent: its person switched it on, added an account of
+    it, connected a folder of it, or named it, as the agent launches run (``selected``) or a
+    role's. Without one of these an install of it is the person's own, and nothing of rlx's."""
+    if (
+        adapter.capabilities.experimental is not None
+        or adapter.id == selected
+        or claude_accounts_core.managed_accounts(adapter.id)
+        or any(site.recorded or site.hooks_installed for site in agent_core.hook_sites(adapter.id))
+    ):
+        return True
+    try:
+        profiles = load_config().team.profiles
+    except Exception:  # its own row says what is wrong with it
+        return False
+    return any(profile.agent == adapter.id for profile in profiles.values())
+
+
+def _least_version_check(
+    adapter: AgentAdapter, *, selected: str | None = None
+) -> DoctorCheck | None:
     """``<agent>-version``: an installed agent that names the oldest release AISquare drives
     (``capabilities.least_version``, Kimi Code's 2.9.0) against the one on PATH, read from its
     install's layout (``layout_version``; no process is started, but for an agent whose binary
     can be asked and leave no folder behind: ``version_folders``). An older one warns, with its
     install route to upgrade, as tmux's floor does: AISquare reads its screens, hooks and
-    modes as that release draws and runs them. ``None`` for an agent with no floor, none on
+    modes as that release draws and runs them. Where this home does not use the agent
+    (:func:`_used_here`) the row says so and is ok: a person's own old install is nothing to mend
+    here, and the warn ended install.sh with exit 2. ``None`` for an agent with no floor, none on
     PATH (its not-detected row says so), or one that does not run here at all
     (``core.agents.only_in_wsl``: its own row does)."""
     least = adapter.capabilities.least_version
@@ -5622,6 +5711,9 @@ def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
             f"{least} minimum",
         )
     if older_than_least(adapter.capabilities, version):
+        if not _used_here(adapter, selected):
+            old = too_old_words(adapter.label, version, least)
+            return _ok(name, f"{old}; nothing here runs on it")
         so = (
             "rlx starts no agent on it"
             if adapter.capabilities.refuses_older
@@ -5683,7 +5775,9 @@ def _check_other_agents(cwd: Path | None = None) -> list[DoctorCheck]:
     for adapter in adapters():
         if adapter.capabilities.own_doctor_check:
             continue  # its own check includes detailed timeout/version checks
-        floor = _least_version_check(adapter)
+        floor = _least_version_check(
+            adapter, selected=selected.adapter.id if selected is not None else None
+        )
         if floor is not None:
             checks.append(floor)
         if not adapter.capabilities.hooks:

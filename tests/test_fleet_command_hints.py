@@ -168,6 +168,11 @@ PROJECT_OF: dict[tuple[str, str], str] = {
         "the ones ``--project``, ``--group`` or ``--all`` named"
     ),
     ("cli/fleet.py", "attach"): _TARGET,
+    ("cli/fleet.py", "_show_question"): _TARGET,
+    ("services/questions.py", "_tell"): "the asking agent's own project, by its row",
+    ("services/held_wakes.py", "_tell"): "the held agent's own project, by its row",
+    ("services/team.py", "unheard"): "the named agent's own project, by its row",
+    ("services/questions.py", "answer_no"): _TARGET,
     ("cli/fleet.py", "stop"): _TARGET,
     ("cli/fleet.py", "show_conversation"): _TARGET,
     ("services/fleet.py", "_open_board"): _FLEET_OP,
@@ -203,6 +208,9 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ("services/diagnostics.py", "_check_resumable_agents"): _WALKED,
     ("services/diagnostics.py", "_left_from_before_capture"): "each captured row itself",
     ("services/diagnostics.py", "_check_dead_managers"): _WALKED,
+    ("services/diagnostics.py", "_check_running_unlisted"): (
+        "the project of the row that is down and runs all the same"
+    ),
     ("services/diagnostics.py", "_account_limit_checks"): _ROW_OF_SESSION,
     ("services/claude_accounts.py", "_stop_or_reap"): (
         "each live row's own ``project_id``, any project, on the Kimi slot ``accounts remove`` "
@@ -212,6 +220,8 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ("services/fleet.py", "_already_back"): (
         _FLEET_OP + ": named only when the live agent's row is in it (#1014)"
     ),
+    ("services/fleet.py", "_way_on_from_unlisted"): _FLEET_OP
+    + ": the agent's that was to be started",
     ("services/fleet.py", "copy_said"): "the receipt's own, the paused copy's project (#1014)",
     ("services/fleet.py", "_in_hand_over"): _FLEET_OP,
     ("services/fleet.py", "_refuse_an_agents_setting_command"): _FLEET_OP,

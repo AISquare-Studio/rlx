@@ -1,5 +1,6 @@
 """What opencode's window may ask its server for (``opencode_plugin/ask.js``, run by itself in
-node): things of the folder the window is for, and nothing of another's."""
+node): things of the folder the window is for, and nothing of another's. And when it ends by itself:
+once its server is gone (``served.js``)."""
 
 from __future__ import annotations
 
@@ -178,3 +179,112 @@ def test_a_session_the_window_has_not_read_is_looked_up_first(ask: Any) -> None:
         assert other == (["session.get"], False)
         assert again == ([], False)
         assert none == (["session.get"], False)
+
+
+# The window's half of the plugin, with its looks a hundred times as fast, and the server's half in
+# a process of its own, which a test ends as anything may: with no word of it.
+_SERVED = """
+import { spawn } from "node:child_process"
+import { existsSync, readdirSync } from "node:fs"
+const every = setInterval
+globalThis.setInterval = (act, ms, ...more) => every(act, ms / 100, ...more)
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const until = async (check, what) => {
+  for (let n = 0; n < 1000; n++) {
+    if (check()) return
+    await pause(10)
+  }
+  throw new Error(`never came: ${what}`)
+}
+const { options, other } = JSON.parse(process.argv[2])
+const SERVER = `
+  const { default: plugin } = await import(process.argv[1])
+  const nothing = async () => {}
+  await plugin.setup({
+    options: JSON.parse(process.argv[2]),
+    location: { directory: "/the/window" },
+    mcp: { transform: nothing },
+    tool: { transform: nothing },
+    session: { get: async () => ({ location: { directory: "/the/project" } }) },
+    vcs: { get: nothing },
+  })
+  console.log("up")
+  setInterval(() => {}, 1000)
+`
+const serve = async (given) => {
+  const address = process.argv[1].replace("tui.js", "index.js")
+  const words = ["--input-type=module", "-e", SERVER, address, JSON.stringify(given)]
+  const child = spawn(process.execPath, words, { stdio: ["ignore", "pipe", "inherit"] })
+  const over = new Promise((resolve) => child.on("exit", resolve))
+  await new Promise((resolve) => child.stdout.once("data", resolve))
+  return () => (child.kill("SIGKILL"), over)
+}
+process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ plugins: [{ options }] })
+const { default: window } = await import(process.argv[1])
+let ended = 0
+const open = () => window.setup({
+  client: { session: { get: async () => ({}) }, rpc: Object.assign(() => ({}), {}) },
+  data: { on: () => () => {}, session: { get: () => ({}), root: (id) => id } },
+  ui: { router: { current: () => ({ type: "session", sessionID: "s" }) }, toast: {} },
+  renderer: { destroy: () => ended++ },
+})
+const LONG = 200 // four times what it takes to end
+const seen = {}
+let close = await open()
+await pause(LONG)
+seen.before = ended
+await close()
+
+// A program that opencode started has its settings, and may start an opencode too: that one comes
+// and goes before the window's first look, and again while it looks.
+const first = await serve(options)
+await (await serve(options))()
+close = await open()
+const left = readdirSync(options.door)
+await pause(LONG)
+seen.served = ended
+await (await serve(options))()
+await pause(LONG)
+seen.beside = ended
+
+// A later opencode's second server, there before the looks are through.
+await first()
+const second = await serve(options)
+ended = 0
+await pause(LONG)
+seen.again = ended
+
+await (await serve(other))() // another launch's, on the same session
+await pause(LONG)
+seen.others = ended
+
+await second()
+await until(() => ended, "the end")
+await pause(LONG)
+seen.gone = [ended, process.exitCode]
+await close()
+process.exitCode = 0
+console.log(JSON.stringify([seen, left]))
+process.exit(0)
+"""
+
+
+def test_the_window_ends_once_its_server_is_gone_and_no_other_came(tmp_path: Path) -> None:
+    """opencode 2.7.0 starts no second server for an open window, so the window would stay for
+    good with an agent nothing reaches. Should a later opencode start one, the new server says its
+    own id: in time, the window goes on with it; later than that, the window is closed, which rlx
+    shows as a crash, and a restart goes on with the session. An opencode that only ran beside the
+    server, started with its settings by a tool, ends nothing."""
+    options = {
+        "session": "s",
+        "window": "/the/window",
+        "folder": "/the/project",
+        "door": str(tmp_path),
+        "key": "k",
+    }
+    given = {"options": options, "other": {**options, "key": "another"}}
+    seen, left = in_node(_SERVED, "tui.js", given)
+    assert left == ["k.server"]
+    gone = seen.pop("gone")
+    assert seen == dict.fromkeys(("before", "served", "beside", "again", "others"), 0)
+    assert gone == [1, 1], "once, and as a crash"

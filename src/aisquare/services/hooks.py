@@ -656,14 +656,15 @@ def needs_attention(
     message: str | None = None,
     notification_type: str | None = None,
     transcript_path: str | None = None,
+    over: Callable[[ContextStore], bool] | None = None,
 ) -> None:
     """Route a Claude Code notification by its TYPE: a bell, a feed line, or nothing (#153).
 
     The idle notice is also the other safe point ``[accounts] before_limit`` acts at, after
-    a turn end (:func:`check_before_limit`)."""
+    a turn end (:func:`check_before_limit`). ``over`` is ``team.hook_notification``'s."""
     if session_id is not None:
         team_service.hook_notification(
-            session_id, cwd, message, notification_type=notification_type
+            session_id, cwd, message, notification_type=notification_type, over=over
         )
         if team_service.is_idle_notice(notification_type, message):
             check_one_model(session_id)
@@ -1587,7 +1588,7 @@ def _pane_shows(agent: FleetAgent) -> str:
     # Its blank rows dropped, as main read the box (`claude_screen.tail`): a footer drawn with
     # a gap in it counted the gap against its rows, and a turn read as no prompt at all
     # (review r28 of #113, n2).
-    shown = [row for row in pane_screen.strip_escapes(lines) if row.strip()]
+    shown = [line for line in lines if any(pane_screen.strip_escapes([line]))]
     return "busy" if pane_screen.drawn(agent, shown) else "unknown"
 
 

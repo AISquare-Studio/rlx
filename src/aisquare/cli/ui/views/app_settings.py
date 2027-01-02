@@ -1294,7 +1294,10 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     SHOW_WHATS_NEW_ABOUT: ClassVar[str] = (
         "Once, after an update. Off: it opens only from Settings ▸ What's new."
     )
-    DISK_SECTION: ClassVar[tuple[str, str]] = ("Disk", "how much rlx's folders may take")
+    DISK_SECTION: ClassVar[tuple[str, str]] = (
+        "Disk",
+        "where rlx's files are, and how much its folders may take",
+    )
     LIMIT_LABEL: ClassVar[str] = "Free space by itself when rlx's folders take more than"
     LIMIT_TYPED_LABEL: ClassVar[str] = "or another size, in GB"
     LIMIT_ABOUT: ClassVar[str] = (
@@ -1925,6 +1928,9 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         # Advanced, its lines pushed the fold off an 80x24 screen.
         label, about = self.disk_words()
         yield Section(*self.DISK_SECTION)
+        from aisquare.cli.ui.views.settings_files import FilesPlace  # its own module
+
+        yield FilesPlace(id="settings-files")
         # What Automatic comes to, the words under the field before SU2: the panel's for both.
         yield SettingRow(
             Label(label, classes="limit-words"),

@@ -24,7 +24,7 @@ from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.managers import bossman_rows
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.ticks import whole
-from aisquare.cli.ui.views.agent import AgentView
+from aisquare.cli.ui.views.agent import RESTART_ENDS_IT, AgentView
 from aisquare.cli.ui.views.project import SPAWN_WORKER, ManagerTab
 from aisquare.models import BOSSMAN, FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import bossman as bossman_service
@@ -152,6 +152,10 @@ class BossmanTab(ManagerTab):
         """What the page says while nobody runs: sentences, so its plain name (NT1)."""
         project = self.project.root.name or self.project.id
         text = Text()
+        if exited is not None and exited.runs_unlisted:
+            text.append(f"Bossman {fleet_service.RUNS_UNLISTED_DETAIL}.\n", style="bold")
+            text.append(RESTART_ENDS_IT)
+            return text
         if exited is not None and exited.state == "paused":
             text.append("Bossman is paused.\n", style="bold")
             text.append(

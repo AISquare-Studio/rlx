@@ -19,6 +19,9 @@ one with text, the workspace's path as ``/work/repo``. What it measures:
 - the forced upgrade (the stub's ``client_configs`` naming a minimum above it);
 - no model and no login (signed out): its empty prompt, and what a prompt there gets.
 
+``--suggestion <out.json>`` measures its suggestion of the next prompt instead (2.12.0), beside
+every draft it could be taken for (:func:`capture_suggestion`).
+
 The states a real account shows (its own model's name, its quota) wait for a signed-in slot.
 """
 
@@ -35,6 +38,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -124,8 +128,10 @@ class Pane:
         )  # fmt: skip
         return done.stdout
 
-    def rows(self) -> list[str]:
-        shown = self._tmux("capture-pane", "-p", "-t", "cap").splitlines()
+    def rows(self, *, styled: bool = False) -> list[str]:
+        """Its rows to the last one with text; ``styled`` with their escapes."""
+        kept = ["-e"] if styled else []
+        shown = self._tmux("capture-pane", *kept, "-p", "-t", "cap").splitlines()
         while shown and not shown[-1].strip():
             shown.pop()
         return [_masked(row, self.outside) for row in shown]
@@ -391,9 +397,114 @@ def capture() -> dict[str, Any]:
     return shots
 
 
+SUGGESTS = "run the tests now"
+#: The windows its suggestion is measured in: a theme, and a terminal of its colours.
+_THEMES: tuple[tuple[str, dict[str, str], tuple[int, int]], ...] = (
+    ("dark", {"COLORTERM": "truecolor"}, (WIDTH, HEIGHT)),
+    ("light", {}, (80, 24)),
+)
+_FOCUS = {"lost": ("-H", "1b", "5b", "4f"), "back": ("-H", "1b", "5b", "49")}
+"""What a terminal sends a program as its window loses the focus and has it again."""
+
+
+def capture_suggestion() -> dict[str, Any]:
+    """Its suggestion of the next prompt, and every draft it could be taken for, each with its
+    escapes (``capture-pane -e``) and only its last rows: what ``kimi_screen._suggestion`` is
+    held to (``tests/fixtures/agent_screens/kimi_suggestion.json``). ``empty`` is what its box
+    holds: whether nothing in it was typed."""
+    shown = subprocess.run(["kimi", "--version"], check=True, text=True, capture_output=True)
+    shots: dict[str, Any] = {"version": shown.stdout.split()[-1], "screens": []}
+
+    for theme, colours, size in _THEMES:
+        outside = Path(tempfile.mkdtemp(prefix="asq-kimi-screens-", dir="/var/tmp")).resolve()
+        (outside / "home").mkdir()
+        _workspace(outside / "w")
+        _home(outside / "k")
+        skill = outside / "k" / "skills" / "tidy"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: tidy\ndescription: tidy up\n---\nTidy.\n")
+        (outside / "k" / "tui.toml").write_text(f'cache_expiry_hint = false\ntheme = "{theme}"\n')
+        with Stub() as stub:
+            stub.RequestHandlerClass = _Configs
+            stub.minimum = None  # type: ignore[attr-defined]
+            stub.suggests = SUGGESTS  # type: ignore[attr-defined]
+            extra = {**kimi.LAUNCH_ENV, **model_env(stub), **env_model(stub), **colours}
+            pane = Pane(outside, theme, _env(outside, extra), [], size)
+
+            def shot(what: str, *, empty: bool, pane: Pane = pane, theme: str = theme) -> None:
+                time.sleep(0.8)
+                rows = pane.rows(styled=True)[-12:]
+                shots["screens"].append({"what": f"{theme}: {what}", "empty": empty, "rows": rows})
+                print(f"--- {theme}: {what}", *rows, sep="\n", flush=True)
+
+            def turn(said: str, pane: Pane = pane) -> None:
+                """A turn run, and its suggestion waited for, where it makes one."""
+                pane.press("C-u")
+                pane.press("C-k")
+                pane.type(said)
+                pane.press("Enter")
+                pane.until(lambda s: "Worked for" in s.split(said)[-1], f"{said}, done")
+                with suppress(AssertionError):
+                    pane.until(lambda s: SUGGESTS in s.split(said)[-1], "a suggestion", 8)
+
+            try:
+                pane.until(lambda s: "│ >" in s, "its prompt")
+                time.sleep(2)
+                shot("its empty prompt, fresh", empty=True)
+                turn("first")
+                shot("its suggestion", empty=True)
+                pane.press(*_FOCUS["lost"])
+                shot("its suggestion, the window without the focus", empty=True)
+                pane.press(*_FOCUS["back"])
+                pane.press("Enter")
+                shot("an Enter on the suggestion", empty=True)
+                pane.type(SUGGESTS)
+                shot("the same words typed", empty=False)
+                pane.press("Home")
+                shot("the same words typed, the cursor at their start", empty=False)
+                pane.press(*_FOCUS["lost"])
+                shot("the same words typed, the window without the focus", empty=False)
+                pane.press(*_FOCUS["back"])
+                for what, text in (
+                    ("a draft that begins with a blank", " spaced draft"),
+                    ("a command", "/model"),
+                    ("a command after a blank", " /model"),
+                    ("a skill after a blank", " /skill:tidy"),
+                ):
+                    pane.press("C-u")
+                    pane.press("C-k")
+                    pane.type(text)
+                    pane.press("Escape")  # the menu under it
+                    pane.press("Home")
+                    shot(f"{what}, the cursor at its start", empty=False)
+                    pane.press(*_FOCUS["lost"])
+                    shot(f"{what}, the window without the focus", empty=False)
+                    pane.press(*_FOCUS["back"])
+                turn("second")
+                pane.press("Tab")
+                shot("the suggestion taken with Tab", empty=False)
+                pane.press("Home")
+                shot("the suggestion taken, the cursor at its start", empty=False)
+                turn("third")
+                pane._tmux("set-buffer", "a line from rlx")
+                pane._tmux("paste-buffer", "-p", "-t", "cap")
+                shot("a line pasted over the suggestion", empty=False)
+                stub.suggests = "go on with the next part of it " * 9  # type: ignore[attr-defined]
+                turn("fourth")
+                with suppress(AssertionError):
+                    pane.until(lambda s: "go on with" in s, "a long suggestion", 8)
+                shot("a suggestion longer than its box", empty=True)
+            finally:
+                pane.close()
+                shutil.rmtree(outside, ignore_errors=True)
+    return shots
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 1:
-        print("usage: python -m tests.capture_kimi_screens <out.json>", file=sys.stderr)
+    suggestion = argv[:1] == ["--suggestion"]
+    if len(argv) != 1 + suggestion:
+        usage = "usage: python -m tests.capture_kimi_screens [--suggestion] <out.json>"
+        print(usage, file=sys.stderr)
         return 2
     # A native capture, as the native suites are: the real ``kimi`` runs here by design
     # (tests/conftest.py ``real_agent_binaries``), on loopback, in a home of its own.
@@ -401,8 +512,8 @@ def main(argv: list[str]) -> int:
 
     os.environ[rlx_keychain_guard.AGENTS_VAR] = "1"
     rlx_keychain_guard.lift(agents=True)
-    shots = capture()
-    Path(argv[0]).write_text(json.dumps(shots, indent=2, ensure_ascii=False) + "\n")
+    shots = capture_suggestion() if suggestion else capture()
+    Path(argv[-1]).write_text(json.dumps(shots, indent=2, ensure_ascii=False) + "\n")
     return 0
 
 

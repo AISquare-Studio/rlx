@@ -218,12 +218,15 @@ def _write_owner(key: str, kind: Literal["fleet", "launch"]) -> None:
     atomic.write_replacing(owner_path(key), json.dumps(record), durable=False)
 
 
-def ended_dirs(store: ContextStore | None = None, *, now: datetime | None = None) -> list[Path]:
+def ended_dirs(
+    store: ContextStore | None = None, *, now: datetime | None = None, only: Path | None = None
+) -> list[Path]:
     """Every agent directory under ``<home>/tmp`` whose agent has ended (the module's rules),
-    oldest name first. Reads only: :func:`sweep_ended` and ``rlx tidy`` remove what it lists."""
+    oldest name first; or ``only`` that one, where its agent has. Reads only: :func:`sweep_ended`
+    and ``rlx tidy`` remove what it lists, and ask it again right before."""
     root = paths.agent_tmp_root()
     try:
-        names = sorted(entry.name for entry in root.iterdir())
+        names = sorted(entry.name for entry in root.iterdir()) if only is None else [only.name]
     except OSError:
         return []
     keys = [name for name in names if is_key(name) and _real_dir(root / name)]
@@ -305,10 +308,11 @@ def sweep_ended(store: ContextStore | None = None, *, now: datetime | None = Non
     directory that cannot be removed is left for the next sweep. One that holds a git
     repository (a scratch clone with commits no ref has) or a folder that cannot be looked
     through stays, by ``rlx tidy``'s own test (``cachedir.holds_repository``): nothing of rlx's
-    deletes a repository, and tidy names it (a repository with its size)."""
+    deletes a repository, and tidy names it (a repository with its size). That test opens every
+    file, so whether the agent came back meanwhile is asked after it."""
     removed: list[Path] = []
     for directory in ended_dirs(store, now=now):
-        if cachedir.holds_repository(directory):
+        if cachedir.holds_repository(directory) or not ended_dirs(store, now=now, only=directory):
             continue
         if remove_dir(directory):
             removed.append(directory)

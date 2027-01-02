@@ -360,6 +360,8 @@ def test_an_end_cut_off_is_finished_with_one_manager_left(pair: Pair) -> None:
         cut.setattr(wrap_up, "_finish_the_end", lambda *a: False)
         _look(pair.docs)
     assert not managers.several(pair.project) and _events(pair, wrap_up.KIND) == []
+    with store_session() as store:
+        assert store.projects_to_tend() == [pair.project.id]
     for _ in range(3):
         with store_session() as store:
             fleet_service._tended_at = None
@@ -368,8 +370,7 @@ def test_an_end_cut_off_is_finished_with_one_manager_left(pair: Pair) -> None:
     assert len(_events(pair, wrap_up.KIND)) == 1
     assert any("One more thing." in e.text for e in _events(pair, "watch")), "its unread note"
     with store_session() as store:
-        fleet_service._tended_at = None
-        assert not fleet_service.tend_due(store), "nothing is left to tend"
+        assert store.projects_to_tend() == [], "no end is left to finish"
 
 
 def test_a_word_that_it_quits_goes_when_another_hand_ended_it(

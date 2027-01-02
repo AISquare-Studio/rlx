@@ -393,14 +393,14 @@ def test_the_reopen_of_a_tray_press_reads_whether_the_home_still_has_to_move(
     is said, and the app shows it as a warning, as a press for the move always was."""
     _running(tmp_path, monkeypatch, extras=("tray",))
     move = "~/.aisquare → ~/.rlx" if left else None
-    monkeypatch.setattr(lifecycle, "planned_home_move", lambda: (move, None))
+    monkeypatch.setattr(lifecycle, "home_move_left", lambda: (move, None))
     updates.record_press([], tray=True)
 
     reopened = updates.reattach_after_update()
 
     assert reopened is not None and reopened.home_left is left and reopened.tray_added
     assert reopened.toast() == (
-        "the menu bar icon was added to rlx 0.10.3, but the home was not moved — 0 agents"
+        "the menu bar icon was added to rlx 0.10.3, but the home's move is not finished — 0 agents"
         " reattached"
         if left
         else "✓ the menu bar icon was added to rlx 0.10.3 — 0 agents reattached"
@@ -412,7 +412,7 @@ def test_control_a_press_without_the_tray_never_reads_the_home(
 ) -> None:
     """A press for the move alone reopens as it did before PL15 (its own warning)."""
     _running(tmp_path, monkeypatch, extras=("tray",))
-    monkeypatch.setattr(lifecycle, "planned_home_move", lambda: ("~/.aisquare → ~/.rlx", None))
+    monkeypatch.setattr(lifecycle, "home_move_left", lambda: ("~/.aisquare → ~/.rlx", None))
     updates.record_press([])
 
     reopened = updates.reattach_after_update()

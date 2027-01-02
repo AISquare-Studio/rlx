@@ -68,7 +68,7 @@ from aisquare.cli.ui.sidebar import agent_name, project_name
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.views import personas_tab
 from aisquare.cli.ui.views import project as project_view_module
-from aisquare.cli.ui.views.agent import AgentView
+from aisquare.cli.ui.views.agent import AgentView, RestartUnlisted
 from aisquare.cli.ui.views.doctor import DoctorView
 from aisquare.cli.ui.views.explainability import ExplainabilityView
 from aisquare.cli.ui.views.personas_tab import PersonasTab
@@ -850,6 +850,34 @@ def test_with_no_frame_yet_a_paused_managers_tab_says_paused_and_offers_resume(
     assert f"{project.root.name}'s manager is paused." in header, header
     assert "no manager yet" not in header and "exited" not in header
     assert (start, resume) == (False, True), "Resume agents in place of Start manager"
+
+
+def test_a_manager_that_runs_in_a_window_from_before_has_restart_on_its_tab(
+    project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(tz=UTC)
+    agent = fake_agent(project, pane_id="%41").model_copy(
+        update={"ended_at": now, "ended_by": "stopped", "paused_at": now}
+    )
+    row = FleetAgentStatus(agent=agent, state="paused", runs_unlisted=True)
+    monkeypatch.setattr(fleet_service, "paused_manager_of", lambda asked: row)
+    asked: list[object] = []
+
+    async def scenario(pilot: Pilot[None], host: Host) -> tuple[str, str]:
+        await settle(pilot)
+        header = " ".join(shown(host.query_one("#manager-header", Static)).split())
+        button = host.query_one("#resume-manager", Button)
+        monkeypatch.setattr(Host, "on_restart_unlisted", lambda _, m: asked.append(m), False)
+        button.press()
+        await settle(pilot)
+        return header, str(button.label)
+
+    header, label = drive(project, scenario)
+    assert "manager still runs in a window from before these files were used." in header
+    assert "Restart closes that window" in header and "Resume agents" not in header
+    assert label == "↺ Restart…"
+    [message] = asked
+    assert isinstance(message, RestartUnlisted) and message.status is row
 
 
 def test_the_manager_tab_says_the_manager_exited_and_how_to_bring_it_back(

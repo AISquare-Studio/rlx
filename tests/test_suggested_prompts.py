@@ -1280,12 +1280,16 @@ def test_a_tell_that_starts_with_a_bang_is_never_typed(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """Pasted into the empty box, it would turn it into Claude Code's shell mode, and its Enter
-    run it: filed as a note instead."""
+    run it: filed as a note instead, for which the agent is woken by rlx's own line (NW1)."""
     agent = _waiting_coder(tmux, project, _screen(f"\x1b[39m{MARK}\xa0\x1b[7m \x1b[0m"))
 
     told = fleet_service.tell(project, agent.label, "!rm -rf build")
 
-    assert not told.delivered and tmux.typed == []
+    assert not told.delivered
+    assert tmux.typed == [
+        (agent.pane_id, "paste", fleet_service.NUDGE_TEXT),
+        (agent.pane_id, "key", "Enter"),
+    ]
     assert told.how.startswith(claude_screen.SHELL_TEXT_REFUSED), told.how
 
 

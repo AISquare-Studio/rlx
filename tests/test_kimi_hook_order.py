@@ -13,7 +13,8 @@ Kimi Code numbers each agent's turns apart, and a subagent's hooks come under th
 (the tester's B1 on #856: a subagent's approval, its own turn 0, read as a turn already over and
 was dropped). So only the session's own agent's turns are ordered, by hooks that say they are
 its (``AgentEvent.own_turn``): an approval naming ``agent_id`` ``main``, a ``Stop`` of
-``agents/main``'s journal. An ``Interrupt`` names no agent, and ends nothing it is not known to.
+``agents/main``'s journal. An ``Interrupt`` names no agent and a ``StopFailure`` nothing at all:
+each ends the turn the session's own journal says it ended (#1040), and none without one.
 
 Each test drives 2.9.0's own payloads (``tests/fixtures/agent_events/kimi.json``) through
 ``agent_events.handle``; Claude Code and Codex are as they were.
@@ -798,3 +799,221 @@ def test_a_session_with_no_record_reads_open_as_before(board: Path) -> None:  # 
     _hook(board, home, "SessionStart", source="resume")
     assert _state(home) == "waiting" and _open_record(home) is None
     assert _its_subagent_asks_and_is_answered(board, home) == "working"
+
+
+# --- a turn that failed or was cut short, and a request held at its write (#1040) ----------------
+#
+# StopFailure names no turn and no agent, Interrupt no agent: which turn of the session's own agent
+# is over, its journal says. In RECORDED: turn 4 cancelled (its records 70 to 79), turn 10 failed
+# on a monthly quota (170 to 175).
+
+CUT_SHORT, FAILED = (70, 79), (170, 175)
+QUOTA: dict[str, Any] = {
+    "error_type": "APIProviderQuotaExhaustedError",
+    "error_message": "monthly usage limit",
+}
+
+
+def _at_work(board: Path, home: Path, turn: tuple[int, int], *, agent: str = "main") -> Path:  # noqa: F811
+    """A session whose own turn ``turn`` of :data:`RECORDED` runs, its journal where Kimi Code
+    keeps it and ending at the turn's prompt, and an approval of ``agent``'s open."""
+    journal = home / "sessions" / "wd_repo_1" / SESSION / "agents" / "main" / "wire.jsonl"
+    journal.parent.mkdir(parents=True)
+    _write(journal, 1, turn[0])
+    _hook(board, home, "SessionStart")
+    _hook(board, home, "UserPromptSubmit")
+    _hook(board, home, "PermissionRequest", _number(turn) if agent == "main" else 0, agent_id=agent)
+    assert _state(home) == "attention"
+    return journal
+
+
+def _write(journal: Path, first: int, last: int) -> None:
+    """Records ``first`` to ``last`` of :data:`RECORDED`, added to ``journal``."""
+    lines = RECORDED.read_text(encoding="utf-8").splitlines(keepends=True)
+    with journal.open("a", encoding="utf-8") as out:
+        out.write("".join(lines[first - 1 : last]))
+
+
+def _number(turn: tuple[int, int]) -> int:
+    return {CUT_SHORT: 4, FAILED: 10}[turn]
+
+
+def _answered(board: Path, home: Path, turn: tuple[int, int], agent: str) -> str | None:  # noqa: F811
+    number = _number(turn) if agent == "main" else 0
+    _hook(board, home, "PermissionResult", number, agent_id=agent, decision="approved")
+    return _state(home)
+
+
+@pytest.mark.parametrize("agent", ["main", SUBAGENT])
+@pytest.mark.parametrize(
+    ("failure", "state"), [(QUOTA, "limited"), ({}, "waiting")], ids=["a quota", "an API error"]
+)
+def test_a_late_answer_after_a_failed_turn_leaves_its_state(
+    board: Path,  # noqa: F811
+    agent: str,
+    failure: dict[str, Any],
+    state: str,
+) -> None:
+    """The issue's first two rows: the turn failed, then the answer to an earlier approval of it,
+    or of its subagent, lands. It read ``working`` for good; what the failure wrote stands."""
+    home = board / "k"
+    journal = _at_work(board, home, FAILED, agent=agent)
+    _write(journal, FAILED[0] + 1, FAILED[1])
+    _hook(board, home, "StopFailure", **failure)
+    assert _state(home) == state
+    assert _answered(board, home, FAILED, agent) == state
+    _hook(board, home, "UserPromptSubmit")
+    _hook(board, home, "PermissionRequest", 11)
+    _hook(board, home, "PermissionResult", 11, decision="approved")
+    assert _state(home) == "working", "its next turn sets the state as ever"
+
+
+@pytest.mark.parametrize("agent", ["main", SUBAGENT])
+def test_a_late_answer_after_a_turn_cut_short_leaves_it_waiting(
+    board: Path,  # noqa: F811
+    agent: str,
+) -> None:
+    """The same after an Esc: ``Interrupt`` names its turn, and the journal whose it was."""
+    home = board / "k"
+    journal = _at_work(board, home, CUT_SHORT, agent=agent)
+    _write(journal, CUT_SHORT[0] + 1, CUT_SHORT[1])
+    _hook(board, home, "Interrupt", 4)
+    assert _state(home) == "waiting"
+    assert _answered(board, home, CUT_SHORT, agent) == "waiting"
+
+
+def test_an_end_its_journal_takes_a_moment_to_write_is_found(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The hook starts beside the journal's own write: the end is there at its third look."""
+    home = board / "k"
+    journal = _at_work(board, home, FAILED)
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        if len(slept) == 2:
+            _write(journal, FAILED[0] + 1, FAILED[1])
+
+    monkeypatch.setattr(agent_events, "_sleep", sleep)
+    _hook(board, home, "StopFailure", **QUOTA)
+    assert len(slept) == 2
+    assert _answered(board, home, FAILED, "main") == "limited"
+
+
+@pytest.mark.parametrize("event", ["StopFailure", "Interrupt"])
+def test_a_subagents_end_ends_no_turn_of_the_sessions(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    event: str,
+) -> None:
+    """A subagent fails, or is cut short, while the session's own turn runs on: its journal says
+    so, and the session's own approval and answer set the state as ever. The look is bounded."""
+    home = board / "k"
+    _at_work(board, home, FAILED)
+    slept: list[float] = []
+    monkeypatch.setattr(agent_events, "_sleep", slept.append)
+    _hook(board, home, event, 10 if event == "Interrupt" else None)
+    assert sum(slept) <= 1
+    _hook(board, home, "PermissionRequest", 10)
+    assert _state(home) == "attention"
+    assert _answered(board, home, FAILED, "main") == "working"
+
+
+def test_an_agent_that_numbers_its_own_failures_is_as_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """opencode's plugin says whose turn failed: nothing is looked up, and no end is recorded that
+    was not before."""
+    recorded: list[AgentEvent] = []
+    monkeypatch.setattr(agent_events, "_end_turn", lambda _a, _s, event: recorded.append(event))
+    monkeypatch.setattr(agent_events, "_dispatch", lambda *_args: None)
+    opencode = get_adapter("opencode")
+    monkeypatch.setattr(
+        type(opencode), "decode_event", lambda _self, payload: AgentEvent(**payload)
+    )
+    for kind in ("turn_failed", "interrupt", "stop"):
+        own = {"kind": kind, "session_id": SESSION, "turn_id": "3", "own_turn": True}
+        agent_events.handle(opencode, own, Path("/nowhere"))
+    assert [event.kind for event in recorded] == ["interrupt", "stop"]
+
+
+def test_knocked_out_a_failed_turn_goes_back_to_working(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the journal not asked: the issue, ``limited`` and then ``working``."""
+    monkeypatch.setattr(agent_events, "_with_its_turn", lambda _adapter, event: event)
+    home = board / "k"
+    journal = _at_work(board, home, FAILED)
+    _write(journal, FAILED[0] + 1, FAILED[1])
+    _hook(board, home, "StopFailure", **QUOTA)
+    assert _state(home) == "limited"
+    assert _answered(board, home, FAILED, "main") == "working"
+
+
+def _a_request_held_while_its_turn_ends(board: Path, home: Path, mp: pytest.MonkeyPatch) -> str:  # noqa: F811
+    """The issue's third row: the request has read its turn running; the turn's ``Stop`` runs
+    whole, then the request goes on to its write. The row's state after both."""
+    from aisquare.services import hooks as hooks_module
+
+    _hook(board, home, "SessionStart")
+    _hook(board, home, "UserPromptSubmit")
+    real = hooks_module.needs_attention
+
+    def after_the_stop(*args: Any, **kwargs: Any) -> None:
+        _ended(board, home)
+        real(*args, **kwargs)
+
+    mp.setattr(hooks_module, "needs_attention", after_the_stop)
+    _hook(board, home, "PermissionRequest", 0)
+    return str(_state(home))
+
+
+def test_a_request_held_past_its_turns_end_raises_no_attention(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = board / "k"
+    assert _a_request_held_while_its_turn_ends(board, home, monkeypatch) == "waiting"
+    assert _feed(home) == [], "and the board says nothing of it"
+
+
+def test_knocked_out_a_request_checked_once_leaves_the_row_needing_you(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With nothing asked at the write, as it was: ``attention`` for an agent at its prompt."""
+    real = team_service.hook_notification
+
+    def unasked(*args: Any, **kwargs: Any) -> None:
+        kwargs["over"] = None
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(team_service, "hook_notification", unasked)
+    home = board / "k"
+    assert _a_request_held_while_its_turn_ends(board, home, monkeypatch) == "attention"
+
+
+def test_a_requests_check_and_write_are_one_transaction(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Asked inside the write's own transaction, so no end can land between the two: the end's
+    record is another write transaction, and waits."""
+    home = board / "k"
+    _hook(board, home, "SessionStart")
+    _hook(board, home, "UserPromptSubmit")
+    asked: list[int] = []
+    real = agent_events._turn_over
+
+    def over(*args: Any, **kwargs: Any) -> bool:
+        store = kwargs.get("store")
+        if isinstance(store, SqliteStore):
+            asked.append(store._transaction_depth)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(agent_events, "_turn_over", over)
+    _hook(board, home, "PermissionRequest", 0)
+    assert asked == [1] and _state(home) == "attention"

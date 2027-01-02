@@ -64,7 +64,7 @@ from aisquare.core.workspace import project_id_for
 from aisquare.models import ProjectInfo, SetupReport
 from aisquare.services import agents as agents_service
 from aisquare.services import explainability as explainability_service
-from aisquare.services import first_run_mark, install_route, onboarding
+from aisquare.services import first_run_mark, home_place, install_route, onboarding
 from aisquare.services import project as project_service
 
 
@@ -505,10 +505,10 @@ class UpgradePlan:
     tools their safety list denies here, each with those tools:
     ``reviewer (Edit, NotebookEdit, Write)``."""
     home_move: str | None = None
-    """The move this home needs to the layout 0.10.2 keeps (``services.home_migration``), in
-    words: ``~/.aisquare → ~/.rlx``; ``None`` for a home laid out so already (#31)."""
+    """What is left of a move of this home that has begun (:func:`home_move_left`), in words;
+    ``None`` for any other home, one from before 0.10.2 too: no update moves it (0.10.8)."""
     home_refusal: str | None = None
-    """Why this home cannot be moved as it stands, when it cannot (both homes there)."""
+    """Why this rlx cannot finish the move that has begun, when it cannot (its journal)."""
     home_busy: tuple[str, ...] = ()
     """What the move pauses on this home and resumes after it, said in rlx's words, grouped
     and de-duplicated, with no command (``home_migration.WhatPauses.said``, 0.10.2.1): read
@@ -919,7 +919,7 @@ def upgrade_plan(
         live, _unlistened, fleet_error = running_fleet()
         remote = running_remote()
         asqs = running_asqs()
-    home_move, home_refusal = planned_home_move()
+    home_move, home_refusal = home_move_left()
     home_busy, home_blocked = _running_on_home() if home_move is not None else ((), None)
     return UpgradePlan(
         route=route,
@@ -955,10 +955,10 @@ def upgrade_plan(
 
 
 TRAY_NOT_ADDED_KEY = "updates.tray_not_added"
-"""``ui_state``: the release whose add of the ``tray`` extra failed in a run that left its old
-home where it was (review of #748, MAJOR 2). While that home is still to move, the plan moves
-it alone (:func:`_tray_not_added_here`): a retry or a *Move rlx's home* press never reinstalls
-first. Once the home has moved, the add is offered again, as a press of its own."""
+"""``ui_state``: the release whose add of the ``tray`` extra failed in a run that left the home's
+move unfinished (review of #748, MAJOR 2). While something of that move is left, the plan
+finishes it alone (:func:`_tray_not_added_here`): a retry never reinstalls first. Once it is
+finished, the add is offered again, as a press of its own."""
 
 
 def record_tray_not_added(version: str) -> None:
@@ -995,29 +995,30 @@ def _tray_not_added_here(version: str) -> bool:
     return row is not None and install_route.same_version(str(row[0]), version)
 
 
-def planned_home_move() -> tuple[str | None, str | None]:
-    """``(move, refusal)``: the move this home needs, in words, and why it cannot be made as
-    it stands; both ``None`` for a home in the new layout. Reads only."""
-    from aisquare.services import home_migration
+def home_move_left() -> tuple[str | None, str | None]:
+    """``(left, refusal)``: what is left of a move of this home that has begun, in words, and why
+    this rlx cannot finish it; both ``None`` where none has. Reads only.
+
+    A home from before 0.10.2 that nobody asked to move has none: since 0.10.8 no update moves
+    it, and nothing offers to (``rlx move-home`` still does)."""
+    from aisquare.services import home_change, home_migration
 
     try:
-        found = home_migration.planned_move()
+        found = home_migration.begun_move()
     except home_migration.MigrationRefused as exc:
         return None, exc.reason
     if found is None:
-        if home_migration.pause_left() is not None:
+        if home_migration.pause_left() is not None or home_change.switched_by_a_crash():
             # The move was made, and the run that made it stopped before it resumed what it
             # paused (0.10.2.1): the next run of it resumes them.
             return f"{RESUME_LEFT}: {paths.shown(paths.aisquare_home())}", None
         return None, None
-    if found.journal is not None:
-        # A run of the move stopped part-way (the tester's N4): the next one finishes it.
-        return f"{found.shown}, part-way: a run of the move stopped and the next finishes it", None
+    # A run of the move stopped part-way (the tester's N4): the next one finishes it.
     return found.shown, None
 
 
 RESUME_LEFT = "nothing left to move; resumes what a stopped move paused"
-""":func:`planned_home_move`'s words for a home whose move was made by a run that stopped
+""":func:`home_move_left`'s words for a home whose move was made by a run that stopped
 before it resumed what it paused (0.10.2.1): the next run of the move resumes them."""
 
 
@@ -1030,7 +1031,7 @@ def _running_on_home() -> tuple[tuple[str, ...], str | None]:
     try:
         # The move made, its run stopped before it resumed (RESUME_LEFT): the next run pauses
         # nothing and resumes what that one paused, which is what is said (#758's tester).
-        left = home_migration.pause_left() if home_migration.planned_move() is None else None
+        left = home_migration.pause_left() if home_migration.begun_move() is None else None
         if left is not None:
             return tuple(home_migration.resumes_said(left)), None
         found = home_migration.what_pauses(but_the_service=True)
@@ -1040,20 +1041,20 @@ def _running_on_home() -> tuple[tuple[str, ...], str | None]:
 
 
 def move_home_here(*, progress: Callable[[str], None] | None = None) -> HomeMove:
-    """Move an old home by THIS install (``rlx move-home``): what ``rlx upgrade`` does when the
-    release is already the latest, so the first upgrade to one that moves homes is followed by
-    the move (#31). Since 0.10.2.1 in a process of its own, detached (:func:`_run_the_mover`):
-    it pauses what runs on the home, the app's own window among what it may stop."""
+    """Finish the home's move that has begun by THIS install (``rlx move-home``): what ``rlx
+    upgrade`` does when the release is already the latest. Since 0.10.2.1 in a process of its
+    own, detached (:func:`_run_the_mover`): it pauses what runs on the home, the app's own
+    window among what it may stop."""
     return _run_the_mover(selfcli.argv_for([]), pauses=True, progress=progress)
 
 
 def move_home_in(
     script: Path, *, version: str | None = None, progress: Callable[[str], None] | None = None
 ) -> HomeMove:
-    """Move an old home by the NEW install, in a process of its own: ``<script> --json
-    move-home``, as the hook refresh runs it (:func:`_refresh`). Its answer is one JSON object;
-    anything else is said as the problem, and the home is then whatever that run left, which
-    its journal says (a re-run finishes or rolls it back). An install of
+    """Finish the home's move that has begun by the NEW install, in a process of its own:
+    ``<script> --json move-home``, as the hook refresh runs it (:func:`_refresh`). Its answer is
+    one JSON object; anything else is said as the problem, and the home is then whatever that
+    run left, which its journal says (a re-run finishes or rolls it back). An install of
     :data:`FIRST_PAUSING_MOVE` or later (``version``) pauses what runs and resumes it after,
     as the run that asked for the upgrade agreed to."""
     pauses = version is not None and install_route.is_newer(FIRST_PAUSING_MOVE, version) is False
@@ -1911,10 +1912,25 @@ SERVICE_BACK_WAIT_SECONDS = 30.0
 """How long :func:`service_back_after_refusal` waits, past the stop's own wait."""
 
 
+def _the_service_renews_it(version: str) -> bool:
+    """Whether the rlx service runs on ``version`` and looks after the watcher an older release
+    started: from an SSH login on a Mac, as which it was started just now too, it leaves that."""
+    from aisquare.core import login_session
+    from aisquare.services import service_host
+
+    try:
+        service = service_host.running_service()
+        here = login_session.remote_session() is not True
+        return here and service is not None and install_route.same_version(service.version, version)
+    except Exception:
+        return False
+
+
 def _watcher_left(watch: ModuleType, version: str | None) -> str | None:
     """That the fleet's watcher, started before the upgrade, keeps the release it started with,
     and how to restart it; ``None`` when none runs or it runs ``version`` already, as one the
-    home's move started again does. Never raises."""
+    home's move started again does, and where the service that runs now on ``version`` puts one of
+    its own in its place (``watch.renew``). Never raises."""
     if version is None:
         return None
     try:
@@ -1925,11 +1941,21 @@ def _watcher_left(watch: ModuleType, version: str | None) -> str | None:
     if old is None:
         return None
     # The release now installed runs the command, and a move back may be to one without it.
-    return f"the fleet watcher (pid {found.pid}) still runs {old}" + prog.shell_advice(
-        f"; restart it on {release_name(version)}: `{prog.words('watch', '--stop')}`, then "
-        f"`{prog.words('watch', '--detach')}`"
-        if lacks_watch_restart(version)
-        else f"; restart it on {release_name(version)}: `{prog.words('watch', '--restart')}`"
+    renews = not install_route.is_newer(FIRST_RENEWS, version)
+    by_itself = renews and watch.a_start_replaces(found, version)
+    if by_itself and _the_service_renews_it(version):
+        return None
+    return (
+        f"the fleet watcher (pid {found.pid}) still runs {old}"
+        + ("; the next start of rlx or its service restarts it" if by_itself else "")
+        + prog.shell_advice(
+            (", or do it now: " if by_itself else f"; restart it on {release_name(version)}: ")
+            + (
+                f"`{prog.words('watch', '--stop')}`, then `{prog.words('watch', '--detach')}`"
+                if lacks_watch_restart(version)
+                else f"`{prog.words('watch', '--restart')}`"
+            )
+        )
     )
 
 
@@ -2127,12 +2153,11 @@ def upgrade(
 
 
 def _moves_the_home_anyway(plan: UpgradePlan, version: str | None) -> bool:
-    """Whether a run whose add of the tray failed still moves the old home (review of #748,
-    MAJOR 2): a tray-only run (:attr:`UpgradePlan.tray_only`) with a home to move, whose
-    install in place answers the release that runs (``version``). The add was all it would have
-    installed, so that release is kept, and the move it needed anyway goes ahead by it. Before,
-    the home stayed where it was, nothing said so, and every retry and every *Move rlx's home*
-    press reinstalled first."""
+    """Whether a run whose add of the tray failed still finishes the home's move (review of
+    #748, MAJOR 2): a tray-only run (:attr:`UpgradePlan.tray_only`) with a move that has begun,
+    whose install in place answers the release that runs (``version``). The add was all it would
+    have installed, so that release is kept, and the move goes ahead by it. Before, the home
+    stayed where it was, nothing said so, and every retry reinstalled first."""
     return (
         plan.tray_only
         and plan.home_move is not None
@@ -2442,6 +2467,8 @@ FIRST_ACCOUNT_RANK = "0.10.0"
 FIRST_SERVICE = "0.10.2.dev0"
 #: The first release with ``rlx watch --restart`` (FU1).
 FIRST_WATCH_RESTART = "0.10.6.dev0"
+#: The first release whose start restarts a watcher that an older one left running.
+FIRST_RENEWS = "0.10.8.dev0"
 #: The first release with rlx's app entry (AE1): a move back to one before it takes it away.
 FIRST_APP_ENTRY = "0.10.3.dev0"
 
@@ -2632,6 +2659,12 @@ class UninstallPlan:
     the person removed stays removed after a reinstall; --purge takes it
     (:attr:`takes_the_app_entry_record`): the file for a machine-wide run, this home's record
     in it for a named home's (the manager's ruling on #8844)."""
+    leads: home_place.Leads | None = None
+    """Where the home is, when ``~/.rlx`` leads to a folder the person chose: what a purge takes
+    of it, and what it leaves."""
+    folders_left: tuple[Path, ...] = ()
+    """The homes a move to another folder left behind (``home_place.folders_left``): named, and
+    never deleted here."""
     account_homes: tuple[tuple[str, Path], ...] = ()
     """``(agent, home)`` for every account home inside the home whose login :attr:`accounts`
     does not describe (:func:`_account_homes`: a Codex slot's), each with its sign-in: a
@@ -3010,7 +3043,9 @@ def purge_refusal(home: Path, *, custom: bool) -> str | None:
     Every check is about the one mistake that cannot be undone, a recursive
     delete of the wrong directory:
     - a link (#198 plans links between account slots and ~/.claude, and a
-      delete led through one would take the target);
+      delete led through one would take the target), unless it is rlx's own, to the folder the
+      person keeps the home in: then that folder is asked about, or the link goes alone
+      (``home_place.to_delete``);
     - the user's home, or anything above it, or a filesystem root;
     - a directory with none of aisquare's markers;
     - ANY home AISQUARE_HOME moved elsewhere. A directory someone chose can hold
@@ -3023,7 +3058,12 @@ def purge_refusal(home: Path, *, custom: bool) -> str | None:
     if unreachable is not None:
         return f"{home} cannot be looked at ({unreachable})"
     if _is_link(home):
-        return f"{home} is a link — delete what it points at by hand if that is what you mean"
+        leads = home_place.to_delete(home)
+        if leads is None:
+            return f"{home} is a link — delete what it points at by hand if that is what you mean"
+        if leads.folder is None:
+            return None
+        home = leads.folder
     if not there:
         return None
     if not os.path.isdir(home):
@@ -3036,7 +3076,7 @@ def purge_refusal(home: Path, *, custom: bool) -> str | None:
         return f"{home} is the root of a filesystem"
     if resolved in user_home.parents:
         return f"{home} contains your home directory"
-    if not any(os.path.isfile(home / marker) for marker in HOME_MARKERS):
+    if not any(os.path.isfile(home / marker) for marker in (*HOME_MARKERS, paths.MARK)):
         return f"{home} holds none of {', '.join(HOME_MARKERS)}, so it is not an rlx home"
     if custom:
         return (
@@ -3649,8 +3689,8 @@ def hooks_looked_for() -> str:
 
     An agent whose experimental switch is off is looked for all the same (the hooks it was
     connected with while it was on go too: ``agent_adapters.every_agent``), but named only where
-    one of its folders is here (:func:`_agent_homes`): with native Kimi Code off on a machine
-    that never had it, the question reads as 0.10.5's (m2 of the review of #993)."""
+    one of its folders is here (:func:`_agent_homes`), so a machine that never had it is not
+    asked about it (m2 of the review of #993)."""
     places: list[str] = []
     for agent in hook_agents():
         adapter = get_adapter(agent)
@@ -3820,6 +3860,8 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         package_reason=install_route.not_removable(route),
         home=home,
         home_exists=_home_there(home)[0],
+        leads=home_place.to_delete(home),
+        folders_left=tuple(home_place.folders_left()) if only is None else (),
         home_entries=entries,
         accounts=_accounts_kept(),
         keychain=accounts_core.keychain_platform(),
@@ -4103,21 +4145,30 @@ def _purge(home: Path) -> tuple[bool, str | None]:
     """Delete the home, after asking the guard again right before the delete.
 
     ``shutil.rmtree`` never follows a link inside the tree — it removes the link —
-    and refuses a link at the top; the guard has already refused that one.
+    and refuses a link at the top; the guard has already refused that one. A home in a folder
+    the person chose goes with that folder, never with what is beside it, and the link last.
     """
     refusal = purge_refusal(home, custom=custom_home(home))
     if refusal is not None:
         return False, refusal
+    leads = home_place.to_delete(home)
+    folder = home if leads is None else leads.folder
+    last = (*HOME_MARKERS, paths.MARK)
     try:
         # The markers LAST: a delete that stops partway leaves them, so the retry
         # the report promises is still recognised as an aisquare home (review of
         # #253). A link is unlinked, never followed; rmtree inside does the same.
-        for child in sorted(home.iterdir(), key=lambda entry: entry.name in HOME_MARKERS):
-            if _is_link(child) or not child.is_dir():
-                child.unlink()
-            else:
-                shutil.rmtree(child)
-        home.rmdir()
+        if folder is not None:
+            for child in sorted(
+                folder.iterdir(), key=lambda e: last.index(e.name) if e.name in last else -1
+            ):
+                if _is_link(child) or not child.is_dir():
+                    child.unlink()
+                else:
+                    shutil.rmtree(child)
+            folder.rmdir()
+        if leads is not None:
+            home_place.drop_the_link(home)
     except OSError as exc:
         return False, f"{home} was only partly deleted ({exc})"
     return True, None

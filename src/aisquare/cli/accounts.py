@@ -34,7 +34,7 @@ from typing import Annotated, Any, Literal, NoReturn
 import typer
 from rich.table import Table
 from rich.text import Text
-from typer.core import TyperCommand, TyperGroup, TyperOption
+from typer.core import TyperCommand, TyperOption
 
 from aisquare.cli.common import expected_config_write_errors, fail, format_reset
 from aisquare.cli.fleet import not_interactive_reason
@@ -73,28 +73,12 @@ from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 
-KIMI_ONLY_COMMANDS = frozenset({"workspace"})
-"""The subcommands native Kimi Code brought, for its logins alone: listed in the group's help
-only while it is on (:class:`_Accounts`). Off, they still run when named."""
-
-
-class _Accounts(TyperGroup):
-    """``rlx accounts``: its help lists :data:`KIMI_ONLY_COMMANDS` only while native Kimi Code
-    is on, so a person who has not turned it on reads 0.10.5's help (KM1). Asked when the help
-    is drawn, never at import (``test_what_is_drawn_at_import_asks_no_switch``)."""
-
-    def list_commands(self, ctx: Any) -> list[str]:
-        names: list[str] = super().list_commands(ctx)
-        if experimental.kimi_enabled():
-            return names
-        return [name for name in names if name not in KIMI_ONLY_COMMANDS]
-
 
 class _Add(TyperCommand):
     """``rlx accounts add``: its help has ``--provider``, and the agent it is for under
     ``--agent``, only while an agent is on whose accounts sign in more than one way
-    (``AgentAccounts.sign_ins``), installed or not. Asked as the help is drawn, as
-    :class:`_Accounts` does; the option works when given."""
+    (``AgentAccounts.sign_ins``), installed or not. Asked as the help is drawn, never at import
+    (``test_what_is_drawn_at_import_asks_no_switch``); the option works when given."""
 
     def format_help(self, ctx: Any, formatter: Any) -> None:
         several = [each for each in adapters() if each.accounts and each.accounts.sign_ins]
@@ -107,8 +91,7 @@ class _Add(TyperCommand):
 
 
 app = typer.Typer(
-    cls=_Accounts,
-    help="Claude Code and Codex accounts rlx manages: list, add, remove, run, usage, "
+    help="Claude Code, Codex and Kimi Code accounts rlx manages: list, add, remove, run, usage, "
     "default, alias, order, move, disable, enable, trust, settings.",
     no_args_is_help=False,
     invoke_without_command=True,
@@ -135,32 +118,32 @@ ProjectOpt = Annotated[
 def whose_account_help(*also: AgentAdapter) -> str:
     """``--agent``'s help: the default agent, then every other agent with account slots, by
     their ids, a beta one's with its mark (``types.stage_mark``): ``Whose account:
-    claude-code (the default) or codex.`` Not an opt-in agent's (``AgentAccounts.opt_in``:
-    Kimi Code's): it is offered where it is here, on ``aisquare accounts``' last line
-    (:func:`_other_agents_choice`), and a help is drawn before anything is looked at.
+    claude-code (the default), codex or kimi.`` Not one that ships behind a switch
+    (``core.has_a_switch``: opencode): it is offered where it is here, on ``aisquare accounts``'
+    last line (:func:`_other_agents_choice`), and a help is drawn before anything is looked at.
     ``--agent`` takes it all the same.
 
     Drawn as this module is imported, so from the agents this build has (``registered``),
     never the ones offered (``adapters``): that walk asks an experimental agent's switch,
-    which reads the config, and an import reads no file of a home. The two say the same
-    here: an agent behind a switch is an opt-in one. ``also`` are the opt-in ones to name where
-    the switches have been asked (:class:`_Add`)."""
+    which reads the config, and an import reads no file of a home. ``also`` are the ones behind a
+    switch to name where the switches have been asked (:class:`_Add`)."""
     first = default_adapter()
     named = [f"{first.id}{stage_mark(first)} (the default)"]
     named += [
         f"{each.id}{stage_mark(each)}"
         for each in registered()
         if each in also
-        or (each.accounts is not None and each is not first and not each.accounts.opt_in)
+        or (each.accounts is not None and each is not first and not core.has_a_switch(each.id))
     ]
-    return f"Whose account: {' or '.join(named)}."
+    return f"Whose account: {' or '.join(filter(None, (', '.join(named[:-1]), named[-1])))}."
 
 
 def _other_agents_choice(overview: AccountsOverview | None = None) -> str:
     """`` [--agent codex]``: the other agents with account slots ``accounts add`` takes,
-    a beta one's with its mark (``types.stage_mark``); ``""`` with none. An opt-in agent's
-    (Kimi Code's) only where ``overview`` lists its install, which it does where the agent is
-    installed or has a slot (decision 103), or is ticked in Settings (``core.agents_to_add``)."""
+    a beta one's with its mark (``types.stage_mark``); ``""`` with none. One that ships behind a
+    switch (``core.has_a_switch``: opencode) only where ``overview`` lists its install, which it
+    does where the agent is installed or has a slot (decision 103), or is ticked in Settings
+    (``core.agents_to_add``)."""
     first = default_adapter()
     offered = overview.installs if overview is not None else {}
     others = [
@@ -168,7 +151,7 @@ def _other_agents_choice(overview: AccountsOverview | None = None) -> str:
         for each in adapters()
         if each.accounts is not None
         and each is not first
-        and (not each.accounts.opt_in or each.id in offered)
+        and (not core.has_a_switch(each.id) or each.id in offered)
     ]
     return f" [--agent {' | '.join(others)}]" if others else ""
 
@@ -202,7 +185,7 @@ BrowserOpt = Annotated[
 
 
 def staged_kind(row: claude_provider.Provider) -> str:
-    """``Kimi Code (beta)``: a kind of account on another provider's key as its option's help
+    """``Amazon Ergo (beta)``: a kind of account on another provider's key as its option's help
     opens, by its name and its stage's mark (``types.stage_mark``), as the app's add menu
     names it."""
     return row.label + row.stage_mark
@@ -212,10 +195,9 @@ KimiOpt = Annotated[
     bool,
     typer.Option(
         "--kimi",
-        help=f"{staged_kind(claude_provider.KIMI_ROW)}: a Claude Code account backed by your "
-        "Kimi Code subscription. Asks for the Kimi Code Console key (hidden), checks it with "
-        "Kimi, and makes a slot whose Claude Code runs on Kimi. Again later: replaces that "
-        "slot's key in place.",
+        help="With --slot: replace the key of an account that runs Claude Code on a Kimi key. "
+        "Asks for the new Kimi Code Console key (hidden) and checks it with Kimi first. For a "
+        "new account use --agent kimi.",
     ),
 ]
 ErgoOpt = Annotated[
@@ -242,8 +224,8 @@ RegionOpt = Annotated[
     str | None,
     typer.Option(
         "--region",
-        help="--kimi: global (kimi.ai) or china (kimi.com), found by trying both when not "
-        "given. --ergo: the AWS Region the Bedrock key was made in (default us-west-2).",
+        help="--agent kimi, and --kimi: global (kimi.ai) or china (kimi.com); --kimi tries both "
+        "when not given. --ergo: the AWS Region the Bedrock key was made in (default us-west-2).",
         metavar="REGION",
     ),
 ]
@@ -260,7 +242,7 @@ KimiModelOpt = Annotated[
     str | None,
     typer.Option(
         "--model",
-        help="--kimi: the model the slot pins: k3.1-pro (the default, 256K context) or "
+        help="--kimi: the model the slot pins from now on: k3.1-pro (256K context) or "
         "k3.1-pro[1m] (1M context, Pro plans and up). --ergo: its inference profile, global "
         "(any commercial Region, the default) or us (US Regions only, 10% more).",
         metavar="MODEL",
@@ -276,7 +258,7 @@ KimiSlotOpt = Annotated[
 ]
 KimiNewOpt = Annotated[
     bool,
-    typer.Option("--new", help="--kimi, --ergo: add another such account beside the one there is."),
+    typer.Option("--new", help="--ergo: add another such account beside the one there is."),
 ]
 
 BROWSER_STEPS = "finish the sign-in in the browser it opens"
@@ -288,12 +270,12 @@ _DASH = "—"
 
 @app.callback(invoke_without_command=True)
 def _group(ctx: typer.Context) -> None:
-    """Claude Code and Codex accounts rlx manages: list, add, remove, run, usage.
+    """Claude Code, Codex and Kimi Code accounts rlx manages: list, add, remove, run, usage.
 
     Bare ``rlx accounts`` lists them, offline. Slot 1 is the plain
     ``claude`` of this machine and slot 0 the plain ``codex``; every other slot
     is a directory rlx created with ``add`` and launches with ``run`` (or
-    ``rlx launch --account``), numbered on one ladder across both agents.
+    ``rlx launch --account``), numbered on one ladder across the agents.
     """
     if ctx.invoked_subcommand is None:
         list_(usage=False)
@@ -446,25 +428,56 @@ def _short(path: object) -> str:
 
 
 def _overview_json(overview: AccountsOverview) -> str:
-    """The overview as JSON; a Kimi-backed slot out of automatic selection carries the
-    command that opts it in (``provider.enable``), as the table's line says it (R1 S10)."""
+    """The overview as JSON; an account out of automatic selection carries the command that
+    opts it in, as the table's line says it (R1 S10): a provider-backed slot's beside its
+    ``provider``'s facts (``provider.enable``), any other's as the row's own ``enable``."""
     data = overview.model_dump(mode="json")
     for row, ref in zip(data["accounts"], _held_out_refs(overview), strict=True):
         if ref is not None:
-            row["provider"]["enable"] = prog.words("accounts", "enable", ref)
+            (row.get("provider") or row)["enable"] = prog.words("accounts", "enable", ref)
     return json.dumps(data)
 
 
+def _held_out(status: ClaudeAccountStatus) -> bool:
+    """Whether no automatic pick takes the row's account until its owner enables it: a slot on
+    another provider's key, by what its ``provider`` says; a Kimi Code one, by its marker
+    (``core.auto_selectable``)."""
+    if status.provider is not None:
+        return not status.provider.automatic
+    return not core.auto_selectable(status.account)
+
+
 def _held_out_refs(overview: AccountsOverview) -> list[str | None]:
-    """Per row, how a command names a Kimi-backed slot no automatic pick takes (its number, or
-    ``claude-code:8`` where another agent holds 8, as the table does); ``None`` for every other."""
+    """Per row, how a command names an account that is held out (:func:`_held_out`): its number,
+    or ``claude-code:8`` where another agent holds 8, as the table does; ``None`` for every
+    other."""
     listed = [status.account for status in overview.accounts]
     return [
-        core.ref_among(status.account, listed)
-        if status.provider is not None and not status.provider.automatic
-        else None
+        core.ref_among(status.account, listed) if _held_out(status) else None
         for status in overview.accounts
     ]
+
+
+def _held_out_line(status: ClaudeAccountStatus, ref: str) -> str:
+    """What the list says under its table of an account no automatic pick takes, and how to
+    enable it: of one an earlier rlx enabled, whose agent's switch was off at the update
+    (``core.enabled_before``), why it waits again."""
+    agent = status.account.agent
+    enable = prog.words("accounts", "enable", ref)
+    if core.enabled_before(status.account):
+        name = core.agent_label(agent)
+        return (
+            f"{status.label} on {name} is not enabled: it was in an earlier rlx, whose switch "
+            f"for {name} is not on in your config. To let rlx pick it by itself: {enable}; "
+            f"--account {ref} uses it now"
+        )
+    # The kind as every other place names it, a beta one's mark on it.
+    kind = status.provider.shown if status.provider else core.agent_label(agent)
+    mark = "" if status.provider else stage_mark_of(agent)
+    return (
+        f"{status.label} on {kind}{mark} is out of automatic selection until you opt it in: "
+        f"{enable}; --account {ref}, a role binding or a default use it now"
+    )
 
 
 def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
@@ -529,8 +542,8 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         provider = status.provider
         if provider is not None:  # a provider-backed slot: where it runs, where an email
             # would be, and its model, which the plan cell said before it said the tier (#106);
-            # the kind by the name the add menu gives it, a beta kind's mark after it, dim
-            # (0.10.5): Kimi Code (beta), never Kimi (beta)
+            # the kind by the name the pickers give it, a beta kind's mark after it, dim
+            # (0.10.5): Claude Code on Kimi (beta), never Kimi (beta)
             who = Text(provider.label)
             who.append(provider.stage_mark, style="dim")
             who.append(f" · {provider.region} · {provider.model}")
@@ -541,7 +554,7 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         label = Text(status.label)
         if status.account.disabled:
             label.append(" (disabled)", style="dim")
-        elif provider is not None and not provider.automatic:
+        elif _held_out(status):
             label.append(" (auto off)", style="dim")
         cells: list[Text | str] = [
             # `codex:5` where two agents' accounts hold 5, as every command names it (#100's
@@ -589,15 +602,8 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         if status.refused is not None:
             console.print(_refused_line(status), markup=False, style="yellow")
     for status, ref in zip(overview.accounts, _held_out_refs(overview), strict=True):
-        if ref is not None and status.provider is not None:
-            console.print(  # the kind as every other place names it, a beta one's mark on it
-                f"{status.label} on {status.provider.shown} is out of automatic selection "
-                "until you opt it in: "
-                f"{prog.words('accounts', 'enable', ref)}; --account {ref}, a role binding or "
-                "a default use it now",
-                markup=False,
-                style="dim",
-            )
+        if ref is not None:
+            console.print(_held_out_line(status, ref), markup=False, style="dim")
     console.print(
         Text(
             f"add one: {prog.word()} accounts add{_other_agents_choice(overview)} · open one: "
@@ -1324,7 +1330,9 @@ def default(
         if core.needs_opt_in(chosen):
             # The owner's opt-in (`set_default`): said, as `accounts enable` would say it.
             provided = claude_provider.provider_of(chosen)
-            runs_on = provided.label if provided is not None else core.agent_label(chosen.agent)
+            runs_on = (
+                provided.spec.service if provided is not None else core.agent_label(chosen.agent)
+            )
             stdout_console().print(
                 f"  · it runs on {runs_on}: as the default it is in automatic selection too",
                 markup=False,
@@ -1339,6 +1347,13 @@ def default(
             )
     else:
         stdout_console().print(f"✓ {level} default: {_who(chosen)}", markup=False)
+    if chosen is not None:
+        _say_missing_hooks(chosen)
+
+
+def _say_missing_hooks(account: ClaudeAccount) -> None:
+    if (missing := accounts_service.hooks_missing_note(account)) is not None:
+        stdout_console().print(f"  ⚠ {missing}", markup=False, style="yellow", soft_wrap=True)
 
 
 def _has_project() -> bool:
@@ -1482,6 +1497,7 @@ def _toggle(ref: str, *, disabled: bool) -> None:
             # The enable is the slot's opt-in too.
             said += f" — {claude_provided.enabled_note(account)}"
         stdout_console().print(said, markup=False)
+        _say_missing_hooks(account)
 
 
 @app.command("disable", context_settings=SLOT_ARGS)
@@ -1512,10 +1528,9 @@ def add(
     """Add an account: a fresh slot, signed in through the agent's own login.
 
     Claude Code's first session signs in; --agent codex runs codex login in the slot's own
-    CODEX_HOME. Either way the slot's hooks are connected after. --kimi makes a Claude Code
-    slot that runs on a Kimi Code subscription instead, from its Console key; --ergo one that
-    runs on Amazon Ergo on Bedrock, from a Bedrock API key: no session is opened, and --json is
-    honoured.
+    CODEX_HOME, and --agent kimi runs kimi login in its own KIMI_CODE_HOME. Either way the slot's
+    hooks are connected after. --ergo makes a Claude Code slot that runs on Amazon Ergo on
+    Bedrock instead, from a Bedrock API key: no session is opened, and --json is honoured.
     """
     key_only = {
         "--key-file": key_file is not None,
@@ -1525,17 +1540,18 @@ def add(
         "--new": new,
     }
     if kimi and ergo:
-        fail("--kimi and --ergo each add one kind of account: one or the other", error="usage")
+        fail("--kimi and --ergo are two kinds of account: one or the other", error="usage")
     if kimi:
-        _add_kimi(agent, browser, key_file=key_file, region=region, model=model, slot=slot, new=new)
+        if slot is None or new:
+            fail(_no_new_kimi_key(), error="usage")
+        _replace_kimi_key(agent, browser, key_file=key_file, region=region, model=model, slot=slot)
         return
     if ergo:
         _add_ergo(
             agent, browser, key_file=key_file, region=region, profile=model, slot=slot, new=new
         )
         return
-    # An agent that signs in by region takes --region of its own (native Kimi Code's slots):
-    # none where it is off, so the flags, their order and the check's place are 0.10.5's.
+    # An agent that signs in by region takes --region of its own (Kimi Code's slots).
     regional = [a for a in core.account_agents() if core.kind(a).regions]
     if agent in regional:
         key_only["--region"] = False
@@ -1544,7 +1560,8 @@ def add(
         also = ""
         if "--region" in stray and regional:
             also = f" (--region also with {' or '.join(f'--agent {a}' for a in regional)})"
-        fail(f"{', '.join(stray)} go with --kimi only, or with --ergo{also}", error="usage")
+        verb = "goes" if len(stray) == 1 else "go"
+        fail(f"{', '.join(stray)} {verb} with --ergo or --kimi only{also}", error="usage")
     whose = _agent(agent)
     slots = core.kind(whose)
     if region is not None and region not in slots.regions:
@@ -1700,29 +1717,42 @@ def _read_key(
         fail("No key given. Nothing was added.", error="cancelled", exit_code=130)
 
 
-def _add_kimi(
+def _no_new_kimi_key() -> str:
+    """Why ``accounts add --kimi`` adds nothing (0.10.8): the way to a Kimi Code account, and,
+    where an account on a Kimi key is here, the way to replace its key."""
+    from aisquare.services import kimi_slots
+
+    said = (
+        "rlx adds no new account that runs Claude Code on a Kimi key: add a Kimi Code account "
+        f"with {prog.word()} accounts add --agent kimi"
+    )
+    here = [str(account.slot) for account in kimi_slots.kimi_accounts()]
+    if not here:
+        return said
+    one = len(here) == 1
+    whose = f"account {here[0]}" if one else f"one of accounts {', '.join(here)}"
+    again = f"{prog.word()} accounts add --kimi --slot {here[0] if one else '<slot>'}"
+    return f"{said}, or replace the key of {whose} with {again}"
+
+
+def _replace_kimi_key(
     agent: str | None,
     browser: bool,
     *,
     key_file: Path | None,
     region: str | None,
     model: str | None,
-    slot: str | None,
-    new: bool,
+    slot: str,
 ) -> None:
-    """``accounts add --kimi``: a Claude Code slot on Kimi Code (``services.kimi_slots``)."""
+    """``accounts add --kimi --slot N``: a new key for an account that runs Claude Code on a Kimi
+    key (``services.kimi_slots``)."""
     from aisquare.core.agent_adapters import claude_provider
     from aisquare.services import kimi_slots
 
     if agent is not None and not claude_provider.hosts(_agent(agent)):
-        fail("--kimi makes a Claude Code account: it takes no --agent", error="usage")
+        fail("--kimi is for a Claude Code account's key: it takes no --agent", error="usage")
     if browser:
         fail("--browser is for a Codex sign-in; --kimi signs in with a key", error="usage")
-    if slot is not None and new:
-        fail(
-            "--slot replaces a Kimi account's key; --new adds another: one or the other",
-            error="usage",
-        )
     try:
         kimi_slots.check_choices(region=region, model=model)
     except kimi_slots.KimiError as exc:
@@ -1732,13 +1762,13 @@ def _add_kimi(
     if not get_state().json_output:
         console.print("Checking the key with Kimi…", style="dim")
     try:
-        added = kimi_slots.add(key, region=region, model=model, slot=slot, new=new)
+        added = kimi_slots.add(key, region=region, model=model, slot=slot)
     except accounts_service.ClaudeNotInstalled as exc:
         _fail_not_installed(exc)
     except kimi_slots.KeyRejected as exc:
-        fail(f"{exc}. Nothing was added.", error="key_rejected")
+        fail(f"{exc}. Nothing was changed.", error="key_rejected")
     except kimi_slots.NoKimiCode as exc:
-        fail(f"{exc}. Nothing was added.", error="no_kimi_code")
+        fail(f"{exc}. Nothing was changed.", error="no_kimi_code")
     except accounts_service.NoSuchAccount as exc:
         fail(str(exc), error="not_found", ref=slot)
     except (kimi_slots.KimiError, OSError) as exc:
@@ -1747,10 +1777,10 @@ def _add_kimi(
 
 
 def _say_added(added: Any, *, row: claude_provider.Provider) -> None:
-    """What an add of a key account (``row``: Kimi Code's, Amazon Ergo's) says: ``--json``'s
+    """What an add or a re-key of a key account (``row``: Kimi's, Amazon Ergo's) says: ``--json``'s
     object, or the line naming the slot and where it runs, its notes, its hooks, how to open
-    it, and how to opt it into automatic selection. The kind is named as the add menu names
-    it, a beta one's mark on it (``Added Kimi Code (beta) account 4``), as the line under it
+    it, and how to opt it into automatic selection. The kind is named as the pickers name
+    it, a beta one's mark on it (``Added Amazon Ergo (beta) account 4``), as the line under it
     names it (:func:`~aisquare.core.agent_adapters.claude_kimi.opt_in_hint`)."""
     from aisquare.services import provider_slots
 
@@ -2394,7 +2424,7 @@ def _on_now(account: ClaudeAccount, ref: str) -> kimi_accounts.Profile | None:
 
 @app.command("workspace", context_settings=SLOT_ARGS)
 def workspace_(ref: SlotRef, list_only: ListOnlyOpt = False) -> None:
-    """Put a Kimi Code CLI login on another workspace: a Kimi Business one, or its personal one.
+    """Put a Kimi Code login on another workspace: a Kimi Business one, or its personal one.
 
     A Kimi Code sign-in is for one workspace. Kimi Code's own ``/workspace`` switches it, in a
     session: this opens Kimi Code in the slot's home (the plain one too); type ``/workspace``
@@ -2405,7 +2435,7 @@ def workspace_(ref: SlotRef, list_only: ListOnlyOpt = False) -> None:
     if core.kind(account.agent).profile is None:  # no profile, no workspace (SlotProfile)
         fail(
             f"{core.label(account)} is {core.with_article(core.agent_label(account.agent))} "
-            "account: only a Kimi Code CLI login is on a workspace",
+            "account: only a Kimi Code login is on a workspace",
             error="usage",
             ref=ref,
         )

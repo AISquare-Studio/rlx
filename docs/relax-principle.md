@@ -40,7 +40,7 @@ for the whole sentence it says the short form (`needs.short_said`), which keeps 
 |---|---|---|---|---|---|
 | `fleet_down` | the project | tmux is not answering for the project: no server of any of its live rows could be asked on this read (RA5). One row for the project. A read that failed outright is not this: its host says so in a quiet notice. | yes | ✗ | tmux isn't answering: open it to see what to do |
 | `manager_down` | the project | the project's manager is lost or crashed, with no manager running, paused or at its limit to take its seat, and no stop or hand-over moving it (RA5). One row for the project, in place of the manager's own `lost` or `crashed`. | yes | ✗ | the manager is down: open it to restart it (held by another tmux server: "the manager is out of reach: open it to see why") |
-| `waiting` | an agent | the agent waits in its pane on a human gate, read off the fleet's derived state `attention`: a permission prompt, an MCP form, a Codex approval, an auto-mode refusal (RA2). It clears as soon as the pane moves on after a grant, not at the turn's end. Also a gate held before or outside a turn, where no hook runs (RA8, RA9): Claude Code's folder-trust question or Security notes, a Codex dialog before its first hook, a dialog Claude Code's screen reader does not know, and a first message no turn took. | yes | ● (`needs.MARK`) | `coder-1` waits for you in its pane; for a held gate, what holds it: "asks for folder trust: open it to answer", "shows Security notes: open it to go on", "is at a dialog: open it to answer", "asks to teach auto mode: open it", "is at a dialog rlx doesn't know: open it", "missed its message: open it to resend" |
+| `waiting` | an agent | the agent waits in its pane on a human gate, read off the fleet's derived state `attention`: a permission prompt, an MCP form, a Codex approval, an auto-mode refusal (RA2). It clears as soon as the pane moves on after a grant, not at the turn's end. Also a gate held before or outside a turn, where no hook runs (RA8, RA9): Claude Code's folder-trust question or Security notes, a Codex dialog before its first hook, a dialog Claude Code's screen reader does not know, and a first message no turn took. Also an agent that cannot be woken: something has been in its window for 15 minutes while messages wait for it (a draft, or a question Claude Code drew there), and it is a manager or Bossman, or no manager can take it; its manager is told of any other (NW2). It clears with the agent's next prompt. One that its manager may answer first is not this yet (below). | yes | ● (`needs.MARK`) | `coder-1` waits for you in its pane; for a held gate, what holds it: "asks for folder trust: open it to answer", "shows Security notes: open it to go on", "is at a dialog: open it to answer", "asks to run what was blocked: open it to answer", "asks to teach auto mode: open it", "is at a dialog rlx doesn't know: open it", "missed its message: open it to resend", "can't be woken, a draft is there: open it", "can't be woken, a survey is up: open it" |
 | `answer` | an agent | a manager its person told to wrap up has asked them something, and cannot quit until it is answered or the wrap-up is taken back (MM2). Nothing broke, so it never rings and silence hides it. What a manager asks at any other time is no need. | no | ● | `docs` waits for your answer before it quits |
 | `failed` | an agent | its turn ended on an API error (a login that expired, credit run out, a model its account does not have, the API overloaded past Claude Code's retries) and it has waited at its prompt since: nothing retries it (RA3). It clears with the next turn's first hook. | yes | ❗ | `coder-1`'s login expired: open it to sign in / `coder-1` is out of credit: open it to move it / `coder-1` lacks its model: open it to pick one / `coder-1`'s turn failed: open it to retry |
 | `lost` | an agent | its pane is gone, or out of reach on another tmux server (RA4). Not for a row a stop or a hand-over is ending, and not once a newer row of its label took over. | yes | ✗ | `coder-1` is lost: open it to restart it (out of reach: "is out of reach: open it to see why") |
@@ -76,6 +76,31 @@ Each of these is rlx at work, or another agent's to act on. None takes a row, a 
   at 11:01; rlx brought them back.") in asq, the menu bar's tooltip and the board. A restart that
   refuses, a death seen too late, or one during a shutdown is `crashed` as before. So is every
   such death with `[fleet] revive_killed` off, when nothing brings the agent back;
+- Claude Code's question "Teach auto mode about your environment?" in the window of an agent, which
+  rlx answers itself with Esc, its least answer: nothing is read, scanned or saved. In an agent
+  that rlx started it should not come up, as rlx starts Claude Code with that offer switched
+  off, and `/auto-mode-setup` is not there in such an agent for the same reason. Where it comes up
+  all the same (an agent started before 0.10.8, or with settings of its own), the rlx service, or
+  rlx's window where no service runs, closes it within a minute, and the board says so in one line.
+  rlx presses that one key once, only at this question, with nothing in the input box, and never
+  where someone typed within the last minute or left the window scrolled back. If the question is
+  still there after 90 seconds, or after the key, it is `waiting` as before. `rlx fleet dismiss
+  <label>` is the same by hand; an agent's manager and Bossman may run it. rlx answers no other
+  question by itself. `rlx config set fleet.close_teach_auto_mode false` turns it off: the question
+  then comes up and waits for you, and `/auto-mode-setup` is there in agents started from then on;
+- a question in the window of a Claude Code or Codex agent that a manager started, while that
+  manager may answer it (QM1): a permission, a plan, or Claude Code's panel "Run anyway?" over what
+  auto mode blocked. rlx tells the agent's manager on the board within half a minute, and the row
+  says "asks its manager". The manager can only say no, with how to go on instead (`rlx fleet
+  dismiss <label> --question <id> "…"`); every yes is yours, in the window. A manager's own
+  question goes to Bossman in the same way, where he runs. It is `waiting`, yours, at once where
+  nobody can answer it: no manager runs, or it is paused, at its limit, out of reach or at a
+  question itself; you asked for the agent, or the captain did at your word, whoever started it
+  again since; it is a folder's trust. So is one that rlx cannot read, within a minute, and any that
+  still stands after 10 minutes (`rlx config set fleet.manager_answers_minutes`; `0`: every question
+  is yours at once). Once it is yours it stays so until it is gone, though a manager that is there
+  again is told of it and may still say no. The board says each no in one line: who, to what, and
+  what the agent was told;
 - a read that failed outright (a store locked for a moment fails it as well as tmux would): its
   host says so in a quiet notice.
 

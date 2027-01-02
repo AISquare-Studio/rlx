@@ -1199,6 +1199,7 @@ def test_an_app_a_test_builds_runs_no_release_check_and_run_ui_runs_the_real_one
             "service_start": service_host.start_when_meant,
             # The agents a "Quit rlx and stop agents" stopped come back (QR1), the same alone.
             "bring_back": quit_choices.bring_back_waiting,
+            "renew_the_watcher": ui_app.renew_the_watcher,  # one from before an update
             "after_update": True,
         }
     ]

@@ -2450,3 +2450,13 @@ def test_a_refusal_names_its_real_cause_and_what_to_do(tmp_path: Path) -> None:
     assert "push" not in too_long.split("nobody answers.", 1)[1]
     unread = _refused(kimi_asks.decide(_payload("git push origin $B"), home))
     assert "written plainly" in unread and "Write the URL out" not in unread
+
+
+def test_a_harmless_command_naming_gh_before_a_variable_is_asked_about_as_the_guide_says() -> None:
+    """#1043: rlx cannot tell what the variable holds, so it asks. The guide gives this command as
+    its example, and says that it runs with the value written out."""
+    example = 'cp -r ~/.config/gh "$BACKUP"'
+    guide = Path(__file__).resolve().parents[1] / "docs" / "kimi-code.md"
+    assert f"`{example}`" in guide.read_text(encoding="utf-8")
+    assert kimi_asks.findings(example)
+    assert not kimi_asks.findings("cp -r ~/.config/gh /tmp/backup")

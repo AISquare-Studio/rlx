@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import subprocess
+import sys
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,8 +22,8 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from aisquare.core import agents, launch_seal, prompt_origin
-from aisquare.core.agent_adapters import get_adapter, kimi, kimi_config
+from aisquare.core import agents, kimi_accounts, launch_seal, prompt_origin
+from aisquare.core.agent_adapters import get_adapter, kimi, kimi_asks, kimi_config
 from aisquare.core.agent_adapters.types import PermissionIntent
 from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
@@ -140,9 +143,44 @@ def test_connect_and_disconnect_keep_the_operators_file(tmp_path: Path) -> None:
 
 
 def _launch(home: Path, tmp_path: Path) -> None:
-    """A fleet launch's settings written into ``home``, as a spawn writes them."""
-    part = KIMI.fleet_settings(home, [])
-    KIMI.settings_layer(part.settings, tmp_path / "unused", home=home, env={}, cwd=tmp_path)
+    """A fleet launch's settings written into ``home``, as a spawn writes them in an account's
+    that rlx made."""
+    settings = {"config.toml": kimi.CONFIG_DEFAULTS, "tui.toml": kimi.TUI_DEFAULTS}
+    KIMI.settings_layer(settings, tmp_path / "unused", home=home, env={}, cwd=tmp_path)
+
+
+def test_a_hook_whose_rlx_is_away_for_a_moment_is_no_hooks_no(tmp_path: Path) -> None:
+    """Kimi Code takes a hook that ends with 2 for its no: a prompt is blocked (2.9.0 then never
+    ends the turn), a ``Stop`` sends the agent round again. 2 is how Python ends on a script that
+    is away, as ``bin/aisquare`` is while rlx is replaced, so no hook runs it: each runs this
+    interpreter's ``-m aisquare``, which ends with 1 where the module is away."""
+    home = tmp_path / "kimi"
+    home.mkdir()
+    assert agents.install_hooks("kimi", home)
+    hooks = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))["hooks"]
+    assert {hook["event"] for hook in hooks} >= {"SessionStart", "UserPromptSubmit", "Stop"}
+    for hook in hooks:
+        program, *args = agents._split_command(hook["command"])  # as its shell splits it
+        module = args.index("-m")
+        assert program == sys.executable and args[module + 1] == "aisquare", hook
+        assert "-P" in args[:module], "a project's own aisquare folder is never run"
+        assert ("-E" in args[:module]) == (kimi_asks.HOOK in args), hook
+
+    wrapped = f"{sys.executable} -P tap.py log -m aisquare hook agent-event --agent kimi"
+    spec = next(spec for spec in kimi.KimiAdapter().capabilities.hooks if spec.event == "Stop")
+    assert get_adapter("kimi").hook_entry(spec, wrapped)["command"] == wrapped, "a module already"
+
+    prompt = next(hook for hook in hooks if hook["event"] == "UserPromptSubmit")
+    ours = agents.quote_hook_word(sys.executable)
+    assert prompt["command"].startswith(f"{ours} ")
+    line = (
+        f"{ours} -S{prompt['command'].removeprefix(ours)}"  # -S: no site-packages, so no aisquare
+    )
+    env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    away = subprocess.run(  # by the system's shell, as Kimi Code runs it: cmd.exe on Windows
+        line, shell=True, cwd=tmp_path, env=env, capture_output=True, timeout=60
+    )
+    assert away.returncode == 1 and b"No module named aisquare" in away.stderr
 
 
 def test_disconnect_takes_back_the_launch_settings_and_leaves_the_operators_files(
@@ -206,6 +244,7 @@ def test_disconnect_removes_the_files_connect_and_a_launch_made(tmp_path: Path) 
     _launch(home, tmp_path)
     made = sorted(path.name for path in home.iterdir())
     assert {"config.toml", "tui.toml", kimi.NO_MIGRATION} <= set(made), made
+    (home / kimi_accounts.PROFILE_FILE).write_text('{"name": "me"}', encoding="utf-8")  # its list's
     assert agents.remove_hooks("kimi", home)
     left = [path.name for path in home.iterdir() if path.name not in {"mcp.json"}]
     assert left == [], left

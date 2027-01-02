@@ -31,18 +31,17 @@ from the CLI. ``AISQUARE_EXPERIMENTAL_REMOTE`` wins in both directions, as the c
 Off, nothing of Remote loads: no tab, worker, server or module (the TUI, the rlx service), and
 ``rlx remote`` exits 2 with :func:`remote_off`. Nothing here imports Remote.
 
-``kimi`` — native Kimi Code CLI agents — ships OFF. ``[experimental]
-kimi = true`` turns them on (``rlx config set experimental.kimi true``), and
-``AISQUARE_EXPERIMENTAL_KIMI`` wins in both directions, as the captain's does. Off, this
-install is one without Kimi Code: the adapter registry (``core.agent_adapters``) leaves its
+``opencode`` — native opencode agents — ships OFF. ``[experimental] opencode = true`` turns
+them on (its box in Settings, or ``rlx config set experimental.opencode true``), and
+``AISQUARE_EXPERIMENTAL_OPENCODE`` wins in both directions, as the captain's does. Off, this
+install is one without opencode: the adapter registry (``core.agent_adapters``) leaves its
 adapter out, so no agent picker, Spawn, ``accounts add`` or sidebar offers it or lists its
-accounts, an explicit ``--agent kimi`` is refused with :func:`kimi_off`, and a hook of a Kimi
-Code session still running does nothing and says nothing. Only a removal looks past the switch
-(``agent_adapters.every_agent``: ``rlx uninstall`` takes out the hooks rlx wrote while it was
-on). Claude Code on a Kimi key (released in 0.10.4) is Claude Code, and no part of this.
+accounts, and an explicit ``--agent opencode`` is refused with :func:`agent_off`. Only a removal
+looks past the switch (``agent_adapters.every_agent``).
 
 Any agent may ship behind such a switch: its adapter names it (``AgentCapabilities.experimental``,
-an :class:`AgentSwitch`), and the registry and the doctor read it from there.
+an :class:`AgentSwitch`), and the registry and the doctor read it from there. Kimi Code did until
+0.10.8 (:data:`OUTGROWN`).
 """
 
 from __future__ import annotations
@@ -151,7 +150,7 @@ class AgentSwitch:
 
     env: str
     what: str
-    """What is off, as a refusal opens (``native Kimi Code``)."""
+    """What is off, as a refusal opens (``native opencode``)."""
     about: str = ""
     """What its box in Settings' *Experimental* says it is; ``""`` for a switch with no box."""
 
@@ -186,8 +185,8 @@ _KEPT: list[
 
 def agent_off(switch: AgentSwitch) -> str:
     """The one refusal a request for ``switch``'s agent by name gets while it is off
-    (``--agent kimi``, a role bound to it, ``accounts add --agent kimi``): the command at a
-    shell; in rlx its box, or the config's line where it has none (R13)."""
+    (``--agent opencode``, a role bound to it, ``accounts add --agent opencode``): the command at
+    a shell; in rlx its box, or the config's line where it has none (R13)."""
     return f"{switch.what} is experimental and off; turn it on " + prog.shell_advice(
         f"with {prog.word()} config set experimental.{switch.key} true, or {switch.env}=1",
         app=f"{'in' if switch.about else 'with'} {switch.in_config}",
@@ -272,26 +271,12 @@ def agent_environment(switch: AgentSwitch) -> dict[str, str]:
     return {} if value is None else {switch.env: value}
 
 
-# --- Native Kimi Code CLI ----------------------------------------------------------------------
-
-KIMI = AgentSwitch("AISQUARE_EXPERIMENTAL_KIMI", "native Kimi Code")
-"""Its adapter's switch; the four below are what its own pages and commands ask."""
-KIMI_ENV = KIMI.env
-KIMI_IN_CONFIG = KIMI.in_config
-
-
-def kimi_off() -> str:
-    return agent_off(KIMI)
-
-
-def kimi_forced() -> bool | None:
-    return agent_forced(KIMI)
-
-
-def kimi_enabled() -> bool:
-    """Whether native Kimi Code is on (:func:`agent_enabled`)."""
-    return agent_enabled(KIMI)
-
+OUTGROWN = {"experimental.kimi": "Kimi Code is always there now, and this setting does nothing"}
+"""The switches of agents that are experimental no more, each with what ``rlx config`` says of it.
+``experimental.kimi`` is read for one thing alone, an account that an earlier rlx enabled
+(``claude_kimi.enabled_before``); ``config.ExperimentalSettings`` has no such field, so whatever a
+config holds under it loads and a save keeps it as it is (``config._keep_unknown``): a way back to
+a release that reads it finds the person's own choice."""
 
 OPENCODE = AgentSwitch(
     "AISQUARE_EXPERIMENTAL_OPENCODE",

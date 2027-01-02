@@ -23,6 +23,7 @@ screen, and that nothing types into it, is ``tests/test_unknown_dialogs_are_dial
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,7 @@ from aisquare.cli.ui.sidebar import CardChips
 from aisquare.core.agent_adapters import claude_screen
 from aisquare.models import FleetAgentStatus, ProjectInfo, TeamSession
 from aisquare.services import fleet as fleet_service
-from aisquare.services import needs
+from aisquare.services import held_wakes, needs
 from tests.test_the_bell_says_what_needs_you import _alpha_board, _alphas_board
 from tests.test_ui_shell import (
     Script,
@@ -145,6 +146,10 @@ def _unknown(_project: ProjectInfo | None, _label: str) -> tuple[str, str | None
     return fleet_service.unread_dialog_detail(claude_screen.UNKNOWN_DIALOG_SAID), None
 
 
+def _held_by(why: str) -> Callable[[ProjectInfo | None, str], tuple[str, str | None]]:
+    return lambda _project, _label: (f"{held_wakes.CANT_BE_WOKEN}: {why}", None)
+
+
 HELD = {
     "folder-trust": _trust,
     "security-notes": _notes,
@@ -153,6 +158,11 @@ HELD = {
     "unseen": _unseen,
     "unknown-dialog": _unknown,
     "teach-auto-mode": _teach,
+    "held-draft": _held_by(held_wakes.A_DRAFT),
+    "held-survey": _held_by(claude_screen.RATING_SAID),
+    "held-dialog": _held_by("a dialog waiting for Enter or Esc"),
+    "held-unseen": _held_by(held_wakes.NO_ANSWER),
+    "held-hour": _held_by(held_wakes.THE_HOUR),
 }
 """Each dialog by its case id: the detail the fleet derives at it, and the row's first-message
 state there (``FleetAgent.first_prompt``)."""
@@ -165,6 +175,11 @@ SAID = {
     "unseen": "{} didn't load rlx's plugin: open it",
     "unknown-dialog": "{} is at a dialog rlx doesn't know: open it",
     "teach-auto-mode": "{} asks to teach auto mode: open it",
+    "held-draft": "{} can't be woken, a draft is there: open it",
+    "held-survey": "{} can't be woken, a survey is up: open it",
+    "held-dialog": "{} can't be woken, a dialog is up: open it",
+    "held-unseen": "{} can't be woken, it takes no text: open it",
+    "held-hour": "{} can't be woken, no wakes left: open it",
 }
 """What the lane's row says of each, the label in its place."""
 SHORT = {
@@ -175,6 +190,11 @@ SHORT = {
     "unseen": "{} isn't seen by rlx: open it",
     "unknown-dialog": "{} is at a dialog: open it",
     "teach-auto-mode": "{} is at a dialog: open it",
+    "held-draft": "{} can't be woken: open it",
+    "held-survey": "{} can't be woken: open it",
+    "held-dialog": "{} can't be woken: open it",
+    "held-unseen": "{} can't be woken: open it",
+    "held-hour": "{} can't be woken: open it",
 }
 """Each case's short form (``needs.short_said``), which the lane says where a name of
 ``LABEL_MIN`` cells leaves no room for the whole sentence (asq at 70-80 columns, #766)."""
@@ -183,7 +203,8 @@ LANES = {"100x30": 67, "80x24": 47, "70x24": 38, "60x24": 58}
 SHORTENED = {
     100: set(),
     60: set(),
-    80: {"folder-trust", "security-notes", "unsent", "unknown-dialog"},
+    80: {"folder-trust", "security-notes", "unsent", "unknown-dialog"}
+    | {held for held in HELD if held.startswith("held-")},
     70: set(HELD),
 }
 """The cases each size says in short, whatever the name: only those whose sentence cannot

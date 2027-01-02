@@ -625,6 +625,8 @@ def agent_toast(node: Widget | App[Any], receipt: fleet_service.BulkReceipt, act
         return  # a person's restart, held (AD1): said plainly once the run is done
     if receipt.asked is not None:
         return  # waits for the person's answer: asked once the run is done
+    if receipt.planned:
+        return  # the question said that it is left, and why; the summary says it again
     if receipt.outcome == "failed":
         node.notify(
             f"could not {action} {named(receipt)}: {receipt.why}",

@@ -4777,7 +4777,7 @@ def test_an_upgrade_that_moves_the_home_says_the_service_once(
         running.append(_a_service(4242, machine.new_version))
         return running[-1]
 
-    monkeypatch.setattr(lifecycle, "planned_home_move", lambda: ("~/.aisquare → ~/.rlx", None))
+    monkeypatch.setattr(lifecycle, "home_move_left", lambda: ("~/.aisquare → ~/.rlx", None))
     monkeypatch.setattr(lifecycle, "_running_on_home", lambda: ((), None))
     monkeypatch.setattr(lifecycle, "move_home_in", moves)
     monkeypatch.setattr(install_route, "run_captured", captured)

@@ -7,3 +7,17 @@ name = "opencode joins your agents"
 text = "Install opencode, turn it on, add an account, and start its agents beside your others."
 place = "experimental"
 scene = "opencode-joins"
+
+[[highlight]]
+name = "Kimi Code is there for everyone"
+text = "No switch any more. Install Kimi Code, add an account, and start its agents."
+place = "accounts"
+
+[[highlight]]
+name = "Claude Code on a Kimi key"
+text = "An account you have goes on working. A new one runs Kimi Code instead."
+
+[[highlight]]
+name = "Your files, where you want them"
+text = "Keep rlx's files on another disk. App settings moves them, and back."
+place = "preferences"

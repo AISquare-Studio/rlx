@@ -92,7 +92,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from aisquare.core import claude_sharing, paths, tls
+from aisquare.core import claude_sharing, home_mark, paths, tls
 from aisquare.core.harness import MODEL_FAMILIES, model_family
 from aisquare.core.names import name_flaw, name_key
 from aisquare.core.parsed_files import forget_under, json_object, parsed_or
@@ -132,7 +132,9 @@ MARKER = ".aisquare-account.json"
 PLAIN_MARKER = ".plain-home"
 """In an agent's slots folder (:func:`accounts_root`), for an agent whose plain home is not
 listed until aisquare takes it on (:func:`plain_home_counts`): written when aisquare signs
-that home in itself (Welcome's *Sign in*), so the sign-in it starts has a slot to land in."""
+that home in itself (Welcome's *Sign in*), so the sign-in it starts has a slot to land in, and
+when its person arranges it. It holds their *Enable* too, for an agent whose accounts wait for one
+(``claude_kimi.set_auto``): rlx writes no such word into a home it did not make."""
 
 CONFIG_DIR_VAR = "CLAUDE_CONFIG_DIR"
 TMPDIR_VAR = "CLAUDE_CODE_TMPDIR"
@@ -183,18 +185,27 @@ def account_agents() -> tuple[str, ...]:
     return tuple(adapter.id for adapter in adapters() if adapter.accounts is not None)
 
 
+def has_a_switch(agent: str) -> bool:
+    """Whether ``agent`` ships behind a switch its owner turns on (``AgentCapabilities.
+    experimental``: opencode's), rather than being there on every machine, as Claude Code, Codex
+    and Kimi Code are."""
+    from aisquare.core.agent_adapters import get_adapter
+
+    return get_adapter(agent).capabilities.experimental is not None
+
+
 def offered_agents() -> tuple[str, ...]:
-    """:func:`account_agents` as rlx offers them to a person or a hand-over: each, but an opt-in
-    agent's (``AgentAccounts.opt_in``: Kimi Code's, experimental) only where it is installed or has
-    a slot here (decision 103). ``aisquare accounts`` lists the installs of these and names
-    their ``--agent``, and the SSH refusal names these, so a machine with no such agent reads
-    as it did before it had accounts."""
+    """:func:`account_agents` as rlx offers them to a person: each, installed or not, but one
+    with a switch of its own (:func:`has_a_switch`) only where it is installed or has a slot
+    here (decision 103). ``aisquare accounts`` lists the installs of these and names their
+    ``--agent``, and the SSH refusal names these, so a machine with no such agent reads as it
+    did before it had accounts."""
     from aisquare.core.agent_adapters import get_adapter
 
     return tuple(
         agent
         for agent in account_agents()
-        if not kind(agent).opt_in
+        if not has_a_switch(agent)
         or has_accounts(agent)
         or shutil.which(get_adapter(agent).binary) is not None
     )
@@ -607,8 +618,8 @@ def slot_name(slot: int) -> str:
     (``plain codex`` for 0), ``account N`` otherwise — for the surfaces that hold
     a number and no account (``fleet ls``, the board's account chip). Every agent this build
     has names its own, one whose experimental switch is off too (``agent_adapters.registered``):
-    a slot is what it is, and a Kimi Code agent still running while ``experimental.kimi`` is
-    off read "account -3" (NIT-3 of the test of #993).
+    a slot is what it is, and an agent still running after its switch was turned off read
+    "account -3" (NIT-3 of the test of #993).
     """
     if slot == DEFAULT_SLOT:
         return default_label(slot)
@@ -744,14 +755,24 @@ def next_free_slot() -> int:
     A removed slot's directory was renamed, so its number is free again; the
     next account added takes the lowest gap rather than growing forever. One
     ladder for every agent: a Codex slot never takes a number a Claude slot
-    has, so ``--account 3`` names one login.
+    has, so ``--account 3`` names one login. A home started anew without the disk of the
+    one before goes on above that one's numbers (``core.home_mark``).
     """
     taken = {account.slot for account in all_managed_accounts()}
     roots = [accounts_root(agent) for agent in account_agents()]
-    slot = FIRST_MANAGED_SLOT
+    slot = home_mark.first_account_number(FIRST_MANAGED_SLOT)
     while slot in taken or any((root / str(slot)).exists() for root in roots):
         slot += 1
     return slot
+
+
+def highest_slot() -> int:
+    """The highest number an agent's slot has, or a folder where slots are; 0 for none."""
+    numbers = [account.slot for account in all_managed_accounts()]
+    for agent in account_agents():
+        with contextlib.suppress(OSError):
+            numbers += [int(name) for name in os.listdir(accounts_root(agent)) if name.isdecimal()]
+    return max(numbers, default=0)
 
 
 def create_account(
@@ -778,6 +799,7 @@ def create_account(
         marker["sign_in"] = sign_in
     (account.config_dir / MARKER).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
     reserve_number(account)
+    home_mark.note_account_number(account.slot)
     forget_keychain_reads(account)  # a read kept for a slot on this number before it
     return account
 
@@ -1083,6 +1105,15 @@ def auto_selectable(account: ClaudeAccount) -> bool:
     from aisquare.core.agent_adapters import claude_kimi
 
     return claude_kimi.auto_selectable(account)
+
+
+def enabled_before(account: ClaudeAccount) -> bool:
+    """Whether ``account`` was enabled by a release whose agent for it still had a switch, and by
+    no one since (``agent_adapters.claude_kimi.enabled_before``): :func:`auto_selectable` takes
+    it only where that switch was left on."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    return claude_kimi.enabled_before(account)
 
 
 def needs_opt_in(account: ClaudeAccount) -> bool:
@@ -2776,7 +2807,7 @@ def _provider(account: ClaudeAccount) -> SlotProvider | None:
 
 
 def _provider_identity(provider: SlotProvider) -> ClaudeIdentity:
-    """What a provider-backed slot reads as where an email would be: ``Kimi Code key`` or
+    """What a provider-backed slot reads as where an email would be: ``Claude Code on Kimi`` or
     ``Amazon Bedrock key`` (its provider's row), where it runs as the organisation (``Kimi
     Code · global (kimi.ai)``, ``Amazon Ergo · us-west-2 · global profile (Bedrock)``), and a
     digest of its key as the account id (two slots with one key are one login), never the

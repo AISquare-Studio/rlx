@@ -53,9 +53,11 @@ from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
 from aisquare.cli.ui.theme import ACTION_BUTTON, ACTION_BUTTON_CSS
 from aisquare.cli.ui.ticks import whole
 from aisquare.cli.ui.views.agent import (
+    RESTART_ENDS_IT,
     AgentRestarted,
     AgentView,
     InfoLine,
+    RestartUnlisted,
     SlotLabels,
     shown_pane,
     tell_pane,
@@ -86,6 +88,8 @@ def no_manager_line(project: ProjectInfo, *, exited: FleetAgentStatus | None = N
     name = project.root.name or project.id
     if exited is None:
         return f"{name} has no manager yet"
+    if exited.runs_unlisted:
+        return f"{name}'s manager {fleet_service.RUNS_UNLISTED_DETAIL}"
     if exited.state == "paused":
         return f"{name}'s manager is paused"
     status = exited.agent.exit_status
@@ -107,7 +111,9 @@ def no_manager_text(
     name = project.root.name or project.id
     text = Text()
     text.append(f"{no_manager_line(project, exited=exited)}.\n", style="bold")
-    if exited is not None and exited.state == "paused":
+    if exited is not None and exited.runs_unlisted:
+        text.append(RESTART_ENDS_IT)
+    elif exited is not None and exited.state == "paused":
         text.append(
             "Its session, claims and team wait for Resume agents, which brings back every "
             f"paused agent of {name} and lifts the project's pause.",
@@ -246,6 +252,8 @@ class ManagerTab(Vertical):
         shell's accounts read last handed it."""
         self.agents: Sequence[FleetAgentStatus] | None = None
         """The project's agents, as the shell's last frame had them; ``None`` with no frame yet."""
+        self._runs_still: FleetAgentStatus | None = None
+        """Its manager that is down by these files and runs all the same: *Restart…* is its."""
         self.beside: AgentView | None = None
         """The agent shown while the project has no manager (NM1), ``None`` while none is."""
         self._left: list[AgentView] = []
@@ -432,6 +440,8 @@ class ManagerTab(Vertical):
         resume = self.query_one("#resume-manager", Button)
         paused = status is None and exited is not None and exited.state == "paused"
         resume.display = paused
+        self._runs_still = exited if paused and exited and exited.runs_unlisted else None
+        names.reword("▶ Resume agents…" if self._runs_still is None else "↺ Restart…", resume)
         chosen = self._choose() if status is None and unavailable is None else None
         self.set_class(chosen is not None, "-beside")
         button.compact = resume.compact = chosen is not None
@@ -658,8 +668,12 @@ class ManagerTab(Vertical):
 
     @on(Button.Pressed, "#resume-manager")
     def _resume_manager(self, event: Button.Pressed) -> None:
-        """*Resume agents…*: the shell asks, for this project, as its card's menu has it ask."""
+        """*Resume agents…*: the shell asks, for this project, as its card's menu has it ask. Or
+        *Restart…*, of a manager that runs in a window these files know nothing of."""
         event.stop()
+        if self._runs_still is not None:
+            self.post_message(RestartUnlisted(self._runs_still))
+            return
         self.post_message(BulkAsked("resume", self.project.id))
 
     @on(Button.Pressed, "#carry-on-manager")

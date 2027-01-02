@@ -16,16 +16,19 @@ import contextlib
 import json
 import sqlite3
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import harness, orchestrator, paths
+from aisquare.core import harness, home_mark, orchestrator, paths
 from aisquare.core.config import WatchSettings, load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamTask
-from aisquare.services import autostop, managers, retire
+from aisquare.services import autostop, home_change, managers, retire
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from aisquare.services import watch as watch_service
@@ -136,6 +139,90 @@ def test_a_merged_tasks_three_agents_leave_the_list_and_one_line_says_so(
     assert _marks() == {}, "nothing is left to look for"
     _tick()
     assert len(_lines(project)) == 1, "said once"
+
+
+def test_one_that_runs_in_a_window_from_before_stays_until_its_person_ends_it(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """The person went on from older files of rlx (HM1): these have the coder as parked on the
+    merged task, and it was woken for another since, in a window that they do not know."""
+    task, agents = _three(project, tmux)
+    coder, *others = agents
+    line = ["rlx", "launch", "coder", "--agent", "claude-code", "--", "--resume"]
+    runs = tmux.spawn_window(
+        "asq-of-the-newer-files",
+        name=coder.label,
+        cwd=tmp_path,
+        command=[*line, coder.session_id or ""],
+    )
+    home_change._is_the_home_again(
+        paths.aisquare_home(), home_mark.Mark(id="this-home", left="2027-01-01"), None
+    )
+
+    _done(task, "--merged")
+    _tick()
+
+    assert runs.pane_id not in tmux.killed and not tmux.facts[runs.pane_id].dead
+    assert set(_listed(project)) == {coder.label}
+    [said] = _lines(project)
+    assert f"retired its 2 agents, {', '.join(each.label for each in others)}" in said.text
+    assert f"{coder.label} stays: it still runs in a window from before" in said.text
+
+    fleet_service.stop(project, coder.label, actor="user")  # the person's own stop ends it
+    assert runs.pane_id in tmux.killed
+    _tick()
+    assert _marks() == {}, "nothing is left to look for"
+
+
+@pytest.mark.parametrize("looks", ["before the command does", "while the command does"])
+def test_the_command_says_who_left_whenever_the_watcher_looks(
+    looks: str, tmux: FakeTmux, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The watcher took them first, and the command said *done* and no more."""
+    task, agents = _three(project, tmux)
+    ticks: list[str] = []
+
+    def look() -> None:
+        if not ticks:
+            ticks.append(looks)
+            _tick()
+
+    finish, stop = team_service.finish_task, fleet_service.stop
+
+    def finished(*args: Any, **how: Any) -> TeamTask:
+        closed = finish(*args, **how)
+        look()
+        return closed
+
+    def stopped(*args: Any, **how: Any) -> Any:
+        look()
+        return stop(*args, **how)
+
+    if looks == "before the command does":
+        monkeypatch.setattr(team_service, "finish_task", finished)
+    else:
+        monkeypatch.setattr(fleet_service, "stop", stopped)
+    out = " ".join(_done(task, "--merged").split())
+    labels = ", ".join(agent.label for agent in agents)
+    assert ticks == [looks] and _listed(project) == {}
+    assert f"retired {labels}: #{task.number} is merged" in out
+    assert [line.text for line in _lines(project)] == [
+        f"#{task.number} is merged: retired its 3 agents, {labels}"
+    ]
+    assert _marks() == {}
+
+
+def test_a_close_whose_command_never_looked_is_the_watchers_after_a_minute(
+    tmux: FakeTmux, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task, agents = _three(project, tmux)
+    team_service.finish_task(task.id, merged=True)  # and the command was killed
+    _tick()
+    assert len(_listed(project)) == len(agents) and _lines(project) == []
+    monkeypatch.setattr(retire, "_now", lambda: datetime.now(UTC) + timedelta(seconds=61))
+    _tick()
+    assert _listed(project) == {} and _marks() == {}
+    assert len(_lines(project)) == 1
 
 
 def test_a_manager_may_say_it_and_no_other_agent(

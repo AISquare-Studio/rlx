@@ -221,7 +221,6 @@ def test_a_default_agent_a_person_set_comes_before_its_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Then a name no other agent claims goes where it goes with opencode off."""
-    monkeypatch.setenv(experimental.KIMI.env, "1")
     monkeypatch.setenv(experimental.OPENCODE.env, "1")
     if default is not None:
         agent_launch.use(default)

@@ -97,8 +97,8 @@ def test_the_app_s_update_dialog_offers_it_as_an_update_not_the_home_s_move_alon
     from aisquare.cli.ui.update import UpdateScreen
 
     move = "~/.aisquare → ~/.rlx"
-    assert not UpdateScreen(_plan("0.10.2", None, home_move=move), 0, HOTFIX).moves_home_only
-    assert UpdateScreen(_plan(HOTFIX, None, home_move=move), 0, HOTFIX).moves_home_only
+    assert not UpdateScreen(_plan("0.10.2", None, home_move=move), 0, HOTFIX).resumes_only
+    assert UpdateScreen(_plan(HOTFIX, None, home_move=move), 0, HOTFIX).resumes_only
 
 
 @pytest.mark.parametrize(
