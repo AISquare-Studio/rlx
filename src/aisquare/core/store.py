@@ -3247,7 +3247,7 @@ class SqliteStore:
             "ON CONFLICT (id) DO UPDATE SET forgotten_at = NULL",
             (
                 project.id,
-                str(project.root),
+                str(paths.as_known(project.root)),
                 project.root.name or str(project.root),
                 json.dumps(project.linked_repos),
                 _now_iso(),
@@ -3302,7 +3302,7 @@ class SqliteStore:
             "codename = COALESCE(project.codename, excluded.codename)",
             (
                 project.id,
-                str(project.root),
+                str(paths.as_known(project.root)),
                 project.root.name or str(project.root),
                 json.dumps(project.linked_repos),
                 now,
@@ -6458,7 +6458,7 @@ class SqliteStore:
                 agent.pane_id,
                 agent.session_id,
                 agent.id,
-                str(agent.cwd),
+                str(paths.as_known(agent.cwd)),
                 int(agent.worktree),
                 agent.task_id,
                 agent.spawned_by,

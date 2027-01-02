@@ -1,8 +1,8 @@
 # rlx's home: where it is and how it is laid out
 
 rlx keeps its configuration and state in one folder, its home. Since 0.10.2 the home is
-`~/.rlx`. A home from before 0.10.2 (`~/.aisquare`) keeps working as it is, in its own layout,
-until `rlx upgrade` moves it ([Moving a home from before 0.10.2](#moving-a-home-from-before-0102)).
+`~/.rlx`. A home from before 0.10.2 (`~/.aisquare`) keeps working where it is and in its own
+layout, until you move it ([Moving a home from before 0.10.2](#moving-a-home-from-before-0102)).
 
 ## The layout
 
@@ -32,6 +32,8 @@ until `rlx upgrade` moves it ([Moving a home from before 0.10.2](#moving-a-home-
   cache/                    regenerable: each account's scratch, the usage readings' cache
   tmp/<key>/                each agent's own TMPDIR, removed when the agent ends
 ```
+
+`place.json` at the top says which home it is, once the home has been in a folder of your choice.
 
 Some folders are the same in both layouts and not listed above: `briefs/`, `reports/`,
 `captain/`, `personas/`, `explainability/`, `launchers/`, `handoffs/`, `screenshots/`, `share/`
@@ -125,11 +127,132 @@ The old layout keeps everything at the top of the home:
 
 Everything else has the same name in both.
 
+## A home on another disk
+
+rlx's home can grow to many gigabytes, so it can live in a folder of your choice, on another
+disk too. `~/.rlx` then is a link that leads there. Every path rlx and your agents use stays
+spelled `~/.rlx/…`, and no setting holds the place.
+
+On a machine rlx has never set up, the installer asks once: *Where should rlx keep its files?*
+Enter keeps `~/.rlx`. In a script, name the folder: `… | sh -s -- --home /Volumes/SSD`. Without a
+terminal, with `--yes`, and where `RLX_HOME` or `AISQUARE_HOME` is set, nothing is asked. Installed
+another way (uv, pipx, Homebrew), run `rlx move-home --to /Volumes/SSD` before the first start.
+
+rlx always makes a folder of its own, `rlx-home`, in the one you name. It tries the disk first,
+and says in one sentence why a folder will not do:
+
+- the disk cannot keep files private, or lacks links, sockets or locks: exFAT and FAT disks. Use
+  one formatted as APFS on a Mac, as ext4 on Linux;
+- there is less than 1 GB free;
+- the folder is on another computer, in a git repository, or copied by a cloud service (iCloud,
+  Dropbox, OneDrive, Google Drive);
+- an `rlx-home` folder there has something in it already;
+- the folder is in an older copy of rlx's files, or among rlx's files themselves.
+
+Whoever holds the disk can read the sign-ins on it, so encrypt it. macOS often sets a disk up so
+that every user of the Mac can read everything on it, encrypted or not. rlx says so before you say
+yes. To change that, select the disk in Finder, choose File ▸ Get Info and untick *Ignore ownership
+on this volume*. The small file
+`~/.rlx-place.json` says which folder the link leads to and which home was there. On Windows rlx
+cannot do this yet.
+
+### Moving it later, and back
+
+Settings ▸ App settings ▸ User preferences ▸ Disk shows where rlx's files are and how much room is
+left there. *Change…* moves them. In a terminal it is `rlx move-home --to /Volumes/SSD`, and
+`--dry-run` says what it would take. `~/.rlx` as the folder brings them back. Where `RLX_HOME` or
+`AISQUARE_HOME` names the home, the row says so, and you change the place there.
+
+Before anything happens rlx says how much it copies, how long that may take at the speed of that
+disk, and what it pauses. It offers to free first what `rlx tidy` would free, large scratch folders
+of sessions that are over included: `rlx tidy --dry-run` lists it. Then:
+
+1. it copies everything while your agents go on working. This is the long part. Ctrl-C stops it, and
+   nothing has changed;
+2. it pauses your agents, the watcher and the service, as the move of an old home does
+   ([below](#what-runs-on-the-home-is-paused)), and copies what has changed since;
+3. it makes `~/.rlx` lead to the new folder, in one step, and resumes everything.
+
+The files as they were stay where they were: beside `~/.rlx` as `~/.rlx-before-<date>`, or on the
+other disk as `rlx-home-before-<date>`. rlx does not use that folder any more and never deletes it by
+itself. Once all is well, *Delete…* in the same place in Settings deletes it, unless something was
+written to it since or another home of rlx's is in it: then it stays, and rlx says why. To have your
+files in your own folder again, name `~/.rlx`, not the older folder. Programs rlx does not
+know of that still have the old files open are not stopped: what they write to the old store is
+refused, and a file they change in the last moment comes along.
+
+If rlx or the computer stops in the middle, your files are whole in one of the two places, and
+`~/.rlx` leads to them. The next start says **Resume your agents** where some were paused;
+`rlx move-home` does the same. So it is too when the disk is taken out just as `~/.rlx` was led to it:
+nothing is lost, and `rlx move-home` finishes it once the disk is back.
+
+A move that stopped right before its last step can leave a whole copy, as `rlx-home` on the disk or
+`.rlx-home-part-…` beside `~/.rlx`. rlx cannot know later that you never used it, so it keeps it and
+names it. Delete it yourself if you do not need it.
+
+A git worktree that an agent made inside rlx's own folder while it was on another disk is known to
+its repository by that disk's path. After a move, run `git worktree repair <folder>` in that
+repository if git calls it missing.
+
+### When the disk is not connected
+
+rlx makes no new files then, and starts nothing. Each command says where the files are, hooks of
+running agents do nothing, and the service, the watcher and the app wait and go on by themselves once
+the disk is back. What agents write on their board until then is not kept.
+
+Quit rlx and stop its agents before you take the disk out. A program that reads its store at the
+moment the disk goes is ended by the system, rlx too. Nothing that was saved is lost by that.
+
+If the disk does not come back, the app's page offers two ways on:
+
+- *Use those of 2027-01-01…*, while a `~/.rlx-before-2027-01-01` is there: rlx goes on from the files
+  as they were that day;
+- *Start empty…*: a new, empty rlx. It asks you to type `start empty`, and you sign in to your
+  accounts again.
+
+Agents that ran when the disk went keep running, in windows that the files you go on from know nothing
+of. rlx starts none of them a second time. It names each one and the way on, and so does Doctor. In the
+app that is Restart, which closes that window and starts the agent here, with its tasks. In a terminal
+it is `rlx fleet stop` and then `rlx fleet restart`: a stop puts its tasks back on the board.
+The agent goes on from its conversation as these files have it, which is how it was when they were
+last used. What was said since may be only in that window: let it write down first what you still need.
+
+Neither touches the disk. To go back to what is on it later, quit rlx and stop its agents, put the
+`~/.rlx` you have then aside under another name, and run `rlx move-home --to` with that disk. An agent
+that still runs then is not started a second time either.
+
+rlx uses only the files that were there. Another rlx's folder, an older copy, or a copy of the disk is
+never taken without a word: it says what is different, and asks where that may be right.
+
+`rlx uninstall --purge` deletes the folder `~/.rlx` leads to and the link, and nothing beside them. It
+names the older folders, which stay. With the disk away it deletes only the link, and says so.
+
+### Trying it with your own disk (a Mac, two minutes)
+
+macOS asks once whether a program may read a removable disk, and rlx's service runs without a
+window, so look at this once with the disk you mean to use:
+
+1. In Settings, *Change…* to a folder on the disk. Once rlx is open again, the same row shows that
+   folder.
+2. If macOS asks whether rlx, your terminal or Python may use files on a removable volume, allow it.
+3. Run `rlx service status`: it runs. Run `rlx doctor`: nothing about the home is red.
+4. Log out and in again, with the disk connected, and run `rlx service status` once more.
+
+If macOS refused the service, rlx says *this computer does not let rlx read them* and names the
+setting: System Settings ▸ Privacy & Security ▸ Files and Folders, under Removable Volumes. It does not
+say that the disk is not connected. Allow it there. If the service still does not run, log out and in
+once.
+
 ## Moving a home from before 0.10.2
 
-`rlx upgrade` moves an old home to the new layout: `~/.aisquare` becomes `~/.rlx`, and a home
-`RLX_HOME` or `AISQUARE_HOME` names is laid out anew where it is. Nothing else moves a home: no
-other command, no hook and no start of rlx does.
+An old home works where it is and as it is, and rlx does not ask you to move it. To move it,
+run `rlx move-home`: `~/.aisquare` becomes `~/.rlx` in the new layout, and a home `RLX_HOME` or
+`AISQUARE_HOME` names is laid out anew where it is. Nothing else moves a home: no update, no other
+command, no hook and no start of rlx does.
+
+Up to 0.10.7 an update moved it too, and the app offered **Move rlx's home** at every start. An
+upgrade is run by the release you upgrade from, so the one from 0.10.2 to 0.10.7 up to this
+release still says that it moves an old home, and moves it.
 
 A variable that names `~/.aisquare` itself (`RLX_HOME` or `AISQUARE_HOME`; every window the fleet
 opens has both) still means the default home: it moves to `~/.rlx` and is linked, as without the
@@ -139,30 +262,27 @@ so each account reads signed in. It does so by any spelling of `~/.aisquare`: a 
 trailing slash, or resolved. Such a variable is read in every way as no variable: on a machine
 with no home yet rlx makes `~/.rlx`, and a `~/.aisquare` left as a link to nothing is passed by.
 
-In the app, the ⬆ row under Settings offers **Move rlx's home** while the home is old, even when
-no newer release is out. Its *Restart & move* closes rlx, moves the home and reopens rlx. An
-update to a newer release moves the home too. Doctor's `home-layout` row says the home is laid
-out before 0.10.2 until it moves. An install rlx does not upgrade itself (Homebrew, pipx) moves
-its home with `rlx move-home`.
+Doctor's `home-layout` row says that a home is laid out as before 0.10.2, as a plain fact. A move
+that began and did not end is another matter. `rlx move-home` finishes one that stopped part-way,
+or puts it back with `--rollback`, and `rlx upgrade` finishes it too. When the move was made, but
+stopped before it resumed the agents it had paused, the ⬆ row under Settings offers **Resume your
+agents**, and Doctor says it.
 
-The release that moves homes is 0.10.2, and an upgrade from 0.10.1 runs 0.10.1's code, which does
-not know how. So on a home from before 0.10.2, run `rlx upgrade` twice: the first installs 0.10.2,
-and the second (nothing newer to install) moves the home.
+### What runs on the home is paused
 
-### Only while nothing runs on the home
+At a terminal `rlx move-home` says what runs on the home and asks. With your yes, or with `--yes`,
+it pauses it, moves the home and resumes it. It pauses the agents of every project, the watcher,
+Remote and the rlx service. It asks other open rlx windows to quit, and ends the agents you started in a terminal with
+`rlx launch`, `rlx accounts run` or `rlx team spawn --exec`: rlx cannot resume those, and says so
+before it asks.
 
-The move refuses, and names each thing it found, while any of these run on the home:
+What it cannot pause it names, and then it refuses before it has paused anything:
 
-- an rlx (the app), here or on another machine that shares the home;
-- a fleet agent of any project;
-- a window on rlx's tmux server, or on a server a launch record names;
-- the watcher;
-- Remote, served from another process;
-- an agent started by rlx 0.10.2 or later with `rlx launch`, on any account and any system,
-  or with `rlx accounts run` or `rlx team spawn --exec` on macOS or Linux.
+- an older rlx, or one it cannot read, that runs on the home;
+- a window on rlx's tmux server, or on a server a launch record names, that is no agent's;
+- Remote, served from a terminal.
 
-Stop them, then run `rlx upgrade` again. Nothing is touched until the home is quiet. The app's
-Move rlx's home says what runs before it closes rlx.
+Close them, then run `rlx move-home` again.
 
 Some agents leave no record, so the move cannot see them: stop them first. On Windows,
 `rlx accounts run` and `rlx team spawn --exec` start the agent and leave no record. An agent

@@ -258,6 +258,9 @@ MINTS: dict[tuple[str, str], str | None] = {
     # session of today's server, its command naming a launch record whose starting process is
     # gone (`launch_seal.starter_gone`). The store only ever spares one.
     ("_windows_of", "PlacedPane"): "window.pane_id",
+    # A window opened from other files of rlx than those in use (HM1), in an `asq-` session tmux
+    # lists: no record here can name it, and the store only ever spares one.
+    ("_unlisted_windows", "PlacedPane"): "window.pane_id",
     ("PlacedPane.holding_session", "PlacedSession"): "session_id",
     ("_listed_session", "PlacedSession"): "name",
     ("_address", "_Address"): None,

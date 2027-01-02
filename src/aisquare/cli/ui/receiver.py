@@ -354,6 +354,8 @@ def _open_stop(app: FleetApp, arg: str | None) -> str:
     _no_dialog_open(app)
     row = find_agent(snapshot, _needs(arg, "open_stop", "an agent"))
     agent = row.agent
+    if row.runs_unlisted:
+        raise UiRefusal(f"{agent.label} {fleet_service.RUNS_UNLISTED_DETAIL}: its Restart ends it")
     if row.state not in STOP_STATES:
         raise UiRefusal(
             f"{agent.label} is {row.state}: there is nothing to stop (a lost row is fleet reap's)"

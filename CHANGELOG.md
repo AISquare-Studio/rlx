@@ -41,8 +41,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   yes once, with *Take back* beside it, and Settings lists them all. The
   [guide](docs/opencode.md) has the rest.
 
+- **You choose where rlx keeps its files.** They can grow to many gigabytes, so they can live on
+  another disk. The installer asks once, on a machine rlx has never set up: Enter keeps `~/.rlx`,
+  and `--home FOLDER` names the folder in a script. `~/.rlx` then leads to the folder `rlx-home`
+  that rlx makes there. rlx tries the disk first and says in one sentence when it will not do: a
+  disk formatted as exFAT or FAT cannot keep your sign-ins private. It also says when every user of
+  the Mac could read them there. Later, App settings ▸ User
+  preferences ▸ Disk shows where the files are, and *Change…* moves them, to another disk or back
+  (`rlx move-home --to FOLDER`). It says first how much it copies, how long that takes and what it
+  pauses. Your agents go on working during the copy, and pause only for the last part. The files as
+  they were stay beside the new ones until you delete them, and rlx never deletes a folder that may
+  be in use or hold a home. While the disk is not connected, rlx
+  says so, makes nothing new, and goes on by itself once it is back. On Windows rlx cannot do this
+  yet. The [guide](docs/home-layout.md#a-home-on-another-disk) has the rest.
+
 ### Changed
 
+- **rlx no longer asks you to move its home.** A home from before 0.10.2 (`~/.aisquare`) works
+  where it is, and stays there. The row **Move rlx's home** in the left sidebar and its dialog are
+  gone, and no update moves the home any more. Doctor says how it is laid out as a plain fact, not
+  as something to mend. `rlx move-home` still moves it when you want that. If a move stopped before
+  it resumed your agents, the row says **Resume your agents**. An update to this release is still
+  run by the one you have: up to 0.10.7 it says that it moves an old home, and moves it.
 - **Claude Code on a Kimi key is no longer offered: Kimi Code takes its place.** *+ Add account* has
   no entry for it, and `rlx accounts add --kimi` names `rlx accounts add --agent kimi` instead. An
   account you have stays as it is: it runs, is picked and is resumed as before, you can replace its

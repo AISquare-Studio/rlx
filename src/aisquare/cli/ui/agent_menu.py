@@ -42,7 +42,7 @@ from textual.worker import Worker, WorkerState
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.dont_ask import PAUSE, RESTART, STOP
 from aisquare.cli.ui.managers import REMOVE
-from aisquare.cli.ui.sidebar import STOP_STATES, row_name
+from aisquare.cli.ui.sidebar import may_stop, row_name
 from aisquare.cli.ui.views.agent import MOVE, OFFER_WORKER, WAIT, MoveOffer, move_offer, parked
 from aisquare.models import FleetAgentStatus
 
@@ -81,7 +81,7 @@ def agent_menu_options(
     agent's *Move* and *Wait* first, and a failed hand-over's however its state reads, as the
     view offers them (``views.agent.parked``) (``offer``: where *Move* takes it; ``asked``:
     whether that was looked for already). ``removes``: its stop only takes it off the list."""
-    paused = status.state == "paused"
+    paused = status.state == "paused" and not status.runs_unlisted
     options: list[Option] = []
     if parked(status):
         options.append(Option(move_prompt(offer, asked=asked), id=MOVE, disabled=offer is None))
@@ -90,7 +90,7 @@ def agent_menu_options(
         options.append(Option("▶ Resume", id=RESUME))
     elif pausable:
         options.append(Option(f"{icons.PAUSED_ICON} Pause", id=PAUSE))
-    if status.state in STOP_STATES:
+    if may_stop(status):
         options.append(Option(f"■ {REMOVE if removes else 'Stop'}", id=STOP))
     if not paused:
         options.append(Option("↺ Restart", id=RESTART))

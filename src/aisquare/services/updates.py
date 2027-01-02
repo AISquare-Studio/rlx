@@ -89,9 +89,9 @@ _CHECKOUTS = frozenset({install_route.EDITABLE, install_route.LOCAL_SOURCE})
 
 @dataclass(frozen=True)
 class Offer:
-    """A newer release, as the sidebar's ⬆ row offers it; or, with no newer release, the move
-    of a home from before 0.10.2 (:attr:`home_only`, #31) or the tray extra this install lacks
-    (:attr:`tray_only`, PL15)."""
+    """A newer release, as the sidebar's ⬆ row offers it; or, with no newer release, what is
+    left of a home's move that has begun (:attr:`home_only`, #31) or the tray extra this install
+    lacks (:attr:`tray_only`, PL15). Never the move of a home nobody asked to move (0.10.8)."""
 
     version: str
     """The newest release the check found."""
@@ -102,25 +102,26 @@ class Offer:
     announce: bool
     """The first time this release was found: one toast says so."""
     home_move: str | None = None
-    """The move of a home from before 0.10.2 the press makes too, in words (``~/.aisquare →
-    ~/.rlx``: ``lifecycle.planned_home_move``); ``None`` for a home in the new layout."""
+    """What is left of a move of the home that has begun, which the press finishes too, in words
+    (``lifecycle.home_move_left``: the agents it paused, to resume); ``None`` for any other."""
     tray: str | None = None
     """The icon the press adds, in words (``menu bar icon``), when this install lacks the
     ``tray`` extra and the update adds it (``install_route.tray_to_add``); else ``None``."""
 
     @property
     def home_only(self) -> bool:
-        """Whether the row offers the home's move alone: no newer release is out, and the press
-        runs the same one-click upgrade, which moves the home on the release that runs.
+        """Whether the row offers what is left of the home's move alone: no newer release is
+        out, and the press runs the same one-click upgrade, which finishes it on this release.
         Compared as releases, as :attr:`tray_only` is (review of #748, NIT 6)."""
         return self.home_move is not None and install_route.same_version(self.version, self.current)
 
     @property
     def tray_only(self) -> bool:
-        """Whether the row offers the tray extra alone: no newer release is out and no home to
-        move, and the press runs the same one-click upgrade, which reinstalls the release that
-        runs with the extra (``lifecycle.UpgradePlan.tray_only``, PL15). Compared as releases
-        (``install_route.same_version``): a hotfix's four parts, ``0.10.2.1``, are one."""
+        """Whether the row offers the tray extra alone: no newer release is out and no home's
+        move to finish, and the press runs the same one-click upgrade, which reinstalls the
+        release that runs with the extra (``lifecycle.UpgradePlan.tray_only``, PL15). Compared
+        as releases (``install_route.same_version``): a hotfix's four parts, ``0.10.2.1``, are
+        one."""
         return (
             self.tray is not None
             and self.home_move is None
@@ -213,10 +214,10 @@ def check_for_release(now: datetime | None = None) -> Offer | None:
 
 
 def _home_move() -> str | None:
-    """The move this home needs (``lifecycle.planned_home_move``), in words; ``None`` for a
-    home in the new layout, and for one that cannot be read: the check never fails on it."""
+    """What is left of a move of this home that has begun (``lifecycle.home_move_left``), in
+    words; ``None`` where nothing is, and where it cannot be read: the check never fails on it."""
     try:
-        return lifecycle_service.planned_home_move()[0]
+        return lifecycle_service.home_move_left()[0]
     except Exception:
         return None
 
@@ -234,9 +235,9 @@ def _tray(route: install_route.InstallRoute) -> str | None:
 
 
 def _home_only(route: install_route.InstallRoute, *, tray: str | None = None) -> Offer | None:
-    """The ⬆ row's offer with no newer release to offer: the move of a home from before 0.10.2
-    (#31), on any install: the one-click upgrade it hands off to makes the move whether or not
-    rlx upgrades the install itself (the reviewer's m6); and the ``tray`` extra this install
+    """The ⬆ row's offer with no newer release to offer: what is left of a home's move that has
+    begun (#31), on any install: the one-click upgrade it hands off to finishes it whether or
+    not rlx upgrades the install itself (the reviewer's m6); and the ``tray`` extra this install
     lacks (:func:`_tray`, PL15), which that upgrade adds to the release that runs. Never
     announced: nothing new is out. ``None`` with neither."""
     move = _home_move()
@@ -443,8 +444,8 @@ class Reattached:
     tray_added: bool = False
     """Whether the install that runs now records that extra."""
     home_left: bool = False
-    """Whether a press for the tray left a home from before 0.10.2 still to move: its move
-    stopped or was refused (review of #748, MINOR 4). Read for such a press only."""
+    """Whether a press for the tray left the home's move unfinished: it stopped or was refused
+    (review of #748, MINOR 4). Read for such a press only."""
     watcher: str | None = None
     """The release the fleet's watcher keeps after an update that moved rlx
     (``watch.Status.left_on``); ``None`` when none runs, it runs this one, or an older one, whose
@@ -467,10 +468,10 @@ class Reattached:
             if self.tray is not None and self.tray_added:
                 head += f" and its {self.tray}"
         elif self.tray is not None and self.home_left and self.tray_added:
-            head = f"the {self.tray} was added to {release}, but the home was not moved"
+            head = f"the {self.tray} was added to {release}, but the home's move is not finished"
         elif self.tray is not None and self.home_left:
             head = (
-                f"the {self.tray} was not added and the home was not moved: "
+                f"the {self.tray} was not added and the home's move is not finished: "
                 f"{release} runs as it did"
             )
         elif self.tray is not None and self.tray_added:
@@ -608,10 +609,10 @@ def reattach_agents(press: Press) -> Reattached:
         tray = install_route.tray_icon(platform)
         receipt = route.receipt if route is not None else None
         added = receipt is not None and install_route.TRAY_EXTRA in receipt.extras
-        # A home still to move after the press: its move stopped or was refused, which the
-        # reopen says as a warning, as a press for the move alone always did (MINOR 4).
+        # Something of the home's move left after the press: it stopped or was refused, which
+        # the reopen says as a warning, as a press for the move alone always did (MINOR 4).
         try:
-            home_left = lifecycle_service.planned_home_move()[0] is not None
+            home_left = lifecycle_service.home_move_left()[0] is not None
         except Exception:
             home_left = False
     return Reattached(

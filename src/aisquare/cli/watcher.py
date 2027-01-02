@@ -137,6 +137,19 @@ def watch(
         )
     except watch_service.AlreadyWatching as exc:
         fail(str(exc), error="already_watching")
+    except watch_service.HomeLeft:
+        _go_on_with_the_home(interval)
+
+
+def _go_on_with_the_home(interval: float | None) -> None:
+    """Once the home is there again, this process from the start, with nothing of what it had: as
+    the service goes on (``service run``)."""
+    from aisquare.core import selfcli
+    from aisquare.services import service_host
+
+    if service_host.wait_for_the_home(who="watcher"):
+        every = [] if interval is None else ["--interval", str(interval)]
+        selfcli.exec_self(["watch", *every])
 
 
 def _say(payload: Mapping[str, object], line: str) -> None:

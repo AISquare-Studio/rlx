@@ -8,7 +8,9 @@ the same refusal is one JSON object, because there stdout belongs to a program.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
 from typing import Annotated, Any
 
 import typer
@@ -120,6 +122,10 @@ def main_callback(
     ctx.obj = state
     if not _asks_for_help(list(ctx.meta.get(DISPATCHED_WORDS, []))):
         _refuse_a_home_naming_no_user(ctx.invoked_subcommand)
+    if ctx.invoked_subcommand in _NOT_DURING_A_MOVE and not _only_asks(ctx):
+        _refuse_during_a_move()
+    if ctx.invoked_subcommand not in _WITHOUT_ITS_HOME and not _only_asks(ctx):
+        _refuse_a_home_that_is_away(ctx)
     if ctx.invoked_subcommand not in _THROUGH_A_MOVE and not _only_asks(ctx):
         _refuse_a_half_moved_home(ctx.invoked_subcommand)
     if ctx.invoked_subcommand is None:
@@ -152,6 +158,58 @@ def _scope_to_its_launch(ctx: typer.Context) -> None:
 #: The commands that run while the home's move is unfinished: the move itself, and the upgrade,
 #: which runs it (#31).
 _THROUGH_A_MOVE = frozenset({"move-home", "upgrade"})
+
+
+#: The commands that run while the home cannot be used: the one that brings it back or starts
+#: anew, and the one that takes rlx away.
+_WITHOUT_ITS_HOME = frozenset({"move-home", "uninstall"})
+
+
+#: The commands that take away what a move of the home to another folder runs on, or copies.
+_NOT_DURING_A_MOVE = frozenset({"uninstall", "upgrade"})
+
+
+def _refuse_during_a_move() -> None:
+    """Start none of them while the home moves to another folder, its long copy included."""
+    from aisquare.core import home_away
+
+    if home_away.moves_now():
+        fail(
+            "rlx's files are being moved to another folder right now: wait until that is done, "
+            "or stop it first",
+            error="home_moving",
+        )
+
+
+def _refuse_a_home_that_is_away(ctx: typer.Context) -> None:
+    """Start no command while the home's disk is not connected, or something else stands where
+    it was (``core.home_away``): one would make a new empty home, or write into the wrong one.
+    A hook does nothing and says nothing, so no agent is held up by it. The service waits for
+    the home by itself (``service_host.wait_for_the_home``), and the app on a page of its own
+    (``cli.ui.home_gone``); everything else says where the home is."""
+    from aisquare.core import home_away
+
+    away = home_away.why_no_home()
+    words = list(ctx.meta.get(DISPATCHED_WORDS, []))
+    if away is not None and words[:1] == ["hook"]:
+        raise typer.Exit(0)
+    if home_away.needs_mending():
+        from aisquare.services import home_change  # lazy: hardly ever
+
+        with contextlib.suppress(OSError, sqlite3.Error):
+            home_change.mend()
+    if away is None:
+        return
+    if words[:2] == ["service", "run"]:
+        return
+    opens_the_app = ctx.invoked_subcommand in (None, "ui") or words[:2] == ["fleet", "ui"]
+    if opens_the_app and not get_state().json_output and fleet.interactive_terminal():
+        from aisquare.cli.ui.home_gone import wait_on_a_page  # lazy: only the app needs textual
+
+        if wait_on_a_page():
+            return
+        raise typer.Exit(1)
+    fail(away.said, error=f"home_{away.kind}", detail=away.said)
 
 
 def _only_asks(ctx: typer.Context) -> bool:

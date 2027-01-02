@@ -43,7 +43,9 @@ wires your agent's hooks so every session gets its memory. On a new install it
 ends in rlx, which asks for the first repo to work on. Running it again is a
 no-op when everything is current; over an older install it upgrades rlx in place
 and keeps your projects, accounts and agents as they are, with nothing to remove
-first. For Codex too, end the line with `| sh -s -- --agent both` instead of
+first. On a machine rlx has never set up it asks where to keep its files: Enter keeps
+`~/.rlx`, or name a folder, on another disk too ([more](docs/home-layout.md#a-home-on-another-disk)).
+For Codex too, end the line with `| sh -s -- --agent both` instead of
 `| sh` (`| sh -s -- --agent codex` for Codex alone). To read it first, it is
 `install.sh` at the root of this repository.
 

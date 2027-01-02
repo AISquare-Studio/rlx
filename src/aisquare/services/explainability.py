@@ -77,7 +77,7 @@ from urllib.parse import SplitResult, urlsplit
 from aisquare.core import insights, outbox, paths, spawn
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import adapter_for_binary, adapters, default_adapter
-from aisquare.core.agent_adapters.types import AgentAdapter, SessionFlags
+from aisquare.core.agent_adapters.types import AgentAdapter, SessionFlags, option_values
 from aisquare.core.atomic import write_replacing
 from aisquare.core.config import (
     AppConfig,
@@ -522,6 +522,21 @@ def plan_session_identity(binary: str, args: Sequence[str]) -> SessionIdentity:
             None, note=f"{os.path.basename(binary)!r} is not {_session_id_binaries()}"
         )
     return minted_identity(adapter)
+
+
+def conversation_run_by(adapter: AgentAdapter, args: Sequence[str]) -> str | None:
+    """The conversation that ``adapter``'s agent runs when it is launched with ``args``, as those
+    name it, or ``None`` where they name none for certain: a fresh start whose id only the agent
+    knows, one picked at run time, and a fork without an id of its own. A fork is never on the
+    conversation it is of: it is another agent, with work of its own."""
+    flags = adapter.capabilities.session_flags
+    if flags is None:
+        return adapter.adoptable([adapter.binary, *args])
+    named = option_values(args, flags.names)
+    if not named and not any(word in flags.forks for word in args):
+        named = option_values(args, *flags.resumes)
+    found = {_resumed_session_id(value) for value in named}
+    return found.pop() if len(found) == 1 else None
 
 
 def minted_identity(adapter: AgentAdapter) -> SessionIdentity:

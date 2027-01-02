@@ -51,7 +51,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from aisquare.core import atomic, locking, selfcli
+from aisquare.core import atomic, home_away, locking, selfcli
 from aisquare.core import program as prog
 from aisquare.core.config import WatchSettings, load_config
 from aisquare.core.spawn import untraced_env
@@ -949,6 +949,11 @@ class AlreadyWatching(RuntimeError):
     """Another watcher holds this home's lock; the message names it."""
 
 
+class HomeLeft(RuntimeError):
+    """The home :func:`run` watches is not there any more, or is another one (``home_away.Watch``):
+    why. The command waits for it and starts anew."""
+
+
 class EndedAsItStarted(RuntimeError):
     """The new watcher ended before it held the lock; the message has its last words."""
 
@@ -1032,6 +1037,7 @@ def run(
     SIGTERM or SIGINT. ``after``: in the place of the watcher with that pid, which is asked to
     stop (:func:`renew`). Raises :class:`AlreadyWatching`."""
     watch_dir().mkdir(parents=True, exist_ok=True)
+    home = home_away.Watch()  # as it is before any wait for the lock
     fd = locking.open_lock_file(lock_path())
     before = _window_of(after) if after is not None else None
     try:
@@ -1046,6 +1052,10 @@ def run(
             f"a watcher already runs for this home (pid {pid})"
             + prog.shell_advice(f": `{prog.word()} watch --status`")
         ) from exc
+    gone = home.left()
+    if gone is not None:  # the lock is the old home's: nothing of another one is this one's
+        os.close(fd)
+        raise HomeLeft(gone)
     stop = False
     kept = KeptOpen()
 
@@ -1064,6 +1074,9 @@ def run(
         watcher = Watcher()
         every = interval or watcher.settings.interval_seconds
         while not stop:
+            left = home.left()
+            if left is not None:
+                raise HomeLeft(left)
             kept.keep()  # every other process's look at the store then costs no file events
             try:
                 on_tick(watcher.tick())
@@ -1075,7 +1088,7 @@ def run(
                 waited += 1.0
     finally:
         kept.close()
-        for path in (pid_path(), release_path()):
+        for path in (pid_path(), release_path()) if home.left() is None else ():
             with contextlib.suppress(OSError):
                 path.unlink()
         os.close(fd)

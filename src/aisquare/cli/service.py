@@ -62,11 +62,17 @@ def service_run(
     ] = False,
 ) -> None:
     """Run the service in this terminal until it is stopped (Ctrl-C, `rlx service stop`)."""
+    from aisquare.core import selfcli
     from aisquare.services import service_host
 
+    if not service_host.wait_for_the_home():
+        return
     service_host.log_to_file()
     try:
         service_host.run_service()
+    except service_host.HomeLeft:
+        # The same process from the start, with nothing of the home it had: it waits above.
+        selfcli.exec_self(["service", "run", *(["--at-login"] if at_login else [])])
     except service_host.ServiceError as exc:
         if at_login:
             # A service started by hand runs already, or another release's rlx does: no crash,

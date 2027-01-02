@@ -92,7 +92,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from aisquare.core import claude_sharing, paths, tls
+from aisquare.core import claude_sharing, home_mark, paths, tls
 from aisquare.core.harness import MODEL_FAMILIES, model_family
 from aisquare.core.names import name_flaw, name_key
 from aisquare.core.parsed_files import forget_under, json_object, parsed_or
@@ -755,14 +755,24 @@ def next_free_slot() -> int:
     A removed slot's directory was renamed, so its number is free again; the
     next account added takes the lowest gap rather than growing forever. One
     ladder for every agent: a Codex slot never takes a number a Claude slot
-    has, so ``--account 3`` names one login.
+    has, so ``--account 3`` names one login. A home started anew without the disk of the
+    one before goes on above that one's numbers (``core.home_mark``).
     """
     taken = {account.slot for account in all_managed_accounts()}
     roots = [accounts_root(agent) for agent in account_agents()]
-    slot = FIRST_MANAGED_SLOT
+    slot = home_mark.first_account_number(FIRST_MANAGED_SLOT)
     while slot in taken or any((root / str(slot)).exists() for root in roots):
         slot += 1
     return slot
+
+
+def highest_slot() -> int:
+    """The highest number an agent's slot has, or a folder where slots are; 0 for none."""
+    numbers = [account.slot for account in all_managed_accounts()]
+    for agent in account_agents():
+        with contextlib.suppress(OSError):
+            numbers += [int(name) for name in os.listdir(accounts_root(agent)) if name.isdecimal()]
+    return max(numbers, default=0)
 
 
 def create_account(
@@ -789,6 +799,7 @@ def create_account(
         marker["sign_in"] = sign_in
     (account.config_dir / MARKER).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
     reserve_number(account)
+    home_mark.note_account_number(account.slot)
     forget_keychain_reads(account)  # a read kept for a slot on this number before it
     return account
 
