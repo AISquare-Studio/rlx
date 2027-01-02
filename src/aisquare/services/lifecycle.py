@@ -1911,10 +1911,25 @@ SERVICE_BACK_WAIT_SECONDS = 30.0
 """How long :func:`service_back_after_refusal` waits, past the stop's own wait."""
 
 
+def _the_service_renews_it(version: str) -> bool:
+    """Whether the rlx service runs on ``version`` and looks after the watcher an older release
+    started: from an SSH login on a Mac, as which it was started just now too, it leaves that."""
+    from aisquare.core import login_session
+    from aisquare.services import service_host
+
+    try:
+        service = service_host.running_service()
+        here = login_session.remote_session() is not True
+        return here and service is not None and install_route.same_version(service.version, version)
+    except Exception:
+        return False
+
+
 def _watcher_left(watch: ModuleType, version: str | None) -> str | None:
     """That the fleet's watcher, started before the upgrade, keeps the release it started with,
     and how to restart it; ``None`` when none runs or it runs ``version`` already, as one the
-    home's move started again does. Never raises."""
+    home's move started again does, and where the service that runs now on ``version`` puts one of
+    its own in its place (``watch.renew``). Never raises."""
     if version is None:
         return None
     try:
@@ -1925,7 +1940,10 @@ def _watcher_left(watch: ModuleType, version: str | None) -> str | None:
     if old is None:
         return None
     # The release now installed runs the command, and a move back may be to one without it.
-    by_itself = found.older_than(version) and not install_route.is_newer(FIRST_RENEWS, version)
+    renews = not install_route.is_newer(FIRST_RENEWS, version)
+    by_itself = renews and watch.a_start_replaces(found, version)
+    if by_itself and _the_service_renews_it(version):
+        return None
     return (
         f"the fleet watcher (pid {found.pid}) still runs {old}"
         + ("; the next start of rlx or its service restarts it" if by_itself else "")

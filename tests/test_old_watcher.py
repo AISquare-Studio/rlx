@@ -20,6 +20,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -394,16 +395,61 @@ def test_the_updates_words_leave_an_older_one_to_the_start(
         assert updates._watcher_left(updates.Press(previous="0.10.6", agents=())) == named
 
 
-def test_the_upgrades_last_line_says_that_the_next_start_restarts_it(
+BY_A_START = (
+    "; the next start of rlx or its service restarts it, or do it now: `rlx watch --restart`"
+)
+BY_HAND = "; restart it on rlx 0.10.8: `rlx watch --restart`"
+
+
+@pytest.mark.parametrize(
+    ("runs_on", "in_rlxs_window", "service", "ssh", "then"),
+    [
+        ("0.10.7", True, None, False, BY_A_START),
+        ("0.10.7", True, "0.10.8", False, None),
+        ("0.10.7", True, "0.10.8", None, None),
+        ("0.10.7", True, "0.10.7", False, BY_A_START),
+        ("0.10.7", True, "0.10.8", True, BY_A_START),
+        ("0.10.7", False, "0.10.8", False, BY_HAND),
+        ("0.10.9", True, "0.10.8", False, BY_HAND),
+    ],
+    ids=[
+        "no-service",
+        "the-service-takes-it-over",
+        "the-same-on-linux",
+        "a-service-not-yet-on-the-new-release",
+        "over-ssh",
+        "in-a-terminal-of-theirs",
+        "a-newer-one",
+    ],
+)
+def test_the_upgrades_last_line_is_said_where_nothing_takes_the_watcher_over(
+    runs_on: str,
+    in_rlxs_window: bool,
+    service: str | None,
+    ssh: bool | None,
+    then: str | None,
     runs: Callable[[str | None], None],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runs("0.10.7")
-    assert lifecycle._watcher_left(watch, "0.10.8") == (
-        "the fleet watcher (pid 4242) still runs rlx 0.10.7; the next start of rlx or its service "
-        "restarts it, or do it now: `rlx watch --restart`"
-    )
-    runs("0.10.9")
-    assert lifecycle._watcher_left(watch, "0.10.8") == (
-        "the fleet watcher (pid 4242) still runs rlx 0.10.9; restart it on rlx 0.10.8: "
-        "`rlx watch --restart`"
-    )
+    """It sent the person to restart what the service had replaced in the same second."""
+    found = None if service is None else SimpleNamespace(version=service)
+    monkeypatch.setattr(service_host, "running_service", lambda: found)
+    monkeypatch.setattr(login_session, "remote_session", lambda: ssh)
+    monkeypatch.setattr(watch, "_window_of", lambda pid: "%1" if in_rlxs_window else None)
+    runs(runs_on)
+
+    line = None if then is None else f"the fleet watcher (pid 4242) still runs rlx {runs_on}{then}"
+    assert lifecycle._watcher_left(watch, "0.10.8") == line
+
+
+@live
+def test_a_start_replaces_the_one_in_rlxs_window_and_not_one_in_a_terminal(old: Old) -> None:
+    old.starts()
+    assert watch.a_start_replaces(watch.watch_status(), __version__)
+    assert not watch.a_start_replaces(watch.watch_status(), "0.10.5"), "its own release"
+
+
+@live
+def test_nor_does_it_one_in_a_terminal_of_the_persons(old: Old) -> None:
+    old.starts(theirs=True)
+    assert not watch.a_start_replaces(watch.watch_status(), __version__)
