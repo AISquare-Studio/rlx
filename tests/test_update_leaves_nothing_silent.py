@@ -652,9 +652,11 @@ def test_the_upgrades_last_line_names_the_one_command_where_the_release_has_it(
     watcher: Callable[[str | None], None],
     to: str,
     way: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The release now installed runs it: ``watch --restart`` came with 0.10.6, and one before
     it, which a move back goes to, says "No such option". From 0.10.8 a start of rlx does it."""
+    monkeypatch.setattr(watch_service, "_window_of", lambda pid: "%1")
     watcher("0.9.0")
     machine.new_version = to
 

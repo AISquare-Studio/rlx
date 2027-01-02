@@ -1211,6 +1211,13 @@ def _renew() -> str | None:
     return None  # it stands there, and waits for the look that the old one is on
 
 
+def a_start_replaces(found: Status, version: str) -> bool:
+    """Whether a start of rlx ``version`` puts a watcher of its own in the place of ``found``, the
+    running one (:func:`renew`): an older one, in the window that rlx opened for it. An SSH login
+    is the caller's to ask of. Never raises."""
+    return found.pid is not None and found.older_than(version) and _window_of(found.pid) is not None
+
+
 def renew_at_the_apps_start() -> str | None:
     """:func:`renew`, and its line once for each watcher and release, for the app to say: the
     service has nobody to tell, and the Doctor's row says it for as long as it is so."""
