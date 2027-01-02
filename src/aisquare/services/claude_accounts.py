@@ -1951,7 +1951,8 @@ def hooks_missing_note(account: ClaudeAccount) -> str | None:
     """That no agent starts in ``account``'s home, enabled or not, until rlx's hooks are in it: a
     home of the person's own, which no launch connects (``fleet``'s launch refuses it). At a shell
     the command that installs them; in the app, where no page connects every such home, an account
-    of rlx's own, which its sign-in connects. ``None`` where a launch has nothing to refuse."""
+    of rlx's own, which its sign-in connects, and this one disabled, or a pick still takes it and
+    is refused. ``None`` where a launch has nothing to refuse."""
     home = account.config_dir
     if account.managed or not get_adapter(account.agent).capabilities.hooks_before_launch:
         return None
@@ -1965,8 +1966,9 @@ def hooks_missing_note(account: ClaudeAccount) -> str | None:
     return f"rlx's hooks are not in {home}, and no agent starts there without them" + (
         prog.shell_advice(
             f" — run: {agents_service.config_dir_command('connect', account.agent, home)}",
-            app=f". Add {core.with_article(core.agent_label(account.agent))} account on the "
-            "Accounts page instead: rlx puts them in that one itself",
+            app=". Disable this one and add "
+            f"{core.with_article(core.agent_label(account.agent))} account on the Accounts page "
+            "instead: rlx puts them in that one itself",
         )
     )
 

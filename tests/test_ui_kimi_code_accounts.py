@@ -222,7 +222,7 @@ def test_enable_on_the_persons_own_kimi_code_takes_it_into_the_automatic_pick(
     said = drive(go, overview=_with(status))
     assert core.auto_selectable(account), said
     assert said.startswith(f"✓ slot {account.slot} enabled"), said
-    way = "Add a Kimi Code account on the Accounts page instead"
+    way = "Disable this one and add a Kimi Code account on the Accounts page instead"
     assert (f"rlx's hooks are not in {own}" in said, way in said) == (not connected,) * 2, said
     assert "agents connect" not in said and "--config-dir" not in said, said
     assert sorted(path.name for path in own.rglob("*")) == before
