@@ -313,6 +313,9 @@ def test_enable_on_a_login_without_rlxs_hooks_says_so_and_names_the_command(
     enabled = said("enable", slot)
     assert missing in enabled and enabled.rstrip().endswith(connect), enabled
     assert missing not in said("disable", slot)
+    assert said("enable", slot) == enabled
+    default = said("default", slot)  # the other way to enable it
+    assert missing in default and default.rstrip().endswith(connect), default
     assert agent_core.install_hooks(KIMI, own)
     assert "hooks" not in said("enable", slot)
     made = claude_accounts.create_account(KIMI)
@@ -340,8 +343,12 @@ def test_an_enable_that_a_damaged_mark_keeps_from_counting_is_refused(
     assert refused.exit_code == 1 and not claude_accounts.auto_selectable(account)
     told = rendered.plain(refused.output)
     assert f"{kept} is damaged; delete that file, then enable the account again" in told, told
+    before = [status.account.slot for status in accounts_service.overview().accounts]
+    assert before[0] != account.slot
     with pytest.raises(accounts_service.AccountsError, match="is damaged"):
         accounts_service.set_default(slot)
+    after = [status.account.slot for status in accounts_service.overview().accounts]
+    assert after == before, "refused, it is not the first either"
     assert runner.invoke(app, ["accounts", "disable", slot]).exit_code == 0, "nothing to undo"
 
     kept.unlink()

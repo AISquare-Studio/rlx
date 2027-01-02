@@ -1347,6 +1347,13 @@ def default(
             )
     else:
         stdout_console().print(f"✓ {level} default: {_who(chosen)}", markup=False)
+    if chosen is not None:
+        _say_missing_hooks(chosen)
+
+
+def _say_missing_hooks(account: ClaudeAccount) -> None:
+    if (missing := accounts_service.hooks_missing_note(account)) is not None:
+        stdout_console().print(f"  ⚠ {missing}", markup=False, style="yellow", soft_wrap=True)
 
 
 def _has_project() -> bool:
@@ -1490,8 +1497,7 @@ def _toggle(ref: str, *, disabled: bool) -> None:
             # The enable is the slot's opt-in too.
             said += f" — {claude_provided.enabled_note(account)}"
         stdout_console().print(said, markup=False)
-        if (missing := accounts_service.hooks_missing_note(account)) is not None:
-            stdout_console().print(f"  ⚠ {missing}", markup=False, style="yellow", soft_wrap=True)
+        _say_missing_hooks(account)
 
 
 @app.command("disable", context_settings=SLOT_ARGS)

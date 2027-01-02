@@ -63,6 +63,7 @@ from tests.test_shown_usage_is_each_accounts_own import (
     WordChange,
     rcs_figures_missed,
     rcs_words_missed,
+    with_kimi_code_offered,
 )
 from tests.test_ui_accounts import line, open_accounts
 from tests.test_ui_shell import Script, card_for, drive, fleet_app, on_screen, settle, shown
@@ -248,7 +249,9 @@ def test_reading_the_keychain_on_events_every_figure_shown_is_rcs(
     assert keychain.calls(), "the control: the logins were read from the Keychain"
     # rc's sidebar rows with the marks IC1 drew since (``tests.ic1_marks``): its figures and
     # words are compared, and its emoji were redrawn on purpose.
+    # Kimi Code is offered since (``with_kimi_code_offered``).
     recorded = as_drawn_now({**_recorded()[name], **_recorded(SHOWN_106)[name]})
+    recorded = with_kimi_code_offered(recorded)
     assert sorted(shown_now) == sorted(recorded)
     for key, answer in shown_now.items():
         assert answer == recorded[key], key
