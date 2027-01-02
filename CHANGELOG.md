@@ -134,10 +134,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A merged task's agents leave the list by themselves.** Its coder, reviewer and tester used to
   stay as *done* until you asked your manager to clear them. Now the manager closes a merged task
   with `rlx task done <id> --merged`, and those that have finished go at once, one that still runs
-  when it has, a restart in between or not. In doubt an agent stays, and the board says why:
-  another of its tasks is open, or was closed without `--merged`, or it was given something to do
-  since. A worktree with work found nowhere else stays too, and is named. In the list a finished
-  agent says what it waits for, *done · #12 in review*, or that its task is closed.
+  when it has, a restart in between or not. One that died goes too, before the merge or after it,
+  but for one that died as it was started: that one stays, with its reason. In doubt an agent stays,
+  and the board says why: another of its tasks is open, or was closed without `--merged`, or it was
+  given something to do since. Of a dead one that stays it says nothing. A worktree with work found
+  nowhere else stays too, and is named. In the list a finished agent says what it waits for,
+  *done · #12 in review*, or that its task is closed.
 - **A note to one agent now reaches it and wakes it.** `rlx note "…" --to coder-2` to an agent that
   sat waiting at its prompt lay on the board until somebody wrote to that agent, so two agents could
   wait for each other for good. A reviewer's next prompt passed over such a note, and it was never
@@ -177,6 +179,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   manager can't be woken and what is in the way, and rings once. Of any other agent its manager is
   told, and you where no manager can take it, or it is still so 15 minutes later. It goes once the
   agent has read its messages.
+- **Esc at a Claude Code agent's question ends it within seconds.** Claude Code tells rlx nothing of
+  it: the agent went on as *needs you*, with a second bell, until its next prompt. Now rlx sees that
+  the input box is back in its window.
 - **A manager is woken for news that found it busy.** In a project with one manager, rlx asked once,
   as the news was written, whether it can be woken. Where its turn had just been ended with Esc, or
   tmux did not answer, it slept until the next news. Now rlx asks again every few seconds, as it does

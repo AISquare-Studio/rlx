@@ -371,6 +371,7 @@ def test_the_apps_start_asks_it_off_the_ui_thread_and_shows_the_line(said: str |
     assert [each for each in toasts if "watcher" in each] == ([said] if said else [])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=service_host.NOT_HERE)
 def test_the_service_asks_it_as_it_starts(monkeypatch: pytest.MonkeyPatch) -> None:
     asked, stop = threading.Event(), threading.Event()
     monkeypatch.setattr(watch, "renew", lambda: asked.set())

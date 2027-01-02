@@ -5760,17 +5760,35 @@ UNCHECKED_DETAIL = "unchecked: "
 """The ``detail`` of an ``attention`` row that no dialog is behind, before what its agent says."""
 
 
-def _no_dialog_detail(session: TeamSession) -> str | None:
+def its_notice(session: TeamSession) -> TeamEvent | None:
+    """The line of the newest notice that made ``session`` read ``attention``."""
     with contextlib.suppress(Exception), store_session() as store:
         last = store.filtered_events(
             session.project_id, session_id=session.id, kind="attention", limit=1
         )
-        found = _team().without_a_dialog(last[-1]) if last else None
-        if found is not None:
-            about, said = found
-            is_new = about == _team().NEW_SETTINGS
-            return f"{NEW_SETTINGS_DETAIL if is_new else UNCHECKED_DETAIL}{said}"
+        return last[-1] if last else None
     return None
+
+
+def _no_dialog_detail(notice: TeamEvent | None) -> str | None:
+    found = _team().without_a_dialog(notice)
+    if found is None:
+        return None
+    about, said = found
+    is_new = about == _team().NEW_SETTINGS
+    return f"{NEW_SETTINGS_DETAIL if is_new else UNCHECKED_DETAIL}{said}"
+
+
+def question_was_drawn(
+    notice: TeamEvent | None, session: TeamSession, last: datetime | None, now: datetime
+) -> bool:
+    """Whether the question that ``notice``, ``session``'s newest, told of was drawn in its window
+    for sure, which last printed at ``last`` and is at rest: with the input box there now, an Esc
+    closed it, and Claude Code tells rlx of none. :data:`ACTIVITY_WINDOW` after the notice, as that
+    may come a moment before the question."""
+    if last is None or now - max(last, session.last_seen_at) <= ACTIVITY_WINDOW:
+        return False
+    return notice is not None and (notice.meta or {}).get("about") == _team().IN_ITS_WINDOW
 
 
 def exit_code_of(status: FleetAgentStatus) -> int | None:
@@ -6754,7 +6772,13 @@ def _status(
     if state == "exited":
         detail = _with_its_reason(placement, detail)
     elif state == "attention" and detail is None and session is not None:
-        detail = _no_dialog_detail(session)
+        notice = its_notice(session)
+        detail = _no_dialog_detail(notice)
+        printed = pane.last_output if pane is not None else None
+        if question_was_drawn(notice, session, printed, now) and _idle_at_its_box(
+            placement, pane, rows
+        ):
+            state = "waiting"  # before a look says so on the board (``questions.look``)
     if detail != _AT_TEACH_AUTO_MODE:
         teach_auto_mode.left_it(placement.agent)
     elif teach_auto_mode.still_closing(placement.agent, pane.last_output if pane else None, now):
@@ -26763,6 +26787,8 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
 AFTER_ESC = timedelta(minutes=3)
 """How long no wake is typed to a manager whose turn a person ended with Esc: they read there what
 it did."""
+_idle_since: dict[str, tuple[datetime, datetime]] = {}
+"""By session: its last hook, and when its box was first seen idle after it (:func:`_idle_for`)."""
 TEND_EVERY = 15.0
 """How often a process asks :func:`tend_managers`, in seconds: its tickers run far more often."""
 _tended_at: float | None = None
@@ -26886,6 +26912,11 @@ def _nudge_one(
         woken = datetime.fromisoformat(last) if last is not None else None
         if missed and woken is not None and woken > pending.now.created_at:
             return False  # one was sent, or is held, since that news was written
+        written = pending.now.created_at
+        if missed and prompted and written <= prompted and now - prompted < AFTER_ESC:
+            # That prompt's hook hands it the news, a moment after it is marked; of a long page
+            # the rest comes at the turn's end. Asked again where an Esc kept it from coming.
+            return False
         if woken is not None and now - woken < NUDGE_DEBOUNCE:
             # A wake was just taken. Until its prompt comes, that prompt will read this news:
             # held, for the tickers to send if none does (they drop it once one has). After
@@ -26909,6 +26940,16 @@ def _nudge_one(
         return False
 
 
+def _idle_for(session: TeamSession, now: datetime) -> timedelta:
+    """How long the box of ``session`` was seen idle since its last hook. A new turn begins it
+    anew."""
+    hook, since = _idle_since.get(session.id, (None, now))
+    if hook != session.last_seen_at:
+        since = now
+        _idle_since[session.id] = (session.last_seen_at, since)
+    return now - since
+
+
 def _wake_at_its_prompt(
     store: ContextStore,
     row: FleetAgent,
@@ -26927,7 +26968,10 @@ def _wake_at_its_prompt(
     ``missed``: the net asks (:func:`tend_managers`), and an idle box is at rest whatever the board
     says, as a listing reads it (#123): a turn that Esc ended fires no Stop in Claude Code. Once its
     window was quiet for :data:`AFTER_ESC`; and, where its hooks are no word any more, whatever the
-    window draws, a clock in its status line say."""
+    window draws, a clock in its status line say. There its box must have been idle for as long,
+    unless the board's last word is that it waits: an Esc may have ended a long turn just now. A
+    post goes by a window that printed nothing for as long: where no app, service or ``rlx watch``
+    runs, no net asks."""
     if facts is None or not _its_agent(row, facts):
         return False  # not the agent, or the id is another agent's on another server
     view = _PaneView(facts.dead, facts.dead_status, facts.current_command, facts.last_output)
@@ -26944,8 +26988,17 @@ def _wake_at_its_prompt(
         idle_box=idle_box,
         quiet=max(AFTER_ESC, timedelta(seconds=settings().busy_quiet_seconds)),
     )
-    if state == "working" and not _hooks_fresh(session, now) and idle_box():
-        state = "waiting"
+    if holds and state in ("working", "waiting") and not _hooks_fresh(session, now):
+        waits = session.state == "waiting"
+        if not missed:
+            if not waits and (facts.last_output is None or now - facts.last_output < AFTER_ESC):
+                return False  # the net asks
+        elif not idle_box():
+            _idle_since.pop(session.id, None)
+        elif waits or _idle_for(session, now) >= AFTER_ESC:
+            state = "waiting"
+        else:
+            return False
     if not _at_its_prompt(pane, row, session, state, now):
         return False
     adapter = recorded_adapter(row.agent)

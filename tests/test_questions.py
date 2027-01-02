@@ -17,6 +17,7 @@ import json
 import textwrap
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -813,6 +814,68 @@ def test_an_esc_in_the_window_ends_it_for_the_board_too(asking: Asking) -> None:
     assert status.session is not None and status.session.state == "waiting"
     with store_session() as store:
         assert questions.marks(store) == {}
+
+
+def _told_by_its_notice(asking: Asking, *, ago: float) -> FleetAgent:
+    """coder-1 stands at a question, of which Claude Code's own notice came so many seconds ago."""
+    row = asking.pair.now()["coder-1"]
+    _board_session(row, "working")
+    team_service.hook_notification(
+        row.session_id or "",
+        row.cwd,
+        "Claude needs your permission to use Bash",
+        notification_type="permission_prompt",
+    )
+    with store_session() as store:
+        then = (datetime.now(tz=UTC) - timedelta(seconds=ago)).isoformat()
+        store._conn.execute(  # type: ignore[attr-defined]
+            "UPDATE team_session SET last_seen_at = ? WHERE id = ?", (then, row.session_id)
+        )
+        store._conn.commit()  # type: ignore[attr-defined]
+    asking.panes.draw(row.pane_id, _asks(), ago=ago)
+    return row
+
+
+def test_an_esc_before_any_look_read_the_question_ends_it_too(asking: Asking) -> None:
+    """With no mark of it the board went on asking: "asks its manager", and then the person was
+    called to an empty prompt, until the agent's next turn."""
+    row = _told_by_its_notice(asking, ago=20)
+    assert asking.status().detail == "asks its manager"
+    asking.panes.draw(row.pane_id, guards._box(), ago=10)
+
+    shown = asking.status()
+    assert (shown.state, shown.detail) == ("waiting", None), "no look yet"
+    assert asking.look() == 0 and asking.told() == []
+    for later in (0, 1, 11):
+        assert asking.need(later=later) is None, later
+    status = asking.status()
+    assert status.session is not None and status.session.state == "waiting"
+
+
+def test_a_notice_that_comes_before_its_question_is_drawn_stays(asking: Asking) -> None:
+    row = _told_by_its_notice(asking, ago=1)
+    asking.panes.draw(row.pane_id, guards._box(), ago=30)
+
+    assert asking.look() == 0
+    status = asking.status()
+    assert status.session is not None and status.session.state == "attention"
+    assert status.detail == "asks its manager"
+
+
+def test_an_esc_rings_no_second_bell(asking: Asking) -> None:
+    """The window drew itself anew, which read as work, and then its question was a new one."""
+    _a_persons(asking)
+    row = asking.pair.now()["coder-1"]
+    _board_session(row, "waiting")
+    frames = [needs.frame([asking.status()])]
+    _told_by_its_notice(asking, ago=20)
+    frames.append(needs.frame([asking.status()]))
+    for ago in (1, 7):
+        asking.panes.draw(row.pane_id, guards._box(), ago=ago)
+        frames.append(needs.frame([asking.status()]))
+
+    rung = [needs.rings(before, after) for before, after in pairwise(frames)]
+    assert rung == [True, False, False]
 
 
 def test_a_window_that_was_just_drawn_is_not_taken_for_at_rest(asking: Asking) -> None:

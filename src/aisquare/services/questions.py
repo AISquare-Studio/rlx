@@ -424,24 +424,31 @@ def _is_gone(
     raw: str | None,
     lines: Sequence[str],
 ) -> None:
-    """No question stands on ``placement``'s screen (``lines``). Where rlx had read one, and the
-    input box is up with no turn running, an Esc in the window answered it, which no hook tells of:
-    the agent waits. What a hook said the agent needs, and rlx never read there, stays."""
+    """No question stands on ``placement``'s screen (``lines``). Where rlx had read one, or its
+    notice says that one was drawn, and the input box is up with no turn running, an Esc in the
+    window answered it, which no hook tells of: the agent waits. Anything else that a hook said the
+    agent needs, and rlx never read there, stays."""
     from aisquare.services import fleet
+    from aisquare.services import team as team_service
     from aisquare.services.captain import screen as pane_screen
 
     row = placement.row
     if last is not None:
         _no_panel[row.id] = last
-    if raw is None:
+    if raw is None and not (
+        session.state == "attention"
+        and fleet.question_was_drawn(fleet.its_notice(session), session, last, _utc())
+    ):
         return
     esc = session.state == "attention" and pane_screen.ready(placement.agent, lines)
     if esc and (last is None or _utc() - last <= fleet.ACTIVITY_WINDOW):
         return  # drawn a moment ago, and the next question may be about to be: looked at again
     with store_session() as store:
-        store.delete_meta(MARK + row.id, expected=raw)
-        if esc:
-            store.replace_session_state(session.id, "attention", "waiting")
+        if raw is not None:
+            store.delete_meta(MARK + row.id, expected=raw)
+        if esc and store.replace_session_state(session.id, "attention", "waiting"):
+            # A manager is not typed to for a while: its person reads there (`fleet.AFTER_ESC`).
+            store.set_meta(f"{team_service.ESC}{session.id}", (last or _utc()).isoformat())
 
 
 def _tell(

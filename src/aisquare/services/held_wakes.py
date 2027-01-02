@@ -322,7 +322,7 @@ def _tell(project: ProjectInfo, one: _Held, there: str) -> None:
     if not one.limited:
         then = f"{see}. If only your person can clear it, ask them"
     elif there == NO_ANSWER:
-        say = fleet_command("tell", project, agent.label, '"…"')
+        say = f'{fleet_command("tell", project, agent.label)} "…"'
         then = f"Only if it cannot wait: `{say}` reaches it now"
     else:
         then = f"And {there}. {see}"

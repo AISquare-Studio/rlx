@@ -13,8 +13,9 @@ neither is merged. And a tester's ``task done`` comes before the merge.
 **Whose agents** (:func:`_agents_on_merged`): those spawned for the task, those that held it, and
 those that gave a verdict on it, which a reviewer with no task of its own does.
 
-**In doubt an agent stays, and the board's line says why**: one too many in the list is a small
-thing, one ended too soon loses the next round of its other task. So one stays that
+**In doubt an agent stays, and the board's line says why** (of a dead one that stays, nothing):
+one too many in the list is a small thing, one ended too soon loses the next round of its other
+task. So one stays that
 
 - is still needed (:func:`_need_of`): it held, was spawned for, was handed or judged another task,
   in whatever session it ran as then, and that task is open, or was closed by a word that did not
@@ -32,8 +33,8 @@ takes the mark away, and an agent given something since leaves it: it is parked 
 told, like any other. One that rlx starts again meanwhile (a restart, a pause and its resume, a
 switch, a revive) is the same agent: the mark waits for it (:func:`_may_be_back`) and goes with it
 into a new session where its own does not go along (:func:`_agent_marked`), and what the row before
-it was spawned for and judged still counts (:func:`merged_under`). One that died, and that rlx
-does not bring back, has finished too (:func:`_stays_dead`).
+it was spawned for and judged still counts (:func:`merged_under`). One that died, before the
+merge or after it, and that rlx does not bring back, has finished too (:func:`_stays_dead`).
 
 Retired is what ``fleet stop`` of a parked agent does: its row ends, its transcript stays, its
 worktree waits for ``fleet reap``, which keeps one that holds work found nowhere else. The
@@ -153,6 +154,8 @@ class Retirement:
 
     task: TeamTask
     retired: tuple[str, ...] = ()
+    gone: tuple[str, ...] = ()
+    """``retired`` in words: of one that had died, that too (:func:`_gone_said`)."""
     left: tuple[Left, ...] = ()
     kept: tuple[tuple[str, str], ...] = ()
     """Those that stay: the label, and why."""
@@ -258,6 +261,7 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
     from aisquare.services import fleet
 
     retired: list[FleetAgent] = []
+    cleared: list[FleetAgent] = []
     kept: list[tuple[str, str]] = []
     news: list[tuple[str, str]] = []
     running: list[str] = []
@@ -301,7 +305,7 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
                 running.append(row.label)
                 waiting.append(runs_as)
                 continue
-            fleet.stop(
+            stopped = fleet.stop(
                 project,
                 row.label,
                 agent_id=row.id,
@@ -310,7 +314,8 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
                 nudge=False,
                 live_only=False,
             )
-            retired.append(row)
+            # With no window of it left, a dead one had gone from the list before.
+            (cleared if dead and stopped.marked_only else retired).append(row)
         except Exception:  # woken, stopped or locked meanwhile: the next tick looks again
             waiting.append(session_id)
     with contextlib.suppress(Exception), store_session() as store:
@@ -320,10 +325,12 @@ def retire_merged_agents(task: TeamTask) -> Retirement:
                 store.set_meta(f"{MERGED}{task.id}", still.dumped())
         else:
             store.delete_meta(f"{MERGED}{task.id}")
-    left = tuple(found for row in retired if (found := _work_left_by(row)) is not None)
-    if retired or news:
-        _say_retired(task, [_gone_said(row) for row in retired], news, left)
-    return Retirement(task, tuple(row.label for row in retired), left, tuple(kept), tuple(running))
+    left = tuple(found for row in (*retired, *cleared) if (found := _work_left_by(row)) is not None)
+    gone = tuple(_gone_said(row) for row in retired)
+    if gone or news or left:
+        _say_retired(task, gone, news, left)
+    labels = tuple(row.label for row in retired)
+    return Retirement(task, labels, gone, left, tuple(kept), tuple(running))
 
 
 def retire_waiting_agents() -> list[Retirement]:
@@ -354,7 +361,7 @@ def retirement_said(done: Retirement) -> list[str]:
         return ["its agents could not be looked at: the watcher retires them in a minute or two"]
     lines = []
     if done.retired:
-        lines.append(f"retired {', '.join(done.retired)}: {_merged_task_name(done.task)} is merged")
+        lines.append(f"retired {', '.join(done.gone)}: {_merged_task_name(done.task)} is merged")
     lines += [_work_left_said(left) for left in done.left]
     lines += [f"kept {label}: {why}" for label, why in done.kept]
     if done.running:
@@ -556,15 +563,15 @@ def _rlx_moved(store: ContextStore, row: FleetAgent, left: str) -> bool:
 
 
 def _agents_on_merged(store: ContextStore, task: TeamTask, by: str | None) -> list[FleetAgent]:
-    """The agents that work on ``task``, running or parked: spawned for it, or by what they did
-    there. A running one's row no longer names a task that has closed; the close kept that. Of a
-    project's several managers, ``by`` ends its own agents alone, as any of its commands does
-    (:func:`managers.own_agents`)."""
+    """The agents that work on ``task``, running, parked or dead (:func:`_lately_died`): spawned
+    for it, or by what they did there. A running one's row no longer names a task that has closed;
+    the close kept that. Of a project's several managers, ``by`` ends its own agents alone, as any
+    of its commands does (:func:`managers.own_agents`)."""
     from aisquare.services import fleet
 
     only = managers.own_agents(store, by)
     found = {}
-    for row in [*store.live_fleet_agents(), *fleet.parked_rows(store)]:
+    for row in [*store.live_fleet_agents(), *fleet.parked_rows(store), *_lately_died(store)]:
         if row.session_id is None or fleet.board_of_row(row) != task.project_id:
             continue
         if autostop.never_stopped(row) or (only is not None and not only.has(row)):
@@ -573,6 +580,22 @@ def _agents_on_merged(store: ContextStore, task: TeamTask, by: str | None) -> li
         if task.id in its.named | its.held | its.judged:
             found[row.id] = row
     return list(found.values())
+
+
+def _lately_died(store: ContextStore) -> list[FleetAgent]:
+    """The agents that died and that the list may still show: each label's newest row, for as long
+    as it shows a dead one's window (``fleet.RECENTLY_ENDED``)."""
+    from aisquare.services import fleet
+
+    since = _now() - fleet.RECENTLY_ENDED
+    return [
+        row
+        for row in store.fleet_label_heads()
+        if row.ended_by == "died"
+        and row.paused_at is None
+        and row.ended_at is not None
+        and row.ended_at >= since
+    ]
 
 
 def _spawned_for_closed(store: ContextStore, row: FleetAgent) -> str | None:
@@ -693,7 +716,8 @@ def _work_left_said(left: Left) -> str:
 
 
 def _gone_said(row: FleetAgent) -> str:
-    """``row`` in the board's line: whoever waits for its answer reads where it never finished."""
+    """``row`` for the board and for who closed the task: whoever waits for its answer reads where
+    it never finished."""
     if row.ended_by != "died":
         return row.label
     status = f", exit {row.exit_status}" if row.exit_status is not None else ""

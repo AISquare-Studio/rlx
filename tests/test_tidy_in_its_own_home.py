@@ -971,7 +971,7 @@ def test_what_another_user_owns_is_neither_finished_nor_a_plain_copy(
     left = folder.parent / f"{tidy.GOING}{folder.parts[-1]}"
     left.mkdir()
     aged(folder, OLD)
-    mine = os.getuid()
+    mine = folder.stat().st_uid
     with monkeypatch.context() as other:
         other.setattr(os, "getuid", lambda: mine + 1)
         assert planned(tmp_path).items == [] and not tidy._Copies(())(copy / ".git")
